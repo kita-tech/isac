@@ -127,7 +127,7 @@ isac/
 ├── memory-service/        # Memory Service (Docker)
 ├── templates/             # プロジェクトテンプレート
 ├── tests/                 # テストスイート
-└── scripts/               # セットアップスクリプト
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定
@@ -503,6 +503,7 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 | 設計決定 | CLAUDE.md（技術的決定事項） |
 | Memory Service アーキテクチャ | [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) |
 | 認証・チームでの共有の手順 | [docs/TEAM_SHARING.md](docs/TEAM_SHARING.md) |
+| 検索・注入の仕組み（text_match.py・/context の層と予算） | [docs/EVAL_context.md](docs/EVAL_context.md) で前後を測る |
 | テスト設計 | [docs/TEST_DESIGN_GUIDE.md](docs/TEST_DESIGN_GUIDE.md) |
 
 ### 3. PR作成前チェックリスト

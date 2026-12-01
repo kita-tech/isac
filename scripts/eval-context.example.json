@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "name": "R01 マージ後の片付け",
+      "kind": "real",
+      "project_id": "sample-app",
+      "prompt": "マージしたよ 反映して次に進んで",
+      "expected": ["58415910"],
+      "note": "ブランチを消す前にマージ済みを確かめる決定が出てほしい"
+    },
+    {
+      "name": "P01 認証の設定",
+      "kind": "paraphrase",
+      "project_id": "sample-app",
+      "prompt": "API キーはどこに書けばいい？",
+      "expected": ["0a1b2c3d", "4e5f6a7b"],
+      "note": "記憶の ID は GET /search や /isac-memory で調べる"
+    }
+  ]
+}

@@ -383,7 +383,9 @@ isac/
 │   ├── DESIGN_isac-review-agents.md
 │   ├── DESIGN_memory_api_v2.md # Memory Service の API の見直し（出どころ・版の履歴・key での保存・/batch）
 │   ├── DESIGN_auto_summary.md  # 自動要約と記憶の棚卸し
+│   ├── EVAL_context.md         # 記憶の注入の評価（やり方と測定結果）
 │   ├── MEMORY_SERVICE.md
+│   ├── TEAM_SHARING.md         # チームで Memory Service を共有する手順
 │   └── TEST_DESIGN_GUIDE.md
 ├── memory-service/
 │   ├── docker-compose.yml
@@ -394,6 +396,9 @@ isac/
 │   ├── migrations.py           # 起動時のデータ移行
 │   ├── requirements.txt
 │   └── README.md
+├── scripts/
+│   ├── setup.sh
+│   └── eval-context.py         # 記憶の注入の評価（実際のプロンプトで、出てほしい記憶が注入されるか）
 ├── tests/                      # テストスイート
 └── README.md
 
