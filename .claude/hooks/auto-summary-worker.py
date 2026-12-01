@@ -156,6 +156,30 @@ def acquire_lock(session_id: str) -> Path | None:
         return None
 
 
+def finalize_marker(session_id: str) -> Path:
+    return STATE_DIR / f"{safe_name(session_id)}.finalize"
+
+
+def request_finalize(session_id: str, transcript: Path, project_dir: str) -> Path:
+    """SessionEnd の仕上げの依頼を残す。ロックが取れなかったとき、処理中のワーカーが終わり際に引き継ぐ。"""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    marker = finalize_marker(session_id)
+    tmp = marker.with_suffix(".finalize-tmp")
+    tmp.write_text(json.dumps({"session_id": session_id, "transcript_path": str(transcript),
+                               "project_dir": project_dir}, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(marker)
+    return marker
+
+
+def claim_finalize(marker: Path) -> bool:
+    """依頼を引き受ける（消せた 1 本だけが処理する）。"""
+    try:
+        marker.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+
+
 # ============================================================
 # 会話の記録（JSONL）の読み取り
 # ============================================================
@@ -855,6 +879,42 @@ def catchup(cfg: dict, exclude_session: str | None) -> list[str]:
     return results
 
 
+def handoff_finalize(cfg: dict) -> list[str]:
+    """残っている SessionEnd の仕上げの依頼を処理する（自分のロックを外したあとに呼ぶ）。
+
+    SessionEnd は、依頼を残してからロックを取りにいく。ロックが取れなかったなら、その時点でロックを持っていたワーカーが
+    まだ外す前なので、そのワーカーが外したあとのこの関数で必ず依頼が見える（取り漏らしたら、セッション開始時の拾い直しが拾う）。
+    """
+    results = []
+    if not STATE_DIR.exists():
+        return results
+    for marker in sorted(STATE_DIR.glob("*.finalize")):
+        try:
+            req = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        sid = str(req.get("session_id") or "")
+        if not sid or finalize_marker(sid) != marker:
+            continue
+        lock = acquire_lock(sid)
+        if not lock:
+            continue   # 別のワーカーが処理中。そのワーカーが終わり際に拾う
+        try:
+            if not claim_finalize(marker):
+                continue
+            tp = Path(str(req.get("transcript_path") or ""))
+            if not tp.is_file():
+                results.append(f"{sid}: skip: 会話の記録が無い ({tp})")
+                continue
+            try:
+                results.append(f"{sid}: {process_session(sid, tp, str(req.get('project_dir') or ''), 'session-end', cfg)}")
+            except Exception as e:  # noqa: BLE001 — 失敗はログに残す（未確定のまま残り、拾い直しが再試行する）
+                results.append(f"{sid}: error: {type(e).__name__}: {str(e)[:300]}")
+        finally:
+            lock.unlink(missing_ok=True)
+    return results
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="ISAC 自動要約のワーカー")
     ap.add_argument("--event", required=True, choices=["stop", "pre-compact", "session-end", "session-start"])
@@ -865,6 +925,8 @@ def main(argv: list[str]) -> int:
     cfg = load_config()
 
     if args.event == "session-start":
+        for r in handoff_finalize(cfg):
+            log(f"handoff {r}")
         for r in catchup(cfg, args.session_id):
             log(f"catchup {r}")
         return 0
@@ -873,10 +935,18 @@ def main(argv: list[str]) -> int:
     if not transcript.is_file():
         log(f"{args.session_id} {args.event} skip: 会話の記録が無い ({args.transcript})")
         return 0
+    # SessionEnd は先に仕上げの依頼を残す。ロックが取れなければ、処理中のワーカーが終わり際に引き継ぐ
+    # （以前は飛ばして、次のセッション開始の拾い直しまで記憶が暫定のまま残っていた。2026-12-01 に観測）
+    marker = request_finalize(args.session_id, transcript, args.project_dir) if args.event == "session-end" else None
     lock = acquire_lock(args.session_id)
     if not lock:
-        log(f"{args.session_id} {args.event} skip: 処理中か、同時実行の上限")
+        if marker:
+            log(f"{args.session_id} {args.event} defer: 処理中か、同時実行の上限。仕上げは処理中のワーカーに引き継ぐ")
+        else:
+            log(f"{args.session_id} {args.event} skip: 処理中か、同時実行の上限")
         return 0
+    if marker:
+        claim_finalize(marker)   # 自分で処理するので依頼を取り下げる
     try:
         result = process_session(args.session_id, transcript, args.project_dir, args.event, cfg)
     except Exception as e:  # noqa: BLE001 — 失敗は処理位置を進めずにログへ（次のきっかけで再試行）
@@ -884,6 +954,8 @@ def main(argv: list[str]) -> int:
     finally:
         lock.unlink(missing_ok=True)
     log(f"{args.session_id} {args.event} {result}")
+    for r in handoff_finalize(cfg):
+        log(f"handoff {r}")
     return 0
 
 
