@@ -3388,3 +3388,57 @@ class TestJapaneseSearch:
             if ids[want] not in got:
                 misses.append(q)
         assert misses == [], f"上位 3 件に入らなかったクエリ: {misses}"
+
+
+# ======================================================================
+# todo の有効期限（以前は保存から 30 日で期限切れになり、未完了の todo が一覧から消えていた）
+# ======================================================================
+
+class TestTodoExpiry:
+    def _todo(self, **extra):
+        body = {"content": f"todo 期限テスト {uuid.uuid4().hex[:8]}", "type": "todo", "scope": "project",
+                "scope_id": f"todo-expiry-{uuid.uuid4().hex[:8]}", "metadata": {"owner": "tester@example.com"}}
+        body.update(extra)
+        r = requests.post(f"{BASE_URL}/store", json=body)
+        assert r.status_code == 200, r.text
+        return r.json()["id"]
+
+    def _expiry(self, mid):
+        return requests.get(f"{BASE_URL}/memory/{mid}").json()["expires_at"]
+
+    def _days_from_now(self, iso):
+        return (datetime.fromisoformat(iso) - datetime.utcnow()).total_seconds() / 86400
+
+    def test_pending_todo_has_no_expiry(self):
+        assert self._expiry(self._todo()) is None
+
+    def test_done_starts_expiry_and_pending_clears_it(self):
+        mid = self._todo()
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "done"}})
+        assert r.status_code == 200
+        assert 29.9 < self._days_from_now(self._expiry(mid)) <= 30.0
+        requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "pending"}})
+        assert self._expiry(mid) is None
+
+    def test_store_as_done_has_expiry(self):
+        mid = self._todo(metadata={"owner": "tester@example.com", "status": "done"})
+        assert 29.9 < self._days_from_now(self._expiry(mid)) <= 30.0
+
+    def test_explicit_expiry_is_kept(self):
+        mid = self._todo(expires_at="2099-01-01T00:00:00")
+        assert self._expiry(mid) == "2099-01-01T00:00:00"
+
+    def test_other_patch_does_not_touch_todo_expiry(self):
+        mid = self._todo()
+        requests.patch(f"{BASE_URL}/memory/{mid}", json={"importance": 0.9})
+        assert self._expiry(mid) is None
+
+    def test_work_still_expires_in_30_days(self):
+        r = requests.post(f"{BASE_URL}/store", json={"content": "作業記録", "type": "work", "scope": "project", "scope_id": "todo-expiry-work"})
+        assert 29.9 < self._days_from_now(self._expiry(r.json()["id"])) <= 30.0
+
+    def test_pending_todo_listed_in_my_todos(self):
+        pid = f"todo-expiry-{uuid.uuid4().hex[:8]}"
+        mid = self._todo(scope_id=pid)
+        r = requests.get(f"{BASE_URL}/my/todos", params={"project_id": pid, "owner": "tester@example.com", "status": "pending"})
+        assert mid in [t["id"] for t in r.json()["todos"]]
