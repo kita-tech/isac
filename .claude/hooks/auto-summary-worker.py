@@ -61,6 +61,11 @@ TEXT_CHARS = 4000
 CHUNK_CHARS = 60000
 # 読めない行がこの割合を超えたら、記録の形式が変わったとみなして処理しない（黙って空の要約を作らない）
 MAX_UNPARSABLE_RATIO = 0.5
+# 初めて見るセッション（状態のファイルが無い）の記録がすでに長いときは、末尾だけを要約する。
+# 自動要約を長いセッションの途中で有効にすると、有効にする前の会話（途中で覆った結論を含む）まで先頭から要約してしまい、
+# 実測で 1 セッション 20 回分・数十万トークンになったため（2026-12-01）
+FIRST_RUN_MAX_LINES = 1000
+FIRST_RUN_TAIL_LINES = 200
 KEY_TOPIC_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 
@@ -230,6 +235,11 @@ def read_delta(transcript: Path, start_line: int) -> dict:
     if cur:
         chunks.append(cur)
     return {"lines": total, "chunks": chunks, "user_turns": user_turns, "edits": edits, "unparsable": unparsable}
+
+
+def count_lines(transcript: Path) -> int:
+    with transcript.open(encoding="utf-8", errors="replace") as f:
+        return sum(1 for _ in f)
 
 
 def should_run(event: str, state: dict, delta: dict, now: float) -> bool:
@@ -585,9 +595,18 @@ def resolve_project_id(project_dir: str) -> str:
 def process_session(session_id: str, transcript: Path, project_dir: str, event: str, cfg: dict) -> str:
     """1 セッションを処理する。結果の短い説明を返す（ログ用）。"""
     state = load_state(session_id)
+    first_run = "processed_lines" not in state
     state.setdefault("transcript_path", str(transcript))
     state.setdefault("project_dir", project_dir)
     start = state.get("processed_lines", 0)
+    if first_run:
+        total = count_lines(transcript)
+        if total > FIRST_RUN_MAX_LINES:
+            start = total - FIRST_RUN_TAIL_LINES
+            state["skipped_backlog_lines"] = start
+            log(f"{session_id} 初めて見るセッションの記録が長い（{total} 行）。有効にする前と思われる先頭 {start} 行は要約しない")
+        # 初回で決めた開始位置はすぐ残す（間引かれて処理位置が進まなくても、次の回に切り詰め直さないため）
+        state["processed_lines"] = start
     delta = read_delta(transcript, start)
     if delta["lines"] and delta["unparsable"] > delta["lines"] * MAX_UNPARSABLE_RATIO and delta["lines"] >= 20:
         return f"skip: 読めない行が多い（{delta['unparsable']}/{delta['lines']}）。記録の形式が変わった可能性"

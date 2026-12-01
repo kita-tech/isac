@@ -498,3 +498,42 @@ if [ -f "{tmp_path}/reply-$ROLE.json" ]; then cat "{tmp_path}/reply-$ROLE.json";
         self.summarize(env)
         _, r = self.run(env, sid)
         assert not (env["tmp"] / "prompt-reconcile.txt").exists()
+
+
+class TestFirstRunBacklog:
+    """自動要約を長いセッションの途中で有効にしたとき、有効にする前の会話を先頭から要約しない"""
+
+    def test_long_unseen_session_starts_from_tail(self, W, tmp_path, monkeypatch):
+        monkeypatch.setattr(W, "FIRST_RUN_MAX_LINES", 10)
+        monkeypatch.setattr(W, "FIRST_RUN_TAIL_LINES", 3)
+        t = write_transcript(tmp_path / "t.jsonl", [user(f"発言 {i}") for i in range(12)])
+        assert W.process_session("s", t, "", "stop", {}) == "skip: 間引き"     # 末尾 3 行（発言 3 回）では間引かれる
+        st = W.load_state("s")
+        assert st["skipped_backlog_lines"] == 9
+        assert "先頭 9 行は要約しない" in W.LOG_FILE.read_text()
+        d = W.read_delta(t, 9)
+        assert "発言 8" not in "".join(d["chunks"]) and "発言 9" in "".join(d["chunks"])
+        assert st["processed_lines"] == 9   # 間引かれても開始位置は残る
+        # 会話が伸びても、次の回は 9 行目から続ける（末尾に切り詰め直さない）
+        with open(t, "a") as f:
+            for i in range(12, 30):
+                f.write(json.dumps(user(f"発言 {i}"), ensure_ascii=False) + "\n")
+        monkeypatch.setattr(W, "call_claude", lambda *a, **k: ('```json\n{"memories": []}\n```', {}))
+        W.process_session("s", t, "", "stop", {})
+        st = W.load_state("s")
+        assert st["skipped_backlog_lines"] == 9 and st["processed_lines"] == 30
+
+    def test_short_unseen_session_starts_from_beginning(self, W, tmp_path, monkeypatch):
+        monkeypatch.setattr(W, "FIRST_RUN_MAX_LINES", 10)
+        t = write_transcript(tmp_path / "t.jsonl", [user(f"発言 {i}") for i in range(5)] + [assistant({"type": "tool_use", "name": "Edit", "input": {}})] * 3)
+        monkeypatch.setattr(W, "call_claude", lambda *a, **k: ('```json\n{"memories": []}\n```', {}))
+        W.process_session("s", t, "", "stop", {})
+        assert "skipped_backlog_lines" not in W.load_state("s")
+        assert W.load_state("s")["processed_lines"] == 8
+
+    def test_known_session_is_not_trimmed(self, W, tmp_path, monkeypatch):
+        monkeypatch.setattr(W, "FIRST_RUN_MAX_LINES", 10)
+        W.save_state("s", {"processed_lines": 2})
+        t = write_transcript(tmp_path / "t.jsonl", [user(f"発言 {i}") for i in range(12)])
+        W.process_session("s", t, "", "stop", {})
+        assert "skipped_backlog_lines" not in W.load_state("s")
