@@ -668,6 +668,45 @@ else
     test_fail "移行後の冪等性" "settings.json が変化した or 削除メッセージが出た"
 fi
 
+# 12-13. 新規作成の settings.json に、自動要約のフック（Stop / PreCompact / SessionEnd / SessionStart）が入る
+ISAC_HOOK='"$CLAUDE_PROJECT_DIR"/.claude/hooks/'
+HOOKS_OK=$(jq -r --arg p "$ISAC_HOOK" '[
+    (.hooks.Stop[].hooks[].command == ($p + "on-auto-summary.sh stop")),
+    (.hooks.PreCompact[].hooks[].command == ($p + "on-auto-summary.sh pre-compact")),
+    (.hooks.SessionEnd[].hooks[].command == ($p + "on-auto-summary.sh session-end")),
+    ([.hooks.SessionStart[].hooks[].command] | index($p + "on-auto-summary.sh session-start") != null),
+    ([.hooks.SessionStart[].hooks[].command] | index($p + "on-session-start.sh") != null)
+] | all' .claude/settings.json 2>/dev/null)
+if [ "$HOOKS_OK" = "true" ]; then
+    test_pass "settings.json に自動要約のフックが登録される"
+else
+    test_fail "自動要約のフックの登録" "$(jq -c .hooks .claude/settings.json)"
+fi
+
+# 12-14. 既存の settings.json には、足りない ISAC のフックだけを追記する。ユーザー独自のフックと並びは保ち、
+#        廃止した on-stop.sh の登録だけを取り除く。2 回目は書き換えない
+jq --arg p "$ISAC_HOOK" '.hooks = {
+    Stop: [{hooks: [{type: "command", command: "my-stop.sh"}]}],
+    SessionStart: [{hooks: [{type: "command", command: ($p + "on-stop.sh")}, {type: "command", command: "keep.sh"}]}]
+}' .claude/settings.json > .claude/_s.json && mv .claude/_s.json .claude/settings.json
+OUTPUT=$("$ISAC_CMD" init --yes 2>&1)
+STOP_CMDS=$(jq -c '[.hooks.Stop[].hooks[].command]' .claude/settings.json)
+START_CMDS=$(jq -c '[.hooks.SessionStart[].hooks[].command]' .claude/settings.json)
+if [ "$STOP_CMDS" = '["my-stop.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh stop"]' ] \
+   && [ "$START_CMDS" = '["keep.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-session-start.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh session-start"]' ] \
+   && echo "$OUTPUT" | grep -q "Merged ISAC hooks"; then
+    test_pass "再 init で足りないフックだけを追記し、独自のフックを保ち、on-stop.sh を取り除く"
+else
+    test_fail "フック登録のマージ" "Stop=$STOP_CMDS SessionStart=$START_CMDS"
+fi
+BEFORE_SUM=$(shasum .claude/settings.json | cut -d' ' -f1)
+OUTPUT=$("$ISAC_CMD" init --yes 2>&1)
+if [ "$BEFORE_SUM" = "$(shasum .claude/settings.json | cut -d' ' -f1)" ] && echo "$OUTPUT" | grep -q "ISAC hooks already registered"; then
+    test_pass "フック登録のマージ後の再 init は settings.json を変更しない"
+else
+    test_fail "フック登録のマージの冪等性" "settings.json が変化した"
+fi
+
 rm -rf "$TEST_DIR"
 cd "$SCRIPT_DIR"
 

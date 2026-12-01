@@ -112,7 +112,8 @@ isac/
 │   │   ├── _log.sh                  # 共有ログ関数
 │   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示
 │   │   ├── on-prompt.sh         # 記憶検索
-│   │   ├── on-stop.sh           # タスク完了時のAI分類プロンプト
+│   │   ├── on-auto-summary.sh   # 自動要約のきっかけ（Stop/PreCompact/SessionEnd/SessionStart。ワーカーを裏で起動するだけ）
+│   │   ├── auto-summary-worker.py # 自動要約のワーカー（会話の記録を別の Claude に要約させて記憶に保存）
 │   │   ├── post-edit.sh         # 記憶保存
 │   │   ├── resolve-project.sh   # プロジェクトID解決
 │   │   ├── save-memory.sh       # AI分類結果の記憶保存

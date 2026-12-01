@@ -143,6 +143,13 @@ pytest tests/test_text_match.py -v
 
 `memory-service/migrations.py` を sqlite3 のメモリ上の DB で確かめる（未完了の todo の期限、決定・知見の期限、1年たった記憶への印付け）（Memory Service の起動は不要。`--api-only` でも一緒に流れる）。
 
+### 自動要約のワーカーのテスト (`test_auto_summary_worker.py`)
+
+`.claude/hooks/auto-summary-worker.py` を読み込んで確かめる（`--api-only` でも一緒に流れる）。
+単体テストは Memory Service も claude も不要（会話の記録の読み取り、間引き、claude -p のフックを止める引数、返事の検証、保存の組み立て、
+機密のマスキング、ロックと同時実行の上限、失敗時に処理位置を進めないこと）。結合テストは claude をスタブに差し替え、
+テスト用の Memory Service に保存・上書き・確定・拾い直しされることを確かめる（サービスに繋がらなければ飛ばす）。
+
 ### 検索の照合の単体テスト (`test_text_match.py`)
 
 `memory-service/text_match.py` を直接読み込んで、検索語の取り出しと順位付けを確かめる（`--api-only` でも一緒に流れる）。

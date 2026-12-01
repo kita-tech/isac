@@ -5,6 +5,9 @@
 # 使用方法: prompt_submit hookとして設定
 # トークン予算: 2000 tokens (設定可能)
 
+# 自動要約のワーカーが動かす claude -p の中では何もしない（再帰と、要約用のセッションへの注入・記録を防ぐ）
+[ "${ISAC_AUTO_SUMMARY_WORKER:-}" = "1" ] && exit 0
+
 set -e
 
 # stdin JSON から prompt を取得（公式 hooks 仕様）

@@ -159,7 +159,7 @@ $ isac init
 │  │ Hooks（~/.isac/hooks/ または .claude/hooks/）   │  │
 │  │  - on-session-start.sh: 起動時ステータス表示   │  │
 │  │  - on-prompt.sh: 関連記憶を自動表示            │  │
-│  │  - on-stop.sh: タスク完了時のAI分類            │  │
+│  │  - on-auto-summary.sh: 自動要約のきっかけ      │  │
 │  │  - post-edit.sh: 作業履歴を自動保存            │  │
 │  │  - resolve-project.sh: プロジェクトID解決      │  │
 │  │  - save-memory.sh: AI分類結果の記憶保存        │  │
@@ -231,7 +231,18 @@ memory_service_url: http://localhost:8100
 
 # Team ID（チームナレッジ共有用）
 # team_id: my-team
+
+# 自動要約（作業の区切りごとに、裏で別の Claude が会話の記録を要約して記憶に残す。既定は無効）
+# auto_summary_enabled: true
+# auto_summary_model: sonnet            # 省略時は Claude Code の既定のモデル
+# auto_summary_include_headless: false  # claude -p（ヘッドレス）のセッションも要約するか
 ```
+
+**自動要約**（[docs/DESIGN_auto_summary.md](docs/DESIGN_auto_summary.md)）: 有効にすると、Stop（作業の区切り。編集3回・発言5回・10分のどれかで間引く）、
+コンテキストの圧縮の直前、セッションの終わりに、会話の記録の未処理の部分を別の Claude（`claude -p`）が読み、話題ごとの記憶
+（`source: auto-summary`）として保存する。同じ話題の続きは同じ記憶を育て、セッションの終わりに確定する。人名・顧客の情報・
+社内データの中身は書かせない。ログは `~/.isac/logs/auto-summary.log`（1回あたりのトークン数も記録）。
+有効にした後、既存のプロジェクトでは `isac init` を再実行してフックを登録する。
 
 ## チーム開発での使用
 
@@ -292,7 +303,8 @@ isac/
 │   │   ├── _log.sh             # 共有ログ関数
 │   │   ├── on-session-start.sh # セッション開始時の軽量ステータス表示
 │   │   ├── on-prompt.sh        # 記憶検索
-│   │   ├── on-stop.sh          # タスク完了時のAI分類プロンプト
+│   │   ├── on-auto-summary.sh  # 自動要約のきっかけ（ワーカーを裏で起動）
+│   │   ├── auto-summary-worker.py # 自動要約のワーカー
 │   │   ├── post-edit.sh        # 記憶保存
 │   │   ├── resolve-project.sh  # プロジェクトID解決
 │   │   ├── save-memory.sh      # AI分類結果の記憶保存

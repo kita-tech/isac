@@ -157,8 +157,10 @@ cmd_install() {
     echo -e "${GREEN}[2/7] Installing hooks...${NC}"
     mkdir -p "${ISAC_GLOBAL_DIR}/hooks"
     if [ -d "${ISAC_SOURCE_DIR}/.claude/hooks" ]; then
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh 2>/dev/null || true
+        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_SOURCE_DIR}/.claude/hooks/"*.py "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
+        chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/"*.py 2>/dev/null || true
+        # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた）
+        rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh"
         echo -e "  Copied hooks to ${ISAC_GLOBAL_DIR}/hooks/"
     else
         echo -e "${YELLOW}  Warning: Source hooks not found${NC}"
@@ -276,8 +278,10 @@ cmd_update() {
     # Hooks 更新
     echo -e "${GREEN}[1/5] Updating hooks...${NC}"
     if [ -d "${ISAC_SOURCE_DIR}/.claude/hooks" ]; then
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh 2>/dev/null || true
+        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_SOURCE_DIR}/.claude/hooks/"*.py "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
+        chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/"*.py 2>/dev/null || true
+        # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた）
+        rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh"
         echo -e "  Updated hooks"
     fi
 
@@ -784,48 +788,67 @@ merge_permissions_into_settings() {
     fi
 }
 
+# 既存の settings.json に、ISAC のフック登録で足りないものだけを追記する（非破壊。冪等）
+#   - イベントごとに、同じコマンドのフックが無ければ ISAC のグループを末尾に足す（既存の並びとユーザー独自のフックは保つ）
+#   - 廃止した ISAC のフック（on-stop.sh）だけを取り除く
+#   - 追記するものが無ければファイルを書き換えない
+merge_hooks_into_settings() {
+    local settings_file=".claude/settings.json"
+    local tmp
+    tmp=$(mktemp)
+    if jq --argjson isac "$(isac_hooks_json)" --argjson dep "$(isac_deprecated_hook_commands_json)" '
+        def commands($groups): [$groups[]?.hooks[]?.command];
+        .hooks //= {} |
+        .hooks |= with_entries(.value |= (map(.hooks |= map(select(.command as $c | any($dep[]; . == $c) | not)))
+                                          | map(select((.hooks | length) > 0)))) |
+        reduce ($isac | to_entries[]) as $e (.;
+            reduce $e.value[] as $g (.;
+                if any(commands(.hooks[$e.key] // [])[]; . == $g.hooks[0].command) then .
+                else .hooks[$e.key] = ((.hooks[$e.key] // []) + [$g]) end))
+    ' "${settings_file}" > "${tmp}" 2>/dev/null && [ -s "${tmp}" ]; then
+        if jq -e --slurpfile merged "${tmp}" '. == $merged[0]' "${settings_file}" >/dev/null 2>&1; then
+            rm -f "${tmp}"
+            echo -e "  ${GREEN}✓${NC} ISAC hooks already registered in .claude/settings.json (unchanged)"
+        else
+            cat "${tmp}" > "${settings_file}"
+            rm -f "${tmp}"
+            echo -e "  ${GREEN}✓${NC} Merged ISAC hooks into .claude/settings.json"
+        fi
+    else
+        rm -f "${tmp}"
+        echo -e "  ${YELLOW}⚠${NC} Failed to merge hooks (settings.json unchanged). Check jq/JSON validity." >&2
+    fi
+}
+
+# ISAC のフック登録（settings.json の hooks）。新規作成とマージの両方がここを単一の定義として使う
+isac_hooks_json() {
+    jq -n '
+        def h($cmd; $timeout): {type: "command", command: ("\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/" + $cmd), timeout: $timeout};
+        {
+            SessionStart: [
+                {hooks: [h("on-session-start.sh"; 5)]},
+                {hooks: [h("on-auto-summary.sh session-start"; 5)]}
+            ],
+            UserPromptSubmit: [{hooks: [h("on-prompt.sh"; 10)]}],
+            PostToolUse: [{matcher: "Edit|Write", hooks: [h("post-edit.sh"; 5)]}],
+            Stop: [{hooks: [h("on-auto-summary.sh stop"; 5)]}],
+            PreCompact: [{hooks: [h("on-auto-summary.sh pre-compact"; 5)]}],
+            SessionEnd: [{hooks: [h("on-auto-summary.sh session-end"; 5)]}]
+        }'
+}
+
+# 以前 ISAC が登録していて、今は使わないフックのコマンド（再 init で取り除く）
+isac_deprecated_hook_commands_json() {
+    jq -n '["\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-stop.sh"]'
+}
+
 # settings.json を新規作成（Claude Code CLI 公式形式）
 create_settings_json() {
     local settings_file=".claude/settings.json"
 
-    jq -n --argjson permissions "$(isac_permissions_json)" '{
+    jq -n --argjson permissions "$(isac_permissions_json)" --argjson hooks "$(isac_hooks_json)" '{
         permissions: $permissions,
-        hooks: {
-            SessionStart: [
-                {
-                    hooks: [
-                        {
-                            type: "command",
-                            command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-session-start.sh",
-                            timeout: 5
-                        }
-                    ]
-                }
-            ],
-            UserPromptSubmit: [
-                {
-                    hooks: [
-                        {
-                            type: "command",
-                            command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-prompt.sh",
-                            timeout: 10
-                        }
-                    ]
-                }
-            ],
-            PostToolUse: [
-                {
-                    matcher: "Edit|Write",
-                    hooks: [
-                        {
-                            type: "command",
-                            command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/post-edit.sh",
-                            timeout: 5
-                        }
-                    ]
-                }
-            ]
-        }
+        hooks: $hooks
     }' > "${settings_file}"
 
     echo -e "  ${GREEN}✓${NC} Created .claude/settings.json"
@@ -917,8 +940,9 @@ setup_claude_directory() {
         fi
         create_settings_json
     else
-        # 既存プロジェクトを壊さずに ISAC の許可設定だけ追記する（再initで治癒）
+        # 既存プロジェクトを壊さずに ISAC の許可設定とフック登録だけ追記する（再initで治癒）
         merge_permissions_into_settings
+        merge_hooks_into_settings
     fi
 
     # 古い settings.yaml が残っている場合

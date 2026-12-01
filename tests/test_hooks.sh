@@ -146,6 +146,19 @@ assert_empty() {
     fi
 }
 
+assert_file_not_exists() {
+    local path="$1"
+    local message="$2"
+
+    if [ ! -e "$path" ]; then
+        echo -e "${GREEN}✓ PASS${NC}: $message"
+        PASSED=$((PASSED + 1))
+    else
+        echo -e "${RED}✗ FAIL${NC}: $message (exists: $path: $(head -c 200 "$path"))"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
 # ヘッダー
 echo "========================================"
 echo "ISAC Hooks テスト"
@@ -947,26 +960,75 @@ assert_contains "$OUTPUT" "scope: project" "空のscope値がprojectにフォー
 echo ""
 
 # ========================================
-# on-stop.sh のテスト
+# on-auto-summary.sh のテスト（自動要約のきっかけ）
 # ========================================
 echo "----------------------------------------"
-echo "on-stop.sh テスト"
+echo "on-auto-summary.sh テスト"
 echo "----------------------------------------"
 
-# テスト1: on-stop.shの出力にscopeフィールドが含まれる
-echo "project_id: test-on-stop" > "$TEST_DIR/.isac.yaml"
-cd "$TEST_DIR"
-ON_STOP_OUTPUT=$(bash "$HOOKS_DIR/on-stop.sh" 2>/dev/null)
-assert_contains "$ON_STOP_OUTPUT" '"scope"' "on-stop.shの出力にscopeフィールドが含まれる"
+AS_HOME="$TEST_DIR/as-isac"
+mkdir -p "$AS_HOME"
+AS_LOG="$TEST_DIR/as.log"
+# ワーカーは裏で動くので、ログに書かれるまで少し待つ
+run_auto_summary() {
+    rm -f "$AS_LOG"
+    printf '%s\n' "$2" | env ISAC_GLOBAL_DIR="$AS_HOME" ISAC_AUTO_SUMMARY_LOG="$AS_LOG" \
+        ISAC_AUTO_SUMMARY_STATE_DIR="$AS_HOME/state" $3 bash "$HOOKS_DIR/on-auto-summary.sh" "$1"
+    sleep 1
+}
+AS_INPUT='{"session_id":"hook-as-1","transcript_path":"/nonexistent/t.jsonl","cwd":"/tmp"}'
 
-# テスト2: scopeガイドラインが含まれる
-assert_contains "$ON_STOP_OUTPUT" "scope" "on-stop.shの出力にscopeガイドラインが含まれる"
+# テスト1: 既定（無効）では何もしない
+run_auto_summary stop "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=cli"
+assert_file_not_exists "$AS_LOG" "自動要約が無効ならワーカーを起動しない"
 
-# テスト3: 「迷ったらproject」が含まれる
-assert_contains "$ON_STOP_OUTPUT" "迷ったらproject" "on-stop.shの出力に「迷ったらproject」が含まれる"
+# テスト2: 有効なら裏でワーカーを起動する（記録が無いのでスキップがログに残る）
+run_auto_summary stop "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=cli ISAC_AUTO_SUMMARY=1"
+assert_contains "$(cat "$AS_LOG" 2>/dev/null)" "hook-as-1 stop skip: 会話の記録が無い" "有効ならワーカーを起動する"
 
-# テスト4: globalの判定ヒント（ツール/言語/FW）が含まれる
-assert_contains "$ON_STOP_OUTPUT" "global" "on-stop.shの出力にglobalの説明が含まれる"
+# テスト3: config.yaml の auto_summary_enabled: true でも有効になる
+printf 'auto_summary_enabled: true\n' > "$AS_HOME/config.yaml"
+run_auto_summary session-end "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=cli"
+assert_contains "$(cat "$AS_LOG" 2>/dev/null)" "session-end skip" "config.yaml で有効にできる"
+
+# テスト4: ワーカーの claude -p の中（再帰）では何もしない
+run_auto_summary stop "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=cli ISAC_AUTO_SUMMARY_WORKER=1"
+assert_file_not_exists "$AS_LOG" "ワーカーの中では何もしない（再帰の防止）"
+
+# テスト5: ヘッドレス（claude -p）のセッションは既定で要約しない
+run_auto_summary stop "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=sdk-cli"
+assert_file_not_exists "$AS_LOG" "ヘッドレスのセッションは要約しない"
+printf 'auto_summary_enabled: true\nauto_summary_include_headless: true\n' > "$AS_HOME/config.yaml"
+run_auto_summary stop "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=sdk-cli"
+assert_contains "$(cat "$AS_LOG" 2>/dev/null)" "skip" "auto_summary_include_headless で含められる"
+
+# テスト6: Stop フックによる継続中・不明なイベント・セッション ID なしでは何もしない
+run_auto_summary stop '{"session_id":"x","stop_hook_active":true}' "CLAUDE_CODE_ENTRYPOINT=cli"
+assert_file_not_exists "$AS_LOG" "stop_hook_active なら何もしない"
+run_auto_summary unknown "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=cli"
+assert_file_not_exists "$AS_LOG" "不明なイベントでは何もしない"
+run_auto_summary stop '{}' "CLAUDE_CODE_ENTRYPOINT=cli"
+assert_file_not_exists "$AS_LOG" "セッション ID が無ければ何もしない"
+
+# テスト7: フックはすぐ終わる（ワーカーを待たない。SessionEnd のフックの持ち時間は既定で 1.5 秒）
+START=$(python3 -c 'import time; print(time.time())')
+printf '%s\n' "$AS_INPUT" | env ISAC_GLOBAL_DIR="$AS_HOME" ISAC_AUTO_SUMMARY_LOG="$AS_LOG" ISAC_AUTO_SUMMARY_STATE_DIR="$AS_HOME/state" \
+    CLAUDE_CODE_ENTRYPOINT=cli bash "$HOOKS_DIR/on-auto-summary.sh" session-end
+ELAPSED=$(python3 -c "import time; print(int((time.time() - $START) * 1000))")
+if [ "$ELAPSED" -lt 1000 ]; then
+    echo -e "${GREEN}✓ PASS${NC}: on-auto-summary.sh が ${ELAPSED}ms で終わる"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: on-auto-summary.sh に ${ELAPSED}ms かかった"
+    FAILED=$((FAILED + 1))
+fi
+sleep 1
+
+# テスト8: 既存のフックも、ワーカーの claude -p の中では何もしない（再帰と、要約用セッションへの注入・記録を防ぐ）
+for H in on-session-start.sh on-prompt.sh post-edit.sh; do
+    OUT=$(echo '{"prompt":"テスト","tool_input":{"file_path":"/tmp/x.py"}}' | ISAC_AUTO_SUMMARY_WORKER=1 bash "$HOOKS_DIR/$H" 2>&1)
+    assert_empty "$OUT" "$H はワーカーの中では何も出力しない"
+done
 
 echo ""
 
