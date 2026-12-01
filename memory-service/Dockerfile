@@ -7,7 +7,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # アプリケーションをコピー
-COPY main.py text_match.py ./
+COPY main.py text_match.py migrations.py ./
 
 # データディレクトリを作成
 RUN mkdir -p /data

@@ -25,6 +25,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 import tiktoken
 
+import migrations
 import text_match
 
 # 照合にかける候補の上限（応答時間の歯止め。on-prompt フックは 5 秒で打ち切るため）。
@@ -64,6 +65,19 @@ RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "100"))
 RATE_LIMIT_WINDOW = int(os.getenv("RATE_LIMIT_WINDOW", "60"))  # seconds
 
 DEFAULT_TTL_DAYS = {"decision": 365, "work": 30, "knowledge": 365}
+# todo は未完了（pending）の間は期限を付けず、完了（done）にした時点から数える。
+# 以前は保存から 30 日で期限切れになり、未完了の todo が一覧から黙って消えていた。
+TODO_DONE_TTL_DAYS = 30
+
+
+def default_expires_at(memory_type: str, metadata: Optional[dict] = None) -> Optional[str]:
+    """expires_at が指定されなかったときの有効期限。未完了の todo は None（期限なし）。"""
+    if memory_type == "todo":
+        if (metadata or {}).get("status", "pending") == "done":
+            return (datetime.utcnow() + timedelta(days=TODO_DONE_TTL_DAYS)).isoformat()
+        return None
+    ttl_days = DEFAULT_TTL_DAYS.get(memory_type, 30)
+    return (datetime.utcnow() + timedelta(days=ttl_days)).isoformat()
 MAX_CONTENT_LENGTH = 65536  # コンテンツの最大文字数
 
 # トークンカウンター
@@ -589,6 +603,12 @@ def init_db():
         except sqlite3.OperationalError:
             pass  # カラムが既に存在する場合は無視
 
+        # 未完了の todo の期限を外す（以前は保存から 30 日で期限切れになり、一覧から黙って消えていた）。
+        # 期限切れで見えなくなっていた未完了の todo も、これで一覧に戻る。完了済み（done）はそのまま。冪等。
+        restored = migrations.clear_pending_todo_expiry(conn)
+        if restored:
+            print(f"[migration] 未完了の todo {restored} 件の有効期限を外した")
+
         # 監査ログ
         conn.execute("""
             CREATE TABLE IF NOT EXISTS audit_logs (
@@ -898,8 +918,7 @@ async def store_memory(
     if entry.expires_at:
         expires_at = entry.expires_at
     else:
-        ttl_days = DEFAULT_TTL_DAYS.get(entry.type.value, 30)
-        expires_at = (datetime.utcnow() + timedelta(days=ttl_days)).isoformat()
+        expires_at = default_expires_at(entry.type.value, entry.metadata)
 
     # 要約生成
     summary = entry.summary or create_summary(entry.content)
@@ -1300,6 +1319,10 @@ async def update_memory(
                     current_metadata[key] = value
             updates.append("metadata = ?")
             params.append(json.dumps(current_metadata))
+            # todo の期限は状態に合わせる: 完了にしたらその時点から数え、未完了に戻したら外す
+            if row["type"] == "todo" and "status" in update.metadata:
+                updates.append("expires_at = ?")
+                params.append(default_expires_at("todo", current_metadata))
 
         if not updates:
             raise HTTPException(status_code=400, detail="No updates provided")
@@ -1991,8 +2014,7 @@ async def import_memories(
                 memory_id = m.get("id", generate_id())
                 now = datetime.utcnow().isoformat()
                 scope = m.get("scope", "project")
-                ttl_days = DEFAULT_TTL_DAYS.get(m.get("type", "work"), 30)
-                expires_at = (datetime.utcnow() + timedelta(days=ttl_days)).isoformat()
+                expires_at = default_expires_at(m.get("type", "work"), m.get("metadata") if isinstance(m.get("metadata"), dict) else None)
 
                 # タグはリストまたはJSON文字列として受け取る
                 tags = m.get("tags", [])
