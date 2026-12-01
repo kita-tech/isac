@@ -16,7 +16,7 @@ effort: low
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
 ```
 
-以下のすべての curl コマンドで、この方法で取得した `$PROJECT_ID` を使用すること。
+以下のすべての isac-curl コマンドで、この方法で取得した `$PROJECT_ID` を使用すること。
 
 ## 使用場面
 
@@ -33,7 +33,7 @@ PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//'
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # 接続確認（3秒タイムアウト）
-if ! curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
     echo "❌ Memory Service に接続できません（$MEMORY_URL）"
     echo ""
     echo "確認事項:"
@@ -55,7 +55,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
-RESPONSE=$(curl -s -X POST "$MEMORY_URL/store" \
+RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "【決定内容】認証にはJWTを採用する\n【理由】ステートレスでスケーラブル、マイクロサービスに適している\n【代替案】セッションベース認証 - サーバー側の状態管理が必要なため不採用" \
@@ -93,7 +93,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
-RESPONSE=$(curl -s -X POST "$MEMORY_URL/store" \
+RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "【決定内容】全プロジェクトでPython 3.11以上を使用する" \
@@ -137,7 +137,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
-RESULT=$(curl -s --get "$MEMORY_URL/search" \
+RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
   --data-urlencode "query=認証" \
   --data-urlencode "type=decision" \
   --data-urlencode "scope=project" \

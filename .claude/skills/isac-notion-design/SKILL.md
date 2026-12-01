@@ -114,7 +114,7 @@ PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//'
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（3秒タイムアウト）
-if ! curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
     echo "❌ Memory Service に接続できません（$MEMORY_URL）"
     echo ""
     echo "確認事項:"
@@ -125,7 +125,7 @@ if ! curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
     exit 1
 fi
 
-RESPONSE=$(curl -s -X POST "$MEMORY_URL/store" \
+RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "【設計】[システム名]の設計完了\n【概要】[設計の要点]\n【検討過程】10人のペルソナでレビュー実施。[簡潔な経緯]" \

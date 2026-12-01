@@ -25,7 +25,7 @@ effort: low
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # 接続確認（3秒タイムアウト）
-if ! curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
     echo "❌ Memory Service に接続できません（$MEMORY_URL）"
     echo ""
     echo "確認事項:"
@@ -121,7 +121,7 @@ if [ "$IS_SENSITIVE" = "true" ]; then
 fi
 
 # Memory Service に保存
-RESPONSE=$(curl -s -X POST "$MEMORY_URL/store" \
+RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "$TASK_CONTENT" \
@@ -173,7 +173,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 # Memory Service 接続確認（共通処理を実行 — 「共通: Memory Service 接続確認」セクション参照）
 
 # /my/todos API を使用（直接パイプで処理、変数代入時の文字化け回避）
-RESULT=$(curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=pending")
+RESULT=$(isac-curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=pending")
 COUNT=$(printf '%s\n' "$RESULT" | jq -r '.count')
 
 if [ "$COUNT" = "0" ] || [ -z "$COUNT" ] || [ "$COUNT" = "null" ]; then
@@ -233,7 +233,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 # Memory Service 接続確認（共通処理を実行 — 「共通: Memory Service 接続確認」セクション参照）
 
 # pending タスク一覧を取得
-RESULT=$(curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=pending")
+RESULT=$(isac-curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=pending")
 COUNT=$(printf '%s\n' "$RESULT" | jq -r '.count')
 
 # COUNT が数値であることを確認（API エラー時のフォールバック）
@@ -256,7 +256,7 @@ MEMORY_ID=$(printf '%s\n' "$RESULT" | jq -r ".todos[$INDEX].id")
 TASK_CONTENT=$(printf '%s\n' "$RESULT" | jq -r ".todos[$INDEX].content | split(\"\n\")[0] | .[0:60]")
 
 # status を更新
-RESPONSE=$(curl -s -X PATCH "$MEMORY_URL/memory/$MEMORY_ID" \
+RESPONSE=$(isac-curl -s -X PATCH "$MEMORY_URL/memory/$MEMORY_ID" \
   -H "Content-Type: application/json" \
   -d "$(jq -n --arg completed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{metadata: {status: "done", completed_at: $completed_at}}')")
@@ -265,7 +265,7 @@ RESPONSE=$(curl -s -X PATCH "$MEMORY_URL/memory/$MEMORY_ID" \
 if printf '%s\n' "$RESPONSE" | jq -e '.id' > /dev/null 2>&1; then
     # 残件数を取得（NOTE: /my/todos を再度呼び出している。頻度が低いため許容）
     # NOTE: 一旦変数に格納し printf '%s\n' で渡す（curl | jq 直結はページャ等で制御文字混入の懸念があるため避ける）
-    REMAINING_JSON=$(curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=pending")
+    REMAINING_JSON=$(isac-curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=pending")
     REMAINING=$(printf '%s\n' "$REMAINING_JSON" | jq -r '.count')
     echo "✅ タスクを完了しました"
     # 反映されなかった metadata のキーがあれば知らせる（PATCH は更新できないキーを ignored_fields で返す）
@@ -312,7 +312,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 # Memory Service 接続確認（共通処理を実行 — 「共通: Memory Service 接続確認」セクション参照）
 
 # 完了済みタスクを取得（自分の owner かつ status=done）
-RESULT=$(curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=done")
+RESULT=$(isac-curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=done")
 COUNT=$(printf '%s\n' "$RESULT" | jq -r '.count')
 
 # 0件チェック
@@ -334,7 +334,7 @@ echo "※ 廃止されたタスクは検索結果から除外されますが、�
 SUCCESS_COUNT=0
 FAIL_COUNT=0
 for ID in $(printf '%s\n' "$RESULT" | jq -r '.todos[].id'); do
-    RESP=$(curl -s -X PATCH "$MEMORY_URL/memory/$ID/deprecate" \
+    RESP=$(isac-curl -s -X PATCH "$MEMORY_URL/memory/$ID/deprecate" \
       -H "Content-Type: application/json" \
       -d '{"deprecated": true}')
     if printf '%s\n' "$RESP" | jq -e '.id' > /dev/null 2>&1; then

@@ -94,7 +94,7 @@ ENCODED_PROJECT_ID=$(printf '%s' "$PROJECT_ID" | jq -sRr @uri 2>/dev/null || pri
 
 3. **グローバルルールを常時取得**（要件に関係なく必ず実行）:
 ```bash
-GLOBAL_RULES=$(curl -s --max-time 3 \
+GLOBAL_RULES=$(isac-curl -s --max-time 3 \
     "$MEMORY_URL/search?scope=global&type=decision&limit=10" \
     2>/dev/null || echo "")
 ```
@@ -103,7 +103,7 @@ GLOBAL_RULES=$(curl -s --max-time 3 \
 4. **要件ベースのプロジェクト関連記憶を取得**:
 要件から主要なキーワードを2-3語抽出し、スペース区切りで検索クエリとして使用する。
 ```bash
-CONTEXT=$(curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+CONTEXT=$(isac-curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
     --get \
     --data-urlencode "query={要件から抽出したキーワード 2-3語}" \
     --data-urlencode "max_tokens=2000" \
@@ -117,7 +117,7 @@ CONTEXT=$(curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
    - ステップ4の `project_recent`: 最近の関連作業
 
 6. **環境確認**:
-   - Memory Service の接続状況（`curl -s --connect-timeout 1 "$MEMORY_URL/health"` で確認）
+   - Memory Service の接続状況（`isac-curl -s --connect-timeout 1 "$MEMORY_URL/health"` で確認）
    - 利用可能な MCP ツールの一覧を出力（フォアグラウンド実行なので親プロセスの MCP ツールが継承される）
 
 7. 出力: CLAUDE.md のルール確認結果、接続状況、取得した記憶の要約（何件取得したか、主要なルール）

@@ -76,7 +76,7 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 
 ```bash
 # project スコープの場合
-curl -X POST "http://localhost:8100/store" \
+isac-curl -X POST "http://localhost:8100/store" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "作業内容の要約",
@@ -89,7 +89,7 @@ curl -X POST "http://localhost:8100/store" \
   }'
 
 # global スコープの場合（scope_id は null）
-curl -X POST "http://localhost:8100/store" \
+isac-curl -X POST "http://localhost:8100/store" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "汎用的な技術知見",

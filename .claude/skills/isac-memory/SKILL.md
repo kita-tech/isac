@@ -16,7 +16,7 @@ effort: low
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
 ```
 
-以下のすべての curl コマンドで、この方法で取得した `$PROJECT_ID` を使用すること。
+以下のすべての isac-curl コマンドで、この方法で取得した `$PROJECT_ID` を使用すること。
 
 ## Memory Service 接続確認
 
@@ -26,7 +26,7 @@ PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//'
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # 接続確認（3秒タイムアウト）
-if ! curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
     echo "❌ Memory Service に接続できません（$MEMORY_URL）"
     echo ""
     echo "確認事項:"
@@ -58,7 +58,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
-RESULT=$(curl -s --get "$MEMORY_URL/search" \
+RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
   --data-urlencode "query=認証" \
   --data-urlencode "scope=project" \
   --data-urlencode "scope_id=$PROJECT_ID")
@@ -83,7 +83,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
-RESPONSE=$(curl -s -X POST "$MEMORY_URL/store" \
+RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "記録したい内容" \
@@ -125,7 +125,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
-RESULT=$(curl -s --get "$MEMORY_URL/context/$PROJECT_ID" \
+RESULT=$(isac-curl -s --get "$MEMORY_URL/context/$PROJECT_ID" \
   --data-urlencode "query=認証の実装")
 
 if printf '%s\n' "$RESULT" | jq -e '.global_knowledge' > /dev/null 2>&1; then
@@ -154,7 +154,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
-RESULT=$(curl -s "$MEMORY_URL/stats/$PROJECT_ID")
+RESULT=$(isac-curl -s "$MEMORY_URL/stats/$PROJECT_ID")
 
 if printf '%s\n' "$RESULT" | jq -e '.total_memories' > /dev/null 2>&1; then
     TOTAL=$(printf '%s\n' "$RESULT" | jq -r '.total_memories')
@@ -179,7 +179,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
-curl -s "$MEMORY_URL/export/$PROJECT_ID" > memory_backup.json
+isac-curl -s "$MEMORY_URL/export/$PROJECT_ID" > memory_backup.json
 
 if [ -s memory_backup.json ]; then
     COUNT=$(jq -r '.memories | length' memory_backup.json 2>/dev/null || echo "不明")
@@ -206,13 +206,13 @@ fi
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 DAYS=1   # 引数の日数
 SINCE=$(date -u -v-${DAYS}d +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d "${DAYS} days ago" +%Y-%m-%dT%H:%M:%S)
-RESULT=$(curl -s --get "$MEMORY_URL/auto-changes" --data-urlencode "since=$SINCE" --data-urlencode "limit=100")
+RESULT=$(isac-curl -s --get "$MEMORY_URL/auto-changes" --data-urlencode "since=$SINCE" --data-urlencode "limit=100")
 printf '%s\n' "$RESULT" | jq -r '.changes[] | "- \(.at[0:16]) \(.kind) \(.memory_id)\(if .related_id then " → \(.related_id)" else "" end)\(if .audit then " [監査: \(.audit.verdict)]" else "" end)"'
 ```
 
 種類: `stored`（保存）/ `updated`（同じ話題の記憶の上書き）/ `superseded`（置き換えで古い記憶を廃止。→ の先が新しい記憶）/
 `deprecated`（廃止）/ `flagged`（要確認の印）。全体共有（global）への保存・上書きは、`audit_kind` が `global_stored` になる
-（全プロジェクトの作業に注入されるので、監査で分けて数える）。中身は `curl -s "$MEMORY_URL/memory/<ID>"`、以前の版は `/memory/<ID>/revisions` で見る。
+（全プロジェクトの作業に注入されるので、監査で分けて数える）。中身は `isac-curl -s "$MEMORY_URL/memory/<ID>"`、以前の版は `/memory/<ID>/revisions` で見る。
 誤った置き換えは `PATCH /memory/<古いID>/deprecate` に `{"deprecated": false}` で復元できる。
 
 ### review — 「要確認」の印が付いた記憶
@@ -220,14 +220,14 @@ printf '%s\n' "$RESULT" | jq -r '.changes[] | "- \(.at[0:16]) \(.kind) \(.memory
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
-RESULT=$(curl -s --get "$MEMORY_URL/search" --data-urlencode "query=*" --data-urlencode "scope_id=$PROJECT_ID" \
+RESULT=$(isac-curl -s --get "$MEMORY_URL/search" --data-urlencode "query=*" --data-urlencode "scope_id=$PROJECT_ID" \
   --data-urlencode "review_flag=needs_review" --data-urlencode "limit=100")
 printf '%s\n' "$RESULT" | jq -r '.memories[] | "- [\(.type)] \(.summary // .content[0:80]) (ID: \(.id))\n    理由: \(.review_reason // "なし")"'
 ```
 
 1 件ずつ、今のコードやドキュメントと照らして判断する（その話題で作業しているときに、ついでに見るのでよい）。
 
-- 問題なければ印を外す: `curl -s -X PATCH "$MEMORY_URL/memory/<ID>" -H "Content-Type: application/json" -d '{"review_flag": null}'`
+- 問題なければ印を外す: `isac-curl -s -X PATCH "$MEMORY_URL/memory/<ID>" -H "Content-Type: application/json" -d '{"review_flag": null}'`
   （確認した時刻が残り、そこから 1 年は経過年数による印は付かない）
 - 古ければ廃止する（`PATCH /memory/<ID>/deprecate`）か、新しい記憶で置き換える（`POST /store` の `supersedes`）。決定の更新は `/isac-decide` で
 
@@ -242,7 +242,7 @@ printf '%s\n' "$RESULT" | jq -r '.memories[] | "- [\(.type)] \(.summary // .cont
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 N=5   # 引数の件数
 SINCE=$(date -u -v-30d +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d "30 days ago" +%Y-%m-%dT%H:%M:%S)
-SAMPLE=$(curl -s --get "$MEMORY_URL/auto-changes/sample" --data-urlencode "since=$SINCE" --data-urlencode "n=$N")
+SAMPLE=$(isac-curl -s --get "$MEMORY_URL/auto-changes/sample" --data-urlencode "since=$SINCE" --data-urlencode "n=$N")
 printf '%s\n' "$SAMPLE" | jq -r '.changes[] | "=== \(.change_id)（\(.audit_kind)）===\n古い記憶: \(.memory.content // "（削除済み）")\n\(if .related then "新しい記憶: \(.related.content)\n" else "" end)\(if .memory.review_reason then "印の理由: \(.memory.review_reason)\n" else "" end)"'
 printf '%s\n' "$SAMPLE" | jq -r '"未監査の残り: \(.remaining_unaudited) 件"'
 ```
@@ -250,14 +250,14 @@ printf '%s\n' "$SAMPLE" | jq -r '"未監査の残り: \(.remaining_unaudited) �
 各件について、ユーザーに「正しかった（correct）／誤りだった（wrong）」を確かめてから記録する（AI が自分で判定して記録しない）:
 
 ```bash
-curl -s -X POST "$MEMORY_URL/auto-changes/audit" -H "Content-Type: application/json" \
+isac-curl -s -X POST "$MEMORY_URL/auto-changes/audit" -H "Content-Type: application/json" \
   -d "$(jq -n --arg id "<change_id>" --arg v "correct" --arg note "<任意のメモ>" '{change_id: $id, verdict: $v, note: $note}')"
 ```
 
 誤りだった置き換えは、上の changes の手順で古い記憶を復元する。最後に集計を見せる:
 
 ```bash
-curl -s "$MEMORY_URL/auto-changes/audit-stats" | jq -r '"監査済み \(.audited) 件、誤り \(.wrong) 件（誤りの率 \(.error_rate // "-")）", (.by_kind | to_entries[] | "  \(.key): 正 \(.value.correct)・誤 \(.value.wrong)（\(.value.error_rate // "-")）")'
+isac-curl -s "$MEMORY_URL/auto-changes/audit-stats" | jq -r '"監査済み \(.audited) 件、誤り \(.wrong) 件（誤りの率 \(.error_rate // "-")）", (.by_kind | to_entries[] | "  \(.key): 正 \(.value.correct)・誤 \(.value.wrong)（\(.value.error_rate // "-")）")'
 ```
 
 ## 出力フォーマット

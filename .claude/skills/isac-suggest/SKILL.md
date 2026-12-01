@@ -29,7 +29,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（3秒タイムアウト）
 MEMORY_CONNECTED=false
-if curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
     MEMORY_CONNECTED=true
 fi
 
@@ -41,7 +41,7 @@ fi
 
 # 接続成功時のみタスク取得
 if [ "$MEMORY_CONNECTED" = true ]; then
-    RESULT=$(curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=pending")
+    RESULT=$(isac-curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=pending")
     COUNT=$(printf '%s\n' "$RESULT" | jq -r '.count')
 
     # COUNT が数値かつ1件以上の場合のみ表示

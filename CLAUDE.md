@@ -147,7 +147,7 @@ isac/
 
 ```bash
 isac install            # グローバルインストール
-isac update             # グローバル設定を更新
+isac update             # グローバル設定を更新（~/.local/bin に isac と isac-curl へのリンクも置く。Claude Code の Bash ツールから見えるように）
 isac init               # プロジェクト初期化（既存プロジェクトで再実行すると、増えたスキル等のリンク追加と許可設定のマージだけを非破壊で行う）
 isac status             # 状態表示（バージョン情報含む）
 isac status --no-cache  # キャッシュを使わず最新情報を取得
@@ -235,6 +235,13 @@ JSON を読む場合は `python3 -c 'import sys,json; d=json.loads(sys.stdin.rea
 
 > サーバ側でも `POST /store` 時に content/metadata の制御文字を除去している
 > （[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「制御文字のサニタイズ」）。クライアントとサーバの二段構えで堅牢化する。
+
+### Memory Service の呼び方（スキル・サブエージェントのコード例）
+
+スキルやサブエージェントのコード例で Memory Service を呼ぶときは、素の `curl` ではなく **`isac-curl`** を使うこと（引数は curl と同じ）。
+`isac-curl` は API キー（環境変数 `ISAC_MEMORY_API_KEY` → `~/.isac/config.yaml` の `memory_api_key`）があれば `X-API-Key` を付けるので、
+Memory Service で認証を有効にしても動く。フックは `.claude/hooks/_memory.sh` の `isac_curl` を使う。
+素の `curl` のコマンドが残っていないことは `tests/test_cli.sh` が検査する。
 
 ## 禁止事項
 

@@ -56,7 +56,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 TASK_CONTENT="$1"  # 引数からタスク内容を取得
 
 # Memory Service 接続確認（/isac-todo「共通: Memory Service 接続確認」と同一）
-if ! curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
     echo "❌ Memory Service に接続できません（$MEMORY_URL）"
     echo ""
     echo "確認事項:"
@@ -85,7 +85,7 @@ if [ "$IS_SENSITIVE" = "true" ]; then
 fi
 
 # Memory Service に保存
-RESPONSE=$(curl -s -X POST "$MEMORY_URL/store" \
+RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "$TASK_CONTENT" \
