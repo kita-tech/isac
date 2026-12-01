@@ -40,7 +40,7 @@ const ART = { artifact: 'function f() {}' }
 const HIGH = (area) => ({ severity: 'high', area, issue: 'I', evidence: 'E', suggested_fix: 'F' })
 
 await test('対象が無ければ error を返し agent を呼ばない', async () => {
-  for (const a of [undefined, {}, 'not json', { artifact: '' }]) {
+  for (const a of [undefined, {}, { artifact: '' }]) {
     const { result, calls } = await run('issues', a, () => ({ findings: [] }))
     assert.match(result.error, /artifact_path または artifact が必須/)
     assert.equal(calls.length, 0)
@@ -122,11 +122,11 @@ const diaHandler = (failAdv = [], judge = { recommendation: 'JWT', confidence: '
 
 await test('選択肢が2未満・7以上・重複のみなら error', async () => {
   for (const options of [undefined, ['A'], ['A', 'A'], ['A', '', null]]) {
-    const { result, calls } = await run('dialectic', { options }, diaHandler())
+    const { result, calls } = await run('dialectic', { topic: 'T', context: 'C', options }, diaHandler())
     assert.match(result.error, /2つ以上/)
     assert.equal(calls.length, 0)
   }
-  const { result } = await run('dialectic', { options: ['1', '2', '3', '4', '5', '6', '7'] }, diaHandler())
+  const { result } = await run('dialectic', { topic: 'T', context: 'C', options: ['1', '2', '3', '4', '5', '6', '7'] }, diaHandler())
   assert.match(result.error, /多すぎます\(7\)/)
 })
 await test('全員擁護成功: dropped_options は空、ジャッジは全選択肢から選べる', async () => {
@@ -236,6 +236,37 @@ await test('どのエージェントにも「対象は渡したものだけ・�
     }
   }
   assert.ok(runs[0].calls.some((c) => is(c.opts, 'VERIFY')))   // 検証者にも入る
+})
+
+// ======================================================================
+console.log('入力の検証（3つの Workflow 共通。空の入力のまま起動して「レビュー済み」を残さない）')
+await test('args が JSON として読めない・オブジェクトでないなら、起動前に error', async () => {
+  for (const wf of ['issues', 'dialectic', 'agents']) {
+    for (const a of ['not json', '{"topic": "T",', '[1,2]', '"just a string"', '42']) {
+      const { result, calls } = await run(wf, a, () => null)
+      assert.match(result.error, /args が JSON として読めない|args はオブジェクトで渡すこと/, `${wf} ${a}`)
+      assert.equal(calls.length, 0, `${wf} ${a}`)
+    }
+    const { result, calls } = await run(wf, ['a'], () => null)
+    assert.match(result.error, /args はオブジェクトで渡すこと/)
+    assert.equal(calls.length, 0)
+  }
+})
+await test('JSON 文字列で渡した args は読める', async () => {
+  const { result } = await run('dialectic', JSON.stringify(DIA), diaHandler())
+  assert.ok(!result.error, result.error)
+})
+await test('議題（topic）と材料（context）が空なら、dialectic と agents は起動前に error', async () => {
+  for (const wf of ['dialectic', 'agents']) {
+    for (const a of [undefined, {}, { topic: 'T' }, { context: 'C' }, { topic: '  ', context: 'C' }, { topic: 'T', context: '\n' }]) {
+      const { result, calls } = await run(wf, { options: ['A', 'B'], ...(a || {}) }, () => null)
+      assert.match(result.error, /議題（topic）とレビュー材料（context）が必須/, `${wf} ${JSON.stringify(a)}`)
+      assert.equal(calls.length, 0)
+    }
+  }
+  // 既定の文字列（「議題未指定」など）でプロンプトを埋めない
+  const { calls } = await run('agents', { ...AG, blindOnly: true }, () => r1('A'))
+  assert.ok(calls.every((c) => !/未指定/.test(c.prompt)))
 })
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`)

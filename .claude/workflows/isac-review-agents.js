@@ -33,11 +33,22 @@ export const meta = {
 // ---- args 正規化 ----
 // tool 経由の args は JSON 文字列で届くことがあるため、文字列ならパースする
 let A = args || {}
+// args は JSON 文字列で届くこともあるのでパースする。読めないときに黙って {} にすると、空の入力のままエージェントが
+// 起動して「レビュー済み」の記録だけが残る（実例: 議題も材料も空のまま 4 体が起動した）。読めなければ起動前に止める
 if (typeof A === 'string') {
-  try { A = JSON.parse(A) } catch (e) { A = {} }
+  try { A = JSON.parse(A) } catch (e) {
+    return { error: `args が JSON として読めない（オブジェクトで渡すこと）。受け取った先頭: ${A.slice(0, 80)}` }
+  }
 }
-const TOPIC = A.topic || '(議題未指定)'
-const CONTEXT = A.context || '(レビュー材料未指定)'
+if (!A || typeof A !== 'object' || Array.isArray(A)) {
+  return { error: 'args はオブジェクトで渡すこと（例: { "topic": "...", "context": "..." }）' }
+}
+// 議題と材料は必須。既定の文字列で埋めて走らせると、レビュー不能の回答か、推測で議題を補った「合意」が生まれる
+if (!String(A.topic || '').trim() || !String(A.context || '').trim()) {
+  return { error: '議題（topic）とレビュー材料（context）が必須（空のまま起動しない）', received: { topic: Boolean(String(A.topic || '').trim()), context: Boolean(String(A.context || '').trim()) } }
+}
+const TOPIC = String(A.topic).trim()
+const CONTEXT = String(A.context).trim()
 const OPTIONS = Array.isArray(A.options) ? A.options.filter(Boolean) : []
 const HAS_OPTIONS = OPTIONS.length >= 2
 const N = [2, 4, 5, 10].includes(A.N) ? A.N : 4

@@ -41,9 +41,15 @@ console.log('isac-pr-review-v2-issues workflow')
 
 // ---------- 入力 ----------
 await test('diff が無ければ error を返し agent を呼ばない', async () => {
-  for (const a of [undefined, {}, { diff: '' }, 'not json']) {
+  for (const a of [undefined, {}, { diff: '' }]) {
     const { result, calls } = await run(a, () => ({ findings: [] }))
     assert.match(result.error, /diff か diff_path が必須/)
+    assert.equal(calls.length, 0)
+  }
+  // JSON として読めない・オブジェクトでない args は、黙って {} にせず読めないことを伝える
+  for (const a of ['not json', '[1]', ['x']]) {
+    const { result, calls } = await run(a, () => ({ findings: [] }))
+    assert.match(result.error, /args が JSON として読めない|args はオブジェクトで渡すこと/)
     assert.equal(calls.length, 0)
   }
 })
