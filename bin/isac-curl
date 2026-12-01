@@ -1,0 +1,16 @@
+#!/bin/bash
+# isac-curl - Memory Service を呼ぶ curl（スキルのコード例から使う）
+#
+# curl と同じ引数を受け取り、API キーがあれば X-API-Key ヘッダを付けて curl を実行する。
+# API キーの探し方は .claude/hooks/_memory.sh と同じ（環境変数 ISAC_MEMORY_API_KEY → ~/.isac/config.yaml の memory_api_key）。
+# キーはコマンドラインに載せず、ヘッダのファイル（プロセス置換）で渡す。
+
+key="${ISAC_MEMORY_API_KEY:-}"
+if [ -z "${key}" ]; then
+    key=$(grep -E '^memory_api_key:' "${ISAC_GLOBAL_DIR:-$HOME/.isac}/config.yaml" 2>/dev/null | head -1 \
+        | sed 's/^memory_api_key:[[:space:]]*//; s/[[:space:]]*$//' | tr -d '"'"'" || true)
+fi
+if [ -n "${key}" ]; then
+    exec curl -H @<(printf 'X-API-Key: %s\n' "${key}") "$@"
+fi
+exec curl "$@"

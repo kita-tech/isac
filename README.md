@@ -234,6 +234,9 @@ version: 1
 # Memory Service URL
 memory_service_url: http://localhost:8100
 
+# Memory Service の API キー（Memory Service で認証を有効にしているとき。このファイルは本人だけが読める 600 にする）
+# memory_api_key: isac_xxxxxxxx         # 環境変数 ISAC_MEMORY_API_KEY があればそちらを使う
+
 # デフォルトプロジェクト（オプション）
 # default_project: my-project
 
@@ -287,6 +290,9 @@ team_id: my-team
 Memory Serviceは各記憶に `created_by` を記録します。
 `/admin/audit-logs` APIで監査ログを確認できます。
 
+> 認証が無効（既定の `REQUIRE_AUTH=false`）で API キーも送っていないときは、全員の操作が `anonymous` として記録される。
+> チームで共有するなら、認証を有効にし、メンバーごとに API キーを配る（下の「認証」）。
+
 ## セキュリティ
 
 ### 機密情報フィルター
@@ -309,16 +315,34 @@ environment:
   - ADMIN_API_KEY=your-admin-key
 ```
 
+認証を有効にしたら、メンバーごとに次を行う:
+
+```bash
+# 1. ユーザーを作り、API キーを受け取る（キーはこのときだけ表示される）
+curl -X POST http://shared-server:8100/admin/users -H "X-API-Key: your-admin-key" \
+  -H "Content-Type: application/json" -d '{"id": "alice", "team_id": "my-team"}'
+
+# 2. 書き込むプロジェクトのメンバーにする（メンバーでないプロジェクトには書けない）
+curl -X POST http://shared-server:8100/projects/shared-project/members -H "X-API-Key: your-admin-key" \
+  -H "Content-Type: application/json" -d '{"user_id": "alice", "role": "member"}'
+```
+
+3. 本人の `~/.isac/config.yaml` に `memory_api_key: <受け取ったキー>` を書き、`chmod 600 ~/.isac/config.yaml` にする
+   （または環境変数 `ISAC_MEMORY_API_KEY`）。ISAC のフック・スキル（`isac-curl`）・自動要約・`isac` コマンドは、キーがあれば
+   `X-API-Key` ヘッダを付けて Memory Service を呼ぶ（キーはコマンドラインに載せない）。
+
 ## ディレクトリ構成
 
 ```
 isac/
 ├── bin/
-│   └── isac                    # メインCLI
+│   ├── isac                    # メインCLI
+│   └── isac-curl               # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける。スキルのコード例が使う）
 ├── .claude/
 │   ├── settings.json           # Hooks設定（MCPサーバーは~/.claude.jsonで管理）
 │   ├── hooks/
 │   │   ├── _log.sh             # 共有ログ関数
+│   │   ├── _memory.sh          # Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）
 │   │   ├── on-session-start.sh # セッション開始時の軽量ステータス表示
 │   │   ├── on-prompt.sh        # 記憶検索
 │   │   ├── on-auto-summary.sh  # 自動要約のきっかけ（ワーカーを裏で起動）
@@ -377,6 +401,7 @@ isac/
 |------|-----------|------|
 | `MEMORY_SERVICE_URL` | http://localhost:8100 | Memory Service URL |
 | `ISAC_GLOBAL_DIR` | ~/.isac | グローバル設定ディレクトリ |
+| `ISAC_MEMORY_API_KEY` | （なし） | Memory Service の API キー（`~/.isac/config.yaml` の `memory_api_key` より優先） |
 | `MEMORY_MAX_TOKENS` | 2000 | コンテキスト取得時の最大トークン数 |
 
 ## テスト

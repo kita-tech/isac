@@ -710,3 +710,29 @@ class TestPostBatchUnits:
         monkeypatch.setattr(W, "http_json", reject_first)
         with pytest.raises(RuntimeError):
             W.post_batch("http://x", [{"op": "store", "entry": {}}] * 10, "s", max_drops=2)
+
+
+class TestApiKey:
+    def test_header_from_env_and_config(self, W, monkeypatch, tmp_path):
+        seen = {}
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b"{}"
+        def fake_urlopen(req, timeout=15):
+            seen.update({k.lower(): v for k, v in req.header_items()})
+            return Resp()
+        monkeypatch.setattr(W.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setenv("ISAC_MEMORY_API_KEY", "envkey")
+        W.http_json("GET", "http://x/health")
+        assert seen["x-api-key"] == "envkey" and seen["x-isac-actor"] == "auto-summary"
+        monkeypatch.delenv("ISAC_MEMORY_API_KEY")
+        (W.ISAC_GLOBAL_DIR).mkdir(parents=True, exist_ok=True)
+        (W.ISAC_GLOBAL_DIR / "config.yaml").write_text('memory_api_key: "cfgkey"\n')
+        seen.clear()
+        W.http_json("GET", "http://x/health")
+        assert seen["x-api-key"] == "cfgkey"
+        (W.ISAC_GLOBAL_DIR / "config.yaml").write_text("")
+        seen.clear()
+        W.http_json("GET", "http://x/health")
+        assert "x-api-key" not in seen

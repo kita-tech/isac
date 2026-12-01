@@ -333,6 +333,38 @@ cd "$SCRIPT_DIR"
 echo ""
 
 # ========================================
+# テスト12.6: isac-curl（API キーを付けて Memory Service を呼ぶ）
+# ========================================
+echo -e "${BLUE}テスト12.6: isac-curl${NC}"
+echo "----------------------------------------"
+KC_DIR=$(mktemp -d)
+mkdir -p "$KC_DIR/bin"
+printf '#!/bin/bash\nfor a in "$@"; do case "$a" in @*) cat "${a#@}";; esac; done\necho "ARGS:$*"\n' > "$KC_DIR/bin/curl"
+chmod +x "$KC_DIR/bin/curl"
+printf 'memory_api_key: "cfgkey123"\n' > "$KC_DIR/config.yaml"
+OUT=$(PATH="$KC_DIR/bin:$PATH" ISAC_GLOBAL_DIR="$KC_DIR" "$SCRIPT_DIR/bin/isac-curl" -s http://x)
+if echo "$OUT" | grep -q "^X-API-Key: cfgkey123$" && ! echo "$OUT" | grep "^ARGS:" | grep -q "cfgkey123"; then
+    test_pass "isac-curl が config.yaml の memory_api_key をヘッダで送る（コマンドラインには載せない）"
+else
+    test_fail "isac-curl（config.yaml）" "$OUT"
+fi
+OUT=$(PATH="$KC_DIR/bin:$PATH" ISAC_GLOBAL_DIR="$KC_DIR" ISAC_MEMORY_API_KEY=envkey456 "$SCRIPT_DIR/bin/isac-curl" -s http://x)
+if echo "$OUT" | grep -q "^X-API-Key: envkey456$"; then
+    test_pass "isac-curl は環境変数 ISAC_MEMORY_API_KEY を優先する"
+else
+    test_fail "isac-curl（環境変数）" "$OUT"
+fi
+OUT=$(PATH="$KC_DIR/bin:$PATH" ISAC_GLOBAL_DIR=/nonexistent "$SCRIPT_DIR/bin/isac-curl" -s http://x)
+if [ "$OUT" = "ARGS:-s http://x" ]; then
+    test_pass "API キーが無ければ、isac-curl は素の curl と同じ"
+else
+    test_fail "isac-curl（キーなし）" "$OUT"
+fi
+rm -rf "$KC_DIR"
+
+echo ""
+
+# ========================================
 # テスト7: switch コマンドの廃止確認
 # ========================================
 echo -e "${BLUE}テスト7: switch コマンドの廃止確認${NC}"
@@ -666,6 +698,13 @@ if [ "$BEFORE_SUM" = "$(shasum .claude/settings.json | cut -d' ' -f1)" ] && ! ec
     test_pass "旧ルール移行後の再 init は settings.json を変更しない"
 else
     test_fail "移行後の冪等性" "settings.json が変化した or 削除メッセージが出た"
+fi
+
+# 12-12b. スキルが Memory Service を呼ぶ isac-curl を、確認なしで実行できる
+if jq -e '.permissions.allow | index("Bash(isac-curl:*)")' .claude/settings.json >/dev/null 2>&1; then
+    test_pass "settings.json に isac-curl の許可が配布される"
+else
+    test_fail "isac-curl の許可" "$(jq -c '.permissions.allow' .claude/settings.json)"
 fi
 
 # 12-13. 新規作成の settings.json に、自動要約のフック（Stop / PreCompact / SessionEnd / SessionStart）が入る

@@ -18,6 +18,16 @@ SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）。プロジェクトに _memory.sh のリンクがまだ無い
+# （isac update のあと isac init をまだ流していない）ときは ~/.isac/hooks から読み、それも無ければ素の curl で動く
+_ISAC_HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "${_ISAC_HOOK_DIR}/_memory.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_memory.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh"
+else
+    isac_curl() { curl "$@"; }
+fi
 source "${SCRIPT_DIR}/_log.sh"
 
 # 自動要約を有効にしているときは、編集の記録を保存しない（作業の中身は自動要約が書くので、役目が重なる）
@@ -41,7 +51,7 @@ if [ -z "$FILE_PATH" ]; then
 fi
 
 # Memory Serviceが起動していない場合はスキップ
-if ! curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if ! isac_curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
     isac_log "post-edit" "SKIP reason=memory_down"
     exit 0
 fi
@@ -282,7 +292,7 @@ PAYLOAD=$(jq -n \
         }
     }')
 
-curl -s --max-time 3 -X POST "$MEMORY_URL/store" \
+isac_curl -s --max-time 3 -X POST "$MEMORY_URL/store" \
     -H "Content-Type: application/json" \
     -d "$PAYLOAD" > /dev/null 2>&1 || true
 

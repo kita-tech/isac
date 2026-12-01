@@ -11,6 +11,16 @@ set -e
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）。プロジェクトに _memory.sh のリンクがまだ無い
+# （isac update のあと isac init をまだ流していない）ときは ~/.isac/hooks から読み、それも無ければ素の curl で動く
+_ISAC_HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "${_ISAC_HOOK_DIR}/_memory.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_memory.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh"
+else
+    isac_curl() { curl "$@"; }
+fi
 
 # グローバル設定からMemory URLを取得
 if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
@@ -21,7 +31,7 @@ if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; 
 fi
 
 # Memory Serviceが起動していない場合はスキップ
-if ! curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if ! isac_curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
     exit 0
 fi
 
@@ -133,7 +143,7 @@ else
         }')
 fi
 
-curl -s --max-time 5 -X POST "$MEMORY_URL/store" \
+isac_curl -s --max-time 5 -X POST "$MEMORY_URL/store" \
     -H "Content-Type: application/json" \
     -d "$PAYLOAD" > /dev/null 2>&1 || true
 
