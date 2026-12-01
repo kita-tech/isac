@@ -545,6 +545,22 @@ else
     echo -e "${YELLOW}⚠ WARN${NC}: post-edit.shの記録が確認できず（タイミングの問題かも）"
 fi
 
+# テスト1b: 出どころ（source）とセッション ID を付けて保存する
+echo "project_id: test-post-edit-source" > "$TEST_DIR/.isac.yaml"
+echo '{"session_id":"sess-post-edit-1","tool_input":{"file_path":"/path/to/source_check.py"}}' | bash "$HOOKS_DIR/post-edit.sh" 2>/dev/null
+sleep 1
+SRC_RESULT=$(curl -s "$MEMORY_SERVICE_URL/search?query=source_check.py&scope_id=test-post-edit-source&session_id=sess-post-edit-1" 2>/dev/null)
+SRC=$(printf '%s\n' "$SRC_RESULT" | jq -r '.memories[0].source // ""')
+SID=$(printf '%s\n' "$SRC_RESULT" | jq -r '.memories[0].session_id // ""')
+if [ "$SRC" = "hook:post-edit" ] && [ "$SID" = "sess-post-edit-1" ]; then
+    echo -e "${GREEN}✓ PASS${NC}: post-edit.shが source と session_id を付けて記録"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: post-edit.shの source/session_id が期待と違う（source=$SRC session_id=$SID）"
+    FAILED=$((FAILED + 1))
+fi
+echo "project_id: test-post-edit" > "$TEST_DIR/.isac.yaml"
+
 # テスト2: 空のfile_pathではスキップ
 echo '{"tool_input":{"file_path":""}}' | bash "$HOOKS_DIR/post-edit.sh" 2>/dev/null && {
     echo -e "${GREEN}✓ PASS${NC}: 空のfile_pathでエラーにならない"

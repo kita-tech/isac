@@ -128,6 +128,8 @@ pytest tests/test_text_match.py -v
 | TestMemoryOperations | 個別メモリの取得・削除 |
 | TestImport | インポート |
 | TestTodoExpiry | todo の有効期限（未完了は期限なし、完了で30日、未完了に戻すと外れる、明示した期限は保つ） |
+| TestProvenance | 出どころ（`source` / `session_id` / `source_ref`）の保存と検証、検索の条件、暫定の記憶を `/context` に入れない（自分のセッションは例外）、変更不可の項目 |
+| TestRevisions | 上書きで以前の版が残ること、版の番号、失敗した更新で版が増えないこと、削除で履歴も消えること |
 | TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）と、合成した評価用データでの上位3件の的中 |
 
 ### 起動時のデータ移行の単体テスト (`test_migrations.py`)

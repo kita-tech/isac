@@ -551,6 +551,9 @@ open htmlcov/index.html
 - 許可キーをホワイトリストで制限（`NOTION_API_TOKEN`, `CONTEXT7_API_KEY`のみ。環境変数インジェクション防止）
 - `isac init` はプロジェクトの `.claude/settings.json` に **ISAC スキル用のコマンド許可（`permissions.allow`）** を配布する（他プロジェクトで `curl`/`jq`/`git`/`gh` 等の実行確認が多発する問題への対策）。許可は `bin/isac` の `isac_permissions_json()` が単一定義。`git push --force` 等とルート全削除（`rm -rf /`・`rm -rf / *`）は `deny` で保護（Bash ルールの `*` は任意の文字列に当たるため、`rm -rf /*` と書くと絶対パス指定の削除がすべて拒否される。この旧ルールは再 init で取り除く。deny はセキュリティ境界ではない）。`defaultMode` は `acceptEdits`。既存の `settings.json` には**非破壊マージ**（`allow`/`deny` は既存の並び順を保ったまま、足りない ISAC の項目だけを末尾に追加。`defaultMode` は未設定時のみ付与、ユーザー独自キーは保持。追加が無ければファイルを書き換えない。冪等）するため、**既存プロジェクトは `isac init` を再実行すれば治癒**する。
 
+- 記憶には出どころ（`source` / `session_id` / `source_ref`）と暫定フラグ（`provisional`）を持たせ、上書き（`PATCH`）の前の版を `memory_revisions` に残す。暫定の記憶は、書いたセッション以外の `/context` に入れない。自動要約の受け皿としての設計は [docs/DESIGN_memory_api_v2.md](docs/DESIGN_memory_api_v2.md)
+- todo は未完了の間は有効期限を付けない（完了にしてから30日）。以前は保存から30日で、未完了の todo が一覧から黙って消えていた
+
 ## 記憶の廃止機能
 
 古い記憶と新しい記憶が混在した場合の対策として、記憶の廃止（deprecation）機能を実装。

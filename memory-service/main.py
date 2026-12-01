@@ -155,6 +155,12 @@ class MemoryEntry(BaseModel):
     tags: list[str] = Field(default_factory=list)  # タグ（複数可）
     supersedes: list[str] = Field(default_factory=list)  # 廃止対象の記憶IDリスト
     expires_at: Optional[str] = None  # 有効期限（ISO 8601形式、未指定時は自動TTL計算）
+    # 出どころ（docs/DESIGN_memory_api_v2.md）。source と session_id は保存時にだけ指定でき、後から変えられない
+    source: Optional[str] = Field(None, max_length=64, pattern=r"^[a-z0-9:_\-]+$",
+                                  description="何が書いたか（hook:post-edit / skill:isac-todo / auto-summary / manual / import など）")
+    session_id: Optional[str] = Field(None, max_length=128, description="書いた Claude Code のセッションの ID")
+    source_ref: Optional[str] = Field(None, max_length=500, description="根拠の場所（会話の記録の位置、PR、コミットなど）")
+    provisional: bool = Field(False, description="暫定の記憶か（自動要約がセッションの途中で書いたもの。/context には既定で入らない）")
 
 
 class MemoryResponse(BaseModel):
@@ -174,6 +180,11 @@ class MemoryResponse(BaseModel):
     expires_at: Optional[str] = None
     deprecated: bool = False
     superseded_by: Optional[str] = None
+    source: Optional[str] = None
+    session_id: Optional[str] = None
+    source_ref: Optional[str] = None
+    provisional: bool = False
+    revision: int = 1
 
 
 class ContextResponse(BaseModel):
@@ -227,6 +238,8 @@ class MemoryUpdate(BaseModel):
     importance: Optional[float] = Field(None, ge=0.0, le=1.0, description="新しい重要度")
     summary: Optional[str] = Field(None, description="新しい要約")
     metadata: Optional[dict] = Field(None, description="メタデータの更新（マージ）")
+    provisional: Optional[bool] = Field(None, description="暫定かどうか（false で確定させる）")
+    source_ref: Optional[str] = Field(None, max_length=500, description="根拠の場所")
 
 
 # ============================================================
@@ -603,6 +616,37 @@ def init_db():
         except sqlite3.OperationalError:
             pass  # カラムが既に存在する場合は無視
 
+        # 出どころ・暫定・版（docs/DESIGN_memory_api_v2.md）
+        for column, ddl in [
+            ("source", "TEXT"), ("session_id", "TEXT"), ("source_ref", "TEXT"),
+            ("provisional", "INTEGER DEFAULT 0"), ("revision", "INTEGER DEFAULT 1"),
+        ]:
+            try:
+                conn.execute(f"ALTER TABLE memories ADD COLUMN {column} {ddl}")
+            except sqlite3.OperationalError:
+                pass  # カラムが既に存在する場合は無視
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_source ON memories(source)")
+        # 版の履歴: 上書き（PATCH）の前の版を残す
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS memory_revisions (
+                memory_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                summary TEXT,
+                category TEXT,
+                tags TEXT,
+                importance REAL,
+                metadata TEXT,
+                expires_at TEXT,
+                provisional INTEGER,
+                source_ref TEXT,
+                changed_by TEXT,
+                changed_at TEXT NOT NULL,
+                PRIMARY KEY (memory_id, revision)
+            )
+        """)
+
         # 未完了の todo の期限を外す（以前は保存から 30 日で期限切れになり、一覧から黙って消えていた）。
         # 期限切れで見えなくなっていた未完了の todo も、これで一覧に戻る。完了済み（done）はそのまま。冪等。
         restored = migrations.clear_pending_todo_expiry(conn)
@@ -847,7 +891,12 @@ def row_to_memory(row: sqlite3.Row) -> MemoryResponse:
         tokens=count_tokens(content),
         expires_at=row["expires_at"] if "expires_at" in row.keys() else None,
         deprecated=bool(row["deprecated"]) if "deprecated" in row.keys() else False,
-        superseded_by=row["superseded_by"] if "superseded_by" in row.keys() else None
+        superseded_by=row["superseded_by"] if "superseded_by" in row.keys() else None,
+        source=row["source"] if "source" in row.keys() else None,
+        session_id=row["session_id"] if "session_id" in row.keys() else None,
+        source_ref=row["source_ref"] if "source_ref" in row.keys() else None,
+        provisional=bool(row["provisional"]) if "provisional" in row.keys() and row["provisional"] else False,
+        revision=row["revision"] if "revision" in row.keys() and row["revision"] else 1,
     )
 
 
@@ -937,8 +986,9 @@ async def store_memory(
     superseded_ids = []
     with get_db() as conn:
         conn.execute("""
-            INSERT INTO memories (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at, deprecated)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)
+            INSERT INTO memories (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at, deprecated,
+                                  source, session_id, source_ref, provisional, revision)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, 1)
         """, (
             memory_id,
             entry.scope.value,
@@ -952,7 +1002,11 @@ async def store_memory(
             json.dumps(all_tags),
             user_id,
             now,
-            expires_at
+            expires_at,
+            entry.source,
+            entry.session_id,
+            entry.source_ref,
+            1 if entry.provisional else 0,
         ))
 
         # supersedes で指定された記憶を廃止（重複を除外）
@@ -1015,6 +1069,7 @@ async def get_context(
     max_tokens: int = Query(2000, description="最大トークン数"),
     category: Optional[MemoryCategory] = Query(None, description="カテゴリで優先フィルタ"),
     include_deprecated: bool = Query(False, description="廃止済み記憶を含めるか"),
+    session_id: Optional[str] = Query(None, description="このセッションが書いた暫定の記憶だけは含める（ほかの暫定の記憶は含めない）"),
     request: Request = None,
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
@@ -1062,9 +1117,10 @@ async def get_context(
             WHERE scope = 'global'
             AND (expires_at IS NULL OR expires_at > ?)
             {deprecated_filter}
+            AND (COALESCE(provisional, 0) = 0 OR session_id = ?)
             ORDER BY importance DESC, created_at DESC
             LIMIT ?
-        """, (now, CONTEXT_MAX_CANDIDATES))
+        """, (now, session_id, CONTEXT_MAX_CANDIDATES))
         global_raw = [row_to_memory(row) for row in cursor.fetchall()]
         global_knowledge = select_within_budget(filter_by_query(global_raw), global_budget)
 
@@ -1076,9 +1132,10 @@ async def get_context(
                 WHERE scope = 'team' AND scope_id = ?
                 AND (expires_at IS NULL OR expires_at > ?)
                 {deprecated_filter}
+                AND (COALESCE(provisional, 0) = 0 OR session_id = ?)
                 ORDER BY importance DESC, created_at DESC
                 LIMIT ?
-            """, (team_id, now, CONTEXT_MAX_CANDIDATES))
+            """, (team_id, now, session_id, CONTEXT_MAX_CANDIDATES))
             team_raw = [row_to_memory(row) for row in cursor.fetchall()]
             team_knowledge = select_within_budget(filter_by_query(team_raw), team_budget)
 
@@ -1088,9 +1145,10 @@ async def get_context(
             WHERE scope = 'project' AND scope_id = ? AND type = 'decision'
             AND (expires_at IS NULL OR expires_at > ?)
             {deprecated_filter}
+            AND (COALESCE(provisional, 0) = 0 OR session_id = ?)
             ORDER BY importance DESC, created_at DESC
             LIMIT ?
-        """, (project_id, now, CONTEXT_MAX_CANDIDATES))
+        """, (project_id, now, session_id, CONTEXT_MAX_CANDIDATES))
         decisions_raw = [row_to_memory(row) for row in cursor.fetchall()]
         project_decisions = select_within_budget(filter_by_query(decisions_raw), decision_budget)
 
@@ -1100,9 +1158,10 @@ async def get_context(
             WHERE scope = 'project' AND scope_id = ? AND type IN ('work', 'knowledge')
             AND (expires_at IS NULL OR expires_at > ?)
             {deprecated_filter}
+            AND (COALESCE(provisional, 0) = 0 OR session_id = ?)
             ORDER BY created_at DESC
             LIMIT ?
-        """, (project_id, now, CONTEXT_MAX_CANDIDATES))
+        """, (project_id, now, session_id, CONTEXT_MAX_CANDIDATES))
         recent_raw = [row_to_memory(row) for row in cursor.fetchall()]
         project_recent = select_within_budget(filter_by_query(recent_raw), recent_budget)
 
@@ -1138,6 +1197,9 @@ async def search_memories(
     category: Optional[MemoryCategory] = Query(None, description="カテゴリでフィルタ"),
     tags: Optional[str] = Query(None, description="タグでフィルタ（カンマ区切り）"),
     include_deprecated: bool = Query(False, description="廃止済み記憶を含めるか"),
+    source: Optional[str] = Query(None, description="出どころで絞り込む（例: hook:post-edit）"),
+    session_id: Optional[str] = Query(None, description="書いたセッションで絞り込む"),
+    provisional: Optional[bool] = Query(None, description="true で暫定だけ、false で確定だけ。未指定は両方"),
     limit: int = Query(10, le=100),
     offset: int = Query(0, ge=0, description="結果のオフセット"),
     current_user: Optional[CurrentUser] = Depends(get_current_user)
@@ -1171,6 +1233,18 @@ async def search_memories(
         if category:
             sql += " AND category = ?"
             params.append(category.value)
+
+        if source:
+            sql += " AND source = ?"
+            params.append(source)
+
+        if session_id:
+            sql += " AND session_id = ?"
+            params.append(session_id)
+
+        if provisional is not None:
+            sql += " AND COALESCE(provisional, 0) = ?"
+            params.append(1 if provisional else 0)
 
         # 照合は候補すべてに対して行う（以前は重要度の上位 (offset+limit)*5 件だけを照合していたため、
         # 重要度の低い記憶はクエリに一致しても見つからなかった）。件数の上限は応答時間の歯止め。
@@ -1224,6 +1298,37 @@ async def get_memory(
         return row_to_memory(row)
 
 
+@app.get("/memory/{memory_id}/revisions")
+async def get_memory_revisions(
+    memory_id: str,
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """記憶の以前の版を古い順に返す（今の版は含めない。今の版は GET /memory/{id}）"""
+    with get_db() as conn:
+        row = conn.execute("SELECT id, revision FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        revisions = []
+        for r in conn.execute(
+            "SELECT * FROM memory_revisions WHERE memory_id = ? ORDER BY revision", (memory_id,)
+        ).fetchall():
+            revisions.append({
+                "revision": r["revision"],
+                "content": r["content"],
+                "summary": r["summary"],
+                "category": r["category"],
+                "tags": json.loads(r["tags"]) if r["tags"] else [],
+                "importance": r["importance"],
+                "metadata": json.loads(r["metadata"] or "{}"),
+                "expires_at": r["expires_at"],
+                "provisional": bool(r["provisional"]),
+                "source_ref": r["source_ref"],
+                "changed_by": r["changed_by"],
+                "changed_at": r["changed_at"],
+            })
+    return {"memory_id": memory_id, "current_revision": row["revision"] or 1, "revisions": revisions}
+
+
 @app.patch("/memory/{memory_id}")
 async def update_memory(
     memory_id: str,
@@ -1236,11 +1341,11 @@ async def update_memory(
     warnings: list[str] = []
     try:
         raw_body = await request.json()
-        immutable_fields = {"scope", "scope_id", "type"}
+        immutable_fields = {"scope", "scope_id", "type", "source", "session_id"}
         sent_immutable = immutable_fields & set(raw_body.keys())
         if sent_immutable:
             warnings.append(
-                "scope, scope_id, type は変更できません（送信されたフィールドは無視されました）"
+                "scope, scope_id, type, source, session_id は変更できません（送信されたフィールドは無視されました）"
             )
     except Exception:
         pass  # JSONパースに失敗した場合は無視（Pydantic側でバリデーションされる）
@@ -1324,8 +1429,31 @@ async def update_memory(
                 updates.append("expires_at = ?")
                 params.append(default_expires_at("todo", current_metadata))
 
+        # 暫定・確定と、根拠の場所
+        if update.provisional is not None:
+            updates.append("provisional = ?")
+            params.append(1 if update.provisional else 0)
+        if update.source_ref is not None:
+            updates.append("source_ref = ?")
+            params.append(update.source_ref)
+
         if not updates:
             raise HTTPException(status_code=400, detail="No updates provided")
+
+        # 変える前の版を履歴に残し、版の番号を 1 増やす（同じトランザクションで行う）
+        current_revision = (row["revision"] if "revision" in row.keys() else None) or 1
+        conn.execute("""
+            INSERT OR REPLACE INTO memory_revisions
+                (memory_id, revision, content, summary, category, tags, importance, metadata, expires_at, provisional, source_ref, changed_by, changed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            memory_id, current_revision, row["content"], row["summary"], row["category"], row["tags"], row["importance"],
+            row["metadata"], row["expires_at"], row["provisional"] if "provisional" in row.keys() else 0,
+            row["source_ref"] if "source_ref" in row.keys() else None,
+            current_user.user_id if current_user else None, datetime.utcnow().isoformat(),
+        ))
+        updates.append("revision = ?")
+        params.append(current_revision + 1)
 
         # 更新実行
         params.append(memory_id)
@@ -1350,7 +1478,9 @@ async def update_memory(
             "message": "Memory updated",
             "category": updated_row["category"],
             "tags": json.loads(updated_row["tags"]) if updated_row["tags"] else [],
-            "importance": updated_row["importance"]
+            "importance": updated_row["importance"],
+            "revision": updated_row["revision"],
+            "provisional": bool(updated_row["provisional"]),
         }
         if warnings:
             response["warnings"] = warnings
@@ -1377,6 +1507,7 @@ async def delete_memory(
                 raise HTTPException(status_code=403, detail="Cannot delete others' memories")
 
         conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+        conn.execute("DELETE FROM memory_revisions WHERE memory_id = ?", (memory_id,))
         conn.commit()
 
         log_audit(

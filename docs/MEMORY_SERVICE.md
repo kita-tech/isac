@@ -222,7 +222,24 @@ CREATE TABLE memories (
     access_count INTEGER DEFAULT 0,   -- アクセス回数
     last_accessed_at TEXT,            -- 最終アクセス日時
     deprecated BOOLEAN DEFAULT FALSE, -- 廃止フラグ（v2.1.0〜）
-    superseded_by TEXT                -- 後継の記憶ID（v2.1.0〜）
+    superseded_by TEXT,               -- 後継の記憶ID（v2.1.0〜）
+    source TEXT,                      -- 何が書いたか（hook:post-edit / auto-summary など）
+    session_id TEXT,                  -- 書いた Claude Code のセッション
+    source_ref TEXT,                  -- 根拠の場所（会話の記録の位置、PR など）
+    provisional INTEGER DEFAULT 0,    -- 暫定なら 1（/context に既定で入らない）
+    revision INTEGER DEFAULT 1        -- 版の番号（上書きのたびに 1 増える）
+);
+
+-- 版の履歴: 上書き（PATCH）の前の版
+CREATE TABLE memory_revisions (
+    memory_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,        -- その版の番号
+    content TEXT NOT NULL,
+    summary TEXT, category TEXT, tags TEXT, importance REAL, metadata TEXT,
+    expires_at TEXT, provisional INTEGER, source_ref TEXT,
+    changed_by TEXT,                  -- その版を置き換えた人
+    changed_at TEXT NOT NULL,         -- 置き換えた時刻
+    PRIMARY KEY (memory_id, revision)
 );
 
 -- インデックス
@@ -232,6 +249,8 @@ CREATE INDEX idx_memories_created ON memories(created_at);
 CREATE INDEX idx_memories_importance ON memories(importance);
 CREATE INDEX idx_memories_category ON memories(category);
 CREATE INDEX idx_memories_deprecated ON memories(deprecated);
+CREATE INDEX idx_memories_session ON memories(session_id);
+CREATE INDEX idx_memories_source ON memories(source);
 ```
 
 ### 記憶のライフサイクル
@@ -842,6 +861,7 @@ Claudeが今回の作業を分析して出力:
 | GET | /context/{project_id} | コンテキスト取得 | オプション |
 | GET | /search | 記憶を検索 | オプション |
 | GET | /memory/{id} | 特定の記憶を取得 | オプション |
+| GET | /memory/{id}/revisions | 記憶の以前の版の一覧（古い順。今の版は含めない） | オプション |
 | PATCH | /memory/{id} | 記憶のコンテンツ・タグ・カテゴリ・重要度を更新 | オプション |
 | DELETE | /memory/{id} | 記憶を削除 | 必要 |
 | PATCH | /memory/{id}/deprecate | 記憶を廃止/復元 | オプション |
@@ -878,9 +898,16 @@ Claudeが今回の作業を分析して出力:
   "summary": "短い要約",    // 省略時は自動生成
   "metadata": {},          // 任意のメタデータ
   "category": "backend",   // カテゴリ（任意、省略時は自動推定）
-  "tags": ["jwt", "auth"]  // タグ（任意、自動抽出タグとマージ）
+  "tags": ["jwt", "auth"], // タグ（任意、自動抽出タグとマージ）
+  "source": "auto-summary",       // 何が書いたか（任意。英小文字・数字と :_- で64文字まで。後から変更不可）
+  "session_id": "<セッションID>",  // 書いた Claude Code のセッション（任意。後から変更不可）
+  "source_ref": "transcript.jsonl#L10-L42", // 根拠の場所（任意。500文字まで）
+  "provisional": false            // 暫定か（任意。true は /context に既定で入らない）
 }
 ```
+
+`source` の値の慣例: `hook:post-edit`（編集の自動記録）、`skill:<スキル名>`、`auto-summary`（自動要約）、`manual`、`import`。
+設計は [DESIGN_memory_api_v2.md](DESIGN_memory_api_v2.md) を参照。
 
 **レスポンス**:
 ```json
@@ -902,6 +929,7 @@ Claudeが今回の作業を分析して出力:
 **パラメータ**:
 - `query` (必須): 検索クエリ
 - `max_tokens` (オプション): 最大トークン数（デフォルト: 2000）
+- `session_id` (オプション): 暫定（`provisional`）の記憶は既定で含めない。指定すると、そのセッションが書いた暫定の記憶だけは含める
 
 **レスポンス**:
 ```json
@@ -923,6 +951,9 @@ Claudeが今回の作業を分析して出力:
 - `type` (オプション): タイプでフィルタ
 - `category` (オプション): カテゴリでフィルタ
 - `tags` (オプション): タグでフィルタ（カンマ区切りで複数指定可）
+- `source` (オプション): 出どころで絞り込む（例: `hook:post-edit`）
+- `session_id` (オプション): 書いたセッションで絞り込む
+- `provisional` (オプション): `true` で暫定だけ、`false` で確定だけ（未指定は両方）
 - `limit` (オプション): 最大件数（デフォルト: 10、最大: 100）
 - `offset` (オプション): 結果のオフセット（デフォルト: 0）
 
@@ -966,15 +997,19 @@ Claudeが今回の作業を分析して出力:
   "remove_tags": ["old-tag"],      // タグを削除（任意）
   "importance": 0.8,               // 新しい重要度（任意）
   "summary": "新しい要約",          // 新しい要約（任意）
-  "metadata": {"status": "done"}   // メタデータの更新（既存とマージ、任意）
+  "metadata": {"status": "done"},  // メタデータの更新（既存とマージ、任意）
+  "provisional": false,            // 暫定を確定させる（任意）
+  "source_ref": "..."              // 根拠の場所（任意）
 }
 ```
+
+更新すると、変える前の版が `memory_revisions` に残り、`revision` が 1 増える（`GET /memory/{id}/revisions` で一覧）。
 
 **注意**:
 - `tags`と`add_tags`/`remove_tags`は同時に指定しないでください
 - `tags`を指定すると既存のタグは完全に置き換わります
 - 最大タグ数は10個です
-- **`scope`, `scope_id`, `type` は変更不可**（イミュータブルフィールド）。これらを送信した場合、無視されて `warnings` フィールドで通知されます
+- **`scope`, `scope_id`, `type`, `source`, `session_id` は変更不可**（イミュータブルフィールド）。これらを送信した場合、無視されて `warnings` フィールドで通知されます
 - スコープ変更が必要な場合は `POST /store` の `supersedes` を使って新規作成し旧記憶を廃止してください
 
 **レスポンス**:

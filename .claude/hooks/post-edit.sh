@@ -9,6 +9,7 @@ set -e
 # stdin JSON から file_path を取得（公式 hooks 仕様）
 INPUT=$(cat)
 FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // ""' 2>/dev/null || echo "")
+SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 
 # 環境変数
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
@@ -250,6 +251,7 @@ PAYLOAD=$(jq -n \
     --arg directory "$DIRNAME" \
     --arg user "$USER_ID" \
     --arg team_id "$TEAM_ID" \
+    --arg session_id "$SESSION_ID" \
     '{
         content: $content,
         type: "work",
@@ -258,6 +260,8 @@ PAYLOAD=$(jq -n \
         scope_id: $scope_id,
         category: $category,
         tags: $tags,
+        source: "hook:post-edit",
+        session_id: (if $session_id == "" then null else $session_id end),
         metadata: {
             file: $file,
             filename: $filename,
