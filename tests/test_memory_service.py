@@ -4041,3 +4041,61 @@ class TestAutoChangesAudit:
         r = requests.get(f"{BASE_URL}/search", params={"query": "*", "scope_id": pid, "review_flag": "needs_review"}).json()
         assert [m["id"] for m in r["memories"]] == [dec]
         assert requests.get(f"{BASE_URL}/search", params={"query": "*", "review_flag": "bad"}).status_code == 422
+
+
+# ======================================================================
+# PATCH の metadata: 更新できないキーを黙って無視しない（以前は 200 で成功を装っていた）
+# ======================================================================
+
+class TestPatchMetadataIgnored:
+    def _todo(self):
+        r = requests.post(f"{BASE_URL}/store", json={"content": f"PATCH テスト {uuid.uuid4().hex[:8]}", "type": "todo", "scope": "project",
+                                                     "scope_id": f"patchmeta-{uuid.uuid4().hex[:8]}", "metadata": {"owner": "me@example.com"}})
+        return r.json()["id"]
+
+    def meta(self, mid):
+        return requests.get(f"{BASE_URL}/memory/{mid}").json()["metadata"]
+
+    def test_mixed_keys_apply_allowed_and_report_ignored(self):
+        mid = self._todo()
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "done", "owner": "other@example.com", "testkey": 1}})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ignored_fields"] == ["metadata.owner", "metadata.testkey"]
+        assert any("metadata.owner, metadata.testkey" in w for w in body["warnings"])
+        m = self.meta(mid)
+        assert (m["status"], m["owner"], "testkey" in m) == ("done", "me@example.com", False)
+
+    def test_only_ignored_keys_is_400_and_unchanged(self):
+        mid = self._todo()
+        before = requests.get(f"{BASE_URL}/memory/{mid}").json()
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"owner": "other@example.com"}})
+        assert r.status_code == 400
+        d = r.json()["detail"]
+        assert d["ignored_fields"] == ["metadata.owner"] and "status" in d["updatable_metadata_keys"]
+        after = requests.get(f"{BASE_URL}/memory/{mid}").json()
+        assert after["metadata"]["owner"] == "me@example.com" and after["revision"] == before["revision"]   # 版も増えない
+
+    def test_ignored_keys_with_other_update_is_200(self):
+        mid = self._todo()
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"importance": 0.9, "metadata": {"owner": "x@example.com"}})
+        assert r.status_code == 200 and r.json()["ignored_fields"] == ["metadata.owner"] and r.json()["importance"] == 0.9
+
+    def test_allowed_only_has_no_ignored_fields(self):
+        mid = self._todo()
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "done", "completed_at": "2026-12-01T00:00:00", "priority": "high", "due_date": "2026-12-31"}})
+        assert r.status_code == 200 and "ignored_fields" not in r.json()
+        assert self.meta(mid)["priority"] == "high"
+
+    @pytest.mark.parametrize("bad", ["finished", "", None, 1])
+    def test_invalid_todo_status_is_422(self, bad):
+        mid = self._todo()
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": bad}}).status_code == 422
+        assert self.meta(mid)["status"] == "pending"
+
+    def test_status_not_validated_for_non_todo(self):
+        mid = requests.post(f"{BASE_URL}/store", json={"content": "知見", "type": "knowledge", "scope": "project", "scope_id": "patchmeta-k"}).json()["id"]
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "anything"}}).status_code == 200
+
+    def test_empty_metadata_is_400(self):
+        assert requests.patch(f"{BASE_URL}/memory/{self._todo()}", json={"metadata": {}}).status_code == 400
