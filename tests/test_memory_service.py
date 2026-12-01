@@ -4121,3 +4121,30 @@ class TestPatchMetadataIgnored:
 
     def test_empty_metadata_is_400(self):
         assert requests.patch(f"{BASE_URL}/memory/{self._todo()}", json={"metadata": {}}).status_code == 400
+
+
+class TestContextExcludesEditLogs:
+    """編集の自動記録（post-edit）は /context の最近の作業に入れない（検索では引ける）"""
+
+    def test_edit_logs_excluded_by_default(self):
+        pid = f"editlog-{uuid.uuid4().hex[:8]}"
+        new = requests.post(f"{BASE_URL}/store", json={"content": "ドキュメント: ワークツリー.md を編集", "type": "work", "scope": "project",
+                                                     "scope_id": pid, "source": "hook:post-edit", "metadata": {"action": "edit"}}).json()["id"]
+        old = requests.post(f"{BASE_URL}/store", json={"content": "Python: ワークツリー.py を編集", "type": "work", "scope": "project",
+                                                     "scope_id": pid, "metadata": {"action": "edit"}}).json()["id"]   # source が付く前の形
+        real = requests.post(f"{BASE_URL}/store", json={"content": "ワークツリーの片付けを自動化した", "type": "work", "scope": "project", "scope_id": pid}).json()["id"]
+        ids = lambda **p: {m["id"] for m in requests.post(f"{BASE_URL}/context/{pid}", json={"query": "ワークツリー", **p}).json()["project_recent"]}
+        assert ids() == {real}
+        assert ids(include_edit_logs=True) == {real, new, old}
+        get_ids = {m["id"] for m in requests.get(f"{BASE_URL}/context/{pid}", params={"query": "ワークツリー"}).json()["project_recent"]}
+        assert get_ids == {real}
+        # 検索では引ける
+        found = {m["id"] for m in requests.get(f"{BASE_URL}/search", params={"query": "ワークツリー", "scope_id": pid}).json()["memories"]}
+        assert {new, old} <= found
+
+    def test_non_edit_work_with_other_action_is_kept(self):
+        pid = f"editlog-{uuid.uuid4().hex[:8]}"
+        mid = requests.post(f"{BASE_URL}/store", json={"content": "ワークツリーのデプロイ", "type": "work", "scope": "project", "scope_id": pid,
+                                                     "metadata": {"action": "deploy"}}).json()["id"]
+        r = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "ワークツリー"}).json()["project_recent"]
+        assert [m["id"] for m in r] == [mid]

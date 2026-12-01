@@ -1316,6 +1316,7 @@ class ContextRequest(BaseModel):
     session_id: Optional[str] = Field(None, max_length=128)
     owner: Optional[str] = Field(None, max_length=320, description="この人の未完了の todo のうち、クエリに一致するものを my_todos に入れる")
     debug: bool = Field(False, description="各記憶に score と matched_terms を付ける")
+    include_edit_logs: bool = Field(False, description="編集の自動記録（post-edit）も最近の作業に含める")
 
 
 @app.get("/context/{project_id}", response_model=ContextResponse)
@@ -1328,11 +1329,13 @@ async def get_context(
     session_id: Optional[str] = Query(None, description="このセッションが書いた暫定の記憶だけは含める（ほかの暫定の記憶は含めない）"),
     owner: Optional[str] = Query(None, description="この人の未完了の todo のうち、クエリに一致するものを my_todos に入れる"),
     debug: bool = Query(False, description="各記憶に score と matched_terms を付ける"),
+    include_edit_logs: bool = Query(False, description="編集の自動記録（post-edit）も最近の作業に含める"),
     request: Request = None,
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
     """階層化されたコンテキストを取得（長いクエリは POST /context/{project_id} を使う）"""
-    return build_context(project_id, query, max_tokens, category, include_deprecated, session_id, owner, debug, current_user)
+    return build_context(project_id, query, max_tokens, category, include_deprecated, session_id, owner, debug, current_user,
+                         include_edit_logs)
 
 
 @app.post("/context/{project_id}", response_model=ContextResponse)
@@ -1343,7 +1346,7 @@ async def post_context(
 ):
     """階層化されたコンテキストを取得（本文で受け取る版。プロンプト全文を URL に載せないため）"""
     return build_context(project_id, body.query, body.max_tokens, body.category, body.include_deprecated,
-                         body.session_id, body.owner, body.debug, current_user)
+                         body.session_id, body.owner, body.debug, current_user, body.include_edit_logs)
 
 
 def build_context(
@@ -1356,6 +1359,7 @@ def build_context(
     owner: Optional[str],
     debug: bool,
     current_user: Optional[CurrentUser],
+    include_edit_logs: bool = False,
 ) -> ContextResponse:
     """GET / POST の /context で共有する本体"""
     user_id = current_user.user_id if current_user else None
@@ -1453,12 +1457,18 @@ def build_context(
         project_decisions = select_within_budget(filter_by_query(decisions_raw), decision_budget)
 
         # Project recent work
+        # 編集の自動記録（post-edit の「X を編集」）は注入しない。中身が薄く、注入の枠を占めていたため（検索では引ける）。
+        # source が付く前（PR #102 以前）の記録は metadata.action = 'edit' で見分ける。include_edit_logs=true で含める
+        edit_log_filter = "" if include_edit_logs else """
+            AND NOT (COALESCE(source, '') = 'hook:post-edit'
+                     OR (type = 'work' AND COALESCE(json_extract(metadata, '$.action'), '') = 'edit'))"""
         cursor = conn.execute(f"""
             SELECT * FROM memories
             WHERE scope = 'project' AND scope_id = ? AND type IN ('work', 'knowledge')
             AND (expires_at IS NULL OR expires_at > ?)
             {deprecated_filter}
             AND (COALESCE(provisional, 0) = 0 OR session_id = ?)
+            {edit_log_filter}
             ORDER BY created_at DESC
             LIMIT ?
         """, (project_id, now, session_id, CONTEXT_MAX_CANDIDATES))

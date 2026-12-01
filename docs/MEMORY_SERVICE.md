@@ -999,6 +999,8 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 - `query` (必須): 検索クエリ
 - `max_tokens` (オプション): 最大トークン数（デフォルト: 2000）
 - `owner` (オプション): この人の未完了の todo のうち、クエリに一致するものを `my_todos` に入れる（一致が無ければ空。予算の10%）
+- `include_edit_logs` (オプション): `true` で、編集の自動記録（post-edit の「X を編集」。`source: hook:post-edit`、または `metadata.action: edit` の work）も
+  最近の作業に含める。既定は含めない（中身が薄く、注入の枠を占めていたため。検索では引ける）
 - `debug` (オプション): `true` で各記憶に `score`（一致のスコア）と `matched_terms`（効いた検索語）を付ける
 - `session_id` (オプション): 暫定（`provisional`）の記憶は既定で含めない。指定すると、そのセッションが書いた暫定の記憶だけは含める
 
