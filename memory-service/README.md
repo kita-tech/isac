@@ -151,6 +151,26 @@ A: 自己参照は自動的にスキップされます。エラーにはなり�
 
 ---
 
+## バックアップと戻し方
+
+自動要約で AI が記憶を書いたり置き換えたりするので、データベース（Docker ボリューム `isac-memory-data` の `memory.db`）を定期的に写す。
+
+- **自動**: セッション開始時に、最後のバックアップから24時間たっていれば裏で取る（`~/.isac/config.yaml` の `memory_backup_enabled: false` で止める）
+- **手動**: `isac backup`（一覧は `isac backup --list`）
+- **置き場所**: `~/.isac/backups/memory-YYYYmmdd-HHMMSS.db.gz`（ディレクトリは本人だけが読める 700、ファイルは 600）。既定で新しい14世代を残す（`memory_backup_keep`）
+- **取り方**: コンテナの中で SQLite のバックアップ機能を使って整合した写しを作り、取り出して `PRAGMA integrity_check` が ok のものだけを残す
+- **ログ**: `~/.isac/logs/memory-backup.log`
+
+**戻し方**（今のデータは上書きされる。先に `isac backup` で今の状態も残しておくこと）:
+
+```bash
+gunzip -c ~/.isac/backups/memory-YYYYmmdd-HHMMSS.db.gz > /tmp/restore.db
+docker compose -f memory-service/docker-compose.yml stop
+docker run --rm -v isac-memory-data:/data -v /tmp:/in python:3.11-slim cp /in/restore.db /data/memory.db
+docker compose -f memory-service/docker-compose.yml start
+rm /tmp/restore.db
+```
+
 ## セットアップ
 
 ### 開発環境

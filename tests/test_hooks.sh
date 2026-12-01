@@ -30,6 +30,8 @@ BIN_DIR="$SCRIPT_DIR/bin"
 
 # 環境変数
 export MEMORY_SERVICE_URL="${MEMORY_SERVICE_URL:-http://localhost:8200}"
+# on-session-start.sh の自動バックアップは、テスト中は止める（手元の本物の Memory Service をバックアップしないように）
+export ISAC_SKIP_BACKUP=1
 
 # クリーンアップ
 cleanup() {
@@ -1030,6 +1032,19 @@ DIGEST_SID=$(curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: appli
 OUTPUT=$(MEMORY_SERVICE_URL="$MEMORY_SERVICE_URL" ISAC_SKIP_UPDATE_CHECK=1 ISAC_GLOBAL_DIR="$AS_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "ISAC: AI の記憶整理（24時間）: 保存" "セッション開始時に自動整理の件数を1行で知らせる"
 assert_contains "$OUTPUT" "/isac-memory changes" "一覧の見方を添える"
+
+# テスト7c: セッション開始時に、記憶のデータベースの自動バックアップを裏で起動する（設定で止められる）
+BK_HOME="$TEST_DIR/bk-isac"
+mkdir -p "$BK_HOME/hooks"
+printf '#!/usr/bin/env python3\nimport sys\nopen("%s/bk-called", "w").write(" ".join(sys.argv[1:]))\n' "$BK_HOME" > "$BK_HOME/hooks/memory-backup.py"
+MEMORY_SERVICE_URL="$MEMORY_SERVICE_URL" ISAC_SKIP_UPDATE_CHECK=1 ISAC_SKIP_BACKUP= ISAC_GLOBAL_DIR="$BK_HOME" bash "$HOOKS_DIR/on-session-start.sh" > /dev/null 2>&1
+sleep 1
+assert_contains "$(cat "$BK_HOME/bk-called" 2>/dev/null)" "--if-older-than-hours 24 --quiet" "セッション開始時に自動バックアップを起動する（24時間ごと）"
+rm -f "$BK_HOME/bk-called"
+printf 'memory_backup_enabled: false\n' > "$BK_HOME/config.yaml"
+MEMORY_SERVICE_URL="$MEMORY_SERVICE_URL" ISAC_SKIP_UPDATE_CHECK=1 ISAC_SKIP_BACKUP= ISAC_GLOBAL_DIR="$BK_HOME" bash "$HOOKS_DIR/on-session-start.sh" > /dev/null 2>&1
+sleep 1
+assert_file_not_exists "$BK_HOME/bk-called" "memory_backup_enabled: false なら自動バックアップしない"
 
 # テスト8: 既存のフックも、ワーカーの claude -p の中では何もしない（再帰と、要約用セッションへの注入・記録を防ぐ）
 for H in on-session-start.sh on-prompt.sh post-edit.sh; do

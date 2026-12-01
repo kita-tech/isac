@@ -31,6 +31,7 @@ show_help() {
     echo "  init          現在のディレクトリでプロジェクト初期化"
     echo "  status        現在のプロジェクト状態とバージョン情報を表示"
     echo "  projects      登録済みプロジェクト一覧"
+    echo "  backup        Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧）"
     echo "  help          このヘルプを表示"
     echo "  version       バージョン表示"
     echo ""
@@ -1219,6 +1220,17 @@ get_memory_url() {
     echo "${url:-http://localhost:8100}"
 }
 
+# Memory Service のデータベースのバックアップ（.claude/hooks/memory-backup.py を使う。セッション開始時にも 24 時間ごとに自動で取る）
+cmd_backup() {
+    local script="${ISAC_GLOBAL_DIR}/hooks/memory-backup.py"
+    [ -f "${ISAC_SOURCE_DIR}/.claude/hooks/memory-backup.py" ] && script="${ISAC_SOURCE_DIR}/.claude/hooks/memory-backup.py"
+    if [ ! -f "${script}" ]; then
+        echo -e "${RED}memory-backup.py が見つからない（isac update を実行すること）${NC}" >&2
+        return 1
+    fi
+    python3 "${script}" "$@"
+}
+
 # メイン
 case "${1:-}" in
     install)
@@ -1237,6 +1249,10 @@ case "${1:-}" in
         ;;
     projects)
         cmd_projects
+        ;;
+    backup)
+        shift
+        cmd_backup "$@"
         ;;
     version|--version|-v)
         show_version

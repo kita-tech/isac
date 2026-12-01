@@ -114,6 +114,7 @@ isac/
 │   │   ├── on-prompt.sh         # 記憶検索
 │   │   ├── on-auto-summary.sh   # 自動要約のきっかけ（Stop/PreCompact/SessionEnd/SessionStart。ワーカーを裏で起動するだけ）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー（会話の記録を別の Claude に要約させて記憶に保存）
+│   │   ├── memory-backup.py     # 記憶のデータベースのバックアップ（isac backup とセッション開始時の自動バックアップ）
 │   │   ├── post-edit.sh         # 記憶保存
 │   │   ├── resolve-project.sh   # プロジェクトID解決
 │   │   ├── save-memory.sh       # AI分類結果の記憶保存
@@ -149,6 +150,7 @@ isac init               # プロジェクト初期化（既存プロジェクト
 isac status             # 状態表示（バージョン情報含む）
 isac status --no-cache  # キャッシュを使わず最新情報を取得
 isac projects           # プロジェクト一覧
+isac backup             # Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧。セッション開始時にも24時間ごとに自動で取る）
 ```
 
 ### バージョン確認

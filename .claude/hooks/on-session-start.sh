@@ -160,6 +160,18 @@ if [ "${MEMORY_STATUS}" = "ok" ]; then
     fi
 fi
 
+# ========================================
+# 5. 記憶のデータベースの自動バックアップ（最後のバックアップから 24 時間たっていれば、裏で取る）
+#    config.yaml の memory_backup_enabled: false で止められる。結果は ~/.isac/logs/memory-backup.log
+# ========================================
+if [ "${MEMORY_STATUS}" = "ok" ] && [ "${ISAC_SKIP_BACKUP:-}" != "1" ]; then
+    BACKUP_ENABLED=$(grep -E '^memory_backup_enabled:' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/^memory_backup_enabled:[[:space:]]*//' | tr -d '"'"'" || true)
+    BACKUP_SCRIPT="${ISAC_GLOBAL_DIR}/hooks/memory-backup.py"
+    if [ "${BACKUP_ENABLED}" != "false" ] && [ -f "${BACKUP_SCRIPT}" ] && command -v python3 > /dev/null 2>&1; then
+        nohup python3 "${BACKUP_SCRIPT}" --if-older-than-hours 24 --quiet < /dev/null > /dev/null 2>&1 &
+    fi
+fi
+
 isac_log "on-session-start" "OK project=${PROJECT_ID:-none} memory=$MEMORY_STATUS update=$UPDATE_STATUS"
 
 exit 0
