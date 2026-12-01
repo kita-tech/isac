@@ -271,10 +271,15 @@ INSTRUCTIONS = """あなたは開発チームの記憶係。下の「会話の�
 
 【話題の key】同じ話題の続きは、下の「このセッションで書いた記憶」と同じ topic を使う（同じ記憶を育てる）。新しい話題なら英小文字・数字・ハイフンで 40 文字以内の topic を作る。
 
+【共有範囲（scope）】既定は "project"（このプロジェクトだけの記憶）。"global"（全プロジェクトで共有）にしてよいのは、type=knowledge で、
+特定のプロジェクトに依らないツール・環境・言語・ライブラリについての知見（例: Claude Code や ISAC の使い方・はまり方、シェルや git の挙動）だけ。
+プロジェクト名、このリポジトリのファイルや設計、PR・チケットの番号、業務の仕様に触れるものは project。global は全プロジェクトの作業に
+注入されるので、迷ったら project にする。
+
 【検索語】記憶ごとに、同じ話題の既存の記憶を探すための検索語を 5 つまで付ける（主要な語、言い換え、日本語と英語の両方、略称、関係するファイル名）。
 
 【出力】次の JSON だけを ```json と ``` で囲んで返す。書くべきことが無ければ memories は空配列。
-{"memories": [{"topic": "...", "type": "knowledge" | "work", "content": "本文（1500文字以内。それだけ読んで分かるように、関係するファイルや前提を入れる）", "summary": "200文字以内の要約", "tags": ["..."], "queries": ["..."]}]}
+{"memories": [{"topic": "...", "type": "knowledge" | "work", "scope": "project" | "global", "content": "本文（1500文字以内。それだけ読んで分かるように、関係するファイルや前提を入れる）", "summary": "200文字以内の要約", "tags": ["..."], "queries": ["..."]}]}
 """
 
 
@@ -348,9 +353,31 @@ def parse_memories(text: str) -> list[dict]:
         mtype = item.get("type") if item.get("type") in ("knowledge", "work") else "knowledge"
         tags = [str(t)[:40] for t in (item.get("tags") or []) if isinstance(t, (str, int))][:5]
         queries = [str(q).strip()[:100] for q in (item.get("queries") or []) if isinstance(q, str) and q.strip()][:5]
-        out.append({"topic": topic, "type": mtype, "content": content[:3000],
+        scope = "global" if item.get("scope") == "global" and mtype == "knowledge" else "project"
+        out.append({"topic": topic, "type": mtype, "scope": scope, "content": content[:3000],
                     "summary": str(item.get("summary", "")).strip()[:200] or None, "tags": tags, "queries": queries})
     return out
+
+
+# global にしてはいけない手がかり（プロジェクト固有の内容）。要約役が global としても、これに当たれば project に戻す
+_PROJECT_SPECIFIC_RE = re.compile(r"(#\d{2,}|\bPR\s*#?\d+|\b[A-Z][A-Z0-9]+-(?:[A-Z]+-)?\d+\b)")
+
+
+def settle_scope(mem: dict, project_id: str, state: dict) -> str:
+    """記憶の共有範囲を決める。global は、要約役の判断に加えて機械的な確認を通ったものだけ。
+
+    - 本文か要約に、プロジェクト ID・PR / issue の番号・チケット番号（ABC-123、ABC-B-123）があれば project に戻す
+    - 同じセッションで一度 project で書いた話題は、以後も project のまま（key は scope ごとなので、変えると記憶が二重になる）。逆も同じ
+    """
+    prev = (state.get("key_scopes") or {}).get(mem["topic"])
+    if prev:
+        return prev
+    if mem.get("scope") != "global":
+        return "project"
+    text = f"{mem['content']}\n{mem.get('summary') or ''}"
+    if (project_id and project_id.lower() in text.lower()) or _PROJECT_SPECIFIC_RE.search(text):
+        return "project"
+    return "global"
 
 
 # ============================================================
@@ -382,7 +409,8 @@ def find_candidates(url: str, project_id: str, session_id: str, draft: dict) -> 
     found: dict[str, dict] = {}
     queries = list(draft.get("queries") or []) + [draft.get("summary") or draft["content"][:100]]
     for q in queries:
-        params = urllib.parse.urlencode({"query": q, "scope": "project", "scope_id": project_id, "limit": 5, "fallback": "false"})
+        where = {"scope": "global"} if draft.get("scope") == "global" else {"scope": "project", "scope_id": project_id}
+        params = urllib.parse.urlencode({"query": q, **where, "limit": 5, "fallback": "false"})
         for m in http_json("GET", f"{url}/search?{params}").get("memories", []):
             if m.get("type") in ("decision", "knowledge") and m.get("session_id") != session_id and m["id"] not in found:
                 found[m["id"]] = m
@@ -549,11 +577,12 @@ def filter_sensitive(text: str) -> str:
 def build_operations(memories: list[dict], session_id: str, project_id: str, source_ref: str, provisional: bool) -> list[dict]:
     ops = []
     for mem in memories:
+        scope = mem.get("scope", "project")
         entry = {
             "content": filter_sensitive(mem["content"]),
             "type": mem["type"],
-            "scope": "project",
-            "scope_id": project_id,
+            "scope": scope,
+            "scope_id": project_id if scope == "project" else None,
             "importance": 0.5 if mem["type"] == "knowledge" else 0.3,
             "tags": mem["tags"],
             "source": SOURCE,
@@ -570,7 +599,8 @@ def build_operations(memories: list[dict], session_id: str, project_id: str, sou
 
 def finalize_session(url: str, session_id: str, project_id: str) -> int:
     """このセッションが書いた暫定の記憶を確定させる（provisional=false）。確定した件数を返す。"""
-    q = urllib.parse.urlencode({"query": "*", "scope_id": project_id, "session_id": session_id,
+    # global の記憶も確定させるので scope_id では絞らない（セッション ID で十分に絞れる）
+    q = urllib.parse.urlencode({"query": "*", "session_id": session_id,
                                 "source": SOURCE, "provisional": "true", "limit": 100})
     found = http_json("GET", f"{url}/search?{q}").get("memories", [])
     for m in found:
@@ -636,6 +666,8 @@ def process_session(session_id: str, transcript: Path, project_dir: str, event: 
         tokens_in += int(usage.get("input_tokens", 0) or 0) + int(usage.get("cache_read_input_tokens", 0) or 0)
         tokens_out += int(usage.get("output_tokens", 0) or 0)
         memories = parse_memories(text)
+        for mem in memories:
+            mem["scope"] = settle_scope(mem, project_id, state)
         ref = f"{transcript}#L{start + 1}-L{start + delta['lines']}"
 
         # 書くときの突き合わせ（既存の記憶と、同じ・覆した・古くなった）
@@ -664,6 +696,7 @@ def process_session(session_id: str, transcript: Path, project_dir: str, event: 
             written += len(ops)
             for mem in stored:
                 state.setdefault("keys", {})[mem["topic"]] = (mem.get("summary") or mem["content"])[:200]
+                state.setdefault("key_scopes", {})[mem["topic"]] = mem["scope"]
         for a in approved:
             if a["action"] == "flag":
                 http_json("POST", f"{url}/memory/{a['memory']['id']}/feedback", {

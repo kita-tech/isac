@@ -537,3 +537,86 @@ class TestFirstRunBacklog:
         t = write_transcript(tmp_path / "t.jsonl", [user(f"発言 {i}") for i in range(12)])
         W.process_session("s", t, "", "stop", {})
         assert "skipped_backlog_lines" not in W.load_state("s")
+
+
+# ======================================================================
+# 共有範囲（project / global）
+# ======================================================================
+
+class TestScope:
+    M = lambda self, **kw: {"topic": "t", "type": "knowledge", "scope": "global", "content": "Claude Code の Bash は入れ子の $(...) を拒否することがある", "summary": None, **kw}
+
+    def test_parse_scope(self, W):
+        reply = '```json\n{"memories": [' \
+            '{"topic": "a", "type": "knowledge", "scope": "global", "content": "c"},' \
+            '{"topic": "b", "type": "work", "scope": "global", "content": "c"},' \
+            '{"topic": "c", "type": "knowledge", "content": "c"},' \
+            '{"topic": "d", "type": "knowledge", "scope": "team", "content": "c"}]}\n```'
+        assert [m["scope"] for m in W.parse_memories(reply)] == ["global", "project", "project", "project"]   # work と不明は project
+
+    def test_prompt_explains_scope(self, W):
+        p = W.build_prompt("x", {}, "p", final=False)
+        assert "【共有範囲（scope）】" in p and "迷ったら project" in p and '"scope": "project" | "global"' in p
+
+    @pytest.mark.parametrize("content", [
+        "sample-app の Bash で入れ子の $(...) が拒否された",     # プロジェクト ID
+        "PR#394 のレビューで分かった",                                # PR 番号
+        "PR 12 で分かった",
+        "#123 の件",
+        "PROJ-B-1249 の作業中に分かった",                            # チケット番号
+        "ABC-123 の件",
+    ])
+    def test_project_specific_content_stays_project(self, W, content):
+        assert W.settle_scope(self.M(content=content), "sample-app", {}) == "project"
+
+    def test_project_specific_summary_stays_project(self, W):
+        assert W.settle_scope(self.M(summary="PROJ-B-1 で判明"), "p", {}) == "project"
+
+    def test_generic_tool_knowledge_is_global(self, W):
+        assert W.settle_scope(self.M(), "sample-app", {}) == "global"
+        assert W.settle_scope(self.M(scope="project"), "sample-app", {}) == "project"
+
+    def test_scope_is_sticky_within_session(self, W):
+        assert W.settle_scope(self.M(), "p", {"key_scopes": {"t": "project"}}) == "project"
+        assert W.settle_scope(self.M(scope="project"), "p", {"key_scopes": {"t": "global"}}) == "global"
+
+    def test_build_operations_global_has_no_scope_id(self, W):
+        ops = W.build_operations([{**self.M(), "tags": []}], "s", "proj", "r", provisional=True)
+        assert (ops[0]["entry"]["scope"], ops[0]["entry"]["scope_id"]) == ("global", None)
+
+
+@pytest.mark.skipif(not _service_up(), reason="テスト用の Memory Service に繋がらない")
+class TestScopeEndToEnd:
+    def test_global_memory_is_stored_finalized_and_injected_elsewhere(self, W, tmp_path, monkeypatch):
+        sid = f"sess-{uuid.uuid4().hex[:8]}"
+        marker = f"ZQX{uuid.uuid4().hex[:6]}"
+        reply = {"result": "```json\n" + json.dumps({"memories": [
+            {"topic": "bash-nested", "type": "knowledge", "scope": "global", "content": f"Bash 3.2 は入れ子の $(...) を拒否する {marker}", "summary": f"入れ子の $(...) {marker}"},
+            {"topic": "proj-thing", "type": "knowledge", "scope": "global", "content": "PR#12 で分かったこのリポジトリの事情"},
+        ]}, ensure_ascii=False) + "\n```"}
+        (tmp_path / "reply.json").write_text(json.dumps(reply, ensure_ascii=False))
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f'#!/bin/bash\ncat > /dev/null\ncat "{tmp_path}/reply.json"\n')
+        stub.chmod(0o755)
+        monkeypatch.setenv("ISAC_AUTO_SUMMARY_CLAUDE_CMD", str(stub))
+        monkeypatch.setenv("MEMORY_SERVICE_URL", TEST_URL)
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        pid = f"scope-test-{uuid.uuid4().hex[:8]}"
+        (proj / ".isac.yaml").write_text(f"project_id: {pid}\n")
+        t = write_transcript(tmp_path / "t.jsonl", [user("Bash の話")])
+        W.process_session(sid, t, str(proj), "pre-compact", {})
+        mems = json.loads(urllib.request.urlopen(f"{TEST_URL}/search?query=*&session_id={sid}&source=auto-summary").read())["memories"]
+        by = {m["key"].split(":")[-1]: m for m in mems}
+        assert (by["bash-nested"]["scope"], by["bash-nested"]["scope_id"]) == ("global", None)
+        assert (by["proj-thing"]["scope"], by["proj-thing"]["scope_id"]) == ("project", pid)   # PR 番号があるので project に戻る
+        assert W.load_state(sid)["key_scopes"] == {"bash-nested": "global", "proj-thing": "project"}
+        # セッションの終わりに、global の記憶も確定する
+        W.process_session(sid, t, str(proj), "session-end", {})
+        mems = json.loads(urllib.request.urlopen(f"{TEST_URL}/search?query=*&session_id={sid}&source=auto-summary").read())["memories"]
+        assert all(m["provisional"] is False for m in mems)
+        # 別のプロジェクトの作業にも注入される
+        body = json.dumps({"query": f"入れ子 {marker}"}).encode()
+        req = urllib.request.Request(f"{TEST_URL}/context/other-project-{uuid.uuid4().hex[:6]}", data=body, headers={"Content-Type": "application/json"}, method="POST")
+        ctx = json.loads(urllib.request.urlopen(req).read())
+        assert any(marker in m["content"] for m in ctx["global_knowledge"])
