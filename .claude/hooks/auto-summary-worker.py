@@ -569,17 +569,33 @@ def http_json(method: str, url: str, body: dict | None = None, timeout: int = 15
         return json.loads(r.read().decode() or "{}")
 
 
+class SensitiveFilterError(RuntimeError):
+    """機密情報のフィルタを通せなかった（そのまま保存すると、マスクされないままチームに共有されうる）"""
+
+
 def filter_sensitive(text: str) -> str:
-    """sensitive-filter.sh を通し、検出されたらマスキング後の文を返す。フィルタが使えなければ元の文。"""
+    """sensitive-filter.sh を通し、検出されたらマスキング後の文を返す。
+
+    フィルタが無い・失敗した・結果を読めないときは SensitiveFilterError を出す（保存しない側に倒す）。
+    以前は元の文をそのまま返していたため、フィルタが動かないと機密情報がマスクされずに共有ストアへ入りえた。
+    例外は main で error としてログに残り、処理位置を進めないので、次のきっかけでやり直す。
+    """
     script = HOOKS_DIR / "sensitive-filter.sh"
     if not script.exists():
-        return text
+        raise SensitiveFilterError(f"機密情報のフィルタが無い: {script}")
     try:
         p = subprocess.run(["bash", str(script)], input=text, capture_output=True, text=True, timeout=10)
         r = json.loads(p.stdout)
-        return r.get("filtered") or text if r.get("is_sensitive") else text
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return text
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise SensitiveFilterError(f"機密情報のフィルタに失敗: {type(e).__name__}") from e
+    if not isinstance(r, dict) or "is_sensitive" not in r:
+        raise SensitiveFilterError("機密情報のフィルタの結果を読めない")
+    if r.get("is_sensitive"):
+        filtered = r.get("filtered")
+        if not filtered:
+            raise SensitiveFilterError("機密情報を検出したが、マスク後の文が無い")
+        return filtered
+    return text
 
 
 def build_operations(memories: list[dict], session_id: str, project_id: str, source_ref: str, provisional: bool) -> list[dict]:

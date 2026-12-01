@@ -56,6 +56,25 @@ PATTERNS=(
     # JWT
     "jwt:eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"
 
+    # ISAC の Memory Service の API キー（generate_api_key: isac_ + token_urlsafe(32) = 43 文字）
+    "isac_api_key:isac_[A-Za-z0-9_-]{40,}"
+
+    # Anthropic / OpenAI の API キー
+    "anthropic_api_key:sk-ant-[A-Za-z0-9_-]{20,}"
+    "openai_api_key:\\bsk-(proj-)?[A-Za-z0-9_-]{20,}"
+
+    # Stripe の秘密鍵・制限付きキー（本番・テスト）
+    "stripe_key:\\b(sk|rk)_(live|test)_[A-Za-z0-9]{16,}"
+
+    # Google の API キー
+    "google_api_key:AIza[0-9A-Za-z_-]{35}"
+
+    # Slack の Incoming Webhook の URL（URL 自体が書き込みの資格情報）
+    "slack_webhook:https://hooks\\.slack\\.com/services/[A-Za-z0-9/_-]+"
+
+    # URL に埋め込まれた資格情報（scheme://user:password@host。redis / amqp / https など、DB 以外も）
+    "url_credentials:[a-z][a-z0-9+.-]*://[^/[:space:]:@]+:[^/[:space:]@]+@"
+
     # Context7 API Key
     "context7_api_key:ctx7sk-[0-9a-f-]{36}"
 
@@ -65,6 +84,7 @@ PATTERNS=(
     "github_token:ghu_[A-Za-z0-9]{36}"
     "github_token:ghs_[A-Za-z0-9]{36}"
     "github_token:ghr_[A-Za-z0-9]{36}"
+    "github_token:github_pat_[A-Za-z0-9_]{22,}"
 
     # Slack Token
     "slack_token:xoxb-[0-9A-Za-z-]+"

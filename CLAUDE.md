@@ -502,6 +502,7 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 | API 追加・変更 | CLAUDE.md（API セクション）、[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) |
 | 設計決定 | CLAUDE.md（技術的決定事項） |
 | Memory Service アーキテクチャ | [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) |
+| 認証・チームでの共有の手順 | [docs/TEAM_SHARING.md](docs/TEAM_SHARING.md) |
 | テスト設計 | [docs/TEST_DESIGN_GUIDE.md](docs/TEST_DESIGN_GUIDE.md) |
 
 ### 3. PR作成前チェックリスト

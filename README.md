@@ -269,6 +269,9 @@ memory_service_url: http://localhost:8100
 
 ### 共有サーバーモード
 
+手順の全体と、共有する前に知っておくこと（認証を有効にしても読み取りはプロジェクトで分かれていないこと、自動要約で会話の内容が
+共有されること、機密情報のフィルタが伏せられないもの）は [docs/TEAM_SHARING.md](docs/TEAM_SHARING.md) にまとめてある。
+
 1. Memory Serviceを共有サーバーにデプロイする。**先に認証を有効にしてから**（下の「認証」）、`docker-compose.yml` の待ち受けを
    `127.0.0.1:8100:8000` から公開する形（例 `8100:8000`）に変える。既定はこのマシン自身からしか届かない設定で、認証なしの
    Memory Service はキーを送らない呼び出しをすべて管理者として扱うため、認証なしで公開すると同じネットワークの誰でも記憶の
@@ -305,7 +308,11 @@ Memory Serviceは各記憶に `created_by` を記録します。
 - `.env`, `.env.*` ファイル
 - `*.pem`, `*.key` ファイル
 - `credentials.*`, `secrets.*` ファイル
-- APIキー、パスワード、トークンのパターン
+- APIキー、パスワード、トークンのパターン（AWS・GitHub・Slack・Notion・Context7・Anthropic・OpenAI・Stripe・Google・ISAC の
+  Memory Service のキー、秘密鍵、JWT、資格情報入りの URL など）
+
+自動要約は、保存の前に必ずこのフィルタを通す（フィルタが無い・失敗したときは保存しない）。パターン照合なので、顧客名・個人名・
+社内の固有名詞のような形の決まっていない機密は伏せられない（[docs/TEAM_SHARING.md](docs/TEAM_SHARING.md)）。
 
 ### 認証（オプション。チームで共有するサーバーでは必須）
 

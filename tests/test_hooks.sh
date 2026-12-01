@@ -329,6 +329,37 @@ RESULT=$(echo 'SLACK_BOT_TOKEN=xoxb-FAKE-TEST-TOKEN-VALUE' | bash "$HOOKS_DIR/se
 IS_SENSITIVE=$(echo "$RESULT" | jq -r '.is_sensitive')
 assert_equals "true" "$IS_SENSITIVE" "Slackトークン(xoxb-)を検出"
 
+# テスト8b: チームで共有する前に足したパターン（キーは実在しないダミー。GitHub のシークレットスキャンに
+# 当たらないよう、接頭辞と本体を分けて組み立てる）。マスク後の文に元の値が残らないことも確かめる
+check_masked() {
+    local name="$1" text="$2" secret="$3" r
+    r=$(printf '%s' "$text" | bash "$HOOKS_DIR/sensitive-filter.sh" 2>/dev/null)
+    if [ "$(printf '%s\n' "$r" | jq -r --arg n "$name" '.detected | index($n) != null')" = "true" ] \
+       && ! printf '%s\n' "$r" | jq -r '.filtered' | grep -qF -- "$secret"; then
+        echo -e "${GREEN}✓ PASS${NC}: ${name} を検出してマスクする"
+        PASSED=$((PASSED + 1))
+    else
+        echo -e "${RED}✗ FAIL${NC}: ${name} を検出・マスクできない: $r"
+        FAILED=$((FAILED + 1))
+    fi
+}
+FAKE="FAKEfakeFAKEfake0123456789abcdefABCDEF"
+V="isac_${FAKE}xyz";                       check_masked isac_api_key "key: $V です" "$V"
+V="sk-""ant-api03-${FAKE}";                check_masked anthropic_api_key "ANTHROPIC=$V" "$V"
+V="sk-""proj-${FAKE}";                     check_masked openai_api_key "OPENAI $V" "$V"
+V="sk_""live_${FAKE}";                     check_masked stripe_key "stripe $V" "$V"
+V="AIza""${FAKE}FAKEfakeFAKEfake";         V="${V:0:39}"; check_masked google_api_key "maps $V" "$V"
+V="https://hooks.slack.com/services/""TFAKE/BFAKE/${FAKE}"; check_masked slack_webhook "通知先 $V" "$V"
+check_masked url_credentials "REDIS_URL=redis://admin:fakepw123@cache.internal:6379/0" "fakepw123"
+V="github_""pat_${FAKE}";                  check_masked github_token "PAT $V" "$V"
+
+# テスト8c: よくある語・URL は誤検出しない
+for text in "task-management-system-for-the-team の設計" "https://github.com/kita-tech/isac/pull/120 を参照" \
+            "isac_curl を使う / isac_memory_api_key()" "ssh git@github.com:org/repo を clone" "disk-usage-alert-threshold を変更"; do
+    RESULT=$(printf '%s' "$text" | bash "$HOOKS_DIR/sensitive-filter.sh" 2>/dev/null)
+    assert_equals "false" "$(printf '%s\n' "$RESULT" | jq -r '.is_sensitive')" "誤検出しない: $text"
+done
+
 # テスト9: Slackトークン (xoxp-) の検出
 RESULT=$(echo 'xoxp-FAKE-TEST-TOKEN' | bash "$HOOKS_DIR/sensitive-filter.sh" 2>/dev/null)
 IS_SENSITIVE=$(echo "$RESULT" | jq -r '.is_sensitive')
