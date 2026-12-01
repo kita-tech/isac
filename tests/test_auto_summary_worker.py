@@ -620,3 +620,93 @@ class TestScopeEndToEnd:
         req = urllib.request.Request(f"{TEST_URL}/context/other-project-{uuid.uuid4().hex[:6]}", data=body, headers={"Content-Type": "application/json"}, method="POST")
         ctx = json.loads(urllib.request.urlopen(req).read())
         assert any(marker in m["content"] for m in ctx["global_knowledge"])
+
+
+# ======================================================================
+# 種類の固定と、1 件の失敗で保存全体を止めない（2026-12-01 の試験運用で、409 で要約が止まり続けた）
+# ======================================================================
+
+@pytest.mark.skipif(not _service_up(), reason="テスト用の Memory Service に繋がらない")
+class TestTypeStickyAndPartialBatch:
+    @pytest.fixture
+    def env(self, W, tmp_path, monkeypatch):
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f'#!/bin/bash\ncat > /dev/null\ncat "{tmp_path}/reply.json"\n')
+        stub.chmod(0o755)
+        monkeypatch.setenv("ISAC_AUTO_SUMMARY_CLAUDE_CMD", str(stub))
+        monkeypatch.setenv("MEMORY_SERVICE_URL", TEST_URL)
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        pid = f"sticky-test-{uuid.uuid4().hex[:8]}"
+        (proj / ".isac.yaml").write_text(f"project_id: {pid}\n")
+        return {"W": W, "tmp": tmp_path, "proj": proj, "pid": pid}
+
+    def reply(self, env, mems):
+        (env["tmp"] / "reply.json").write_text(json.dumps({"result": "```json\n" + json.dumps({"memories": mems}, ensure_ascii=False) + "\n```"}, ensure_ascii=False))
+
+    def mems(self, sid):
+        return {m["key"].split(":")[-1]: m for m in json.loads(urllib.request.urlopen(f"{TEST_URL}/search?query=*&session_id={sid}&source=auto-summary").read())["memories"]}
+
+    def test_type_is_sticky_per_topic(self, env):
+        W, sid = env["W"], f"sess-{uuid.uuid4().hex[:8]}"
+        t = write_transcript(env["tmp"] / "t.jsonl", [user("バックアップの話")])
+        self.reply(env, [{"topic": "backup", "type": "knowledge", "content": "バックアップは 14 世代"}])
+        W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
+        with open(t, "a") as f:
+            f.write(json.dumps(user("マージした")) + "\n")
+        self.reply(env, [{"topic": "backup", "type": "work", "content": "バックアップの PR をマージした"}])   # 種類を変えてきた
+        r = W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
+        assert r.startswith("ok: 記憶 1 件"), r
+        m = self.mems(sid)["backup"]
+        assert (m["type"], m["content"], m["revision"]) == ("knowledge", "バックアップの PR をマージした", 2)
+
+    def test_key_types_restored_for_old_state(self, env):
+        """種類を記録する前の状態のファイルでも、書いた記憶から種類を読み直して固定する"""
+        W, sid = env["W"], f"sess-{uuid.uuid4().hex[:8]}"
+        t = write_transcript(env["tmp"] / "t.jsonl", [user("バックアップの話")])
+        self.reply(env, [{"topic": "backup", "type": "knowledge", "content": "バックアップは 14 世代"}])
+        W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
+        st = W.load_state(sid)
+        st.pop("key_types")
+        W.save_state(sid, st)
+        with open(t, "a") as f:
+            f.write(json.dumps(user("続き")) + "\n")
+        self.reply(env, [{"topic": "backup", "type": "work", "content": "続き"}])
+        assert W.process_session(sid, t, str(env["proj"]), "pre-compact", {}).startswith("ok: 記憶 1 件")
+        assert W.load_state(sid)["key_types"] == {"backup": "knowledge"}
+
+    def test_one_rejected_op_does_not_block_others(self, env, monkeypatch):
+        """1 件が断られても、それを外してほかは保存し、処理位置も進める"""
+        W, sid = env["W"], f"sess-{uuid.uuid4().hex[:8]}"
+        # 別のセッションがこの key で work の記憶を書いている（種類の食い違いを起こす）
+        key = f"auto-summary:{sid}:clash"
+        req = urllib.request.Request(f"{TEST_URL}/store", data=json.dumps({"content": "先に書かれた", "type": "work", "scope": "project",
+                                     "scope_id": env["pid"], "key": key}).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req)
+        t = write_transcript(env["tmp"] / "t.jsonl", [user("二つの話")])
+        self.reply(env, [{"topic": "clash", "type": "knowledge", "content": "食い違う種類"},
+                         {"topic": "ok-topic", "type": "knowledge", "content": "これは保存できる"}])
+        r = W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
+        assert "記憶 1 件" in r and "保存できず外した 1 件" in r, r
+        assert "ok-topic" in self.mems(sid)
+        assert W.load_state(sid)["processed_lines"] == 1                 # 止まり続けない
+        assert "保存できない案を外した（HTTP 409" in W.LOG_FILE.read_text()
+        assert "clash" not in W.load_state(sid)["keys"]                    # 保存できなかった話題は記録しない
+
+
+class TestPostBatchUnits:
+    def test_server_error_is_raised(self, W, monkeypatch):
+        import io
+        def boom(*a, **k):
+            raise urllib.error.HTTPError("u", 503, "down", {}, io.BytesIO(b""))
+        monkeypatch.setattr(W, "http_json", boom)
+        with pytest.raises(urllib.error.HTTPError):
+            W.post_batch("http://x", [{"op": "store", "entry": {}}], "s")
+
+    def test_too_many_drops_raises(self, W, monkeypatch):
+        import io
+        def reject_first(method, url, body=None, timeout=15):
+            raise urllib.error.HTTPError(url, 409, "c", {}, io.BytesIO(json.dumps({"detail": {"failed_index": 0, "error": "x"}}).encode()))
+        monkeypatch.setattr(W, "http_json", reject_first)
+        with pytest.raises(RuntimeError):
+            W.post_batch("http://x", [{"op": "store", "entry": {}}] * 10, "s", max_drops=2)

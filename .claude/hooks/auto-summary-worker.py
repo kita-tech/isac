@@ -597,6 +597,48 @@ def build_operations(memories: list[dict], session_id: str, project_id: str, sou
     return ops
 
 
+def load_key_types(url: str, session_id: str) -> dict:
+    """このセッションが書いた記憶の話題ごとの種類（種類を記録する前の状態のファイルを補うため）"""
+    q = urllib.parse.urlencode({"query": "*", "session_id": session_id, "source": SOURCE, "limit": 100})
+    out = {}
+    for m in http_json("GET", f"{url}/search?{q}").get("memories", []):
+        key = m.get("key") or ""
+        prefix = f"{SOURCE}:{session_id}:"
+        if key.startswith(prefix):
+            out[key[len(prefix):]] = m.get("type")
+    return out
+
+
+def post_batch(url: str, ops: list[dict], session_id: str, max_drops: int = 5) -> list[int]:
+    """まとめて保存する。1 件が 4xx で断られたら（/batch は全部取り消す）、その 1 件を外して保存し直す。
+
+    保存できた操作の番号（ops の中の位置）を返す。外した操作はログに残す。1 件の不正な案のせいで、
+    同じセッションの要約がずっと止まる（失敗すると処理位置が進まず、同じ失敗を繰り返す）のを防ぐ。
+    サーバーの障害（5xx・接続できない）はそのまま例外にする（次のきっかけで再試行する）。
+    """
+    remaining = list(range(len(ops)))
+    for _ in range(max_drops + 1):
+        if not remaining:
+            return []
+        try:
+            http_json("POST", f"{url}/batch", {"operations": [ops[i] for i in remaining]})
+            return remaining
+        except urllib.error.HTTPError as e:
+            if not 400 <= e.code < 500:
+                raise
+            try:
+                detail = json.loads(e.read().decode() or "{}").get("detail", {})
+            except (ValueError, AttributeError):
+                detail = {}
+            idx = detail.get("failed_index") if isinstance(detail, dict) else None
+            if not isinstance(idx, int) or not 0 <= idx < len(remaining):
+                raise
+            dropped = remaining.pop(idx)
+            entry = ops[dropped].get("entry") or {}
+            log(f"{session_id} batch: 保存できない案を外した（HTTP {e.code}: {str(detail.get('error'))[:200]}）key={entry.get('key')}")
+    raise RuntimeError(f"保存できない案が {max_drops} 件を超えた")
+
+
 def finalize_session(url: str, session_id: str, project_id: str) -> int:
     """このセッションが書いた暫定の記憶を確定させる（provisional=false）。確定した件数を返す。"""
     # global の記憶も確定させるので scope_id では絞らない（セッション ID で十分に絞れる）
@@ -657,9 +699,11 @@ def process_session(session_id: str, transcript: Path, project_dir: str, event: 
 
     project_id = state.get("project_id") or resolve_project_id(project_dir)
     state["project_id"] = project_id
+    if state.get("keys") and "key_types" not in state:
+        state["key_types"] = load_key_types(url, session_id)
     written = 0
     tokens_in = tokens_out = 0
-    counts = {"skipped": 0, "superseded": 0, "flagged": 0, "reconcile_errors": 0}
+    counts = {"skipped": 0, "superseded": 0, "flagged": 0, "reconcile_errors": 0, "dropped": 0}
     for i, chunk in enumerate(delta["chunks"]):
         last_chunk = i == len(delta["chunks"]) - 1
         text, usage = call_claude(build_prompt(chunk, state, project_id, final and last_chunk), cfg, project_dir)
@@ -668,6 +712,11 @@ def process_session(session_id: str, transcript: Path, project_dir: str, event: 
         memories = parse_memories(text)
         for mem in memories:
             mem["scope"] = settle_scope(mem, project_id, state)
+            # 同じ話題の記憶の種類はセッションの中で固定する。key が同じ記憶の種類は変えられず（Memory Service は 409）、
+            # 要約役が続きを knowledge → work のように書き分けると保存が止まっていた（2026-12-01 の試験運用で観測）
+            prev_type = (state.get("key_types") or {}).get(mem["topic"])
+            if prev_type:
+                mem["type"] = prev_type
         ref = f"{transcript}#L{start + 1}-L{start + delta['lines']}"
 
         # 書くときの突き合わせ（既存の記憶と、同じ・覆した・古くなった）
@@ -692,11 +741,14 @@ def process_session(session_id: str, transcript: Path, project_dir: str, event: 
             if supersedes.get(i):
                 op["entry"]["supersedes"] = supersedes[i]
         if ops:
-            http_json("POST", f"{url}/batch", {"operations": ops})
-            written += len(ops)
-            for mem in stored:
+            saved = post_batch(url, ops, session_id)
+            written += len(saved)
+            for i in saved:
+                mem = stored[i]
                 state.setdefault("keys", {})[mem["topic"]] = (mem.get("summary") or mem["content"])[:200]
                 state.setdefault("key_scopes", {})[mem["topic"]] = mem["scope"]
+                state.setdefault("key_types", {})[mem["topic"]] = mem["type"]
+            counts["dropped"] += len(ops) - len(saved)
         for a in approved:
             if a["action"] == "flag":
                 http_json("POST", f"{url}/memory/{a['memory']['id']}/feedback", {
@@ -716,6 +768,7 @@ def process_session(session_id: str, transcript: Path, project_dir: str, event: 
     return (f"ok: 記憶 {written} 件、確定 {finalized} 件、重複で保存せず {counts['skipped']} 件、置き換え {counts['superseded']} 件、"
             f"要確認の印 {counts['flagged']} 件、"
             + (f"突き合わせ失敗 {counts['reconcile_errors']} 回、" if counts["reconcile_errors"] else "")
+            + (f"保存できず外した {counts['dropped']} 件、" if counts["dropped"] else "")
             + f"tokens in={tokens_in} out={tokens_out}")
 
 
