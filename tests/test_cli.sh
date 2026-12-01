@@ -333,6 +333,79 @@ cd "$SCRIPT_DIR"
 echo ""
 
 # ========================================
+# テスト12.5b: settings.json が git で管理されている（チームで共有）なら、ISAC の設定は settings.local.json に書く
+# （ISAC のフックは本人の ~/.isac へのリンクを呼ぶので、共有の settings.json に書くと ISAC の無いメンバーでエラーになる）
+# ========================================
+echo -e "${BLUE}テスト12.5b: 共有の settings.json を汚さない${NC}"
+echo "----------------------------------------"
+TS_DIR=$(mktemp -d)
+cd "$TS_DIR"
+git init -q . && git config user.email t@example.com && git config user.name t
+mkdir -p .claude
+printf '{\n  "permissions": {\n    "allow": ["Bash(git:*)"]\n  }\n}\n' > .claude/settings.json
+printf 'node_modules/\n' > .gitignore
+git add .claude/settings.json .gitignore && git commit -q -m init
+"$ISAC_CMD" init tracked-settings-test --yes > "$TS_DIR/out1.txt" 2>&1
+if [ -z "$(git status --porcelain .claude/settings.json)" ]; then
+    test_pass "git 管理下の settings.json は書き換えない"
+else
+    test_fail "共有の settings.json が変わった" "$(git diff .claude/settings.json | head -20)"
+fi
+if jq -e '.hooks.UserPromptSubmit and (.permissions.allow | index("Bash(isac-curl:*)"))' .claude/settings.local.json > /dev/null 2>&1; then
+    test_pass "ISAC の許可設定とフックは settings.local.json に書く"
+else
+    test_fail "settings.local.json" "$(cat .claude/settings.local.json 2>&1 | head -5)"
+fi
+if git check-ignore -q .claude/settings.local.json && grep -q "settings.local.json" .git/info/exclude && [ -z "$(git status --porcelain .gitignore)" ]; then
+    test_pass "settings.local.json は .git/info/exclude で git から外す（チームの .gitignore は変えない）"
+else
+    test_fail "settings.local.json の除外" "$(cat .git/info/exclude; git status --porcelain)"
+fi
+if [ -z "$(git status --porcelain .gitignore)" ] && git check-ignore -q .isac.secrets.yaml; then
+    test_pass "git 管理下の .gitignore は変えず、.isac.secrets.yaml は .git/info/exclude で外す"
+else
+    test_fail "共有の .gitignore" "$(git diff .gitignore; git check-ignore -v .isac.secrets.yaml)"
+fi
+cp .claude/settings.local.json "$TS_DIR/local1.json"
+"$ISAC_CMD" init tracked-settings-test --yes > "$TS_DIR/out2.txt" 2>&1
+if cmp -s .claude/settings.local.json "$TS_DIR/local1.json" && [ "$(grep -c 'settings.local.json' .git/info/exclude)" = "1" ] \
+   && [ "$(grep -c '^\.isac\.secrets\.yaml$' .git/info/exclude)" = "1" ]; then
+    test_pass "再 init は冪等（settings.local.json も exclude も増えない）"
+else
+    test_fail "再 init の冪等性" "$(grep -c 'settings.local.json' .git/info/exclude)"
+fi
+# 以前の isac init が共有の settings.json に書いたフックが残っていれば、戻し方を知らせる（自動では戻さない）
+jq --slurpfile l .claude/settings.local.json '.hooks = $l[0].hooks' .claude/settings.json > "$TS_DIR/s.json" && cat "$TS_DIR/s.json" > .claude/settings.json
+OUT=$("$ISAC_CMD" init tracked-settings-test --yes 2>&1)
+if echo "$OUT" | grep -q "git checkout -- .claude/settings.json" && ! git diff --quiet .claude/settings.json; then
+    test_pass "共有の settings.json に残った ISAC のフックは、戻し方を知らせて自動では触らない"
+else
+    test_fail "残ったフックの案内" "$OUT"
+fi
+cd "$SCRIPT_DIR"
+rm -rf "$TS_DIR"
+
+# git で管理されていない settings.json（ほかのプロジェクトの多く）は、従来どおり settings.json に書く
+NT_DIR=$(mktemp -d)
+cd "$NT_DIR"
+git init -q .
+"$ISAC_CMD" init untracked-settings-test --yes > /dev/null 2>&1
+if jq -e '.hooks.UserPromptSubmit' .claude/settings.json > /dev/null 2>&1 && [ ! -f .claude/settings.local.json ]; then
+    test_pass "git で管理されていない settings.json には、従来どおり書く"
+else
+    test_fail "管理外の settings.json" "$(ls -la .claude)"
+fi
+if [ ! -f .gitignore ] && git check-ignore -q .isac.secrets.yaml; then
+    test_pass ".gitignore が無い git のリポジトリでも .isac.secrets.yaml を git から外す"
+else
+    test_fail ".gitignore が無いときの secrets" "$(ls -a)"
+fi
+cd "$SCRIPT_DIR"
+rm -rf "$NT_DIR"
+
+echo ""
+
+# ========================================
 # テスト12.6: isac-curl（API キーを付けて Memory Service を呼ぶ）
 # ========================================
 echo -e "${BLUE}テスト12.6: isac-curl${NC}"
