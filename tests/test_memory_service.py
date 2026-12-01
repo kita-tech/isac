@@ -3689,3 +3689,180 @@ class TestBatch:
     def test_invalid_entry_in_batch(self):
         r = requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "store", "entry": _entry("batch-x", "   ")}]})
         assert r.status_code == 422 and r.json()["detail"]["failed_index"] == 0   # /store と同じく空の本文は 422
+
+
+# ======================================================================
+# /context の改善（docs/DESIGN_memory_api_v2.md の PR 3）
+# ======================================================================
+
+class TestContextPost:
+    def _seed(self):
+        pid = f"ctxpost-{uuid.uuid4().hex[:8]}"
+        mid = requests.post(f"{BASE_URL}/store", json={"content": "署名付きクッキーで配信を保護する", "type": "decision",
+                                                      "scope": "project", "scope_id": pid}).json()["id"]
+        return pid, mid
+
+    def test_post_matches_get(self):
+        pid, mid = self._seed()
+        g = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "署名付きクッキー"}).json()
+        p = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "署名付きクッキー"}).json()
+        assert [m["id"] for m in g["project_decisions"]] == [m["id"] for m in p["project_decisions"]] == [mid]
+        assert p["my_todos"] == []
+
+    def test_post_long_query(self):
+        """URL に載らない長さのクエリでも受け付ける"""
+        pid, mid = self._seed()
+        r = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "署名付きクッキー " * 2000})
+        assert r.status_code == 200 and mid in [m["id"] for m in r.json()["project_decisions"]]
+
+    @pytest.mark.parametrize("body", [{}, {"query": ""}, {"query": "x" * 20001}, {"query": "x", "category": "nope"}])
+    def test_post_invalid(self, body):
+        assert requests.post(f"{BASE_URL}/context/x", json=body).status_code == 422
+
+    def test_debug_adds_score_and_terms(self):
+        pid, mid = self._seed()
+        m = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "署名付きクッキーの話", "debug": True}).json()["project_decisions"][0]
+        assert m["score"] > 0 and "署名付" in "".join(m["matched_terms"]) or "クッキー" in m["matched_terms"]
+        plain = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "署名付きクッキー"}).json()["project_decisions"][0]
+        assert plain["score"] is None and plain["matched_terms"] is None
+
+    def test_debug_fallback_has_zero_score(self):
+        pid, _ = self._seed()
+        m = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "zzzqqq", "debug": "true"}).json()["project_decisions"][0]
+        assert (m["score"], m["matched_terms"]) == (0.0, [])
+
+
+class TestContextMyTodos:
+    def _todo(self, pid, content, owner, status="pending"):
+        return requests.post(f"{BASE_URL}/store", json={"content": content, "type": "todo", "scope": "project", "scope_id": pid,
+                                                        "metadata": {"owner": owner, "status": status}}).json()["id"]
+
+    def test_only_my_pending_matching_todos(self):
+        pid = f"ctxtodo-{uuid.uuid4().hex[:8]}"
+        mine = self._todo(pid, "Webhook の署名検証を追加する", "me@example.com")
+        self._todo(pid, "Webhook のリトライを見直す", "other@example.com")       # 他人
+        self._todo(pid, "Webhook の監視を足す", "me@example.com", status="done")  # 完了済み
+        self._todo(pid, "README を直す", "me@example.com")                         # 一致しない
+        r = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "Webhook の対応を進める", "owner": "me@example.com"}).json()
+        assert [m["id"] for m in r["my_todos"]] == [mine]
+
+    def test_no_match_means_no_todos(self):
+        """一致が無いときは todo を入れない（ほかの層のような先頭 5 件のフォールバックはしない）"""
+        pid = f"ctxtodo-{uuid.uuid4().hex[:8]}"
+        self._todo(pid, "README を直す", "me@example.com")
+        r = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "zzzqqq", "owner": "me@example.com"}).json()
+        assert r["my_todos"] == []
+
+    def test_without_owner_no_todos(self):
+        pid = f"ctxtodo-{uuid.uuid4().hex[:8]}"
+        self._todo(pid, "Webhook の署名検証", "me@example.com")
+        assert requests.post(f"{BASE_URL}/context/{pid}", json={"query": "Webhook"}).json()["my_todos"] == []
+        assert requests.get(f"{BASE_URL}/context/{pid}", params={"query": "Webhook", "owner": "me@example.com"}).json()["my_todos"]
+
+    def test_todo_budget_is_limited(self):
+        """todo は max_tokens の 10% まで"""
+        pid = f"ctxtodo-{uuid.uuid4().hex[:8]}"
+        # 一致する todo は 4 件（候補 20 件の 2 割以下。2 割を超える語は手がかりにならないので使わない規則があるため）
+        for i in range(4):
+            self._todo(pid, f"Webhook の作業 {i} " + "詳細な手順を書いておく。" * 6, "me@example.com")
+        for i in range(16):
+            self._todo(pid, f"別の作業 {i}", "me@example.com")
+        r = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "Webhook", "owner": "me@example.com", "max_tokens": 2000}).json()
+        assert 0 < len(r["my_todos"]) < 4
+        assert sum(m["tokens"] for m in r["my_todos"]) <= 200
+
+
+class TestContextBudget:
+    """トークン予算を超える記憶があっても、層が空にならない（以前は超えた時点で残りを打ち切っていた）"""
+
+    def _dec(self, pid, content, importance):
+        return requests.post(f"{BASE_URL}/store", json={"content": content, "type": "decision", "scope": "project",
+                                                        "scope_id": pid, "importance": importance}).json()["id"]
+
+    def test_long_memory_is_truncated_not_dropped(self):
+        pid = f"budget-{uuid.uuid4().hex[:8]}"
+        long_id = self._dec(pid, "署名付きクッキーの決定。" + "経緯と理由を詳しく書いた文章。" * 400, 0.9)
+        short_id = self._dec(pid, "署名付きクッキーは 1 時間で失効させる", 0.5)
+        r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "署名付きクッキー", "max_tokens": 1000}).json()
+        got = {m["id"]: m for m in r["project_decisions"]}
+        assert set(got) == {long_id, short_id}            # 長い記憶で打ち切らない
+        assert got[long_id]["abridged"] == "truncated" and got[short_id]["abridged"] is None   # 書き手の要約が無いので切り詰め
+        assert got[long_id]["content"].endswith(f"全文は GET /memory/{long_id}）")
+        assert got[long_id]["content"].startswith("署名付きクッキーの決定。")
+        # 決定の層の予算（30%）に収まり、1 件は層の予算の半分まで
+        assert sum(m["tokens"] for m in r["project_decisions"]) <= 300
+        assert got[long_id]["tokens"] <= 150
+
+    def test_full_content_still_available(self):
+        pid = f"budget-{uuid.uuid4().hex[:8]}"
+        body = "署名付きクッキー " + "あ" * 5000
+        mid = self._dec(pid, body, 0.9)
+        requests.get(f"{BASE_URL}/context/{pid}", params={"query": "署名付きクッキー", "max_tokens": 500})
+        assert requests.get(f"{BASE_URL}/memory/{mid}").json()["content"] == body   # 保存されている本文は切り詰めない
+
+    def test_small_memories_fill_after_big_one(self):
+        pid = f"budget-{uuid.uuid4().hex[:8]}"
+        self._dec(pid, "Webhook の設計 " + "長い説明。" * 1000, 0.9)
+        small = [self._dec(pid, f"Webhook の小さな決定 {i}", 0.5) for i in range(3)]
+        r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "Webhook", "max_tokens": 1000}).json()
+        ids = [m["id"] for m in r["project_decisions"]]
+        assert all(s in ids for s in small)
+
+    def test_tiny_budget_returns_nothing_rather_than_fragments(self):
+        pid = f"budget-{uuid.uuid4().hex[:8]}"
+        self._dec(pid, "Webhook の設計 " + "長い説明。" * 1000, 0.9)
+        r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "Webhook", "max_tokens": 50}).json()
+        assert r["project_decisions"] == []   # 決定の層は 15 トークンしかなく、意味のある長さに切り詰められない
+
+
+class TestContextBudgetSummary:
+    """入りきらない記憶は、書き手が書いた要約があればそれに置き換える（1 行目からの機械的な要約は使わない）"""
+
+    def _dec(self, pid, content, **extra):
+        body = {"content": content, "type": "decision", "scope": "project", "scope_id": pid}
+        body.update(extra)
+        return requests.post(f"{BASE_URL}/store", json=body).json()["id"]
+
+    LONG = "署名付きクッキーの決定。" + "経緯と理由を詳しく書いた文章。" * 400
+
+    def test_writer_summary_replaces_long_content(self):
+        pid = f"budget-sum-{uuid.uuid4().hex[:8]}"
+        mid = self._dec(pid, self.LONG, summary="配信の認可は署名付きクッキー。有効期限は1時間。理由は CDN でのキャッシュ効率")
+        m = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "署名付きクッキー", "max_tokens": 1000}).json()["project_decisions"][0]
+        assert m["abridged"] == "summary"
+        assert m["content"] == f"配信の認可は署名付きクッキー。有効期限は1時間。理由は CDN でのキャッシュ効率（要約。全文は GET /memory/{mid}）"
+
+    def test_auto_summary_is_not_used(self):
+        pid = f"budget-sum-{uuid.uuid4().hex[:8]}"
+        mid = self._dec(pid, self.LONG)
+        assert requests.get(f"{BASE_URL}/memory/{mid}").json()["summary_source"] == "auto"
+        m = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "署名付きクッキー", "max_tokens": 1000}).json()["project_decisions"][0]
+        assert m["abridged"] == "truncated"
+
+    def test_too_long_writer_summary_falls_back_to_truncation(self):
+        pid = f"budget-sum-{uuid.uuid4().hex[:8]}"
+        self._dec(pid, self.LONG, summary="要約も長い。" * 300)
+        m = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "署名付きクッキー", "max_tokens": 1000}).json()["project_decisions"][0]
+        assert m["abridged"] == "truncated" and m["tokens"] <= 150
+
+    def test_short_content_is_kept_even_with_summary(self):
+        pid = f"budget-sum-{uuid.uuid4().hex[:8]}"
+        self._dec(pid, "署名付きクッキーを使う", summary="短い要約")
+        m = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "署名付きクッキー"}).json()["project_decisions"][0]
+        assert (m["abridged"], m["content"]) == (None, "署名付きクッキーを使う")
+
+    def test_summary_source_on_store_and_patch(self):
+        pid = f"budget-sum-{uuid.uuid4().hex[:8]}"
+        a = self._dec(pid, "本文", summary="書き手の要約")
+        b = self._dec(pid, "本文")
+        get = lambda i: requests.get(f"{BASE_URL}/memory/{i}").json()["summary_source"]
+        assert (get(a), get(b)) == ("writer", "auto")
+        requests.patch(f"{BASE_URL}/memory/{b}", json={"summary": "あとから書いた要約"})
+        assert get(b) == "writer"
+
+    def test_upsert_without_summary_resets_to_auto(self):
+        pid = f"budget-sum-{uuid.uuid4().hex[:8]}"
+        mid = self._dec(pid, "版1", summary="書き手の要約", key="k")
+        self._dec(pid, "版2の本文", key="k")
+        m = requests.get(f"{BASE_URL}/memory/{mid}").json()
+        assert (m["summary"], m["summary_source"]) == ("版2の本文", "auto")   # 古い要約を新しい本文に残さない

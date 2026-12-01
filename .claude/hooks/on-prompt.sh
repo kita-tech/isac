@@ -92,20 +92,46 @@ fi
 # URLエンコード（パス部分に使用するため）
 ENCODED_PROJECT_ID=$(printf '%s' "$PROJECT_ID" | jq -sRr @uri 2>/dev/null || printf '%s' "$PROJECT_ID" | sed 's/ /%20/g; s/&/%26/g; s/?/%3F/g; s/#/%23/g; s|/|%2F|g')
 
+# POST で取得する（プロンプト全文を URL に載せない）。セッション ID を渡すと自分の暫定の記憶も入り、
+# owner を渡すと自分の未完了の todo のうちプロンプトに関係するものが入る。古いサーバー（POST 非対応）なら GET に戻す。
+SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null || echo "")
+OWNER=$(git config user.email 2>/dev/null || echo "")
+CONTEXT_BODY=$(jq -n \
+    --arg query "$QUERY" \
+    --argjson max_tokens "${MAX_TOKENS:-2000}" \
+    --arg session_id "$SESSION_ID" \
+    --arg owner "$OWNER" \
+    '{query: $query[0:20000], max_tokens: $max_tokens}
+     + (if $session_id == "" then {} else {session_id: $session_id} end)
+     + (if $owner == "" then {} else {owner: $owner} end)' 2>/dev/null || echo "")
+
 CONTEXT=""
-if [ -n "$TEAM_ID" ]; then
-    CONTEXT=$(curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
-        --get \
-        --data-urlencode "query=$QUERY" \
-        --data-urlencode "max_tokens=$MAX_TOKENS" \
-        -H "X-Team-Id: $TEAM_ID" \
-        2>/dev/null || echo "")
-else
-    CONTEXT=$(curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
-        --get \
-        --data-urlencode "query=$QUERY" \
-        --data-urlencode "max_tokens=$MAX_TOKENS" \
-        2>/dev/null || echo "")
+if [ -n "$CONTEXT_BODY" ]; then
+    if [ -n "$TEAM_ID" ]; then
+        CONTEXT=$(curl -s -f --max-time 5 -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+            -H "Content-Type: application/json" -H "X-Team-Id: $TEAM_ID" \
+            -d "$CONTEXT_BODY" 2>/dev/null || echo "")
+    else
+        CONTEXT=$(curl -s -f --max-time 5 -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+            -H "Content-Type: application/json" \
+            -d "$CONTEXT_BODY" 2>/dev/null || echo "")
+    fi
+fi
+if [ -z "$CONTEXT" ]; then
+    if [ -n "$TEAM_ID" ]; then
+        CONTEXT=$(curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+            --get \
+            --data-urlencode "query=$QUERY" \
+            --data-urlencode "max_tokens=$MAX_TOKENS" \
+            -H "X-Team-Id: $TEAM_ID" \
+            2>/dev/null || echo "")
+    else
+        CONTEXT=$(curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+            --get \
+            --data-urlencode "query=$QUERY" \
+            --data-urlencode "max_tokens=$MAX_TOKENS" \
+            2>/dev/null || echo "")
+    fi
 fi
 
 # レスポンスが空または無効な場合はスキップ
@@ -156,6 +182,15 @@ if [ -n "$RECENT" ] && [ "$RECENT" != "null" ]; then
     echo ""
     echo "## 📝 最近の関連作業"
     echo "$RECENT"
+    HAS_CONTENT="true"
+fi
+
+# 自分の未完了のタスク（プロンプトに関係するもの）を出力
+MY_TODOS=$(echo "$CONTEXT" | jq -r '.my_todos[]? | "- \(.summary // .content[0:100])"' 2>/dev/null)
+if [ -n "$MY_TODOS" ] && [ "$MY_TODOS" != "null" ]; then
+    echo ""
+    echo "## ✅ 関連する自分の未完了タスク"
+    echo "$MY_TODOS"
     HAS_CONTENT="true"
 fi
 

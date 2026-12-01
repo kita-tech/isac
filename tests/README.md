@@ -132,6 +132,9 @@ pytest tests/test_text_match.py -v
 | TestRevisions | 上書きで以前の版が残ること、版の番号、失敗した更新で版が増えないこと、削除で履歴も消えること |
 | TestUpsertByKey | key での保存（同じ key は同じ記憶を上書き、再試行で重複しない、スコープごとの key、タイプ違いは 409、廃止済みは生き返らせない、自分自身を supersedes すると置き換え） |
 | TestBatch | まとめて保存・廃止（1つのトランザクション、失敗したら全部取り消し、失敗した番号、上限50件、不正な操作） |
+| TestContextPost | POST /context（GET と同じ結果、長いクエリ、不正な本文）、`debug` でのスコアと一致した語 |
+| TestContextMyTodos | 自分の未完了で一致する todo だけが入る、一致が無ければ入れない、`owner` なしでは入れない、予算の10% |
+| TestContextBudget / TestContextBudgetSummary | 予算を超える記憶で層を打ち切らない、書き手の要約への置き換え、先頭からの切り詰め、要約の出どころ（writer / auto） |
 | TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）と、合成した評価用データでの上位3件の的中 |
 
 ### 起動時のデータ移行の単体テスト (`test_migrations.py`)

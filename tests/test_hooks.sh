@@ -451,6 +451,22 @@ else
     PASSED=$((PASSED + 1))
 fi
 
+# テスト1b: 自分の未完了の todo のうち、プロンプトに関係するものを出す（POST /context の owner）
+echo "project_id: test-on-prompt-todo" > "$TEST_DIR/.isac.yaml"
+printf '[user]\n\temail = hook-tester@example.com\n' > "$TEST_DIR/gitconfig"
+curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"署名付きクッキーの有効期限を見直す","type":"todo","scope":"project","scope_id":"test-on-prompt-todo","metadata":{"owner":"hook-tester@example.com"}}' > /dev/null
+curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"関係のないタスク","type":"todo","scope":"project","scope_id":"test-on-prompt-todo","metadata":{"owner":"hook-tester@example.com"}}' > /dev/null
+OUTPUT=$(echo '{"prompt":"署名付きクッキーの件を進めたい","session_id":"hook-sess"}' | GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "関連する自分の未完了タスク" "on-prompt.shが関係する自分のtodoを出力"
+assert_contains "$OUTPUT" "署名付きクッキーの有効期限を見直す" "関係するtodoの本文が出る"
+assert_not_contains "$OUTPUT" "関係のないタスク" "関係しないtodoは出ない"
+
+# テスト1c: URL に載らない長いプロンプト（POST で送る）でもエラーにならない
+LONG_PROMPT=$(python3 -c 'print("署名付きクッキー " * 3000)')
+OUTPUT=$(jq -n --arg p "$LONG_PROMPT" '{prompt: $p}' | GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "署名付きクッキーの有効期限を見直す" "長いプロンプトでもコンテキストを取得"
+echo "project_id: isac" > "$TEST_DIR/.isac.yaml"
+
 # テスト2: 空のpromptではスキップ
 OUTPUT=$(echo '{"prompt":""}' | bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_empty "$OUTPUT" "空のpromptでは出力なし"

@@ -99,6 +99,16 @@ def rank(
 
     同じスコアのものは、渡された順（呼び出し側の並び。重要度順や新しい順）を保つ。
     """
+    return [(score, it) for score, it, _ in rank_detailed(items, query, text_of, tags_of)]
+
+
+def rank_detailed(
+    items: Sequence[T],
+    query: str,
+    text_of: Callable[[T], str],
+    tags_of: Callable[[T], Iterable[str]],
+) -> list[tuple[float, T, list[str]]]:
+    """rank と同じ順で、一致した検索語（スコアに効いたもの）も一緒に返す。検索の質を調べるときに使う。"""
     terms = extract_terms(query)
     if not terms or not items:
         return []
@@ -110,19 +120,22 @@ def rank(
     if n >= COMMON_MIN_DOCS:
         df = {t: (0 if c > n * COMMON_RATIO else c) for t, c in df.items()}
 
-    scored: list[tuple[float, int, T]] = []
+    scored: list[tuple[float, int, T, list[str]]] = []
     for idx, (it, (body, tags)) in enumerate(zip(items, docs)):
         score = 0.0
+        matched: list[str] = []
         for term, weight in terms:
             if df[term] == 0:
                 continue
             idf = math.log(1.0 + n / df[term])
             if term in tags:
                 score += weight * idf * TAG_BONUS
+                matched.append(term)
             elif term in body:
                 score += weight * idf
+                matched.append(term)
         if score > 0:
-            scored.append((score, idx, it))
+            scored.append((score, idx, it, matched))
 
     scored.sort(key=lambda x: (-x[0], x[1]))
-    return [(s, it) for s, _, it in scored]
+    return [(s, it, m) for s, _, it, m in scored]

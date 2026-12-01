@@ -174,15 +174,16 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
        ├──→ resolve-project.sh でプロジェクトID取得
        │
        ▼
-3. Memory Service の /context API をコール
+3. Memory Service の /context API をコール（POST。プロンプト全文・セッションID・git の user.email を渡す）
        │
        ├──→ Global Knowledge を取得（15%）
        ├──→ Team Knowledge を取得（15%）
        ├──→ Project Decisions を取得（30%）
-       └──→ Recent Work を取得（40%）
+       ├──→ Recent Work を取得（30%。owner を渡さないときは 40%）
+       └──→ 自分の未完了の todo のうち関係するものを取得（10%）
        │
        ▼
-4. トークン予算内で記憶を選択
+4. トークン予算内で記憶を選択（入りきらない記憶は、書き手の要約に置き換えるか先頭から切り詰める）
        │
        ▼
 5. コンテキストとしてClaude Code CLIに注入
@@ -228,7 +229,8 @@ CREATE TABLE memories (
     source_ref TEXT,                  -- 根拠の場所（会話の記録の位置、PR など）
     provisional INTEGER DEFAULT 0,    -- 暫定なら 1（/context に既定で入らない）
     revision INTEGER DEFAULT 1,       -- 版の番号（上書きのたびに 1 増える）
-    memory_key TEXT                   -- 呼び出し側が決める識別子（key での保存に使う）
+    memory_key TEXT,                  -- 呼び出し側が決める識別子（key での保存に使う）
+    summary_source TEXT               -- 要約を書き手が書いたか（writer）、1行目から機械的に作ったか（auto）
 );
 
 -- 版の履歴: 上書き（PATCH）の前の版
@@ -646,10 +648,23 @@ max_tokens = 2000 の場合
 │ Project Decisions                             │ 600 tokens │
 │ (30%)                                         │ (30%)      │
 ├────────────────────────────────────────────────────────────┤
-│ Project Recent Work                           │ 800 tokens │
-│ (40%)                                         │ (40%)      │
+│ Project Recent Work                           │ 600 tokens │
+│ (30%。owner を渡さないときは 40%)             │ (30%)      │
+├────────────────────────────────────────────────────────────┤
+│ My Todos（owner を渡したときだけ）            │ 200 tokens │
+│ (10%)                                         │ (10%)      │
 └────────────────────────────────────────────────────────────┘
 ```
+
+**層の中での選び方**: 関連の強い順に入れていき、予算に収まらない記憶は次のように短くして入れる。
+以前は、予算を超える記憶に当たった時点でその層の残りをすべて打ち切っていた（関連の最も強い記憶が長いと、その層に1件も入らなかった）。
+
+1. 1件が層の予算の半分を超える、または残りの予算を超える記憶は、短くする
+2. 書き手が書いた要約（`summary_source: writer`）が収まるなら、本文の代わりに要約を入れる（`abridged: "summary"`）
+3. そうでなければ、本文を先頭から切り詰める（`abridged: "truncated"`）。1行目から機械的に作った要約（`summary_source: auto`）は使わない
+4. 残りが40トークン未満で意味のある長さにならなければ、飛ばして次の記憶を見る（打ち切らない）
+
+短くした記憶の本文の末尾には「全文は GET /memory/{id}」と付く。保存されている本文は変わらない。
 
 **高橋（QAエンジニア）のコメント**:
 > 「この配分は経験則から来ている。プロジェクト固有の情報（決定+作業）が70%を占めるのは、
@@ -866,6 +881,7 @@ Claudeが今回の作業を分析して出力:
 | GET | /search | 記憶を検索 | オプション |
 | GET | /memory/{id} | 特定の記憶を取得 | オプション |
 | GET | /memory/{id}/revisions | 記憶の以前の版の一覧（古い順。今の版は含めない） | オプション |
+| POST | /context/{project_id} | コンテキスト取得（本文で受け取る版） | オプション |
 | POST | /batch | 複数の保存（key 付きの上書きを含む）と廃止を1つのトランザクションで行う | オプション |
 | PATCH | /memory/{id} | 記憶のコンテンツ・タグ・カテゴリ・重要度を更新 | オプション |
 | DELETE | /memory/{id} | 記憶を削除 | 必要 |
@@ -955,11 +971,15 @@ Claudeが今回の作業を分析して出力:
 - 成功: `{"results": [{"index": 0, "op": "store", "id": "...", "created": true, ...}, ...], "count": 2}`
 - 失敗: 失敗した操作の HTTP ステータス（404 / 409 / 422 など）で、`{"detail": {"failed_index": 1, "op": "store", "error": "..."}}`
 
-#### GET /context/{project_id} - コンテキスト取得
+#### GET / POST /context/{project_id} - コンテキスト取得
+
+POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字まで）。プロンプト全文を URL に載せないため、`on-prompt.sh` は POST を使う。
 
 **パラメータ**:
 - `query` (必須): 検索クエリ
 - `max_tokens` (オプション): 最大トークン数（デフォルト: 2000）
+- `owner` (オプション): この人の未完了の todo のうち、クエリに一致するものを `my_todos` に入れる（一致が無ければ空。予算の10%）
+- `debug` (オプション): `true` で各記憶に `score`（一致のスコア）と `matched_terms`（効いた検索語）を付ける
 - `session_id` (オプション): 暫定（`provisional`）の記憶は既定で含めない。指定すると、そのセッションが書いた暫定の記憶だけは含める
 
 **レスポンス**:
@@ -969,6 +989,7 @@ Claudeが今回の作業を分析して出力:
   "team_knowledge": [...],
   "project_decisions": [...],
   "project_recent": [...],
+  "my_todos": [...],
   "total_tokens": 1850
 }
 ```
