@@ -553,10 +553,18 @@ def memory_url(cfg: dict) -> str:
     return os.environ.get("MEMORY_SERVICE_URL") or cfg.get("memory_service_url") or "http://localhost:8100"
 
 
+def memory_api_key() -> str:
+    """Memory Service の API キー（環境変数 ISAC_MEMORY_API_KEY → ~/.isac/config.yaml の memory_api_key。無ければ空）"""
+    return os.environ.get("ISAC_MEMORY_API_KEY") or load_config().get("memory_api_key", "")
+
+
 def http_json(method: str, url: str, body: dict | None = None, timeout: int = 15) -> dict:
     data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"Content-Type": "application/json", "X-ISAC-Actor": ACTOR})
+    headers = {"Content-Type": "application/json", "X-ISAC-Actor": ACTOR}
+    key = memory_api_key()
+    if key:
+        headers["X-API-Key"] = key   # 認証を有効にした Memory Service でも動くように
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode() or "{}")
 

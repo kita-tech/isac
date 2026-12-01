@@ -106,10 +106,12 @@ claude doctor
 ```
 isac/
 ├── bin/
-│   └── isac               # メインCLI
+│   ├── isac               # メインCLI
+│   └── isac-curl          # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける）
 ├── .claude/               # Claude Code CLI 設定
 │   ├── hooks/
 │   │   ├── _log.sh                  # 共有ログ関数
+│   │   ├── _memory.sh               # Memory Service を呼ぶ共通関数（isac_curl。API キーを付ける）
 │   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示
 │   │   ├── on-prompt.sh         # 記憶検索
 │   │   ├── on-auto-summary.sh   # 自動要約のきっかけ（Stop/PreCompact/SessionEnd/SessionStart。ワーカーを裏で起動するだけ）

@@ -19,6 +19,16 @@ ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 MAX_TOKENS="${MEMORY_MAX_TOKENS:-2000}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）。プロジェクトに _memory.sh のリンクがまだ無い
+# （isac update のあと isac init をまだ流していない）ときは ~/.isac/hooks から読み、それも無ければ素の curl で動く
+_ISAC_HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "${_ISAC_HOOK_DIR}/_memory.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_memory.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh"
+else
+    isac_curl() { curl "$@"; }
+fi
 source "${SCRIPT_DIR}/_log.sh"
 
 # グローバル設定からMemory URLを取得
@@ -50,7 +60,7 @@ if echo "$QUERY" | grep -qiE '^isac[[:space:]]+status'; then
 fi
 
 # Memory Serviceが起動していない場合はスキップ
-if ! curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if ! isac_curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
     isac_log "on-prompt" "SKIP reason=memory_down"
     exit 0
 fi
@@ -79,7 +89,7 @@ if [ -n "$PROJECT_WARNING" ]; then
     echo ""
 
     # 登録済みプロジェクトリストを表示
-    PROJECTS=$(curl -s --max-time 3 "$MEMORY_URL/projects" 2>/dev/null || echo "[]")
+    PROJECTS=$(isac_curl -s --max-time 3 "$MEMORY_URL/projects" 2>/dev/null || echo "[]")
     PROJECT_COUNT=$(echo "$PROJECTS" | jq 'length' 2>/dev/null || echo "0")
 
     if [ "$PROJECT_COUNT" -gt 0 ]; then
@@ -111,25 +121,25 @@ CONTEXT_BODY=$(jq -n \
 CONTEXT=""
 if [ -n "$CONTEXT_BODY" ]; then
     if [ -n "$TEAM_ID" ]; then
-        CONTEXT=$(curl -s -f --max-time 5 -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+        CONTEXT=$(isac_curl -s -f --max-time 5 -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
             -H "Content-Type: application/json" -H "X-Team-Id: $TEAM_ID" \
             -d "$CONTEXT_BODY" 2>/dev/null || echo "")
     else
-        CONTEXT=$(curl -s -f --max-time 5 -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+        CONTEXT=$(isac_curl -s -f --max-time 5 -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
             -H "Content-Type: application/json" \
             -d "$CONTEXT_BODY" 2>/dev/null || echo "")
     fi
 fi
 if [ -z "$CONTEXT" ]; then
     if [ -n "$TEAM_ID" ]; then
-        CONTEXT=$(curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+        CONTEXT=$(isac_curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
             --get \
             --data-urlencode "query=$QUERY" \
             --data-urlencode "max_tokens=$MAX_TOKENS" \
             -H "X-Team-Id: $TEAM_ID" \
             2>/dev/null || echo "")
     else
-        CONTEXT=$(curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+        CONTEXT=$(isac_curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
             --get \
             --data-urlencode "query=$QUERY" \
             --data-urlencode "max_tokens=$MAX_TOKENS" \

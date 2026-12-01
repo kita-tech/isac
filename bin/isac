@@ -497,13 +497,13 @@ SECRETS_EOF
     local memory_url
     memory_url=$(get_memory_url)
 
-    if curl -s --connect-timeout 2 "${memory_url}/health" > /dev/null 2>&1; then
+    if isac_curl -s --connect-timeout 2 "${memory_url}/health" > /dev/null 2>&1; then
         echo -e "Memory Service: ${GREEN}Connected${NC} (${memory_url})"
 
         # 類似プロジェクト名の提案（/projects/suggest API を活用）
         local suggestion encoded_id
         encoded_id=$(printf '%s' "${project_id}" | jq -sRr @uri 2>/dev/null || printf '%s' "${project_id}" | sed 's/ /%20/g; s/&/%26/g; s/?/%3F/g; s/#/%23/g')
-        suggestion=$(curl -s "${memory_url}/projects/suggest?name=${encoded_id}" 2>/dev/null)
+        suggestion=$(isac_curl -s "${memory_url}/projects/suggest?name=${encoded_id}" 2>/dev/null)
 
         local exact_match
         exact_match=$(echo "${suggestion}" | grep -o '"exact_match":true' || true)
@@ -709,6 +709,7 @@ isac_permissions_json() {
             "Bash(gh api repos:*)",
             "Bash(gh auth status:*)",
             "Bash(curl http://localhost:8100/*)",
+            "Bash(isac-curl:*)",
             "Bash(jq:*)",
             "Bash(grep:*)",
             "Bash(sed:*)",
@@ -1103,13 +1104,13 @@ cmd_status() {
     local memory_url
     memory_url=$(get_memory_url)
 
-    if curl -s --connect-timeout 2 "${memory_url}/health" > /dev/null 2>&1; then
+    if isac_curl -s --connect-timeout 2 "${memory_url}/health" > /dev/null 2>&1; then
         echo -e "Memory Service: ${GREEN}Connected${NC}"
 
         # プロジェクト統計
         if [ "${project_id}" != "(not set)" ]; then
             local stats
-            stats=$(curl -s "${memory_url}/stats/${project_id}" 2>/dev/null || echo "{}")
+            stats=$(isac_curl -s "${memory_url}/stats/${project_id}" 2>/dev/null || echo "{}")
 
             local memory_count decision_count
             memory_count=$(echo "${stats}" | grep -o '"count":[0-9]*' | head -1 | sed 's/"count"://' || echo "0")
@@ -1124,7 +1125,7 @@ cmd_status() {
             local encoded_project_id
             encoded_project_id=$(printf '%s' "${project_id}" | jq -sRr @uri 2>/dev/null || printf '%s' "${project_id}" | sed 's/ /%20/g; s/&/%26/g; s/?/%3F/g; s/#/%23/g')
             local decisions
-            decisions=$(curl -s "${memory_url}/search?scope=project&scope_id=${encoded_project_id}&type=decision&limit=3&query=decision" 2>/dev/null)
+            decisions=$(isac_curl -s "${memory_url}/search?scope=project&scope_id=${encoded_project_id}&type=decision&limit=3&query=decision" 2>/dev/null)
 
             echo ""
             echo -e "${YELLOW}Recent Decisions:${NC}"
@@ -1172,13 +1173,13 @@ cmd_projects() {
     echo -e "${BLUE}=== Registered Projects ===${NC}"
     echo ""
 
-    if ! curl -s --connect-timeout 2 "${memory_url}/health" > /dev/null 2>&1; then
+    if ! isac_curl -s --connect-timeout 2 "${memory_url}/health" > /dev/null 2>&1; then
         echo -e "${RED}Error: Memory Service not connected${NC}"
         exit 1
     fi
 
     local projects
-    projects=$(curl -s "${memory_url}/projects" 2>/dev/null)
+    projects=$(isac_curl -s "${memory_url}/projects" 2>/dev/null)
 
     if [ -z "${projects}" ] || [ "${projects}" = "[]" ]; then
         echo "No projects found."
@@ -1218,6 +1219,21 @@ get_memory_url() {
     fi
 
     echo "${url:-http://localhost:8100}"
+}
+
+# Memory Service を呼ぶ curl。API キー（環境変数 ISAC_MEMORY_API_KEY → ~/.isac/config.yaml の memory_api_key）があれば
+# X-API-Key を付ける（Memory Service で認証を有効にしているとき用）。キーはコマンドラインに載せない
+isac_curl() {
+    local key="${ISAC_MEMORY_API_KEY:-}"
+    if [ -z "${key}" ]; then
+        key=$(grep -E '^memory_api_key:' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | head -1 \
+            | sed 's/^memory_api_key:[[:space:]]*//; s/[[:space:]]*$//' | tr -d "\"'" || true)
+    fi
+    if [ -n "${key}" ]; then
+        curl -H @<(printf 'X-API-Key: %s\n' "${key}") "$@"
+    else
+        curl "$@"
+    fi
 }
 
 # Memory Service のデータベースのバックアップ（.claude/hooks/memory-backup.py を使う。セッション開始時にも 24 時間ごとに自動で取る）

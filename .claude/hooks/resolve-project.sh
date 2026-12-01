@@ -11,6 +11,17 @@
 #   "suggestions": []
 # }
 
+# Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）。プロジェクトに _memory.sh のリンクがまだ無い
+# （isac update のあと isac init をまだ流していない）ときは ~/.isac/hooks から読み、それも無ければ素の curl で動く
+_ISAC_HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "${_ISAC_HOOK_DIR}/_memory.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_memory.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh"
+else
+    isac_curl() { curl "$@"; }
+fi
+
 set -e
 
 # 環境変数
@@ -99,10 +110,10 @@ if [ -z "$PROJECT_ID" ]; then
 fi
 
 # 5. Memory Service でTypoチェック
-if [ "$SOURCE" != "default" ] && curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if [ "$SOURCE" != "default" ] && isac_curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
     # URLエンコード（jqがあれば使用、なければsedでフォールバック）
     ENCODED_PROJECT_ID=$(printf '%s' "$PROJECT_ID" | jq -sRr @uri 2>/dev/null || printf '%s' "$PROJECT_ID" | sed 's/ /%20/g; s/&/%26/g; s/?/%3F/g; s/#/%23/g')
-    SUGGEST_RESPONSE=$(curl -s --max-time 3 "$MEMORY_URL/projects/suggest?name=$ENCODED_PROJECT_ID" 2>/dev/null || echo "{}")
+    SUGGEST_RESPONSE=$(isac_curl -s --max-time 3 "$MEMORY_URL/projects/suggest?name=$ENCODED_PROJECT_ID" 2>/dev/null || echo "{}")
 
     EXACT_MATCH=$(echo "$SUGGEST_RESPONSE" | jq -r '.exact_match // false' 2>/dev/null || echo "false")
 

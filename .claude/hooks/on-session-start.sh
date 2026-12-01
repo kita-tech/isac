@@ -21,6 +21,16 @@ set -e
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）。プロジェクトに _memory.sh のリンクがまだ無い
+# （isac update のあと isac init をまだ流していない）ときは ~/.isac/hooks から読み、それも無ければ素の curl で動く
+_ISAC_HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "${_ISAC_HOOK_DIR}/_memory.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_memory.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh"
+else
+    isac_curl() { curl "$@"; }
+fi
 source "${SCRIPT_DIR}/_log.sh"
 
 # グローバル設定からMemory URLを取得
@@ -35,7 +45,7 @@ fi
 # 1. Memory Service ヘルスチェック
 # ========================================
 MEMORY_STATUS=""
-if curl -s --connect-timeout 1 "${MEMORY_URL}/health" > /dev/null 2>&1; then
+if isac_curl -s --connect-timeout 1 "${MEMORY_URL}/health" > /dev/null 2>&1; then
     MEMORY_STATUS="ok"
 else
     MEMORY_STATUS="down"
@@ -138,7 +148,7 @@ fi
 if [ "${MEMORY_STATUS}" = "ok" ]; then
     SINCE=$(date -u -v-24H +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%S 2>/dev/null || true)
     if [ -n "${SINCE}" ]; then
-        DIGEST=$(curl -s --max-time 1 "${MEMORY_URL}/auto-changes/summary?since=${SINCE}&actor=auto-summary" 2>/dev/null || true)
+        DIGEST=$(isac_curl -s --max-time 1 "${MEMORY_URL}/auto-changes/summary?since=${SINCE}&actor=auto-summary" 2>/dev/null || true)
         FAILS=0
         USAGE="0 0 0"
         AS_LOG="${ISAC_GLOBAL_DIR}/logs/auto-summary.log"
