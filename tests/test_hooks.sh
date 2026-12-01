@@ -465,6 +465,15 @@ assert_not_contains "$OUTPUT" "関係のないタスク" "関係しないtodoは
 LONG_PROMPT=$(python3 -c 'print("署名付きクッキー " * 3000)')
 OUTPUT=$(jq -n --arg p "$LONG_PROMPT" '{prompt: $p}' | GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "署名付きクッキーの有効期限を見直す" "長いプロンプトでもコンテキストを取得"
+# テスト1d: AI の要約には「（AI要約）」、要確認の記憶には「⚠️要確認: 理由」を添える
+echo "project_id: test-on-prompt-flag" > "$TEST_DIR/.isac.yaml"
+FLAG_ID=$(curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"配信はワークツリー方式で行う","type":"decision","scope":"project","scope_id":"test-on-prompt-flag"}' | jq -r '.id')
+curl -s -X POST "$MEMORY_SERVICE_URL/memory/$FLAG_ID/feedback" -H "Content-Type: application/json" -d '{"verdict":"stale","reason":"今は別の方式"}' > /dev/null
+curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"ワークツリーの片付けを自動化した","type":"knowledge","scope":"project","scope_id":"test-on-prompt-flag","source":"auto-summary"}' > /dev/null
+OUTPUT=$(echo '{"prompt":"ワークツリーの件"}' | GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "⚠️要確認: 古い可能性: 今は別の方式" "要確認の記憶に理由を添える"
+assert_contains "$OUTPUT" "（AI要約）" "AIの要約に印を添える"
+assert_contains "$OUTPUT" "POST /memory/{id}/feedback" "要確認があるときは確認のしかたを添える"
 echo "project_id: isac" > "$TEST_DIR/.isac.yaml"
 
 # テスト2: 空のpromptではスキップ

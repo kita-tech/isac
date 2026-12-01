@@ -193,7 +193,7 @@ POST /store
 | `importance` | No | 重要度（0.0-1.0、デフォルト0.5） |
 | `summary` | No | 要約（省略時は自動生成） |
 | `metadata` | No | メタデータ（JSON形式） |
-| `expires_at` | No | 有効期限（ISO 8601形式、省略時は自動TTL計算。todo は未完了の間は期限なし、完了にしてから30日） |
+| `expires_at` | No | 有効期限（ISO 8601形式、省略時は自動TTL計算。work は30日、決定・知見は期限なし、todo は未完了の間は期限なしで完了にしてから30日） |
 | `source` | No | 何が書いたか（`hook:post-edit`、`skill:<スキル名>`、`auto-summary`、`manual`、`import` など。英小文字・数字と `:_-` で64文字まで。後から変更不可） |
 | `session_id` | No | 書いた Claude Code のセッションの ID（後から変更不可） |
 | `source_ref` | No | 根拠の場所（会話の記録の位置、PR、コミットなど。500文字まで） |
@@ -234,6 +234,17 @@ POST /context/{project_id}   本文: {"query": "...", "max_tokens": 2000, "sessi
 プロンプトに注入する記憶を、層ごとのトークン予算の中で選んで返す。`owner` を渡すと、その人の未完了の todo のうちクエリに
 一致するものを `my_todos` に入れる。`debug: true` で各記憶に `score` と `matched_terms` を付ける。
 予算に入りきらない記憶は、書き手が書いた要約に置き換えるか先頭から切り詰めて入れる（`abridged`。全文は `GET /memory/{id}`）。
+
+### 要確認の印とフィードバック
+
+```
+POST /memory/{id}/feedback      {"verdict": "stale" | "wrong" | "useful", "reason": "..."}
+GET  /auto-changes/summary?since={ISO 8601}&actor=auto-summary
+```
+
+`stale` / `wrong` は「要確認」の印を付ける（廃止はしない。`reason` が必須）。印の付いた記憶は `/context` で「⚠️要確認」と表示される。
+確認して問題なければ `PATCH /memory/{id}` に `{"review_flag": null}` を送る。決定・知見は期限切れで消えず、保存から1年で印が付く。
+人に代わって操作するもの（自動要約など）はヘッダ `X-ISAC-Actor` を付け、`/auto-changes/summary` で件数を数える。
 
 ### まとめて保存・廃止
 

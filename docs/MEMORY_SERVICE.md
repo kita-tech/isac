@@ -230,7 +230,18 @@ CREATE TABLE memories (
     provisional INTEGER DEFAULT 0,    -- 暫定なら 1（/context に既定で入らない）
     revision INTEGER DEFAULT 1,       -- 版の番号（上書きのたびに 1 増える）
     memory_key TEXT,                  -- 呼び出し側が決める識別子（key での保存に使う）
-    summary_source TEXT               -- 要約を書き手が書いたか（writer）、1行目から機械的に作ったか（auto）
+    summary_source TEXT,              -- 要約を書き手が書いたか（writer）、1行目から機械的に作ったか（auto）
+    review_flag TEXT,                 -- 'needs_review' なら要確認
+    review_reason TEXT,               -- 要確認の理由
+    review_flagged_at TEXT,           -- 印を付けた時刻
+    review_checked_at TEXT            -- 人が確認して印を外した時刻（そこから1年は経過年数による印を付けない）
+);
+
+-- 記憶へのフィードバック
+CREATE TABLE memory_feedback (
+    id TEXT PRIMARY KEY, memory_id TEXT NOT NULL,
+    verdict TEXT NOT NULL,            -- stale / wrong / useful
+    reason TEXT, session_id TEXT, actor TEXT, created_by TEXT, created_at TEXT NOT NULL
 );
 
 -- 版の履歴: 上書き（PATCH）の前の版
@@ -277,8 +288,8 @@ CREATE UNIQUE INDEX idx_memories_key ON memories(scope, IFNULL(scope_id, ''), me
 
 | タイプ | デフォルトTTL | 理由 |
 |--------|-------------|------|
-| decision | 365日 | 設計判断は長期間参照される |
-| knowledge | 365日 | 組織ナレッジは蓄積が重要 |
+| decision | 期限なし（保存から1年で「要確認」の印） | 設計判断は消さずに残す。古くなっていないかは、印が付いた記憶を使うときに人が確かめる |
+| knowledge | 期限なし（保存から1年で「要確認」の印） | 組織ナレッジは蓄積が重要。消さずに、確認の対象にする |
 | work | 30日 | 作業履歴は短期的な参照が中心 |
 | todo | 未完了の間は期限なし／完了（`status: done`）にしてから30日 | 未完了のタスクが期限切れで黙って消えないように。完了にすると期限が付き、未完了に戻すと外れる |
 
@@ -319,7 +330,7 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
     ╔═══════════╗     ╔═══════════╗     ╔═══════════╗
     ║ DECISION  ║     ║   WORK    ║     ║ KNOWLEDGE ║
     ║ 重要度高め ║     ║ 重要度低め ║     ║ 重要度中  ║
-    ║ TTL: 1年  ║     ║ TTL: 30日 ║     ║ TTL: 1年  ║
+    ║ 期限なし  ║     ║ TTL: 30日 ║     ║ 期限なし  ║
     ╚═══════════╝     ╚═══════════╝     ╚═══════════╝
 ```
 
@@ -881,6 +892,8 @@ Claudeが今回の作業を分析して出力:
 | GET | /search | 記憶を検索 | オプション |
 | GET | /memory/{id} | 特定の記憶を取得 | オプション |
 | GET | /memory/{id}/revisions | 記憶の以前の版の一覧（古い順。今の版は含めない） | オプション |
+| POST | /memory/{id}/feedback | 記憶へのフィードバック（stale / wrong は「要確認」の印を付ける。useful は記録だけ） | オプション |
+| GET | /auto-changes/summary | 自動で行われた操作の件数（`X-ISAC-Actor` ごと）と、要確認の記憶の数 | オプション |
 | POST | /context/{project_id} | コンテキスト取得（本文で受け取る版） | オプション |
 | POST | /batch | 複数の保存（key 付きの上書きを含む）と廃止を1つのトランザクションで行う | オプション |
 | PATCH | /memory/{id} | 記憶のコンテンツ・タグ・カテゴリ・重要度を更新 | オプション |
@@ -1037,6 +1050,27 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 > 以前は、クエリと本文を空白で区切った単語の一致だけで照合していた。日本語の文には空白がほとんど無いため、日本語のクエリはほぼ一致せず、一致0件のときの重要度順の一覧が毎回返っていた。
 > また、照合するのは重要度（`/context` は層ごとの並び）の上位の一部だけで、それより下の記憶は一致しても見つからなかった。
 
+#### 要確認の印とフィードバック
+
+古くなった、または食い違っているかもしれない記憶には「要確認」の印（`review_flag: "needs_review"` と `review_reason`）が付く。
+印が付いても廃止はしない。`/context` で注入されるときに「⚠️要確認: 理由」と表示され、その話題で作業した人が判断する
+（確認の量を「全件」から「使われたものだけ」にする。設計は [DESIGN_auto_summary.md](DESIGN_auto_summary.md) §5）。
+
+- **印が付くとき**: 保存から1年たった決定・知見（起動時と、`/context` のついでに1時間に1回確かめる）。`POST /memory/{id}/feedback` で
+  `stale` / `wrong` と報告されたとき。
+- **確認して問題なければ**: `PATCH /memory/{id}` に `{"review_flag": null}` を送る。確認した時刻が残り、そこから1年は経過年数による印は付かない。
+- **古ければ**: 廃止する（`PATCH /memory/{id}/deprecate`）か、新しい記憶で置き換える（`supersedes`）。
+
+```json
+POST /memory/{id}/feedback
+{"verdict": "stale", "reason": "今のコードは別の方式を使っている", "session_id": "..."}
+// verdict: stale（古い）/ wrong（誤り）/ useful（役に立った）。stale / wrong は reason が必須（200文字まで）
+```
+
+**操作者（`X-ISAC-Actor` ヘッダ）**: 自動要約のワーカーなど、人に代わって操作するものはヘッダ `X-ISAC-Actor`（例: `auto-summary`）を付ける。
+保存・まとめて保存・更新・廃止・フィードバックの監査ログに残り、`GET /auto-changes/summary?since=<ISO 8601>&actor=auto-summary` で
+件数（`stored` / `updated` / `deprecated` / `flagged`）と、今要確認の印が付いている記憶の数を返す（1日1行のまとめに使う）。
+
 #### PATCH /memory/{id} - 記憶を更新
 
 **リクエスト**:
@@ -1051,7 +1085,8 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
   "summary": "新しい要約",          // 新しい要約（任意）
   "metadata": {"status": "done"},  // メタデータの更新（既存とマージ、任意）
   "provisional": false,            // 暫定を確定させる（任意）
-  "source_ref": "..."              // 根拠の場所（任意）
+  "source_ref": "...",             // 根拠の場所（任意）
+  "review_flag": null              // 「要確認」の印を外す（null を明示して送ったときだけ）。"needs_review" で付ける（review_reason を添える）
 }
 ```
 
@@ -1456,7 +1491,9 @@ curl "http://localhost:8100/export/my-project" > memories.json
 
 ### Q: 古い記憶は自動的に削除される？
 
-**A**: はい。TTL（有効期限）が設定されており、`/cleanup` APIで期限切れの記憶を削除できます。
+**A**: 作業（work）と完了した todo は、有効期限が過ぎると `/cleanup` APIで削除できます。決定（decision）と知見（knowledge）は
+削除せず、保存から1年たつと「要確認」の印が付きます（以前は365日で期限切れになり、削除されていた）。印の付いた記憶は、注入されるときに
+「⚠️要確認」と表示され、その話題で作業した人が判断します（下の「要確認の印とフィードバック」）。
 
 ---
 

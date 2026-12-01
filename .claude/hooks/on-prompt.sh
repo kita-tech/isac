@@ -150,7 +150,7 @@ fi
 HAS_CONTENT="false"
 
 # グローバルナレッジを出力
-GLOBAL=$(echo "$CONTEXT" | jq -r '.global_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])"' 2>/dev/null)
+GLOBAL=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .global_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
 if [ -n "$GLOBAL" ] && [ "$GLOBAL" != "null" ]; then
     echo ""
     echo "## 🌍 グローバルナレッジ"
@@ -159,7 +159,7 @@ if [ -n "$GLOBAL" ] && [ "$GLOBAL" != "null" ]; then
 fi
 
 # チームナレッジを出力
-TEAM=$(echo "$CONTEXT" | jq -r '.team_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])"' 2>/dev/null)
+TEAM=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .team_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
 if [ -n "$TEAM" ] && [ "$TEAM" != "null" ]; then
     echo ""
     echo "## 👥 チームナレッジ"
@@ -168,7 +168,7 @@ if [ -n "$TEAM" ] && [ "$TEAM" != "null" ]; then
 fi
 
 # プロジェクト決定事項を出力
-DECISIONS=$(echo "$CONTEXT" | jq -r '.project_decisions[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])"' 2>/dev/null)
+DECISIONS=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .project_decisions[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
 if [ -n "$DECISIONS" ] && [ "$DECISIONS" != "null" ]; then
     echo ""
     echo "## 📋 プロジェクト決定事項"
@@ -177,7 +177,7 @@ if [ -n "$DECISIONS" ] && [ "$DECISIONS" != "null" ]; then
 fi
 
 # 最近の作業を出力
-RECENT=$(echo "$CONTEXT" | jq -r '.project_recent[]? | "- \(.summary // .content[0:80]) (\(.created_by // "unknown"))"' 2>/dev/null)
+RECENT=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .project_recent[]? | "- \(.summary // .content[0:80]) (\(.created_by // "unknown"))\(mark)"' 2>/dev/null)
 if [ -n "$RECENT" ] && [ "$RECENT" != "null" ]; then
     echo ""
     echo "## 📝 最近の関連作業"
@@ -186,12 +186,18 @@ if [ -n "$RECENT" ] && [ "$RECENT" != "null" ]; then
 fi
 
 # 自分の未完了のタスク（プロンプトに関係するもの）を出力
-MY_TODOS=$(echo "$CONTEXT" | jq -r '.my_todos[]? | "- \(.summary // .content[0:100])"' 2>/dev/null)
+MY_TODOS=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .my_todos[]? | "- \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
 if [ -n "$MY_TODOS" ] && [ "$MY_TODOS" != "null" ]; then
     echo ""
     echo "## ✅ 関連する自分の未完了タスク"
     echo "$MY_TODOS"
     HAS_CONTENT="true"
+fi
+
+# 「要確認」の印が付いた記憶があれば、確認のしかたを添える（その話題で作業する人が、ついでに判断する）
+if echo "$CONTEXT" | jq -e '[.global_knowledge[]?, .team_knowledge[]?, .project_decisions[]?, .project_recent[]?, .my_todos[]?] | any(.review_flag == "needs_review")' > /dev/null 2>&1; then
+    echo ""
+    echo "（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）"
 fi
 
 # トークン使用量とプロジェクト情報をログ（stderr）
