@@ -122,6 +122,10 @@ class MemoryType(str, Enum):
 #   defaults: 欠落時に補完するデフォルト値
 #   enum: 値が限定されるキー（不正値は422エラー）
 # 詳細は docs/MEMORY_SERVICE.md「type別メタデータスキーマ」を参照。
+# PATCH /memory/{id} で更新できる metadata のキー（todo の状態管理に使うものだけ）。
+# owner などの保護フィールドや未知のキーは反映せず、応答の ignored_fields と warnings で知らせる
+PATCH_METADATA_KEYS = frozenset({"status", "completed_at", "priority", "due_date"})
+
 TYPE_METADATA_SCHEMA: dict[str, dict] = {
     "todo": {
         "required": ["owner", "status"],
@@ -265,7 +269,9 @@ class MemoryUpdate(BaseModel):
     remove_tags: Optional[list[str]] = Field(None, description="削除するタグ")
     importance: Optional[float] = Field(None, ge=0.0, le=1.0, description="新しい重要度")
     summary: Optional[str] = Field(None, description="新しい要約")
-    metadata: Optional[dict] = Field(None, description="メタデータの更新（マージ）")
+    metadata: Optional[dict] = Field(None, description=(
+        "メタデータの更新（既存とマージ）。更新できるのは status / completed_at / priority / due_date だけ。"
+        "それ以外（owner や未知のキー）は反映せず、応答の ignored_fields と warnings で知らせる。todo の status は pending / done のどちらか"))
     provisional: Optional[bool] = Field(None, description="暫定かどうか（false で確定させる）")
     source_ref: Optional[str] = Field(None, max_length=500, description="根拠の場所")
     review_flag: Optional[str] = Field(None, pattern="^needs_review$",
@@ -1944,19 +1950,30 @@ async def update_memory(
             updates.append("tags = ?")
             params.append(json.dumps(new_tags))
 
-        # メタデータの更新（既存のメタデータにマージ）
-        # Todo用の許可されたキーのみ更新可能（セキュリティ対策）
-        ALLOWED_METADATA_KEYS = {"status", "completed_at", "priority", "due_date"}
+        # メタデータの更新（既存のメタデータにマージ）。更新できるのは PATCH_METADATA_KEYS だけ
+        # （owner などの保護フィールドの上書きを防ぐ）。それ以外のキーは反映せず、ignored_fields と warnings で知らせる
+        # （以前は黙って無視して 200 を返し、呼び出し側が成功と誤認していた）
+        ignored_fields: list[str] = []
         if update.metadata is not None:
             current_metadata = json.loads(row["metadata"] or "{}")
-            # 許可されたキーのみマージ（ownerなど重要なフィールドの上書きを防止）
-            for key, value in update.metadata.items():
-                if key in ALLOWED_METADATA_KEYS:
-                    current_metadata[key] = value
-            updates.append("metadata = ?")
-            params.append(json.dumps(current_metadata))
+            accepted = {k: v for k, v in update.metadata.items() if k in PATCH_METADATA_KEYS}
+            ignored_fields = sorted(f"metadata.{k}" for k in update.metadata if k not in PATCH_METADATA_KEYS)
+            # type 別の値の検証（例: todo の status は pending / done だけ）。不正な値を黙って保存しない
+            enum = TYPE_METADATA_SCHEMA.get(row["type"], {}).get("enum", {})
+            for key, allowed in enum.items():
+                if key in accepted and accepted[key] not in allowed:
+                    raise HTTPException(status_code=422, detail=f"metadata.{key} は {', '.join(allowed)} のどれか（受け取った値: {accepted[key]!r}）")
+            if accepted:
+                current_metadata.update(accepted)
+                updates.append("metadata = ?")
+                params.append(json.dumps(current_metadata))
+            if ignored_fields:
+                warnings.append(
+                    f"更新できない metadata のキーは反映していない: {', '.join(ignored_fields)}"
+                    f"（PATCH で更新できるのは {', '.join(sorted(PATCH_METADATA_KEYS))} だけ。owner は保存時に決まり、変えられない）"
+                )
             # todo の期限は状態に合わせる: 完了にしたらその時点から数え、未完了に戻したら外す
-            if row["type"] == "todo" and "status" in update.metadata:
+            if row["type"] == "todo" and "status" in accepted:
                 updates.append("expires_at = ?")
                 params.append(default_expires_at("todo", current_metadata))
 
@@ -1978,6 +1995,13 @@ async def update_memory(
                 params.append(datetime.utcnow().isoformat())
 
         if not updates:
+            if ignored_fields:
+                # 送られたものが全部反映できないキーだった。成功を装わない
+                raise HTTPException(status_code=400, detail={
+                    "message": "No updates provided（送られた metadata のキーはどれも更新できない）",
+                    "ignored_fields": ignored_fields,
+                    "updatable_metadata_keys": sorted(PATCH_METADATA_KEYS),
+                })
             raise HTTPException(status_code=400, detail="No updates provided")
 
         # 変える前の版を履歴に残し、版の番号を 1 増やす（同じトランザクションで行う）
@@ -2012,6 +2036,8 @@ async def update_memory(
             "revision": updated_row["revision"],
             "provisional": bool(updated_row["provisional"]),
         }
+        if ignored_fields:
+            response["ignored_fields"] = ignored_fields
         if warnings:
             response["warnings"] = warnings
         return response

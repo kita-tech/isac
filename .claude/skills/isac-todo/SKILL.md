@@ -268,6 +268,11 @@ if printf '%s\n' "$RESPONSE" | jq -e '.id' > /dev/null 2>&1; then
     REMAINING_JSON=$(curl -s "$MEMORY_URL/my/todos?project_id=$PROJECT_ID&owner=$USER_EMAIL&status=pending")
     REMAINING=$(printf '%s\n' "$REMAINING_JSON" | jq -r '.count')
     echo "✅ タスクを完了しました"
+    # 反映されなかった metadata のキーがあれば知らせる（PATCH は更新できないキーを ignored_fields で返す）
+    IGNORED=$(printf '%s\n' "$RESPONSE" | jq -r '(.ignored_fields // []) | join(", ")')
+    if [ -n "$IGNORED" ]; then
+        echo "⚠️ 反映されなかった項目: $IGNORED"
+    fi
     echo ""
     echo "「$TASK_CONTENT」"
     echo ""
@@ -468,6 +473,12 @@ metadata: { owner: "team", ... }
 metadata: { owner: "shared", ... }
 metadata: { owner: "other-user@example.com", ... }
 ```
+
+### owner は後から変えられない（git の user.email を変えたとき）
+
+Memory Service の `PATCH /memory/{id}` は `metadata.owner` を変更しない（送っても反映されず、応答の `ignored_fields` に
+`metadata.owner` が入る）。`git config user.email` を変えると、それ以前の todo は新しいメールアドレスの一覧に出なくなる。
+移したい todo は、新しいメールアドレスで `/isac-todo add` し直し、古い方を `/isac-todo done` で完了にする。
 
 ### チーム共有タスクは Todo に入れない
 

@@ -285,7 +285,7 @@ PATCH /memory/{id}
 | `remove_tags` | No | 削除するタグ |
 | `importance` | No | 新しい重要度 |
 | `summary` | No | 新しい要約 |
-| `metadata` | No | メタデータの更新（既存とマージ）。todo の `status` を `done` にすると30日の期限が付き、`pending` に戻すと外れる |
+| `metadata` | No | メタデータの更新（既存とマージ）。更新できるのは `status` / `completed_at` / `priority` / `due_date` だけで、それ以外（`owner` や未知のキー）は反映せず応答の `ignored_fields` で知らせる（全部反映できなければ 400）。todo の `status` は `pending` / `done` だけで、`done` にすると30日の期限が付き、`pending` に戻すと外れる |
 | `provisional` | No | 暫定かどうか（`false` で確定させる） |
 | `source_ref` | No | 根拠の場所 |
 

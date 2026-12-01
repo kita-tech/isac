@@ -1110,6 +1110,10 @@ POST /memory/{id}/feedback
 - `tags`と`add_tags`/`remove_tags`は同時に指定しないでください
 - `tags`を指定すると既存のタグは完全に置き換わります
 - 最大タグ数は10個です
+- **metadata で更新できるのは `status` / `completed_at` / `priority` / `due_date` だけ**。`owner` などの保護フィールドや未知のキーは
+  反映せず、応答の `ignored_fields`（例: `["metadata.owner"]`）と `warnings` で知らせる。送ったものが全部反映できないキーで、
+  ほかに更新も無ければ 400（`detail.ignored_fields` と `detail.updatable_metadata_keys` つき）。以前は黙って無視して 200 を返していた
+- todo の `metadata.status` は `pending` / `done` のどちらか（それ以外は 422）
 - **`scope`, `scope_id`, `type`, `source`, `session_id` は変更不可**（イミュータブルフィールド）。これらを送信した場合、無視されて `warnings` フィールドで通知されます
 - スコープ変更が必要な場合は `POST /store` の `supersedes` を使って新規作成し旧記憶を廃止してください
 
