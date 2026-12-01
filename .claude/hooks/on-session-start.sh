@@ -140,20 +140,29 @@ if [ "${MEMORY_STATUS}" = "ok" ]; then
     if [ -n "${SINCE}" ]; then
         DIGEST=$(curl -s --max-time 1 "${MEMORY_URL}/auto-changes/summary?since=${SINCE}&actor=auto-summary" 2>/dev/null || true)
         FAILS=0
+        USAGE="0 0 0"
         AS_LOG="${ISAC_GLOBAL_DIR}/logs/auto-summary.log"
         if [ -f "${AS_LOG}" ]; then
             FAILS=$(awk -v s="${SINCE}" '$1 >= s && / (error|reconcile error)/ {n++} END {print n+0}' "${AS_LOG}" 2>/dev/null || echo 0)
+            # 要約を実行した回数（ok の行）と、入力・出力のトークンの合計（ログの tokens in=N out=M）
+            USAGE=$(awk -v s="${SINCE}" '$1 >= s && / ok: / && match($0, /tokens in=[0-9]+ out=[0-9]+/) {
+                split(substr($0, RSTART, RLENGTH), a, /[= ]/); runs++; tin += a[3]; tout += a[5]
+            } END {print runs+0, tin+0, tout+0}' "${AS_LOG}" 2>/dev/null || echo "0 0 0")
         fi
-        LINE=$(printf '%s\n' "${DIGEST}" | jq -r --argjson fails "${FAILS:-0}" '
+        set -- ${USAGE}
+        RUNS="${1:-0}"; TIN="${2:-0}"; TOUT="${3:-0}"
+        LINE=$(printf '%s\n' "${DIGEST}" | jq -r --argjson fails "${FAILS:-0}" --argjson runs "${RUNS}" --argjson tin "${TIN}" --argjson tout "${TOUT}" '
+            def tok: if . >= 10000 then "\((. / 1000 | floor) / 10)万" else tostring end;
             select(.counts) |
             [ (if .counts.stored > 0 then "保存 \(.counts.stored)" else empty end),
               (if .counts.updated > 0 then "更新 \(.counts.updated)" else empty end),
               (if .counts.deprecated > 0 then "置き換え・廃止 \(.counts.deprecated)" else empty end),
               (if .counts.flagged > 0 then "要確認の印 \(.counts.flagged)" else empty end),
               (if $fails > 0 then "失敗 \($fails)" else empty end) ] as $parts |
-            if ($parts | length) > 0 or .needs_review_total > 0 then
+            if ($parts | length) > 0 or .needs_review_total > 0 or $runs > 0 then
                 "ISAC: AI の記憶整理（24時間）: " + (if ($parts | length) > 0 then ($parts | join("・")) else "変更なし" end)
                 + (if .needs_review_total > 0 then "（要確認の記憶 計 \(.needs_review_total) 件）" else "" end)
+                + (if $runs > 0 then "／要約 \($runs) 回・入力 \($tin | tok)・出力 \($tout | tok) トークン" else "" end)
                 + " → /isac-memory changes で一覧"
             else empty end' 2>/dev/null || true)
         [ -n "${LINE}" ] && echo "${LINE}"
