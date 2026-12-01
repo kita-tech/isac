@@ -163,6 +163,16 @@ pytest tests/test_text_match.py -v
 整合した写しの取得と圧縮・権限（700 / 600）・世代の整理・24時間以内なら取らない・コンテナが止まっている／docker が無いときは飛ばす・
 壊れた写しは残さない、を確かめる。
 
+### 2026-12 のテストケースのレビュー（[運用11]、`/isac-review --team`）で足したもの
+
+- `TestOthersMemories`: 管理者でない利用者が、他人の記憶を PATCH・DELETE・/deprecate・/batch の廃止・supersedes・同じ key の上書きで
+  変えられない。メンバーでないプロジェクトの記憶は 404
+- `TestTeamScopeWithoutTeam`: チームに入っていない利用者は team スコープに書けない
+- `TestConfigValues`（ワーカー）・`test_keep_from_config_with_comment`（バックアップ）・`test_cli.sh` の isac-curl・`test_hooks.sh` テスト1d3:
+  config.yaml の値の行末コメント・CRLF・引用符を取り除く
+- `TestFilterFailClosedEndToEnd`: 機密情報のフィルタが無いと、要約を保存せず処理位置も進めない
+- `test_hooks.sh` テスト1d2: 誤った API キー（401）でもフックは 0 で終わる
+
 ### 注入の評価の道具のテスト (`test_eval_context.py`)
 
 `scripts/eval-context.py` を確かめる（`--api-only` でも一緒に流れる）。単体: 注入された記憶の並べ方・率の計算（古い・暫定の

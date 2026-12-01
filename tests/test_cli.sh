@@ -354,6 +354,13 @@ if echo "$OUT" | grep -q "^X-API-Key: envkey456$"; then
 else
     test_fail "isac-curl（環境変数）" "$OUT"
 fi
+printf 'memory_api_key: "cfgkey123"   # 受け取ったキー\r\n' > "$KC_DIR/config.yaml"
+OUT=$(PATH="$KC_DIR/bin:$PATH" ISAC_GLOBAL_DIR="$KC_DIR" "$SCRIPT_DIR/bin/isac-curl" -s http://x)
+if echo "$OUT" | grep -q "^X-API-Key: cfgkey123$"; then
+    test_pass "isac-curl は config.yaml の行末コメント・引用符・CRLF を取り除いて送る"
+else
+    test_fail "isac-curl（行末コメント）" "$OUT"
+fi
 OUT=$(PATH="$KC_DIR/bin:$PATH" ISAC_GLOBAL_DIR=/nonexistent "$SCRIPT_DIR/bin/isac-curl" -s http://x)
 if [ "$OUT" = "ARGS:-s http://x" ]; then
     test_pass "API キーが無ければ、isac-curl は素の curl と同じ"

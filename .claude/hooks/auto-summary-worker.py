@@ -73,6 +73,11 @@ KEY_TOPIC_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 # 設定・ログ
 # ============================================================
 
+def _strip_config_value(raw: str) -> str:
+    """config.yaml の値から、行末のコメント（空白のあとの #...）・前後の空白・引用符を取り除く"""
+    return re.sub(r"\s+#.*$", "", raw).strip().strip("\"'")
+
+
 def load_config() -> dict:
     """~/.isac/config.yaml のフラットな KEY: VALUE を読む（ネストは扱わない）。"""
     cfg = {}
@@ -81,7 +86,7 @@ def load_config() -> dict:
         for line in path.read_text(encoding="utf-8").splitlines():
             m = re.match(r"^([A-Za-z0-9_]+):\s*(.*?)\s*$", line)
             if m and not line.lstrip().startswith("#"):
-                cfg[m.group(1)] = m.group(2).strip("\"'")
+                cfg[m.group(1)] = _strip_config_value(m.group(2))
     except OSError:
         pass
     return cfg

@@ -4338,3 +4338,81 @@ class TestCandidatePressure:
         requests.post(f"{BASE_URL}/context/{project}", json={"query": "x"})
         requests.get(f"{BASE_URL}/search", params={"query": "x", "scope_id": project})
         assert project not in requests.get(f"{BASE_URL}/health").text
+
+
+class TestOthersMemories:
+    """管理者でない利用者は、他人の記憶を書き換え・廃止・削除できない（[運用11] のテストレビューで抜けていた）。
+
+    チームで共有するとき、「自動要約（AI）は人の記憶を廃止しない」を支える保護。経路ごとに確かめる:
+    PATCH・DELETE・/deprecate・/batch の廃止・supersedes での置き換え・同じ key での上書き。
+    """
+
+    @pytest.fixture
+    def setup(self, admin_client, user_a_client, user_b_client, project_with_both_users):
+        """user_a と user_b がどちらもメンバーのプロジェクトに、user_a が記憶を書く"""
+        key = f"others-{uuid.uuid4().hex[:8]}"
+        r = user_a_client.post("/store", json={"content": "A さんの知見", "type": "knowledge", "key": key,
+                                               "scope": "project", "scope_id": project_with_both_users})
+        assert r.status_code == 200, r.text
+        return {"project": project_with_both_users, "id": r.json()["id"], "key": key,
+                "admin": admin_client, "a": user_a_client, "b": user_b_client}
+
+    def _alive(self, s):
+        m = s["admin"].get(f"/memory/{s['id']}").json()
+        return m["content"] == "A さんの知見" and not m.get("deprecated")
+
+    def test_patch_others_403(self, setup):
+        assert setup["b"].patch(f"/memory/{setup['id']}", json={"content": "B が書き換え"}).status_code == 403
+        assert self._alive(setup)
+
+    def test_delete_others_403(self, setup):
+        assert setup["b"].delete(f"/memory/{setup['id']}").status_code == 403
+        assert self._alive(setup)
+
+    def test_deprecate_others_403(self, setup):
+        assert setup["b"].patch(f"/memory/{setup['id']}/deprecate", json={"deprecated": True}).status_code == 403
+        assert self._alive(setup)
+
+    def test_batch_deprecate_others_403_and_rolls_back(self, setup):
+        r = setup["b"].post("/batch", json={"operations": [
+            {"op": "store", "entry": {"content": "B の記憶", "type": "work", "scope": "project", "scope_id": setup["project"]}},
+            {"op": "deprecate", "id": setup["id"]}]})
+        assert r.status_code == 403
+        assert r.json()["detail"]["failed_index"] == 1
+        assert self._alive(setup)
+
+    def test_supersedes_others_is_skipped(self, setup):
+        r = setup["b"].post("/store", json={"content": "B の新しい知見", "type": "knowledge", "scope": "project",
+                                            "scope_id": setup["project"], "supersedes": [setup["id"]]})
+        assert r.status_code == 200
+        assert r.json()["skipped_supersedes"] == [{"id": setup["id"], "reason": "permission_denied"}]
+        assert self._alive(setup)
+
+    def test_upsert_others_key_403(self, setup):
+        """同じ key で保存しても、他人の記憶は上書きしない（自動要約の key 付きの保存がこの経路）"""
+        r = setup["b"].post("/store", json={"content": "B が key で上書き", "type": "knowledge", "key": setup["key"],
+                                            "scope": "project", "scope_id": setup["project"]})
+        assert r.status_code == 403
+        assert self._alive(setup)
+
+    def test_owner_can_edit_own(self, setup):
+        assert setup["a"].patch(f"/memory/{setup['id']}", json={"content": "A が直した"}).status_code == 200
+
+    def test_admin_can_deprecate_others(self, setup):
+        assert setup["admin"].patch(f"/memory/{setup['id']}/deprecate", json={"deprecated": True}).status_code == 200
+
+    def test_non_member_gets_404_not_403(self, admin_client, user_b_client, project_with_user_a):
+        """メンバーでないプロジェクトの記憶は、更新・削除・廃止でも存在しない記憶と同じ 404（あることを知らせない）"""
+        mid = admin_client.post("/store", json={"content": "x", "type": "work", "scope": "project",
+                                                "scope_id": project_with_user_a}).json()["id"]
+        assert user_b_client.patch(f"/memory/{mid}", json={"content": "y"}).status_code == 404
+        assert user_b_client.delete(f"/memory/{mid}").status_code == 404
+        assert user_b_client.patch(f"/memory/{mid}/deprecate", json={"deprecated": True}).status_code == 404
+
+
+class TestTeamScopeWithoutTeam:
+    """チームに入っていない利用者は、team スコープに書けない（scope_id を指定しても）"""
+
+    def test_user_without_team_cannot_write_team(self, user_b_client):
+        r = user_b_client.post("/store", json={"content": "x", "type": "knowledge", "scope": "team", "scope_id": "some-team"})
+        assert r.status_code == 403

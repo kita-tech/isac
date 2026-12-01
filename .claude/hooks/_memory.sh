@@ -14,7 +14,7 @@ isac_memory_api_key() {
         return 0
     fi
     grep -E '^memory_api_key:' "${ISAC_GLOBAL_DIR:-$HOME/.isac}/config.yaml" 2>/dev/null | head -1 \
-        | sed 's/^memory_api_key:[[:space:]]*//; s/[[:space:]]*$//' | tr -d '"'"'" || true
+        | sed 's/^memory_api_key:[[:space:]]*//; s/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"'"'" || true
 }
 
 # curl と同じ引数で呼ぶ。API キーがあれば X-API-Key ヘッダを付ける

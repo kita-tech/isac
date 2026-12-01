@@ -30,7 +30,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # グローバル設定からMemory URLを取得
 if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
-    CONFIGURED_URL=$(grep -E "^memory_service_url:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/memory_service_url:[[:space:]]*//' | tr -d '"' || true)
+    CONFIGURED_URL=$(grep -E "^memory_service_url:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/memory_service_url:[[:space:]]*//' | sed 's/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"' || true)
     if [ -n "$CONFIGURED_URL" ]; then
         MEMORY_URL="$CONFIGURED_URL"
     fi
@@ -90,7 +90,7 @@ fi
 # 3. グローバル設定ファイル (~/.isac/config.yaml) をチェック
 if [ -z "$PROJECT_ID" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
     # デフォルトプロジェクト
-    DEFAULT_PROJECT=$(grep -E '^default_project:' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/default_project:[[:space:]]*//' | tr -d '"' || echo "")
+    DEFAULT_PROJECT=$(grep -E '^default_project:' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/default_project:[[:space:]]*//' | sed 's/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"' || echo "")
     if [ -n "$DEFAULT_PROJECT" ]; then
         PROJECT_ID="$DEFAULT_PROJECT"
         SOURCE="global"
@@ -98,7 +98,7 @@ if [ -z "$PROJECT_ID" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
 
     # グローバル Team ID
     if [ -z "$TEAM_ID" ]; then
-        TEAM_ID=$(grep -E '^team_id:' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/team_id:[[:space:]]*//' | tr -d '"' || echo "")
+        TEAM_ID=$(grep -E '^team_id:' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/team_id:[[:space:]]*//' | sed 's/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"' || echo "")
     fi
 fi
 

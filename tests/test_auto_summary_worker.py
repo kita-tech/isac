@@ -789,3 +789,56 @@ class TestSummaryInstructions:
         """決まりは会話の記録（データ）の前に置く（記録の中の文に上書きされないように）"""
         prompt = W.build_prompt("user: x", {}, "p", final=False)
         assert prompt.index("時間で古くなる書き方をしない") < prompt.index("<transcript>")
+
+
+class TestConfigValues:
+    """config.yaml の値の行末コメント・末尾の空白・CRLF・引用符を取り除く（[運用11] で見つけた不具合。
+    docs/TEAM_SHARING.md の例 `memory_api_key: isac_xxx  # 受け取ったキー` のとおりに書くと、コメントまでキーとして送っていた）"""
+
+    @pytest.mark.parametrize("line,expected", [
+        ('memory_api_key: abc123', "abc123"),
+        ('memory_api_key: "abc123"   # 受け取ったキー', "abc123"),
+        ("memory_api_key: 'abc123' #c", "abc123"),
+        ('memory_api_key: abc123\r', "abc123"),
+        ('memory_api_key:    abc123    ', "abc123"),
+        ('memory_api_key: abc#123', "abc#123"),      # 空白の無い # は値の一部
+        ('memory_api_key:', ""),
+        ('memory_api_key: "" # 空', ""),
+    ])
+    def test_load_config_strips(self, W, line, expected):
+        W.ISAC_GLOBAL_DIR.mkdir(parents=True, exist_ok=True)
+        (W.ISAC_GLOBAL_DIR / "config.yaml").write_text(line + "\n", encoding="utf-8")
+        assert W.load_config().get("memory_api_key", "") == expected
+
+    def test_commented_out_line_is_ignored(self, W):
+        W.ISAC_GLOBAL_DIR.mkdir(parents=True, exist_ok=True)
+        (W.ISAC_GLOBAL_DIR / "config.yaml").write_text("# memory_api_key: abc\n", encoding="utf-8")
+        assert "memory_api_key" not in W.load_config()
+
+
+
+class TestFilterFailClosedEndToEnd:
+    """機密情報のフィルタが無いと、要約は保存されず、処理位置も進まない（次のきっかけでやり直す）"""
+
+    def test_missing_filter_keeps_offset_and_stores_nothing(self, W, tmp_path, monkeypatch):
+        stub = tmp_path / "claude-stub.sh"
+        reply = {"result": "```json\n" + json.dumps({"memories": [
+            {"topic": "db-url", "type": "knowledge", "content": "接続先は redis://admin:fakepw123@cache:6379", "tags": []}
+        ]}, ensure_ascii=False) + "\n```", "usage": {"input_tokens": 10, "output_tokens": 5}}
+        (tmp_path / "reply.json").write_text(json.dumps(reply, ensure_ascii=False))
+        stub.write_text(f'#!/bin/bash\ncat > /dev/null\ncat "{tmp_path}/reply.json"\n')
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setenv("ISAC_AUTO_SUMMARY_CLAUDE_CMD", str(stub))
+        monkeypatch.setenv("MEMORY_SERVICE_URL", TEST_URL)
+        monkeypatch.setattr(W, "HOOKS_DIR", tmp_path / "no-hooks")
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        pid = f"auto-summary-fc-{uuid.uuid4().hex[:8]}"
+        (proj / ".isac.yaml").write_text(f"project_id: {pid}\n")
+        sid = f"sess-{uuid.uuid4().hex[:8]}"
+        t = write_transcript(tmp_path / "t.jsonl", [user("接続先を教えて")] * 4)
+        with pytest.raises(W.SensitiveFilterError):
+            W.process_session(sid, t, str(proj), "session-end", {})
+        assert W.load_state(sid).get("processed_lines", 0) == 0
+        q = f"{TEST_URL}/search?query=*&scope_id={pid}"
+        assert json.loads(urllib.request.urlopen(q).read())["memories"] == []

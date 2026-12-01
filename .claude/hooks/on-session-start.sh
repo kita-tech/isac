@@ -35,7 +35,7 @@ source "${SCRIPT_DIR}/_log.sh"
 
 # グローバル設定からMemory URLを取得
 if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
-    CONFIGURED_URL=$(grep -E "^memory_service_url:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/memory_service_url:[[:space:]]*//' | tr -d '"' || true)
+    CONFIGURED_URL=$(grep -E "^memory_service_url:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/memory_service_url:[[:space:]]*//' | sed 's/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"' || true)
     if [ -n "${CONFIGURED_URL}" ]; then
         MEMORY_URL="${CONFIGURED_URL}"
     fi
@@ -192,7 +192,7 @@ fi
 #    config.yaml の memory_backup_enabled: false で止められる。結果は ~/.isac/logs/memory-backup.log
 # ========================================
 if [ "${MEMORY_STATUS}" = "ok" ] && [ "${ISAC_SKIP_BACKUP:-}" != "1" ]; then
-    BACKUP_ENABLED=$(grep -E '^memory_backup_enabled:' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/^memory_backup_enabled:[[:space:]]*//' | tr -d '"'"'" || true)
+    BACKUP_ENABLED=$(grep -E '^memory_backup_enabled:' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/^memory_backup_enabled:[[:space:]]*//' | sed 's/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"'"'" || true)
     BACKUP_SCRIPT="${ISAC_GLOBAL_DIR}/hooks/memory-backup.py"
     if [ "${BACKUP_ENABLED}" != "false" ] && [ -f "${BACKUP_SCRIPT}" ] && command -v python3 > /dev/null 2>&1; then
         nohup python3 "${BACKUP_SCRIPT}" --if-older-than-hours 24 --quiet < /dev/null > /dev/null 2>&1 &
