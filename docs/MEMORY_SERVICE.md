@@ -898,7 +898,7 @@ Claudeが今回の作業を分析して出力:
 | POST | /memory/{id}/feedback | 記憶へのフィードバック（stale / wrong は「要確認」の印を付ける。useful は記録だけ） | オプション |
 | GET | /auto-changes/summary | 自動で行われた操作の件数（`X-ISAC-Actor` ごと）と、要確認の記憶の数 | オプション |
 | GET | /auto-changes | 自動で行われた変更の一覧（stored / updated / superseded / deprecated / flagged。監査の結果つき） | オプション |
-| GET | /auto-changes/sample | まだ監査していない自動の変更を無作為に取り出す（既定は置き換えと印付け。関係する記憶の中身つき） | オプション |
+| GET | /auto-changes/sample | まだ監査していない自動の変更を無作為に取り出す（既定は置き換え・印付け・全体共有への保存。関係する記憶の中身つき） | オプション |
 | POST | /auto-changes/audit | 抜き取り監査の結果（correct / wrong）を記録する | オプション |
 | GET | /auto-changes/audit-stats | 抜き取り監査の集計（種類ごとの誤りの率） | オプション |
 | POST | /context/{project_id} | コンテキスト取得（本文で受け取る版） | オプション |
@@ -1083,7 +1083,8 @@ POST /memory/{id}/feedback
 **見える化と抜き取りの監査**: セッション開始時に `on-session-start.sh` が、直近24時間の自動の変更の件数・要確認の記憶の数・自動要約の失敗の数を
 1行で出す（何も無ければ出さない。承認は求めない）。`/isac-memory changes` で一覧、`/isac-memory review` で要確認の記憶、
 `/isac-memory audit` で自動の置き換え・印付けを無作為に数件取り出して人が正誤を記録する（`GET /auto-changes/sample` →
-`POST /auto-changes/audit`）。`GET /auto-changes/audit-stats` の誤りの率で、自動化の範囲を広げる・絞るかを決める。
+`POST /auto-changes/audit`）。`GET /auto-changes/audit-stats` の誤りの率で、自動化の範囲を広げる・絞るかを決める。全体共有（global）への自動の保存・上書きは
+`audit_kind: global_stored` として分けて抜き取り・集計する（全プロジェクトの作業に注入されるので、誤りの影響が最も大きい）。
 
 #### PATCH /memory/{id} - 記憶を更新
 

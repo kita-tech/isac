@@ -211,7 +211,8 @@ printf '%s\n' "$RESULT" | jq -r '.changes[] | "- \(.at[0:16]) \(.kind) \(.memory
 ```
 
 種類: `stored`（保存）/ `updated`（同じ話題の記憶の上書き）/ `superseded`（置き換えで古い記憶を廃止。→ の先が新しい記憶）/
-`deprecated`（廃止）/ `flagged`（要確認の印）。中身は `curl -s "$MEMORY_URL/memory/<ID>"`、以前の版は `/memory/<ID>/revisions` で見る。
+`deprecated`（廃止）/ `flagged`（要確認の印）。全体共有（global）への保存・上書きは、`audit_kind` が `global_stored` になる
+（全プロジェクトの作業に注入されるので、監査で分けて数える）。中身は `curl -s "$MEMORY_URL/memory/<ID>"`、以前の版は `/memory/<ID>/revisions` で見る。
 誤った置き換えは `PATCH /memory/<古いID>/deprecate` に `{"deprecated": false}` で復元できる。
 
 ### review — 「要確認」の印が付いた記憶
@@ -232,7 +233,8 @@ printf '%s\n' "$RESULT" | jq -r '.memories[] | "- [\(.type)] \(.summary // .cont
 
 ### audit — 抜き取りの監査
 
-自動の置き換え・印付けから、まだ監査していないものを無作為に取り出す。1 件ずつ、古い記憶と新しい記憶（置き換えの場合）を読み比べ、
+自動の置き換え・印付け・全体共有（global）への保存から、まだ監査していないものを無作為に取り出す。global への保存は
+「本当にプロジェクトに依らない知見か（プロジェクト固有の内容が混ざっていないか）」と「内容が正しいか」を確かめる。1 件ずつ、古い記憶と新しい記憶（置き換えの場合）を読み比べ、
 自動の判断が正しかったかをユーザーに確かめて記録する。誤りの率は、自動化の範囲を広げる・絞る判断に使う（例: 人が書いた知見の
 自動の置き換えを始めるのは、置き換えの誤りの率が十分低いと確かめてから）。
 
@@ -241,7 +243,7 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 N=5   # 引数の件数
 SINCE=$(date -u -v-30d +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d "30 days ago" +%Y-%m-%dT%H:%M:%S)
 SAMPLE=$(curl -s --get "$MEMORY_URL/auto-changes/sample" --data-urlencode "since=$SINCE" --data-urlencode "n=$N")
-printf '%s\n' "$SAMPLE" | jq -r '.changes[] | "=== \(.change_id)（\(.kind)）===\n古い記憶: \(.memory.content // "（削除済み）")\n\(if .related then "新しい記憶: \(.related.content)\n" else "" end)\(if .memory.review_reason then "印の理由: \(.memory.review_reason)\n" else "" end)"'
+printf '%s\n' "$SAMPLE" | jq -r '.changes[] | "=== \(.change_id)（\(.audit_kind)）===\n古い記憶: \(.memory.content // "（削除済み）")\n\(if .related then "新しい記憶: \(.related.content)\n" else "" end)\(if .memory.review_reason then "印の理由: \(.memory.review_reason)\n" else "" end)"'
 printf '%s\n' "$SAMPLE" | jq -r '"未監査の残り: \(.remaining_unaudited) 件"'
 ```
 
