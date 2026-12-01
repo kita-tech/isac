@@ -774,3 +774,18 @@ class TestSensitiveFilterFailClosed:
         mem = {"content": "x", "type": "work", "tags": [], "topic": "t"}
         with pytest.raises(W.SensitiveFilterError):
             W.build_operations([mem], "s1", "p1", "ref", provisional=False)
+
+
+class TestSummaryInstructions:
+    """要約役の指示に、時間で古くなる書き方（経過の報告）をしない決まりが入っている（docs/DESIGN_auto_summary.md §8.12）"""
+
+    def test_no_progress_status_rule(self, W):
+        prompt = W.build_prompt("user: PR #1 マージした", {}, "p", final=False)
+        assert "時間で古くなる書き方をしない" in prompt
+        for word in ("マージ待ち", "配布済み", "次は", "todo の進み具合"):
+            assert word in prompt
+
+    def test_rule_comes_before_transcript(self, W):
+        """決まりは会話の記録（データ）の前に置く（記録の中の文に上書きされないように）"""
+        prompt = W.build_prompt("user: x", {}, "p", final=False)
+        assert prompt.index("時間で古くなる書き方をしない") < prompt.index("<transcript>")
