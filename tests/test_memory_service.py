@@ -3977,3 +3977,67 @@ class TestSearchNoFallback:
         assert get("zzzqqq") == [mid]                         # 既定は重要度順の一覧
         assert get("zzzqqq", fallback="false") == []          # 一致なしなら空
         assert get("署名付きクッキー", fallback="false") == [mid]
+
+
+# ======================================================================
+# 自動の変更の一覧・抜き取りの監査（docs/DESIGN_auto_summary.md の PR 4）
+# ======================================================================
+
+class TestAutoChangesAudit:
+    def _setup(self):
+        """専用の actor で、保存・置き換え・印付けを 1 つずつ行う"""
+        actor = f"audit-test-{uuid.uuid4().hex[:6]}"
+        H = {"X-ISAC-Actor": actor}
+        since = datetime.utcnow().isoformat()
+        pid = f"audit-{uuid.uuid4().hex[:8]}"
+        old = requests.post(f"{BASE_URL}/store", json=_entry(pid, "古い知見")).json()["id"]
+        new = requests.post(f"{BASE_URL}/store", json=_entry(pid, "新しい知見", supersedes=[old]), headers=H).json()["id"]
+        dec = requests.post(f"{BASE_URL}/store", json=_entry(pid, "人の決定", type="decision")).json()["id"]
+        requests.post(f"{BASE_URL}/memory/{dec}/feedback", json={"verdict": "stale", "reason": "今と合わない"}, headers=H)
+        return actor, since, pid, old, new, dec
+
+    def test_list_changes(self):
+        actor, since, pid, old, new, dec = self._setup()
+        r = requests.get(f"{BASE_URL}/auto-changes", params={"since": since, "actor": actor}).json()
+        got = {(c["kind"], c["memory_id"], c["related_id"]) for c in r["changes"]}
+        assert got == {("stored", new, None), ("superseded", old, new), ("flagged", dec, None)}
+        assert all(c["audit"] is None for c in r["changes"])
+        only = requests.get(f"{BASE_URL}/auto-changes", params={"since": since, "actor": actor, "kind": "flagged"}).json()
+        assert [c["kind"] for c in only["changes"]] == ["flagged"]
+
+    def test_sample_audit_and_stats(self):
+        actor, since, pid, old, new, dec = self._setup()
+        s = requests.get(f"{BASE_URL}/auto-changes/sample", params={"since": since, "actor": actor, "n": 10}).json()
+        assert {c["kind"] for c in s["changes"]} == {"superseded", "flagged"}   # 既定は置き換えと印付けだけ
+        sup = next(c for c in s["changes"] if c["kind"] == "superseded")
+        assert (sup["memory"]["content"], sup["related"]["content"]) == ("古い知見", "新しい知見")
+        flag = next(c for c in s["changes"] if c["kind"] == "flagged")
+        assert flag["memory"]["review_reason"] == "古い可能性: 今と合わない"
+
+        before = requests.get(f"{BASE_URL}/auto-changes/audit-stats").json()
+        assert requests.post(f"{BASE_URL}/auto-changes/audit", params={"actor": actor},
+                             json={"change_id": sup["change_id"], "verdict": "correct"}).status_code == 200
+        assert requests.post(f"{BASE_URL}/auto-changes/audit", params={"actor": actor},
+                             json={"change_id": flag["change_id"], "verdict": "wrong", "note": "まだ有効"}).status_code == 200
+        after = requests.get(f"{BASE_URL}/auto-changes/audit-stats").json()
+        assert (after["correct"] - before["correct"], after["wrong"] - before["wrong"]) == (1, 1)
+        assert after["by_kind"]["flagged"]["wrong"] >= 1 and after["by_kind"]["superseded"]["correct"] >= 1
+        # 監査済みは抜き取りの対象から外れ、一覧には監査の結果が付く
+        again = requests.get(f"{BASE_URL}/auto-changes/sample", params={"since": since, "actor": actor, "n": 10}).json()
+        assert again["count"] == 0 and again["remaining_unaudited"] == 0
+        listed = requests.get(f"{BASE_URL}/auto-changes", params={"since": since, "actor": actor}).json()["changes"]
+        assert next(c for c in listed if c["kind"] == "flagged")["audit"] == {"verdict": "wrong", "note": "まだ有効"}
+
+    def test_audit_validation(self):
+        actor, since, *_ = self._setup()
+        assert requests.post(f"{BASE_URL}/auto-changes/audit", json={"change_id": "nope:0", "verdict": "correct"}).status_code == 404
+        assert requests.post(f"{BASE_URL}/auto-changes/audit", json={"change_id": "x", "verdict": "maybe"}).status_code == 422
+        c = requests.get(f"{BASE_URL}/auto-changes", params={"since": since, "actor": actor}).json()["changes"][0]
+        bad = c["change_id"].split(":")[0] + ":99"
+        assert requests.post(f"{BASE_URL}/auto-changes/audit", params={"actor": actor}, json={"change_id": bad, "verdict": "correct"}).status_code == 404
+
+    def test_search_review_flag(self):
+        actor, since, pid, old, new, dec = self._setup()
+        r = requests.get(f"{BASE_URL}/search", params={"query": "*", "scope_id": pid, "review_flag": "needs_review"}).json()
+        assert [m["id"] for m in r["memories"]] == [dec]
+        assert requests.get(f"{BASE_URL}/search", params={"query": "*", "review_flag": "bad"}).status_code == 422

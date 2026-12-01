@@ -200,6 +200,14 @@ SessionStart（次の開始時）─┘   ← 前回動かなかったセッシ�
 - 実機で見つけた不具合: `--allowedTools` は後ろの引数をすべてツール名として読むため、指示文が吸い込まれて検証役が起動できなかった
   （スタブのテストでは出ない）。最後に置いて `--` で区切った。
 
+## 8.7 PR 4 で実装した形（見える化と監査、2026-12-01）
+
+- 1 日 1 行のまとめ: `on-session-start.sh` が `GET /auto-changes/summary`（1 秒で打ち切り）と自動要約のログから、直近 24 時間の
+  保存・更新・置き換え・印付け・失敗の件数と要確認の記憶の総数を 1 行で出す（何も無ければ出さない）。
+- `/isac-memory changes`（`GET /auto-changes`）、`review`（`/search?review_flag=needs_review`）、`audit`（`GET /auto-changes/sample`
+  → ユーザーに正誤を確かめて `POST /auto-changes/audit`）、集計は `GET /auto-changes/audit-stats`（種類ごとの誤りの率）。
+- 監査の結果は `auto_change_audits` テーブル。change_id は「監査ログの ID:番号」。
+
 ## 9. レビューでの指摘と対応（2026-12-01、/isac-review インライン 4 ペルソナ）
 
 | 指摘 | 対応 |

@@ -722,6 +722,17 @@ def init_db():
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_memory ON memory_feedback(memory_id)")
+        # 自動で行われた変更の抜き取り監査の結果（誤りの率を測り、自動化の範囲を決める。設計書 §6）
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS auto_change_audits (
+                change_id TEXT PRIMARY KEY,
+                kind TEXT,
+                verdict TEXT NOT NULL,
+                note TEXT,
+                audited_by TEXT,
+                audited_at TEXT NOT NULL
+            )
+        """)
 
         # 版の履歴: 上書き（PATCH）の前の版を残す
         conn.execute("""
@@ -1501,6 +1512,7 @@ async def search_memories(
     session_id: Optional[str] = Query(None, description="書いたセッションで絞り込む"),
     provisional: Optional[bool] = Query(None, description="true で暫定だけ、false で確定だけ。未指定は両方"),
     fallback: bool = Query(True, description="false なら、クエリに一致する記憶が無いときに空を返す（既定は重要度順の一覧を返す）"),
+    review_flag: Optional[str] = Query(None, pattern="^needs_review$", description="needs_review で「要確認」の印が付いた記憶だけ"),
     limit: int = Query(10, le=100),
     offset: int = Query(0, ge=0, description="結果のオフセット"),
     current_user: Optional[CurrentUser] = Depends(get_current_user)
@@ -1546,6 +1558,10 @@ async def search_memories(
         if provisional is not None:
             sql += " AND COALESCE(provisional, 0) = ?"
             params.append(1 if provisional else 0)
+
+        if review_flag:
+            sql += " AND review_flag = ?"
+            params.append(review_flag)
 
         # 照合は候補すべてに対して行う（以前は重要度の上位 (offset+limit)*5 件だけを照合していたため、
         # 重要度の低い記憶はクエリに一致しても見つからなかった）。件数の上限は応答時間の歯止め。
@@ -1674,6 +1690,141 @@ async def auto_changes_summary(
                     counts[key] += 1
         counts["deprecated"] += len(d.get("superseded") or [])
     return {"since": since, "actor": actor, "counts": counts, "needs_review_total": needs_review}
+
+
+def list_auto_changes(conn: sqlite3.Connection, since: str, actor: str) -> list[dict]:
+    """監査ログから、自動で行われた変更を 1 件ずつに分けて返す（新しい順）。
+
+    kind: stored（保存）/ updated（key での上書き）/ superseded（置き換えで廃止。memory_id が古い記憶、related_id が新しい記憶）/
+    deprecated（廃止）/ flagged（要確認の印）。change_id は「監査ログの ID:番号」で、監査の結果の記録に使う。
+    """
+    rows = conn.execute("""
+        SELECT id, action, resource_id, details, created_at FROM audit_logs
+        WHERE created_at >= ? AND json_extract(details, '$.actor') = ?
+        ORDER BY created_at DESC
+    """, (since, actor)).fetchall()
+    changes = []
+    for r in rows:
+        d = json.loads(r["details"] or "{}")
+        items: list[tuple[str, Optional[str], Optional[str]]] = []
+        if r["action"] in ("store_memory", "upsert_memory"):
+            items.append(("stored" if r["action"] == "store_memory" else "updated", r["resource_id"], None))
+            items += [("superseded", old, r["resource_id"]) for old in (d.get("superseded") or [])]
+        elif r["action"] == "update_memory":
+            items.append(("updated", r["resource_id"], None))
+        elif r["action"] == "deprecate_memory":
+            items.append(("deprecated", r["resource_id"], None))
+        elif r["action"] == "memory_feedback" and d.get("flagged"):
+            items.append(("flagged", r["resource_id"], None))
+        elif r["action"] == "batch":
+            ops = d.get("operations", [])
+            for op in ops:
+                kind = {"store": "stored", "update": "updated", "deprecate": "deprecated"}.get(op.get("op"))
+                if kind:
+                    items.append((kind, op.get("id"), None))
+            # まとめて保存での置き換えは、どの新しい記憶が置き換えたかを記憶の superseded_by から引く
+            for old in d.get("superseded") or []:
+                row = conn.execute("SELECT superseded_by FROM memories WHERE id = ?", (old,)).fetchone()
+                items.append(("superseded", old, row["superseded_by"] if row else None))
+        for n, (kind, mid, related) in enumerate(items):
+            changes.append({"change_id": f"{r['id']}:{n}", "kind": kind, "memory_id": mid, "related_id": related,
+                            "at": r["created_at"]})
+    return changes
+
+
+@app.get("/auto-changes")
+async def auto_changes(
+    since: str = Query(..., description="この時刻（ISO 8601）以降の変更"),
+    actor: str = Query("auto-summary"),
+    kind: Optional[str] = Query(None, description="stored / updated / superseded / deprecated / flagged（カンマ区切り）"),
+    limit: int = Query(50, ge=1, le=500),
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """自動で行われた変更の一覧（新しい順）。各変更に、監査の結果があれば audit を付ける"""
+    validate_expires_at(since)
+    kinds = {k.strip() for k in kind.split(",")} if kind else None
+    with get_db() as conn:
+        changes = [c for c in list_auto_changes(conn, since, actor) if not kinds or c["kind"] in kinds][:limit]
+        for c in changes:
+            a = conn.execute("SELECT verdict, note FROM auto_change_audits WHERE change_id = ?", (c["change_id"],)).fetchone()
+            c["audit"] = dict(a) if a else None
+    return {"changes": changes, "count": len(changes)}
+
+
+@app.get("/auto-changes/sample")
+async def auto_changes_sample(
+    since: str = Query(...),
+    actor: str = Query("auto-summary"),
+    kind: str = Query("superseded,flagged", description="抜き取る変更の種類（カンマ区切り。既定は人が確かめる価値の高い置き換えと印付け）"),
+    n: int = Query(5, ge=1, le=50),
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """まだ監査していない自動の変更を無作為に n 件取り出し、関係する記憶の中身を付けて返す（抜き取りの監査用）"""
+    import random
+    validate_expires_at(since)
+    kinds = {k.strip() for k in kind.split(",")}
+    with get_db() as conn:
+        audited = {r[0] for r in conn.execute("SELECT change_id FROM auto_change_audits").fetchall()}
+        pool = [c for c in list_auto_changes(conn, since, actor) if c["kind"] in kinds and c["change_id"] not in audited]
+        picked = random.sample(pool, min(n, len(pool)))
+        for c in picked:
+            for key in ("memory_id", "related_id"):
+                if c.get(key):
+                    row = conn.execute("SELECT * FROM memories WHERE id = ?", (c[key],)).fetchone()
+                    c[key.replace("_id", "")] = row_to_memory(row).model_dump() if row else None
+    return {"changes": picked, "count": len(picked), "remaining_unaudited": len(pool) - len(picked)}
+
+
+class AuditRequest(BaseModel):
+    change_id: str = Field(..., max_length=64)
+    verdict: str = Field(..., pattern="^(correct|wrong)$", description="correct（自動の変更は正しかった）/ wrong（誤りだった）")
+    note: Optional[str] = Field(None, max_length=500)
+
+
+@app.post("/auto-changes/audit")
+async def audit_auto_change(
+    body: AuditRequest,
+    actor: str = Query("auto-summary"),
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """抜き取り監査の結果を記録する（同じ変更をもう一度記録すると上書き）"""
+    with get_db() as conn:
+        audit_id = body.change_id.split(":")[0]
+        if not conn.execute("SELECT 1 FROM audit_logs WHERE id = ?", (audit_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="change not found")
+        change = next((c for c in list_auto_changes(conn, "0000", actor) if c["change_id"] == body.change_id), None)
+        if not change:
+            raise HTTPException(status_code=404, detail="change not found")
+        conn.execute("""
+            INSERT OR REPLACE INTO auto_change_audits (change_id, kind, verdict, note, audited_by, audited_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (body.change_id, change["kind"], body.verdict, body.note,
+              current_user.user_id if current_user else None, datetime.utcnow().isoformat()))
+        conn.commit()
+    return {"change_id": body.change_id, "kind": change["kind"], "verdict": body.verdict}
+
+
+@app.get("/auto-changes/audit-stats")
+async def audit_stats(
+    since: str = Query("0000", description="この時刻以降に監査した結果を数える"),
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """抜き取り監査の集計。種類ごとの件数と誤りの率（自動化の範囲を広げる・絞る判断に使う）"""
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT kind, verdict, COUNT(*) AS n FROM auto_change_audits WHERE audited_at >= ? GROUP BY kind, verdict
+        """, (since,)).fetchall()
+    by_kind: dict[str, dict] = {}
+    for r in rows:
+        k = by_kind.setdefault(r["kind"] or "unknown", {"correct": 0, "wrong": 0})
+        k[r["verdict"]] = r["n"]
+    for k in by_kind.values():
+        total = k["correct"] + k["wrong"]
+        k["error_rate"] = round(k["wrong"] / total, 3) if total else None
+    correct = sum(k["correct"] for k in by_kind.values())
+    wrong = sum(k["wrong"] for k in by_kind.values())
+    return {"audited": correct + wrong, "correct": correct, "wrong": wrong,
+            "error_rate": round(wrong / (correct + wrong), 3) if correct + wrong else None, "by_kind": by_kind}
 
 
 @app.get("/memory/{memory_id}/revisions")

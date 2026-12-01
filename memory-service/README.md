@@ -219,6 +219,7 @@ GET /search?query={検索文字列}&scope_id={プロジェクトID}
 | `session_id` | No | 書いたセッションで絞り込む |
 | `provisional` | No | `true` で暫定だけ、`false` で確定だけ（未指定は両方） |
 | `fallback` | No | `false` なら、一致が無いときに空を返す（既定は重要度順の一覧） |
+| `review_flag` | No | `needs_review` で「要確認」の印が付いた記憶だけ |
 | `limit` | No | 最大件数（デフォルト: 10、最大: 100） |
 | `offset` | No | 結果のオフセット（デフォルト: 0） |
 
@@ -246,6 +247,8 @@ GET  /auto-changes/summary?since={ISO 8601}&actor=auto-summary
 `stale` / `wrong` は「要確認」の印を付ける（廃止はしない。`reason` が必須）。印の付いた記憶は `/context` で「⚠️要確認」と表示される。
 確認して問題なければ `PATCH /memory/{id}` に `{"review_flag": null}` を送る。決定・知見は期限切れで消えず、保存から1年で印が付く。
 人に代わって操作するもの（自動要約など）はヘッダ `X-ISAC-Actor` を付け、`/auto-changes/summary` で件数を数える。
+`GET /auto-changes` で変更の一覧、`GET /auto-changes/sample` → `POST /auto-changes/audit` で抜き取りの監査、
+`GET /auto-changes/audit-stats` で誤りの率（`/isac-memory changes` / `review` / `audit` が使う）。
 
 ### まとめて保存・廃止
 
