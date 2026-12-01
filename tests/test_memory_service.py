@@ -4148,3 +4148,162 @@ class TestContextExcludesEditLogs:
                                                      "metadata": {"action": "deploy"}}).json()["id"]
         r = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "ワークツリー"}).json()["project_recent"]
         assert [m["id"] for m in r] == [mid]
+
+
+class TestReadAuthorization:
+    """認証ありの利用者は、読める記憶（global・自分のチーム・メンバーのプロジェクト）だけを読める（[運用6b]）。
+
+    以前は、どのプロジェクトのメンバーでもない利用者が /search・/stats で他のプロジェクトの記憶を読め、
+    /cleanup・/import も実行できた。
+    """
+
+    @pytest.fixture
+    def setup(self, admin_client, user_a_client, user_b_client, project_with_user_a):
+        """user_a だけがメンバーのプロジェクトに、管理者が記憶を 1 件入れる（user_b はどのプロジェクトのメンバーでもない）"""
+        marker = f"authz{uuid.uuid4().hex[:10]}"
+        r = admin_client.post("/store", json={"content": f"秘密の決定 {marker}", "type": "decision", "tags": ["authz-tag"],
+                                              "scope": "project", "scope_id": project_with_user_a})
+        assert r.status_code == 200, r.text
+        return {"project": project_with_user_a, "marker": marker, "id": r.json()["id"],
+                "admin": admin_client, "a": user_a_client, "b": user_b_client}
+
+    def _search(self, client, marker):
+        r = client.get("/search", params={"query": marker, "fallback": "false", "limit": 50})
+        assert r.status_code == 200, r.text
+        return [m for m in r.json()["memories"] if marker in m["content"]]
+
+    # --- 検索・取得 ---
+    def test_search_hides_other_projects(self, setup):
+        assert self._search(setup["b"], setup["marker"]) == []
+
+    def test_search_shows_member_project(self, setup):
+        assert len(self._search(setup["a"], setup["marker"])) == 1
+
+    def test_search_admin_sees_all(self, setup):
+        assert len(self._search(setup["admin"], setup["marker"])) == 1
+
+    def test_search_without_query_match_does_not_leak_via_fallback(self, setup):
+        """一致が無いときの一覧（fallback）にも、他のプロジェクトの記憶を出さない"""
+        r = setup["b"].get("/search", params={"query": "*", "scope_id": setup["project"], "limit": 100})
+        assert r.status_code == 200
+        assert r.json()["memories"] == []
+
+    def test_global_is_readable_by_everyone(self, setup):
+        marker = f"authzglobal{uuid.uuid4().hex[:8]}"
+        r = setup["admin"].post("/store", json={"content": f"全体の知見 {marker}", "type": "knowledge", "scope": "global"})
+        assert r.status_code == 200
+        assert len(self._search(setup["b"], marker)) == 1
+
+    def test_get_memory_404_for_non_member(self, setup):
+        assert setup["b"].get(f"/memory/{setup['id']}").status_code == 404
+
+    def test_get_memory_ok_for_member(self, setup):
+        assert setup["a"].get(f"/memory/{setup['id']}").status_code == 200
+
+    def test_revisions_404_for_non_member(self, setup):
+        assert setup["b"].get(f"/memory/{setup['id']}/revisions").status_code == 404
+        assert setup["a"].get(f"/memory/{setup['id']}/revisions").status_code == 200
+
+    def test_feedback_404_for_non_member(self, setup):
+        r = setup["b"].post(f"/memory/{setup['id']}/feedback", json={"verdict": "stale", "reason": "x"})
+        assert r.status_code == 404
+        # 印が付いていない
+        assert setup["admin"].get(f"/memory/{setup['id']}").json().get("review_flag") is None
+
+    def test_unknown_and_unreadable_look_the_same(self, setup):
+        """読めない記憶と存在しない記憶を区別させない（どちらも 404・同じ詳細）"""
+        r1 = setup["b"].get(f"/memory/{setup['id']}")
+        r2 = setup["b"].get("/memory/nonexistent-id")
+        assert (r1.status_code, r1.json()) == (r2.status_code, r2.json())
+
+    # --- 統計・タグ・todo・プロジェクト名 ---
+    def test_stats_403_for_non_member(self, setup):
+        assert setup["b"].get(f"/stats/{setup['project']}").status_code == 403
+        assert setup["a"].get(f"/stats/{setup['project']}").status_code == 200
+
+    def test_my_todos_403_for_non_member(self, setup):
+        params = {"project_id": setup["project"], "owner": "someone@example.com"}
+        assert setup["b"].get("/my/todos", params=params).status_code == 403
+        assert setup["a"].get("/my/todos", params=params).status_code == 200
+
+    def test_tags_count_only_readable(self, setup):
+        assert setup["b"].get(f"/tags/{setup['project']}").json()["total"] == 0
+        assert setup["a"].get(f"/tags/{setup['project']}").json()["total"] > 0
+
+    def test_project_suggest_hides_other_projects(self, setup):
+        assert setup["b"].get("/projects/suggest", params={"name": setup["project"]}).json()["exact_match"] is False
+        assert setup["a"].get("/projects/suggest", params={"name": setup["project"]}).json()["exact_match"] is True
+
+    def test_context_403_for_non_member(self, setup):
+        assert setup["b"].get(f"/context/{setup['project']}", params={"query": "x"}).status_code == 403
+
+    # --- 削除・取り込み（管理者のみ） ---
+    def test_cleanup_admin_only(self, setup):
+        assert setup["b"].post("/cleanup", json={}).status_code == 403
+        assert setup["a"].post("/cleanup", json={}).status_code == 403
+        assert setup["admin"].post("/cleanup", json={}).status_code == 200
+
+    def test_import_admin_only(self, setup):
+        """一般の利用者は import で他人の記憶を上書きできない"""
+        r = setup["b"].post("/import", json={"memories": [{"id": setup["id"], "content": "上書き", "scope": "project",
+                                                            "scope_id": setup["project"], "type": "decision"}]})
+        assert r.status_code == 403
+        assert "秘密の決定" in setup["admin"].get(f"/memory/{setup['id']}").json()["content"]
+
+    # --- 自動の変更の一覧 ---
+    def test_auto_changes_only_readable(self, setup):
+        actor = f"test-actor-{uuid.uuid4().hex[:6]}"
+        r = requests.post(f"{BASE_URL}/store", headers={"X-API-Key": setup["admin"].api_key, "X-ISAC-Actor": actor},
+                          json={"content": f"自動の記録 {setup['marker']}", "type": "work",
+                                "scope": "project", "scope_id": setup["project"]})
+        assert r.status_code == 200
+        params = {"since": "2000-01-01T00:00:00", "actor": actor}
+        assert setup["b"].get("/auto-changes", params=params).json()["count"] == 0
+        assert setup["a"].get("/auto-changes", params=params).json()["count"] == 1
+        assert setup["b"].get("/auto-changes/summary", params=params).json()["counts"]["stored"] == 0
+        assert setup["a"].get("/auto-changes/summary", params=params).json()["counts"]["stored"] == 1
+        assert setup["b"].get("/auto-changes/sample", params={**params, "kind": "stored"}).json()["count"] == 0
+
+
+class TestSharedScopeWrite:
+    """チーム・全体共有への書き込みの権限（[運用6b]）"""
+
+    @pytest.fixture
+    def team_user(self, admin_client):
+        team = f"team-{uuid.uuid4().hex[:6]}"
+        assert admin_client.post("/admin/teams", json={"id": team, "name": team}).status_code == 200
+        uid = f"tu-{uuid.uuid4().hex[:6]}"
+        r = admin_client.post("/admin/users", json={"id": uid, "team_id": team, "role": "member"})
+        assert r.status_code == 200, r.text
+        from conftest import APIClient
+        return team, APIClient(api_key=r.json()["api_key"])
+
+    def test_write_own_team(self, team_user):
+        team, client = team_user
+        assert client.post("/store", json={"content": "チームの知見", "type": "knowledge", "scope": "team"}).status_code == 200
+
+    def test_cannot_write_other_team(self, team_user):
+        _, client = team_user
+        r = client.post("/store", json={"content": "よそのチーム", "type": "knowledge", "scope": "team", "scope_id": "other-team"})
+        assert r.status_code == 403
+
+    def test_team_memory_hidden_from_other_users(self, team_user, user_b_client):
+        team, client = team_user
+        marker = f"authzteam{uuid.uuid4().hex[:8]}"
+        assert client.post("/store", json={"content": f"チームだけ {marker}", "type": "knowledge", "scope": "team"}).status_code == 200
+        found = lambda c: [m for m in c.get("/search", params={"query": marker, "fallback": "false"}).json()["memories"]
+                           if marker in m["content"]]
+        assert found(user_b_client) == []
+        assert len(found(client)) == 1
+
+    def test_viewer_cannot_write_global(self, admin_client):
+        uid = f"viewer-{uuid.uuid4().hex[:6]}"
+        r = admin_client.post("/admin/users", json={"id": uid, "role": "viewer"})
+        assert r.status_code == 200, r.text
+        from conftest import APIClient
+        viewer = APIClient(api_key=r.json()["api_key"])
+        assert viewer.post("/store", json={"content": "x", "type": "knowledge", "scope": "global"}).status_code == 403
+
+    def test_member_can_write_global(self, user_b_client):
+        """一般のメンバーは全体共有に書ける（自動要約がプロジェクトをまたぐ知見を global に保存するため）"""
+        assert user_b_client.post("/store", json={"content": "全体の知見", "type": "knowledge", "scope": "global"}).status_code == 200

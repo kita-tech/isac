@@ -1310,6 +1310,28 @@ spec:
 | member | ✓ 所属のみ | ✓ 所属のみ | ✓ 自分の記憶のみ | ✗ |
 | viewer | ✓ 所属のみ | ✗ | ✗ | ✗ |
 
+認証なし（既定の `REQUIRE_AUTH=false`）でキーを送らない呼び出しは admin として扱う（手元だけで使う前提。`docs/TEAM_SHARING.md`）。
+
+**「所属のみ」の中身**（2026-12 に実装。それまでは読み取りを絞っておらず、どのプロジェクトのメンバーでもない利用者が
+`/search`・`/stats` で他のプロジェクトの記憶を読め、`/cleanup`・`/import` も実行できた）:
+
+| スコープ | 読める人 | 書ける人 |
+|----------|---------|---------|
+| `global` | 全員 | viewer 以外の全員（自動要約がプロジェクトをまたぐ知見を保存するため） |
+| `team` | そのチームの人（`users.team_id`） | そのチームの viewer 以外の人（他のチームの `scope_id` は 403） |
+| `project` | そのプロジェクトのメンバー（`project_members`。role は問わない） | role が admin / member のメンバー |
+
+| API | 管理者でない利用者への制限 |
+|-----|--------------------------|
+| `GET /search` | 読める記憶だけを返す（一致が無いときの一覧も同じ） |
+| `GET /memory/{id}`・`/revisions`・`POST /feedback` | 読めない記憶は 404（存在しない記憶と区別しない） |
+| `GET/POST /context/{project_id}`・`GET /stats/{project_id}`・`GET /my/todos`・`GET /export/{project_id}` | メンバーでないプロジェクトは 403 |
+| `GET /tags/{scope_id}` | 読める記憶のタグだけを数える |
+| `GET /projects`・`GET /projects/suggest` | メンバーのプロジェクトだけ |
+| `GET /auto-changes`・`/summary`・`/sample`・`POST /auto-changes/audit` | 読める記憶の変更だけ |
+| `POST /cleanup`・`POST /import` | 管理者のみ（403）。`/import` は ID・作成者を指定して既存の記憶を上書きできるため |
+| `PATCH`・`DELETE /memory/{id}`・`/deprecate` | 作成者本人か管理者（従来どおり） |
+
 ### 機密情報の保護
 
 **sensitive-filter.sh** が以下のパターンを検出してマスキング:
