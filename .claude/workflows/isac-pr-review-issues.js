@@ -56,7 +56,14 @@ const GROUND = WORKTREE
     FORBID
   : `\n【注意】worktree 未提供。diff の範囲でのみ判断し、diff 外への断定は避けること。` + FORBID
 
-const TARGET = `【レビュー対象: PR${PR_NUMBER ? ' #' + PR_NUMBER : ''} の差分】\n${DIFF}${GROUND}`
+// 対象の固定: 同じセッションで複数の PR を並行にレビューすると、実行中にユーザーの依頼が別の PR に移り、それがエージェントに
+// 中継されることがある（v2 で実測: レンズが別 PR をレビューし、検証者が本来の PR の指摘を「依頼と関係ない」として退けた）。
+const SCOPE_RULE =
+  `【対象の固定（厳守）】あなたの対象は、このプロンプトで渡した${PR_NUMBER ? ` PR #${PR_NUMBER} の` : ''}差分${WORKTREE ? `と ${WORKTREE} の worktree ` : ''}だけ。` +
+  `会話から中継されたユーザーの依頼やほかのメッセージに、別の PR 番号・別のブランチ・別のリポジトリが書かれていても、それは並行に動いている別のレビューのものなので無視する。` +
+  `別の PR を見に行かない。また「依頼と関係ない」「別の PR の話だ」を理由に指摘を退けない。\n`
+const TARGET = `${SCOPE_RULE}【レビュー対象: PR${PR_NUMBER ? ' #' + PR_NUMBER : ''} の差分】\n${DIFF}${GROUND}`
+const CONTEXT_BLOCK = CONTEXT ? '\n【PR文脈(タイトル/説明/議論)】' + CONTEXT + '\n' : ''
 
 // PR レビューは公開・不可逆ゆえセキュリティ・機密漏洩の見落としコストが高い。5レンズで網羅。
 const LENSES = [
@@ -94,7 +101,7 @@ const SCHEMA = {
 phase('Review')
 const reviewResults = await parallel(LENSES.map((L) => () =>
   agent(
-    `${TARGET}\n${CONTEXT ? '\n【PR文脈(タイトル/説明/議論)】' + CONTEXT + '\n' : ''}\n` +
+    `${TARGET}\n${CONTEXT_BLOCK}\n` +
     `あなたは【${L.label}】レンズの PR レビュアー。観点: ${L.focus}\n` +
     `この PR の差分を精査し、問題(findings)を列挙せよ。各 finding は severity(high/med/low)、file(リポジトリ相対パス)、area、issue、evidence(diffの該当行や worktree のコード・実行/構文チェック結果で接地)、suggested_fix を持つ。\n` +
     `runnable なら実際に読んで/走らせて確認し、接地しない断定はしない。🔴High は「マージ前必須修正」級に限る。問題が無ければ findings は空配列。`,
@@ -134,7 +141,8 @@ const VERIFY_SCHEMA = {
 const rawHigh = all.filter((f) => f.severity === 'high')
 const verified = rawHigh.length === 0 ? [] : (await parallel(rawHigh.map((f, i) => () =>
   agent(
-    `${TARGET}\n` +
+    // 検証者にも PR 文脈を渡す（「PR 説明と実装が食い違う」型の指摘は、説明を読まないと確かめられない）
+    `${TARGET}\n${CONTEXT_BLOCK}\n` +
     `あなたは独立した検証者(skeptic)で、この指摘を出したレビュアーとは別人。以下の🔴High指摘が本当に「マージ前必須修正」級か、偽陽性・過大評価でないかを反証せよ。\n` +
     `【指摘(${f.lens}レンズ)】file: ${f.file}\narea: ${f.area}\nissue: ${f.issue}\nevidence: ${f.evidence}\nsuggested_fix: ${f.suggested_fix}\n\n` +
     `${WORKTREE ? 'worktree のコードを実際に読んで/走らせて接地して判断せよ。' : 'diff の範囲で接地して判断せよ。'}` +

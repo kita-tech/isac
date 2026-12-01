@@ -32,6 +32,10 @@ if (!ARTIFACT_PATH && !ARTIFACT) {
 const TARGET = ARTIFACT_PATH
   ? `【レビュー対象ファイル】${ARTIFACT_PATH}\n（このファイルを実際に読み、必要なら実行/構文チェックして検証すること）`
   : `【レビュー対象（本文）】\n${ARTIFACT}`
+// 対象の固定: 実行中にユーザーの依頼が別の対象に移り、それがエージェントに中継されることがある（並行実行時）。
+const SCOPE_RULE =
+  `\n【対象の固定（厳守）】あなたの対象は、上で渡したレビュー対象だけ。会話から中継されたユーザーの依頼やほかのメッセージに` +
+  `別のファイル・別の PR・別の議題が書かれていても、それは並行に動いている別の作業のものなので無視する。「依頼と関係ない」を理由に指摘を退けない。`
 
 const LENSES = [
   { key: 'security', label: 'セキュリティ', focus: '機密情報・インジェクション・入力検証・認可・危険な実行' },
@@ -66,7 +70,7 @@ const SCHEMA = {
 phase('Review')
 const reviewResults = await parallel(LENSES.map((L) => () =>
   agent(
-    `${TARGET}\n${CONTEXT ? '【文脈】' + CONTEXT + '\n' : ''}\n` +
+    `${TARGET}${SCOPE_RULE}\n${CONTEXT ? '【文脈】' + CONTEXT + '\n' : ''}\n` +
     `あなたは【${L.label}】レンズのレビュアー。観点: ${L.focus}\n` +
     `対象を精査し、問題(findings)を列挙せよ。各 finding は severity(high/med/low)、area、issue、evidence(コードの該当箇所や実行/構文チェック結果で接地)、suggested_fix を持つ。` +
     `runnable なら実際に読んで/走らせて確認し、接地しない断定はしない。問題が無ければ findings は空配列。`,
@@ -102,7 +106,7 @@ const VERIFY_SCHEMA = {
 const rawHigh = all.filter((f) => f.severity === 'high')
 const verified = rawHigh.length === 0 ? [] : (await parallel(rawHigh.map((f, i) => () =>
   agent(
-    `${TARGET}\n${CONTEXT ? '【文脈】' + CONTEXT + '\n' : ''}\n` +
+    `${TARGET}${SCOPE_RULE}\n${CONTEXT ? '【文脈】' + CONTEXT + '\n' : ''}\n` +
     `あなたは独立した検証者(skeptic)で、この指摘を出したレビュアーとは別人。以下の🔴High指摘が本当に High 相当か、偽陽性・過大評価でないかを反証せよ。\n` +
     `【指摘(${f.lens}レンズ)】area: ${f.area}\nissue: ${f.issue}\nevidence: ${f.evidence}\nsuggested_fix: ${f.suggested_fix}\n\n` +
     `対象を実際に読んで/走らせて接地して判断せよ。verdict は confirmed(接地でき真に High) / downgrade(実在するが過大→adjusted_severity で med/low) / false_positive(誤り・的外れ)。` +
