@@ -861,6 +861,12 @@ class CurrentUser:
             )
             self._project_roles = {row["project_id"]: row["role"] for row in cursor.fetchall()}
 
+    def project_ids(self) -> list[str]:
+        """メンバーになっているプロジェクトの ID"""
+        if not self._project_roles:
+            self.load_project_roles()
+        return sorted(self._project_roles)
+
     def can_access_project(self, project_id: str) -> bool:
         """プロジェクトへのアクセス権を確認"""
         if self.is_admin:
@@ -931,6 +937,61 @@ async def get_current_user(
             role=row["role"],
             is_admin=row["role"] == "admin"
         )
+
+
+def readable_scope_filter(user: Optional["CurrentUser"], alias: str = "") -> tuple[str, list]:
+    """この利用者が読める記憶に絞る SQL の条件（" AND (...)" の形）と引数。管理者（認証なしの既定を含む）は絞らない。
+
+    読める記憶: global（全員）／自分のチームの team ／メンバーになっているプロジェクトの project。
+    認証を有効にしても以前は絞っておらず、どのプロジェクトのメンバーでもない利用者が /search で他のプロジェクトの記憶を読めた。
+    """
+    if user is None or user.is_admin:
+        return "", []
+    p = f"{alias}." if alias else ""
+    clauses = [f"{p}scope = 'global'"]
+    params: list = []
+    if user.team_id:
+        clauses.append(f"({p}scope = 'team' AND {p}scope_id = ?)")
+        params.append(user.team_id)
+    projects = user.project_ids()
+    if projects:
+        clauses.append(f"({p}scope = 'project' AND {p}scope_id IN ({','.join('?' * len(projects))}))")
+        params += projects
+    return " AND (" + " OR ".join(clauses) + ")", params
+
+
+def can_read_memory(user: Optional["CurrentUser"], row) -> bool:
+    """この利用者がこの記憶（memories の行）を読めるか。条件は readable_scope_filter と同じ"""
+    if user is None or user.is_admin:
+        return True
+    scope, scope_id = row["scope"], row["scope_id"]
+    if scope == "global":
+        return True
+    if scope == "team":
+        return bool(user.team_id) and scope_id == user.team_id
+    if scope == "project":
+        return scope_id in user.project_ids()
+    return False
+
+
+def fetch_readable_memory(conn: sqlite3.Connection, user: Optional["CurrentUser"], memory_id: str, columns: str = "*"):
+    """記憶を 1 件読む。無い・読めないときは 404（読めない記憶があることも知らせない）"""
+    row = conn.execute(f"SELECT {columns}, scope, scope_id FROM memories WHERE id = ?", (memory_id,)).fetchone()
+    if not row or not can_read_memory(user, row):
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return row
+
+
+def require_admin_user(user: Optional["CurrentUser"]) -> None:
+    """管理者（認証なしの既定を含む）でなければ 403"""
+    if user is not None and not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+
+def require_project_access(user: Optional["CurrentUser"], project_id: str) -> None:
+    """プロジェクトのメンバー（管理者を含む）でなければ 403"""
+    if user is not None and not user.can_access_project(project_id):
+        raise HTTPException(status_code=403, detail="No access to this project")
 
 
 def require_auth(func):
@@ -1078,6 +1139,14 @@ def prepare_entry(entry: "MemoryEntry", current_user: Optional["CurrentUser"]) -
             entry.scope_id = entry.scope_id or current_user.team_id
         elif entry.scope_id is None:
             raise HTTPException(status_code=400, detail="team scope requires scope_id")
+        # 他のチームの記憶には書けない（以前は scope_id を指定すれば、どのチームにも書けた）
+        if current_user and not current_user.is_admin and entry.scope_id != current_user.team_id:
+            raise HTTPException(status_code=403, detail="No write access to this team")
+
+    # 閲覧だけの利用者（role: viewer）は、全体共有・チーム共有にも書けない
+    if entry.scope in (MemoryScope.GLOBAL, MemoryScope.TEAM) and current_user and not current_user.is_admin \
+            and current_user.role == UserRole.VIEWER.value:
+        raise HTTPException(status_code=403, detail="Viewers cannot write shared memories")
     return warnings
 
 
@@ -1547,6 +1616,11 @@ async def search_memories(
         if not include_deprecated:
             sql += " AND (deprecated IS NULL OR deprecated = FALSE)"
 
+        # 読める記憶だけ（global・自分のチーム・メンバーのプロジェクト）
+        scope_sql, scope_params = readable_scope_filter(current_user)
+        sql += scope_sql
+        params += scope_params
+
         if scope:
             sql += " AND scope = ?"
             params.append(scope.value)
@@ -1616,11 +1690,7 @@ async def get_memory(
 ):
     """特定の記憶を取得"""
     with get_db() as conn:
-        cursor = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,))
-        row = cursor.fetchone()
-
-        if not row:
-            raise HTTPException(status_code=404, detail="Memory not found")
+        row = fetch_readable_memory(conn, current_user, memory_id)
 
         now = datetime.utcnow().isoformat()
         conn.execute("""
@@ -1652,9 +1722,7 @@ async def memory_feedback(
     user_id = current_user.user_id if current_user else None
     now = datetime.utcnow().isoformat()
     with get_db() as conn:
-        row = conn.execute("SELECT id FROM memories WHERE id = ?", (memory_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Memory not found")
+        fetch_readable_memory(conn, current_user, memory_id, "id")
         conn.execute("""
             INSERT INTO memory_feedback (id, memory_id, verdict, reason, session_id, actor, created_by, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1679,6 +1747,19 @@ async def auto_changes_summary(
 ):
     """自動で行われた操作の件数（1 日 1 行のまとめ用）。あわせて、今「要確認」の印が付いている記憶の数を返す"""
     validate_expires_at(since)
+    if current_user is not None and not current_user.is_admin:
+        # 管理者でなければ、読める記憶（global・自分のチーム・メンバーのプロジェクト）の変更だけを数える
+        with get_db() as conn:
+            changes = list_auto_changes(conn, since, actor, current_user)
+            scope_sql, scope_params = readable_scope_filter(current_user)
+            needs_review = conn.execute(f"""
+                SELECT COUNT(*) FROM memories
+                WHERE review_flag = ? AND (deprecated IS NULL OR deprecated = FALSE) {scope_sql}
+            """, [REVIEW_FLAG_NEEDS_REVIEW] + scope_params).fetchone()[0]
+        counts = {"stored": 0, "updated": 0, "deprecated": 0, "flagged": 0}
+        for c in changes:
+            counts["deprecated" if c["kind"] == "superseded" else c["kind"]] += 1
+        return {"since": since, "actor": actor, "counts": counts, "needs_review_total": needs_review}
     with get_db() as conn:
         rows = conn.execute("""
             SELECT action, details FROM audit_logs
@@ -1708,7 +1789,7 @@ async def auto_changes_summary(
     return {"since": since, "actor": actor, "counts": counts, "needs_review_total": needs_review}
 
 
-def list_auto_changes(conn: sqlite3.Connection, since: str, actor: str) -> list[dict]:
+def list_auto_changes(conn: sqlite3.Connection, since: str, actor: str, user: Optional["CurrentUser"] = None) -> list[dict]:
     """監査ログから、自動で行われた変更を 1 件ずつに分けて返す（新しい順）。
 
     kind: stored（保存）/ updated（key での上書き）/ superseded（置き換えで廃止。memory_id が古い記憶、related_id が新しい記憶）/
@@ -1743,7 +1824,10 @@ def list_auto_changes(conn: sqlite3.Connection, since: str, actor: str) -> list[
                 row = conn.execute("SELECT superseded_by FROM memories WHERE id = ?", (old,)).fetchone()
                 items.append(("superseded", old, row["superseded_by"] if row else None))
         for n, (kind, mid, related) in enumerate(items):
-            scope_row = conn.execute("SELECT scope FROM memories WHERE id = ?", (mid,)).fetchone() if mid else None
+            scope_row = conn.execute("SELECT scope, scope_id FROM memories WHERE id = ?", (mid,)).fetchone() if mid else None
+            # 読めない記憶（他のプロジェクトなど）の変更は出さない。消えた記憶の変更は管理者にだけ出す
+            if not (can_read_memory(user, scope_row) if scope_row else (user is None or user.is_admin)):
+                continue
             scope = scope_row["scope"] if scope_row else None
             # 監査で数える種類: 全体共有（global）への保存・上書きは global_stored として分ける。global は全プロジェクトの作業に
             # 注入されるので、誤りの影響が最も大きく、抜き取りの監査の既定の対象にする
@@ -1765,7 +1849,7 @@ async def auto_changes(
     validate_expires_at(since)
     kinds = {k.strip() for k in kind.split(",")} if kind else None
     with get_db() as conn:
-        changes = [c for c in list_auto_changes(conn, since, actor)
+        changes = [c for c in list_auto_changes(conn, since, actor, current_user)
                    if not kinds or c["kind"] in kinds or c["audit_kind"] in kinds][:limit]
         for c in changes:
             a = conn.execute("SELECT verdict, note FROM auto_change_audits WHERE change_id = ?", (c["change_id"],)).fetchone()
@@ -1788,13 +1872,13 @@ async def auto_changes_sample(
     kinds = {k.strip() for k in kind.split(",")}
     with get_db() as conn:
         audited = {r[0] for r in conn.execute("SELECT change_id FROM auto_change_audits").fetchall()}
-        pool = [c for c in list_auto_changes(conn, since, actor) if c["audit_kind"] in kinds and c["change_id"] not in audited]
+        pool = [c for c in list_auto_changes(conn, since, actor, current_user) if c["audit_kind"] in kinds and c["change_id"] not in audited]
         picked = random.sample(pool, min(n, len(pool)))
         for c in picked:
             for key in ("memory_id", "related_id"):
                 if c.get(key):
                     row = conn.execute("SELECT * FROM memories WHERE id = ?", (c[key],)).fetchone()
-                    c[key.replace("_id", "")] = row_to_memory(row).model_dump() if row else None
+                    c[key.replace("_id", "")] = row_to_memory(row).model_dump() if row and can_read_memory(current_user, row) else None
     return {"changes": picked, "count": len(picked), "remaining_unaudited": len(pool) - len(picked)}
 
 
@@ -1815,7 +1899,7 @@ async def audit_auto_change(
         audit_id = body.change_id.split(":")[0]
         if not conn.execute("SELECT 1 FROM audit_logs WHERE id = ?", (audit_id,)).fetchone():
             raise HTTPException(status_code=404, detail="change not found")
-        change = next((c for c in list_auto_changes(conn, "0000", actor) if c["change_id"] == body.change_id), None)
+        change = next((c for c in list_auto_changes(conn, "0000", actor, current_user) if c["change_id"] == body.change_id), None)
         if not change:
             raise HTTPException(status_code=404, detail="change not found")
         conn.execute("""
@@ -1857,9 +1941,7 @@ async def get_memory_revisions(
 ):
     """記憶の以前の版を古い順に返す（今の版は含めない。今の版は GET /memory/{id}）"""
     with get_db() as conn:
-        row = conn.execute("SELECT id, revision FROM memories WHERE id = ?", (memory_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Memory not found")
+        row = fetch_readable_memory(conn, current_user, memory_id, "id, revision")
         revisions = []
         for r in conn.execute(
             "SELECT * FROM memory_revisions WHERE memory_id = ? ORDER BY revision", (memory_id,)
@@ -2404,12 +2486,13 @@ async def list_tags(
     scope_id: str,
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
-    """プロジェクト/チームで使用されているタグ一覧を取得"""
+    """プロジェクト/チームで使用されているタグ一覧を取得（読める記憶だけを数える）"""
+    scope_sql, scope_params = readable_scope_filter(current_user)
     with get_db() as conn:
-        cursor = conn.execute("""
+        cursor = conn.execute(f"""
             SELECT tags FROM memories
-            WHERE scope_id = ? AND tags IS NOT NULL
-        """, (scope_id,))
+            WHERE scope_id = ? AND tags IS NOT NULL {scope_sql}
+        """, [scope_id] + scope_params)
 
         all_tags: dict[str, int] = {}
         for row in cursor.fetchall():
@@ -2447,6 +2530,7 @@ async def get_my_todos(
     Returns:
         project_id, owner, todos（リスト）, count
     """
+    require_project_access(current_user, project_id)
     now = datetime.utcnow().isoformat()
 
     with get_db() as conn:
@@ -2527,6 +2611,10 @@ async def suggest_project(
         """)
 
         existing_projects = [row["project_id"] for row in cursor.fetchall()]
+    # 管理者でなければ、メンバーのプロジェクトの名前だけを比べる（他のプロジェクトの名前を知らせない）
+    if current_user is not None and not current_user.is_admin:
+        member_of = set(current_user.project_ids())
+        existing_projects = [p for p in existing_projects if p in member_of]
 
     # 完全一致チェック
     if name in existing_projects:
@@ -2586,6 +2674,7 @@ async def get_stats(
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
     """プロジェクトの統計情報"""
+    require_project_access(current_user, project_id)
     # deprecated フィルタ条件
     deprecated_filter = "" if include_deprecated else "AND (deprecated IS NULL OR deprecated = FALSE)"
 
@@ -2654,7 +2743,8 @@ async def get_audit_logs(
 async def cleanup_expired(
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
-    """期限切れの記憶を削除"""
+    """期限切れの記憶を削除（管理者のみ。全プロジェクトの記憶を消すため）"""
+    require_admin_user(current_user)
     with get_db() as conn:
         now = datetime.utcnow().isoformat()
         cursor = conn.execute("""
@@ -2711,7 +2801,8 @@ async def import_memories(
     data: dict,
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
-    """記憶をインポート"""
+    """記憶をインポート（管理者のみ。ID・作成者・スコープを指定して書き込め、既存の記憶を上書きできるため）"""
+    require_admin_user(current_user)
     memories = data.get("memories", [])
 
     imported = 0
