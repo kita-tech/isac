@@ -1125,8 +1125,10 @@ cmd_status() {
     local memory_url
     memory_url=$(get_memory_url)
 
-    if isac_curl -s --connect-timeout 2 "${memory_url}/health" > /dev/null 2>&1; then
+    local health
+    if health=$(isac_curl -s --connect-timeout 2 "${memory_url}/health" 2>/dev/null) && [ -n "${health}" ]; then
         echo -e "Memory Service: ${GREEN}Connected${NC}"
+        show_auth_status "${health}"
 
         # プロジェクト統計
         if [ "${project_id}" != "(not set)" ]; then
@@ -1255,6 +1257,28 @@ isac_curl() {
     else
         curl "$@"
     fi
+}
+
+# 認証と API キーの状態（isac status）。キーの値は出さない
+show_auth_status() {
+    local health="$1" auth_required key_source="" mode=""
+    auth_required=$(printf '%s\n' "${health}" | jq -r '.auth_required // false' 2>/dev/null || echo "false")
+    if [ -n "${ISAC_MEMORY_API_KEY:-}" ]; then
+        key_source="env:ISAC_MEMORY_API_KEY"
+    elif grep -qE '^memory_api_key:[[:space:]]*[^[:space:]]' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null; then
+        key_source="config.yaml"
+        mode=$(stat -f '%Lp' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null || stat -c '%a' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null || true)
+    fi
+    if [ "${auth_required}" = "true" ]; then
+        echo -e "  Auth: required | API key: ${key_source:-${RED}not set${NC}}"
+        [ -z "${key_source}" ] && echo -e "  ${RED}⚠${NC} API キーが無いので、フック・スキル・自動要約は 401 で断られます（memory_api_key を設定してください）"
+    else
+        echo -e "  Auth: off（キーを送らない呼び出しは管理者扱い。チームで共有するなら docs/TEAM_SHARING.md） | API key: ${key_source:-not set}"
+    fi
+    if [ -n "${mode}" ] && [ "${mode}" != "600" ] && [ "${mode}" != "400" ]; then
+        echo -e "  ${YELLOW}⚠${NC} ${ISAC_GLOBAL_DIR}/config.yaml に API キーがありますが、パーミッションが ${mode} です（chmod 600 にしてください）"
+    fi
+    return 0
 }
 
 # Memory Service のデータベースのバックアップ（.claude/hooks/memory-backup.py を使う。セッション開始時にも 24 時間ごとに自動で取る）

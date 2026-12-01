@@ -736,3 +736,41 @@ class TestApiKey:
         seen.clear()
         W.http_json("GET", "http://x/health")
         assert "x-api-key" not in seen
+
+
+class TestSensitiveFilterFailClosed:
+    """機密情報のフィルタを通せないときは保存しない（以前は元の文をそのまま保存していた）"""
+
+    def test_masks_detected_secret(self, W):
+        out = W.filter_sensitive("接続先は redis://admin:fakepw123@cache.internal:6379 です")
+        assert "fakepw123" not in out and "[MASKED:url_credentials]" in out
+
+    def test_passes_clean_text(self, W):
+        assert W.filter_sensitive("普通の文") == "普通の文"
+
+    def test_missing_filter_raises(self, W, monkeypatch, tmp_path):
+        monkeypatch.setattr(W, "HOOKS_DIR", tmp_path / "no-hooks")
+        with pytest.raises(W.SensitiveFilterError):
+            W.filter_sensitive("password=fakepw123")
+
+    def test_broken_output_raises(self, W, monkeypatch, tmp_path):
+        d = tmp_path / "hooks"
+        d.mkdir()
+        (d / "sensitive-filter.sh").write_text("echo not-json\n")
+        monkeypatch.setattr(W, "HOOKS_DIR", d)
+        with pytest.raises(W.SensitiveFilterError):
+            W.filter_sensitive("password=fakepw123")
+
+    def test_sensitive_without_filtered_raises(self, W, monkeypatch, tmp_path):
+        d = tmp_path / "hooks"
+        d.mkdir()
+        (d / "sensitive-filter.sh").write_text("echo '{\"is_sensitive\": true, \"filtered\": \"\"}'\n")
+        monkeypatch.setattr(W, "HOOKS_DIR", d)
+        with pytest.raises(W.SensitiveFilterError):
+            W.filter_sensitive("password=fakepw123")
+
+    def test_build_operations_propagates(self, W, monkeypatch, tmp_path):
+        monkeypatch.setattr(W, "HOOKS_DIR", tmp_path / "no-hooks")
+        mem = {"content": "x", "type": "work", "tags": [], "topic": "t"}
+        with pytest.raises(W.SensitiveFilterError):
+            W.build_operations([mem], "s1", "p1", "ref", provisional=False)
