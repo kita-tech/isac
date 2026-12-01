@@ -3249,3 +3249,142 @@ class TestControlCharSanitization:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# ======================================================================
+# 日本語の検索（以前は空白区切りの単語一致だったため、日本語のクエリがほぼ一致しなかった）
+# ======================================================================
+
+def _store(scope_id, content, type_="work", importance=0.5, tags=None, category=None):
+    body = {"content": content, "type": type_, "scope": "project", "scope_id": scope_id, "importance": importance}
+    if tags:
+        body["tags"] = tags
+    if category:
+        body["category"] = category
+    r = requests.post(f"{BASE_URL}/store", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+class TestJapaneseSearch:
+    """日本語のクエリで、語を含む記憶が見つかること"""
+
+    def test_search_two_char_japanese_word(self):
+        """「認証」のような2文字の語で見つかり、無関係な記憶より上に来る"""
+        pid = f"ja-search-{uuid.uuid4().hex[:8]}"
+        target = _store(pid, "JWT 認証の有効期限を 30 日に延長した", importance=0.3)
+        _store(pid, "Stripe の Webhook を追加した", importance=0.9)
+        r = requests.get(f"{BASE_URL}/search", params={"query": "認証", "scope_id": pid})
+        assert r.status_code == 200
+        assert r.json()["memories"][0]["id"] == target
+
+    def test_search_japanese_sentence(self):
+        """プロンプトのような空白の無い文でも、含まれる語で見つかる"""
+        pid = f"ja-search-{uuid.uuid4().hex[:8]}"
+        target = _store(pid, "有効期限切れのトークンを毎晩削除するバッチを追加", importance=0.2)
+        _store(pid, "README の誤字を修正", importance=0.9)
+        r = requests.get(f"{BASE_URL}/search", params={"query": "トークンの有効期限の扱いを教えて", "scope_id": pid})
+        assert r.json()["memories"][0]["id"] == target
+
+    def test_search_no_match_falls_back_to_importance_order(self):
+        """一致が無いときは従来どおり重要度順を返す（query=* の一覧取得と同じ）"""
+        pid = f"ja-search-{uuid.uuid4().hex[:8]}"
+        low = _store(pid, "低い重要度の記憶", importance=0.1)
+        high = _store(pid, "高い重要度の記憶", importance=0.9)
+        for q in ["zzzqqqないことば", "*"]:
+            ids = [m["id"] for m in requests.get(f"{BASE_URL}/search", params={"query": q, "scope_id": pid}).json()["memories"]]
+            assert ids[:2] == [high, low], q
+
+    def test_search_finds_low_importance_match_among_many(self):
+        """重要度の高い記憶が多くても、重要度の低い一致を見落とさない（以前は重要度上位 (offset+limit)*5 件だけを照合していた）"""
+        pid = f"ja-search-{uuid.uuid4().hex[:8]}"
+        for i in range(60):
+            _store(pid, f"関係のない作業記録 {i}", importance=0.9)
+        target = _store(pid, "CloudFront の署名付きクッキーで配信を保護", importance=0.05)
+        r = requests.get(f"{BASE_URL}/search", params={"query": "署名付きクッキー", "scope_id": pid, "limit": 5})
+        assert [m["id"] for m in r.json()["memories"]][0] == target
+
+    def test_search_fullwidth_query(self):
+        """全角英数のクエリでも半角の本文に当たる"""
+        pid = f"ja-search-{uuid.uuid4().hex[:8]}"
+        target = _store(pid, "JWT の署名鍵を更新")
+        _store(pid, "別の話題")
+        r = requests.get(f"{BASE_URL}/search", params={"query": "ＪＷＴ", "scope_id": pid})
+        assert r.json()["memories"][0]["id"] == target
+
+    def test_search_tag_filter_still_applies(self):
+        """tags 指定の絞り込みは照合の前に効く（保存時に自動で付くタグと重ならない名前を使う）"""
+        pid = f"ja-search-{uuid.uuid4().hex[:8]}"
+        tag = f"t{uuid.uuid4().hex[:6]}"
+        _store(pid, "認証の設計（タグなし）")
+        tagged = _store(pid, "認証の設計（タグあり）", tags=[tag])
+        r = requests.get(f"{BASE_URL}/search", params={"query": "認証", "scope_id": pid, "tags": tag})
+        assert [m["id"] for m in r.json()["memories"]] == [tagged]
+
+    def test_context_decision_found_beyond_top20(self):
+        """/context: 決定が 20 件を超えても、クエリに一致する重要度の低い決定が入る（以前は重要度上位 20 件だけを照合）"""
+        pid = f"ja-context-{uuid.uuid4().hex[:8]}"
+        for i in range(25):
+            _store(pid, f"無関係な決定 {i}", type_="decision", importance=0.9)
+        target = _store(pid, "決済は Stripe Checkout を使う", type_="decision", importance=0.1)
+        r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "決済の方式はどうなっている？"})
+        assert r.status_code == 200
+        assert target in [m["id"] for m in r.json()["project_decisions"]]
+
+    def test_context_recent_work_matches_japanese(self):
+        """/context: 作業記録も日本語のクエリで一致したものだけが入る"""
+        pid = f"ja-context-{uuid.uuid4().hex[:8]}"
+        target = _store(pid, "ワークツリーを使ってレビューする手順を追加")
+        _store(pid, "依存パッケージを更新")
+        r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "ワークツリーでレビューしたい"})
+        assert [m["id"] for m in r.json()["project_recent"]] == [target]
+
+    def test_context_no_match_falls_back_to_top5(self):
+        """/context: 一致が無いときは従来どおり各層の先頭 5 件"""
+        pid = f"ja-context-{uuid.uuid4().hex[:8]}"
+        for i in range(7):
+            _store(pid, f"作業記録 {i}")
+        r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "zzzqqqないことば", "max_tokens": 100000})
+        assert len(r.json()["project_recent"]) == 5
+
+    def test_context_category_still_prioritized(self):
+        """/context: category 指定のカテゴリ優先は維持（一致が無くてもそのカテゴリの記憶が入る）"""
+        pid = f"ja-context-{uuid.uuid4().hex[:8]}"
+        sec = _store(pid, "シークレットの扱い", type_="decision", category="security")
+        _store(pid, "画面の配色", type_="decision", category="frontend")
+        r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "zzzqqq", "category": "security"})
+        assert [m["id"] for m in r.json()["project_decisions"]] == [sec]
+
+    # 評価用の小さなデータ（実データは社内情報を含むので置かない。合成した記憶とクエリの組）。
+    # 期待する記憶が上位 3 件に入ることを確かめる。方式を変えるときの回帰の目安。
+    EVAL_MEMORIES = {
+        "auth": "JWT 認証のトークン有効期限を 30 日に延長。リフレッシュトークンは 90 日",
+        "stripe": "Stripe Webhook の署名検証を追加し、二重課金を防ぐために冪等キーを使う",
+        "cdn": "コンテンツ配信の認可を CloudFront 署名付きクッキーに変更",
+        "migration": "DB マイグレーションはアプリのデプロイより先に適用する決まり",
+        "worktree": "PR レビューはワークツリーに取り出して行い、作業中のブランチを汚さない",
+        "batch": "毎晩 3 時に期限切れセッションを削除するバッチを実行",
+        "docker": "テスト用の MySQL は使い捨てのコンテナを立て、共有コンテナには接続しない",
+        "noise1": "README の誤字を修正",
+        "noise2": "依存パッケージを最新に更新",
+        "noise3": "ログの出力形式を JSON に変更",
+    }
+    EVAL_QUERIES = [
+        ("ログインのトークンっていつ切れるんだっけ", "auth"),
+        ("Stripeで二重に課金されないようにするには", "stripe"),
+        ("動画の配信の認可はどうしてる？", "cdn"),
+        ("マイグレーションとデプロイの順番は", "migration"),
+        ("PRをレビューするときのワークツリーの使い方", "worktree"),
+        ("期限切れのセッションの掃除", "batch"),
+        ("テストでMySQLを使いたい", "docker"),
+    ]
+
+    def test_eval_hit_at_3(self):
+        pid = f"ja-eval-{uuid.uuid4().hex[:8]}"
+        ids = {k: _store(pid, v, importance=0.5) for k, v in self.EVAL_MEMORIES.items()}
+        misses = []
+        for q, want in self.EVAL_QUERIES:
+            got = [m["id"] for m in requests.get(f"{BASE_URL}/search", params={"query": q, "scope_id": pid, "limit": 3}).json()["memories"]]
+            if ids[want] not in got:
+                misses.append(q)
+        assert misses == [], f"上位 3 件に入らなかったクエリ: {misses}"

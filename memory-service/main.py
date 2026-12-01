@@ -25,6 +25,15 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 import tiktoken
 
+import text_match
+
+# 照合にかける候補の上限（応答時間の歯止め。on-prompt フックは 5 秒で打ち切るため）。
+# 記憶は数千件規模で、上限内ならすべて照合しても数十ミリ秒で済む。
+SEARCH_MAX_CANDIDATES = 5000
+CONTEXT_MAX_CANDIDATES = 2000
+# /context で category を指定したとき、そのカテゴリの記憶に足すスコア（従来の +5 相当の扱い）
+CONTEXT_CATEGORY_BONUS = 5.0
+
 # ============================================================
 # アプリケーション設定
 # ============================================================
@@ -1005,33 +1014,24 @@ async def get_context(
     recent_budget = int(max_tokens * 0.40)   # 40%
 
     now = datetime.utcnow().isoformat()
-    query_words = set(query.lower().split())
 
     def filter_by_query(memories: list[MemoryResponse]) -> list[MemoryResponse]:
-        """クエリに関連する記憶をフィルタリング（カテゴリ・タグ考慮）"""
-        scored = []
-        for m in memories:
-            score = 0
-            content_words = set(m.content.lower().split())
-            tag_words = set(t.lower() for t in m.tags)
+        """クエリに関連する記憶を関連の強い順に返す（日本語対応。text_match.py を参照）。
 
-            # クエリとのマッチング
-            content_match = len(query_words & content_words)
-            tag_match = len(query_words & tag_words)
-            score = content_match + (tag_match * 2)  # タグマッチは重み付け
-
-            # カテゴリが指定されている場合、一致するものを優先
-            if category and m.category == category.value:
-                score += 5
-
-            if score > 0:
-                scored.append((score, m))
-
-        # スコア順にソート
-        scored.sort(key=lambda x: x[0], reverse=True)
-        matched = [m for _, m in scored]
-
-        return matched if matched else memories[:5]
+        一致が無ければ、渡された順（重要度順・新しい順）の先頭 5 件を返す（従来どおり）。
+        カテゴリが指定されていれば、そのカテゴリの記憶を優先する（一致の有無にかかわらず）。
+        """
+        scored = {id(m): s for s, m in text_match.rank(memories, query, lambda m: m.content, lambda m: m.tags)}
+        if category:
+            for m in memories:
+                if m.category == category.value:
+                    scored[id(m)] = scored.get(id(m), 0.0) + CONTEXT_CATEGORY_BONUS
+        if not scored:
+            return memories[:5]
+        order = {id(m): i for i, m in enumerate(memories)}
+        matched = [m for m in memories if id(m) in scored]
+        matched.sort(key=lambda m: (-scored[id(m)], order[id(m)]))
+        return matched
 
     # deprecated フィルタ条件
     deprecated_filter = "" if include_deprecated else "AND (deprecated IS NULL OR deprecated = FALSE)"
@@ -1044,8 +1044,8 @@ async def get_context(
             AND (expires_at IS NULL OR expires_at > ?)
             {deprecated_filter}
             ORDER BY importance DESC, created_at DESC
-            LIMIT 20
-        """, (now,))
+            LIMIT ?
+        """, (now, CONTEXT_MAX_CANDIDATES))
         global_raw = [row_to_memory(row) for row in cursor.fetchall()]
         global_knowledge = select_within_budget(filter_by_query(global_raw), global_budget)
 
@@ -1058,8 +1058,8 @@ async def get_context(
                 AND (expires_at IS NULL OR expires_at > ?)
                 {deprecated_filter}
                 ORDER BY importance DESC, created_at DESC
-                LIMIT 20
-            """, (team_id, now))
+                LIMIT ?
+            """, (team_id, now, CONTEXT_MAX_CANDIDATES))
             team_raw = [row_to_memory(row) for row in cursor.fetchall()]
             team_knowledge = select_within_budget(filter_by_query(team_raw), team_budget)
 
@@ -1070,8 +1070,8 @@ async def get_context(
             AND (expires_at IS NULL OR expires_at > ?)
             {deprecated_filter}
             ORDER BY importance DESC, created_at DESC
-            LIMIT 20
-        """, (project_id, now))
+            LIMIT ?
+        """, (project_id, now, CONTEXT_MAX_CANDIDATES))
         decisions_raw = [row_to_memory(row) for row in cursor.fetchall()]
         project_decisions = select_within_budget(filter_by_query(decisions_raw), decision_budget)
 
@@ -1082,8 +1082,8 @@ async def get_context(
             AND (expires_at IS NULL OR expires_at > ?)
             {deprecated_filter}
             ORDER BY created_at DESC
-            LIMIT 20
-        """, (project_id, now))
+            LIMIT ?
+        """, (project_id, now, CONTEXT_MAX_CANDIDATES))
         recent_raw = [row_to_memory(row) for row in cursor.fetchall()]
         project_recent = select_within_budget(filter_by_query(recent_raw), recent_budget)
 
@@ -1153,8 +1153,10 @@ async def search_memories(
             sql += " AND category = ?"
             params.append(category.value)
 
+        # 照合は候補すべてに対して行う（以前は重要度の上位 (offset+limit)*5 件だけを照合していたため、
+        # 重要度の低い記憶はクエリに一致しても見つからなかった）。件数の上限は応答時間の歯止め。
         sql += " ORDER BY importance DESC, created_at DESC LIMIT ?"
-        params.append((offset + limit) * 5)  # タグフィルタ用＋offset考慮で多めに取得
+        params.append(SEARCH_MAX_CANDIDATES)
 
         cursor = conn.execute(sql, params)
         all_memories = [row_to_memory(row) for row in cursor.fetchall()]
@@ -1167,21 +1169,10 @@ async def search_memories(
             if filter_tags & set(t.lower() for t in m.tags)
         ]
 
-    # キーワードマッチング
-    query_words = set(query.lower().split())
-    matched = []
-    for m in all_memories:
-        content_words = set(m.content.lower().split())
-        # タグもマッチング対象に含める
-        tag_words = set(t.lower() for t in m.tags)
-        all_words = content_words | tag_words
-        score = len(query_words & all_words)
-        if score > 0:
-            matched.append((score, m))
+    # クエリとの照合（日本語対応。text_match.py を参照）。同点は重要度順を保つ
+    results = [m for _, m in text_match.rank(all_memories, query, lambda m: m.content, lambda m: m.tags)]
 
-    matched.sort(key=lambda x: x[0], reverse=True)
-    results = [m for _, m in matched]
-
+    # 一致が無ければ、従来どおり重要度順の一覧を返す（query=* での一覧取得もこの経路）
     if not results:
         results = all_memories
 
