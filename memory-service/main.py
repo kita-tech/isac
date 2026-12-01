@@ -161,6 +161,8 @@ class MemoryEntry(BaseModel):
     session_id: Optional[str] = Field(None, max_length=128, description="書いた Claude Code のセッションの ID")
     source_ref: Optional[str] = Field(None, max_length=500, description="根拠の場所（会話の記録の位置、PR、コミットなど）")
     provisional: bool = Field(False, description="暫定の記憶か（自動要約がセッションの途中で書いたもの。/context には既定で入らない）")
+    key: Optional[str] = Field(None, min_length=1, max_length=200,
+                               description="呼び出し側が決める識別子。scope + scope_id + key が同じ有効な記憶があれば、新しく作らずに上書きする")
 
 
 class MemoryResponse(BaseModel):
@@ -185,6 +187,7 @@ class MemoryResponse(BaseModel):
     source_ref: Optional[str] = None
     provisional: bool = False
     revision: int = 1
+    key: Optional[str] = None
 
 
 class ContextResponse(BaseModel):
@@ -206,6 +209,8 @@ class StoreResponse(BaseModel):
     superseded_ids: list[str] = Field(default_factory=list)  # 廃止された記憶のIDリスト
     skipped_supersedes: list[dict] = Field(default_factory=list)  # スキップされた廃止対象（理由付き）
     warnings: list[str] = Field(default_factory=list)  # 非致命的な警告（owner未指定など）
+    created: bool = True   # false なら key が同じ既存の記憶を上書きした
+    revision: int = 1
 
 
 class TeamCreate(BaseModel):
@@ -619,7 +624,7 @@ def init_db():
         # 出どころ・暫定・版（docs/DESIGN_memory_api_v2.md）
         for column, ddl in [
             ("source", "TEXT"), ("session_id", "TEXT"), ("source_ref", "TEXT"),
-            ("provisional", "INTEGER DEFAULT 0"), ("revision", "INTEGER DEFAULT 1"),
+            ("provisional", "INTEGER DEFAULT 0"), ("revision", "INTEGER DEFAULT 1"), ("memory_key", "TEXT"),
         ]:
             try:
                 conn.execute(f"ALTER TABLE memories ADD COLUMN {column} {ddl}")
@@ -627,6 +632,11 @@ def init_db():
                 pass  # カラムが既に存在する場合は無視
         conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_source ON memories(source)")
+        # key での保存（upsert）: 同じスコープの有効な記憶では key は一意（廃止済みは対象外）
+        conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_key ON memories(scope, IFNULL(scope_id, ''), memory_key)
+            WHERE memory_key IS NOT NULL AND (deprecated IS NULL OR deprecated = FALSE)
+        """)
         # 版の履歴: 上書き（PATCH）の前の版を残す
         conn.execute("""
             CREATE TABLE IF NOT EXISTS memory_revisions (
@@ -897,6 +907,7 @@ def row_to_memory(row: sqlite3.Row) -> MemoryResponse:
         source_ref=row["source_ref"] if "source_ref" in row.keys() else None,
         provisional=bool(row["provisional"]) if "provisional" in row.keys() and row["provisional"] else False,
         revision=row["revision"] if "revision" in row.keys() and row["revision"] else 1,
+        key=row["memory_key"] if "memory_key" in row.keys() else None,
     )
 
 
@@ -920,16 +931,8 @@ async def health():
 # API エンドポイント: 記憶管理
 # ============================================================
 
-@app.post("/store", response_model=StoreResponse)
-async def store_memory(
-    entry: MemoryEntry,
-    request: Request,
-    current_user: Optional[CurrentUser] = Depends(get_current_user)
-):
-    """記憶を保存"""
-    user_id = current_user.user_id if current_user else None
-
-    # バリデーション
+def prepare_entry(entry: "MemoryEntry", current_user: Optional["CurrentUser"]) -> list[str]:
+    """保存の前の検証・無害化・権限チェック。警告（owner 未指定など）を返す。"""
     validate_content_not_empty(entry.content)
     validate_content_length(entry.content)
     if entry.expires_at:
@@ -942,12 +945,7 @@ async def store_memory(
     entry.metadata = sanitize_metadata(entry.metadata)
 
     # type別メタデータの自動補完・検証（todo の owner 自動補完、status 既定値、enum 検証）
-    metadata_warnings = enforce_type_metadata(entry, current_user)
-
-    # レート制限
-    client_ip = request.client.host if request.client else "unknown"
-    if not check_rate_limit(user_id or client_ip):
-        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    warnings = enforce_type_metadata(entry, current_user)
 
     # スコープに応じた権限チェック
     if entry.scope == MemoryScope.PROJECT and entry.scope_id:
@@ -959,107 +957,226 @@ async def store_memory(
             entry.scope_id = entry.scope_id or current_user.team_id
         elif entry.scope_id is None:
             raise HTTPException(status_code=400, detail="team scope requires scope_id")
+    return warnings
 
-    memory_id = generate_id()
+
+def save_revision_tx(conn: sqlite3.Connection, row: sqlite3.Row, changed_by: Optional[str]) -> int:
+    """上書きの前の版を memory_revisions に残し、次の版の番号を返す（コミットは呼び出し側）。"""
+    current_revision = (row["revision"] if "revision" in row.keys() else None) or 1
+    conn.execute("""
+        INSERT OR REPLACE INTO memory_revisions
+            (memory_id, revision, content, summary, category, tags, importance, metadata, expires_at, provisional, source_ref, changed_by, changed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        row["id"], current_revision, row["content"], row["summary"], row["category"], row["tags"], row["importance"],
+        row["metadata"], row["expires_at"], row["provisional"] if "provisional" in row.keys() else 0,
+        row["source_ref"] if "source_ref" in row.keys() else None,
+        changed_by, datetime.utcnow().isoformat(),
+    ))
+    return current_revision + 1
+
+
+def store_entry_tx(conn: sqlite3.Connection, entry: "MemoryEntry", current_user: Optional["CurrentUser"]) -> dict:
+    """記憶を 1 件保存する（コミットは呼び出し側）。key があり、同じ key の有効な記憶があれば上書きする。
+
+    prepare_entry を済ませた entry を渡すこと。/store と /batch で共有する。
+    """
+    user_id = current_user.user_id if current_user else None
     now = datetime.utcnow().isoformat()
+    warnings: list[str] = []
+
+    # key が同じ有効な記憶（廃止済みは除く。廃止済みを生き返らせない）
+    existing = None
+    if entry.key:
+        existing = conn.execute("""
+            SELECT * FROM memories
+            WHERE scope = ? AND IFNULL(scope_id, '') = IFNULL(?, '') AND memory_key = ?
+            AND (deprecated IS NULL OR deprecated = FALSE)
+        """, (entry.scope.value, entry.scope_id, entry.key)).fetchone()
+        # supersedes に自分自身が入っていれば、上書きではなく置き換え（新しい記憶を作り、古い方を廃止する）
+        if existing and existing["id"] in entry.supersedes:
+            existing = None
+    if existing:
+        if existing["type"] != entry.type.value:
+            raise HTTPException(status_code=409, detail=(
+                f"key '{entry.key}' の記憶はタイプ {existing['type']} で、{entry.type.value} には上書きできない。"
+                "タイプを変えるときは supersedes で置き換えること"))
+        if current_user and not current_user.is_admin and existing["created_by"] != user_id:
+            raise HTTPException(status_code=403, detail="Cannot edit others' memories")
+        if (entry.source and entry.source != existing["source"]) or (entry.session_id and entry.session_id != existing["session_id"]):
+            warnings.append("key が同じ既存の記憶を上書きした。source と session_id は変更できないので、既存の値のまま")
+    memory_id = existing["id"] if existing else generate_id()
 
     # TTL計算（ユーザー指定があればそちらを優先）
-    if entry.expires_at:
-        expires_at = entry.expires_at
-    else:
-        expires_at = default_expires_at(entry.type.value, entry.metadata)
-
-    # 要約生成
+    expires_at = entry.expires_at or default_expires_at(entry.type.value, entry.metadata)
     summary = entry.summary or create_summary(entry.content)
-
-    # カテゴリ・タグの処理
-    # メタデータからファイルパスを取得（自動推定用）
+    # カテゴリ・タグ: 指定がなければ自動推定。タグは指定 + 自動抽出（最大10個）
     file_path = entry.metadata.get("file")
-
-    # カテゴリ: 指定がなければ自動推定
     category = entry.category.value if entry.category else auto_detect_category(entry.content, file_path)
+    all_tags = list(set(entry.tags + auto_extract_tags(entry.content, file_path)))[:10]
 
-    # タグ: 指定されたタグ + 自動抽出タグをマージ
-    auto_tags = auto_extract_tags(entry.content, file_path)
-    all_tags = list(set(entry.tags + auto_tags))[:10]  # 最大10個
+    # supersedes で指定された記憶を廃止する（重複・自分自身は除く）。key の一意制約にぶつからないよう、保存より先に行う
+    superseded_ids: list[str] = []
+    skipped_ids: list[dict] = []
+    processed_ids: set[str] = set()
+    for old_id in entry.supersedes:
+        if old_id in processed_ids or old_id == memory_id:
+            continue
+        processed_ids.add(old_id)
+        row = conn.execute("SELECT id, created_by FROM memories WHERE id = ?", (old_id,)).fetchone()
+        if not row:
+            skipped_ids.append({"id": old_id, "reason": "not_found"})
+            continue
+        # 権限チェック: 作成者または管理者のみ廃止可能
+        if current_user and not current_user.is_admin and row["created_by"] and row["created_by"] != user_id:
+            skipped_ids.append({"id": old_id, "reason": "permission_denied"})
+            continue
+        conn.execute("UPDATE memories SET deprecated = TRUE, superseded_by = ? WHERE id = ?", (memory_id, old_id))
+        superseded_ids.append(old_id)
 
-    superseded_ids = []
-    with get_db() as conn:
+    if existing:
+        # 上書き: 送られた内容で置き換える（版の履歴に前の版を残す）。source / session_id / 作成者・作成日時は変えない
+        revision = save_revision_tx(conn, existing, user_id)
+        conn.execute("""
+            UPDATE memories
+            SET content = ?, summary = ?, importance = ?, metadata = ?, category = ?, tags = ?, expires_at = ?,
+                source_ref = ?, provisional = ?, revision = ?
+            WHERE id = ?
+        """, (entry.content, summary, entry.importance, json.dumps(entry.metadata), category, json.dumps(all_tags),
+              expires_at, entry.source_ref, 1 if entry.provisional else 0, revision, memory_id))
+    else:
+        revision = 1
         conn.execute("""
             INSERT INTO memories (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at, deprecated,
-                                  source, session_id, source_ref, provisional, revision)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, 1)
-        """, (
-            memory_id,
-            entry.scope.value,
-            entry.scope_id,
-            entry.type.value,
-            entry.content,
-            summary,
-            entry.importance,
-            json.dumps(entry.metadata),
-            category,
-            json.dumps(all_tags),
-            user_id,
-            now,
-            expires_at,
-            entry.source,
-            entry.session_id,
-            entry.source_ref,
-            1 if entry.provisional else 0,
-        ))
+                                  source, session_id, source_ref, provisional, revision, memory_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, 1, ?)
+        """, (memory_id, entry.scope.value, entry.scope_id, entry.type.value, entry.content, summary, entry.importance,
+              json.dumps(entry.metadata), category, json.dumps(all_tags), user_id, now, expires_at,
+              entry.source, entry.session_id, entry.source_ref, 1 if entry.provisional else 0, entry.key))
 
-        # supersedes で指定された記憶を廃止（重複を除外）
-        skipped_ids = []
-        processed_ids = set()  # 重複チェック用
-        if entry.supersedes:
-            for old_id in entry.supersedes:
-                if old_id in processed_ids:
-                    continue  # 重複はスキップ
-                processed_ids.add(old_id)
-                cursor = conn.execute("SELECT id, created_by FROM memories WHERE id = ?", (old_id,))
-                row = cursor.fetchone()
-                if not row:
-                    skipped_ids.append({"id": old_id, "reason": "not_found"})
-                    continue
+    return {
+        "id": memory_id,
+        "created": existing is None,
+        "revision": revision,
+        "tokens": count_tokens(entry.content),
+        "scope": entry.scope,
+        "scope_id": entry.scope_id,
+        "category": category,
+        "tags": all_tags,
+        "message": f"Memory {'stored' if existing is None else 'updated by key'} ({entry.scope.value}/{entry.type.value})",
+        "superseded_ids": superseded_ids,
+        "skipped_supersedes": skipped_ids,
+        "warnings": warnings,
+    }
 
-                # 権限チェック: 作成者または管理者のみ廃止可能
-                if current_user and not current_user.is_admin:
-                    if row["created_by"] and row["created_by"] != user_id:
-                        skipped_ids.append({"id": old_id, "reason": "permission_denied"})
-                        continue
 
-                conn.execute("""
-                    UPDATE memories
-                    SET deprecated = TRUE, superseded_by = ?
-                    WHERE id = ?
-                """, (memory_id, old_id))
-                superseded_ids.append(old_id)
+@app.post("/store", response_model=StoreResponse)
+async def store_memory(
+    entry: MemoryEntry,
+    request: Request,
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """記憶を保存（key を指定すると、同じ key の記憶があれば上書きする）"""
+    user_id = current_user.user_id if current_user else None
+    metadata_warnings = prepare_entry(entry, current_user)
 
+    # レート制限
+    client_ip = request.client.host if request.client else "unknown"
+    if not check_rate_limit(user_id or client_ip):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+
+    with get_db() as conn:
+        result = store_entry_tx(conn, entry, current_user)
         conn.commit()
 
-    # 監査ログ
     log_audit(
         user_id=user_id,
-        action="store_memory",
+        action="store_memory" if result["created"] else "upsert_memory",
         resource_type="memory",
-        resource_id=memory_id,
-        details={"scope": entry.scope.value, "type": entry.type.value, "superseded": superseded_ids, "skipped": skipped_ids},
+        resource_id=result["id"],
+        details={"scope": entry.scope.value, "type": entry.type.value, "key": entry.key,
+                 "superseded": result["superseded_ids"], "skipped": result["skipped_supersedes"]},
         ip_address=client_ip
     )
+    result["warnings"] = metadata_warnings + result["warnings"]
+    return StoreResponse(**result)
 
-    return StoreResponse(
-        id=memory_id,
-        tokens=count_tokens(entry.content),
-        scope=entry.scope,
-        scope_id=entry.scope_id,
-        category=category,
-        tags=all_tags,
-        message=f"Memory stored ({entry.scope.value}/{entry.type.value})",
-        superseded_ids=superseded_ids,
-        skipped_supersedes=skipped_ids,
-        warnings=metadata_warnings
+
+BATCH_MAX_OPERATIONS = 50
+
+
+class BatchOperation(BaseModel):
+    """まとめて行う操作の 1 件。op が store なら entry、deprecate なら id（と superseded_by）を指定する。"""
+    op: str = Field(..., pattern="^(store|deprecate)$")
+    entry: Optional[MemoryEntry] = None
+    id: Optional[str] = None
+    superseded_by: Optional[str] = None
+
+
+class BatchRequest(BaseModel):
+    operations: list[BatchOperation] = Field(..., min_length=1, max_length=BATCH_MAX_OPERATIONS)
+
+
+@app.post("/batch")
+async def batch_operations(
+    body: BatchRequest,
+    request: Request,
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """複数の保存（key 付きの上書きを含む）と廃止を、1 つのトランザクションで行う。
+
+    どれか 1 件でも失敗したら全部取り消し、失敗した操作の番号（index）と理由を返す。
+    自動要約の 1 回分（複数の記憶の保存と、覆った記憶の置き換え）を、半端な状態を残さずに反映するため。
+    """
+    user_id = current_user.user_id if current_user else None
+    client_ip = request.client.host if request.client else "unknown"
+    if not check_rate_limit(user_id or client_ip):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+
+    results: list[dict] = []
+    with get_db() as conn:
+        try:
+            for index, op in enumerate(body.operations):
+                try:
+                    if op.op == "store":
+                        if op.entry is None:
+                            raise HTTPException(status_code=422, detail="store には entry が必要")
+                        warnings = prepare_entry(op.entry, current_user)
+                        r = store_entry_tx(conn, op.entry, current_user)
+                        r["warnings"] = warnings + r["warnings"]
+                        r["scope"] = r["scope"].value
+                        results.append({"index": index, "op": "store", **r})
+                    else:
+                        if not op.id:
+                            raise HTTPException(status_code=422, detail="deprecate には id が必要")
+                        row = conn.execute("SELECT id, created_by FROM memories WHERE id = ?", (op.id,)).fetchone()
+                        if not row:
+                            raise HTTPException(status_code=404, detail=f"Memory not found: {op.id}")
+                        if current_user and not current_user.is_admin and row["created_by"] and row["created_by"] != user_id:
+                            raise HTTPException(status_code=403, detail="Cannot deprecate others' memories")
+                        conn.execute("UPDATE memories SET deprecated = TRUE, superseded_by = ? WHERE id = ?",
+                                     (op.superseded_by, op.id))
+                        results.append({"index": index, "op": "deprecate", "id": op.id})
+                except HTTPException as e:
+                    raise HTTPException(status_code=e.status_code,
+                                        detail={"failed_index": index, "op": op.op, "error": e.detail})
+                except sqlite3.IntegrityError as e:
+                    raise HTTPException(status_code=409,
+                                        detail={"failed_index": index, "op": op.op, "error": str(e)})
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    log_audit(
+        user_id=user_id,
+        action="batch",
+        resource_type="memory",
+        resource_id=None,
+        details={"operations": [{"op": r["op"], "id": r["id"]} for r in results]},
+        ip_address=client_ip
     )
+    return {"results": results, "count": len(results)}
 
 
 @app.get("/context/{project_id}", response_model=ContextResponse)
@@ -1441,19 +1558,9 @@ async def update_memory(
             raise HTTPException(status_code=400, detail="No updates provided")
 
         # 変える前の版を履歴に残し、版の番号を 1 増やす（同じトランザクションで行う）
-        current_revision = (row["revision"] if "revision" in row.keys() else None) or 1
-        conn.execute("""
-            INSERT OR REPLACE INTO memory_revisions
-                (memory_id, revision, content, summary, category, tags, importance, metadata, expires_at, provisional, source_ref, changed_by, changed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            memory_id, current_revision, row["content"], row["summary"], row["category"], row["tags"], row["importance"],
-            row["metadata"], row["expires_at"], row["provisional"] if "provisional" in row.keys() else 0,
-            row["source_ref"] if "source_ref" in row.keys() else None,
-            current_user.user_id if current_user else None, datetime.utcnow().isoformat(),
-        ))
+        next_revision = save_revision_tx(conn, row, current_user.user_id if current_user else None)
         updates.append("revision = ?")
-        params.append(current_revision + 1)
+        params.append(next_revision)
 
         # 更新実行
         params.append(memory_id)
@@ -1562,11 +1669,15 @@ async def deprecate_memory(
             action = "deprecate_memory"
             message = "Memory deprecated"
         else:
-            conn.execute("""
-                UPDATE memories
-                SET deprecated = FALSE, superseded_by = NULL
-                WHERE id = ?
-            """, (memory_id,))
+            try:
+                conn.execute("""
+                    UPDATE memories
+                    SET deprecated = FALSE, superseded_by = NULL
+                    WHERE id = ?
+                """, (memory_id,))
+            except sqlite3.IntegrityError:
+                # 同じ key の有効な記憶がすでにある（key は有効な記憶の間で一意）
+                raise HTTPException(status_code=409, detail="同じ key の有効な記憶があるため復元できない。先にそちらを廃止すること")
             action = "restore_memory"
             message = "Memory restored"
 

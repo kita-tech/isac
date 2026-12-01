@@ -198,6 +198,7 @@ POST /store
 | `session_id` | No | 書いた Claude Code のセッションの ID（後から変更不可） |
 | `source_ref` | No | 根拠の場所（会話の記録の位置、PR、コミットなど。500文字まで） |
 | `provisional` | No | 暫定の記憶か（デフォルト: `false`）。暫定の記憶は `/context` に既定で入らない |
+| `key` | No | 呼び出し側が決める識別子（200文字まで）。同じスコープで key が同じ有効な記憶があれば、新しく作らずに上書きする（応答の `created` が `false`）。`supersedes` に既存の記憶自身を入れると、上書きではなく置き換えになる |
 
 ### 記憶の検索
 
@@ -222,6 +223,15 @@ GET /search?query={検索文字列}&scope_id={プロジェクトID}
 
 クエリは日本語の文でもよい。英数字・カタカナ・漢字の語を取り出して、本文とタグに含まれるかで照合する
 （仕組みは [docs/MEMORY_SERVICE.md](../docs/MEMORY_SERVICE.md) の「クエリとの照合」）。一致が無ければ重要度順の一覧を返す。
+
+### まとめて保存・廃止
+
+```
+POST /batch
+```
+
+`{"operations": [{"op": "store", "entry": {...}}, {"op": "deprecate", "id": "..."}]}` の形で、最大50件の操作を
+1つのトランザクションで行う。どれか1件でも失敗したら全部取り消し、`detail.failed_index` に失敗した操作の番号を返す。
 
 ### 記憶の廃止
 
