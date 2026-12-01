@@ -5,7 +5,9 @@ services:
     build: .
     container_name: isac-memory
     ports:
-      - "8100:8000"
+      # このマシン自身からだけ受け付ける（0.0.0.0 だと同じネットワークの誰でも届き、認証なしの既定では全員が管理者扱いになる）。
+      # チームで共有するサーバーでは、認証（REQUIRE_AUTH=true）を有効にしてから公開すること
+      - "127.0.0.1:8100:8000"
     volumes:
       - memory-data:/data
     environment:
