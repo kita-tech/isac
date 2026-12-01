@@ -459,7 +459,20 @@ SECRETS_EOF
     # ========================================
     # .gitignore に .isac.secrets.yaml を追記
     # ========================================
-    if [ -f ".gitignore" ]; then
+    # .gitignore が git で管理されている（チームで共有）なら、チームのファイルは変えず、本人の手元だけに効く
+    # .git/info/exclude に書く（isac init のたびに共有のファイルが未コミットの変更として残らないように）。
+    # .gitignore が無い git のリポジトリでも、.isac.secrets.yaml を git から外す
+    local secrets_exclude=""
+    if git ls-files --error-unmatch .gitignore > /dev/null 2>&1 || { [ ! -f ".gitignore" ] && git rev-parse --git-dir > /dev/null 2>&1; }; then
+        secrets_exclude=$(git rev-parse --git-path info/exclude 2>/dev/null || true)
+    fi
+    if git check-ignore -q .isac.secrets.yaml 2>/dev/null; then
+        :   # すでに git から外れている
+    elif [ -n "${secrets_exclude}" ]; then
+        mkdir -p "$(dirname "${secrets_exclude}")"
+        printf '\n# ISAC secrets (DO NOT commit)\n.isac.secrets.yaml\n' >> "${secrets_exclude}"
+        echo -e "${GREEN}✓ Added .isac.secrets.yaml to ${secrets_exclude}${NC}"
+    elif [ -f ".gitignore" ]; then
         if ! grep -q '\.isac\.secrets\.yaml$' ".gitignore"; then
             echo "" >> ".gitignore"
             echo "# ISAC secrets (DO NOT commit)" >> ".gitignore"
@@ -774,7 +787,7 @@ isac_deprecated_permissions_json() {
 #   - defaultMode: ユーザー設定を尊重し、未設定時のみ付与
 #   - 追加・削除するものが無ければファイルを書き換えない（書式・並び順・パーミッションをそのまま保つ）
 merge_permissions_into_settings() {
-    local settings_file=".claude/settings.json"
+    local settings_file="${1:-.claude/settings.json}"
     local perms deprecated tmp removed
     perms=$(isac_permissions_json)
     deprecated=$(isac_deprecated_permissions_json)
@@ -792,7 +805,7 @@ merge_permissions_into_settings() {
     ' "${settings_file}" > "${tmp}" 2>/dev/null && [ -s "${tmp}" ]; then
         if jq -e --slurpfile merged "${tmp}" '. == $merged[0]' "${settings_file}" >/dev/null 2>&1; then
             rm -f "${tmp}"
-            echo -e "  ${GREEN}✓${NC} ISAC command permissions already present in .claude/settings.json (unchanged)"
+            echo -e "  ${GREEN}✓${NC} ISAC command permissions already present in ${settings_file} (unchanged)"
         else
             removed=$(jq -r --argjson d "${deprecated}" \
                 '[(.permissions.allow // [])[], (.permissions.deny // [])[]] | map(select(. as $x | any(($d.allow + $d.deny)[]; . == $x))) | unique | join(", ")' \
@@ -800,7 +813,7 @@ merge_permissions_into_settings() {
             # mv ではなく上書きで書き戻す（mktemp の 600 にならず、元ファイルのパーミッションを保つ）
             cat "${tmp}" > "${settings_file}"
             rm -f "${tmp}"
-            echo -e "  ${GREEN}✓${NC} Merged ISAC command permissions into .claude/settings.json"
+            echo -e "  ${GREEN}✓${NC} Merged ISAC command permissions into ${settings_file}"
             if [ -n "${removed}" ]; then
                 echo -e "  ${GREEN}✓${NC} Removed deprecated ISAC rule(s): ${removed}"
             fi
@@ -816,7 +829,7 @@ merge_permissions_into_settings() {
 #   - 廃止した ISAC のフック（on-stop.sh）だけを取り除く
 #   - 追記するものが無ければファイルを書き換えない
 merge_hooks_into_settings() {
-    local settings_file=".claude/settings.json"
+    local settings_file="${1:-.claude/settings.json}"
     local tmp
     tmp=$(mktemp)
     if jq --argjson isac "$(isac_hooks_json)" --argjson dep "$(isac_deprecated_hook_commands_json)" '
@@ -831,11 +844,11 @@ merge_hooks_into_settings() {
     ' "${settings_file}" > "${tmp}" 2>/dev/null && [ -s "${tmp}" ]; then
         if jq -e --slurpfile merged "${tmp}" '. == $merged[0]' "${settings_file}" >/dev/null 2>&1; then
             rm -f "${tmp}"
-            echo -e "  ${GREEN}✓${NC} ISAC hooks already registered in .claude/settings.json (unchanged)"
+            echo -e "  ${GREEN}✓${NC} ISAC hooks already registered in ${settings_file} (unchanged)"
         else
             cat "${tmp}" > "${settings_file}"
             rm -f "${tmp}"
-            echo -e "  ${GREEN}✓${NC} Merged ISAC hooks into .claude/settings.json"
+            echo -e "  ${GREEN}✓${NC} Merged ISAC hooks into ${settings_file}"
         fi
     else
         rm -f "${tmp}"
@@ -867,14 +880,35 @@ isac_deprecated_hook_commands_json() {
 
 # settings.json を新規作成（Claude Code CLI 公式形式）
 create_settings_json() {
-    local settings_file=".claude/settings.json"
+    local settings_file="${1:-.claude/settings.json}"
 
     jq -n --argjson permissions "$(isac_permissions_json)" --argjson hooks "$(isac_hooks_json)" '{
         permissions: $permissions,
         hooks: $hooks
     }' > "${settings_file}"
 
-    echo -e "  ${GREEN}✓${NC} Created .claude/settings.json"
+    echo -e "  ${GREEN}✓${NC} Created ${settings_file}"
+}
+
+# ISAC の設定を書くファイル。.claude/settings.json が git で管理されている（チームで共有している）なら、本人だけに効く
+# .claude/settings.local.json に書く。ISAC のフックは本人の ~/.isac へのリンク（コミットされない）を呼ぶので、共有の
+# settings.json に書いてコミットすると、ISAC を入れていないメンバーの Claude Code で「フックが見つからない」エラーになる
+isac_settings_target() {
+    if git ls-files --error-unmatch .claude/settings.json > /dev/null 2>&1; then
+        echo ".claude/settings.local.json"
+    else
+        echo ".claude/settings.json"
+    fi
+}
+
+# settings.local.json を git から外す。.gitignore（チームのファイル）ではなく、本人の手元だけに効く .git/info/exclude に書く
+exclude_local_settings_from_git() {
+    git check-ignore -q .claude/settings.local.json 2>/dev/null && return 0
+    local exclude
+    exclude=$(git rev-parse --git-path info/exclude 2>/dev/null) || return 0
+    mkdir -p "$(dirname "${exclude}")"
+    printf '\n# ISAC: 本人だけの Claude Code の設定（isac init）\n.claude/settings.local.json\n' >> "${exclude}"
+    echo -e "  ${GREEN}✓${NC} Added .claude/settings.local.json to ${exclude}"
 }
 
 
@@ -955,17 +989,29 @@ setup_claude_directory() {
     # ========================================
     # settings.json の作成
     # ========================================
-    if [ ! -f ".claude/settings.json" ] || [ "${force}" = true ]; then
-        # --force で既存 settings.json を作り直す前に退避する（プロジェクト独自の設定を失わないため）
-        if [ -f ".claude/settings.json" ]; then
-            cp -p ".claude/settings.json" ".claude/settings.json.isac-bak"
-            echo -e "  ${YELLOW}⚠${NC} Backed up existing settings to .claude/settings.json.isac-bak"
+    local target
+    target=$(isac_settings_target)
+    if [ "${target}" = ".claude/settings.local.json" ]; then
+        echo -e "  .claude/settings.json is tracked by git (shared with the team): writing ISAC settings to ${target}"
+        exclude_local_settings_from_git
+        # 以前の isac init が共有の settings.json に書いた ISAC のフックが残っていれば知らせる（自動では戻さない）
+        if jq -e '[.hooks[]?[]?.hooks[]?.command] | any(test("/\\.claude/hooks/on-prompt\\.sh"))' .claude/settings.json > /dev/null 2>&1; then
+            echo -e "  ${YELLOW}⚠${NC} .claude/settings.json (tracked) still has ISAC hooks from an earlier isac init."
+            echo "     Members without ISAC would get hook errors if it is committed. If you have not committed it, restore it:"
+            echo "       git checkout -- .claude/settings.json   (ISAC settings now live in ${target})"
         fi
-        create_settings_json
+    fi
+    if [ ! -f "${target}" ] || [ "${force}" = true ]; then
+        # --force で既存の設定を作り直す前に退避する（プロジェクト独自の設定を失わないため）
+        if [ -f "${target}" ]; then
+            cp -p "${target}" "${target}.isac-bak"
+            echo -e "  ${YELLOW}⚠${NC} Backed up existing settings to ${target}.isac-bak"
+        fi
+        create_settings_json "${target}"
     else
         # 既存プロジェクトを壊さずに ISAC の許可設定とフック登録だけ追記する（再initで治癒）
-        merge_permissions_into_settings
-        merge_hooks_into_settings
+        merge_permissions_into_settings "${target}"
+        merge_hooks_into_settings "${target}"
     fi
 
     # 古い settings.yaml が残っている場合
@@ -979,7 +1025,7 @@ setup_claude_directory() {
         fi
     fi
 
-    echo -e "  ${GREEN}✓${NC} .claude/settings.json ready"
+    echo -e "  ${GREEN}✓${NC} ${target} ready"
 
     # ========================================
     # シンボリックリンクの同期（非破壊）

@@ -124,6 +124,10 @@ claude
    - `~/.isac/` に増えたスキル・Workflow・Hooks・Agents へのリンクを追加する（`isac update` で新しいスキルが入ったときに実行）
    - ISAC から消えた項目を指すリンク切れは削除する
    - `settings.json` には ISAC の許可設定とフックの登録（自動要約のフックを含む）を非破壊でマージする（ユーザー独自の設定・フックは残す）
+   - **`.claude/settings.json` が git で管理されている（チームで共有している）リポジトリでは、`.claude/settings.local.json` に書く**。
+     ISAC のフックは本人の `~/.isac` へのリンクを呼ぶので、共有の `settings.json` に書いてコミットすると、ISAC を入れていないメンバーの
+     Claude Code でフックが見つからないエラーになるため。`settings.local.json` と `.isac.secrets.yaml` は、チームの `.gitignore` ではなく
+     本人の手元だけに効く `.git/info/exclude` で git から外す（`.gitignore` が git で管理されていない場合は従来どおり `.gitignore` に書く）
    - **リンクではない実ファイル・ディレクトリ（プロジェクト独自のスキル等）は、`--force` でも削除しない**。ISAC と同名の実ディレクトリがある場合は残して警告する
    - MCP サーバーの再登録は行わない（`--force` 時のみ）
 
