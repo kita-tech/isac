@@ -156,6 +156,12 @@ pytest tests/test_text_match.py -v
 は単体テストで、置き換え・印付け・保存しない・検証を通らない案は反映しない・突き合わせ失敗でも要約は保存する、は役割ごとに返事を
 変えるスタブでの結合テストで確かめる。
 
+### バックアップのテスト (`test_memory_backup.py`)
+
+`.claude/hooks/memory-backup.py` を、docker をスタブに差し替えて確かめる（Memory Service は不要。`--api-only` でも一緒に流れる）。
+整合した写しの取得と圧縮・権限（700 / 600）・世代の整理・24時間以内なら取らない・コンテナが止まっている／docker が無いときは飛ばす・
+壊れた写しは残さない、を確かめる。
+
 ### 検索の照合の単体テスト (`test_text_match.py`)
 
 `memory-service/text_match.py` を直接読み込んで、検索語の取り出しと順位付けを確かめる（`--api-only` でも一緒に流れる）。

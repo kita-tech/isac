@@ -85,6 +85,7 @@ claude
 | `isac status` | 現在のプロジェクト情報・Memory Service接続状況・バージョン情報を表示 | 状態確認したいとき |
 | `isac status --no-cache` | リモート更新チェックのキャッシュを無視して最新取得 | 更新直後に最新状態を確認したいとき |
 | `isac projects` | 登録済みの全プロジェクト一覧を表示 | どんなプロジェクトがあるか確認 |
+| `isac backup` | Memory Service のデータベースを `~/.isac/backups/` にバックアップ（`--list` で一覧。セッション開始時にも24時間ごとに自動で取る。戻し方は `memory-service/README.md`） | 記憶を守る |
 
 ### isac init の動作
 
