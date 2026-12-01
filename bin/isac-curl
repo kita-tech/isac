@@ -8,7 +8,7 @@
 key="${ISAC_MEMORY_API_KEY:-}"
 if [ -z "${key}" ]; then
     key=$(grep -E '^memory_api_key:' "${ISAC_GLOBAL_DIR:-$HOME/.isac}/config.yaml" 2>/dev/null | head -1 \
-        | sed 's/^memory_api_key:[[:space:]]*//; s/[[:space:]]*$//' | tr -d '"'"'" || true)
+        | sed 's/^memory_api_key:[[:space:]]*//; s/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"'"'" || true)
 fi
 if [ -n "${key}" ]; then
     exec curl -H @<(printf 'X-API-Key: %s\n' "${key}") "$@"

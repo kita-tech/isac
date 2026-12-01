@@ -2027,7 +2027,8 @@ async def update_memory(
         cursor = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,))
         row = cursor.fetchone()
 
-        if not row:
+        # 読めない記憶（メンバーでないプロジェクトなど）は、存在しない記憶と同じ 404 にする（あることを知らせない）
+        if not row or not can_read_memory(current_user, row):
             raise HTTPException(status_code=404, detail="Memory not found")
 
         # 作成者または管理者のみ編集可能
@@ -2190,7 +2191,8 @@ async def delete_memory(
         cursor = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,))
         row = cursor.fetchone()
 
-        if not row:
+        # 読めない記憶（メンバーでないプロジェクトなど）は、存在しない記憶と同じ 404 にする（あることを知らせない）
+        if not row or not can_read_memory(current_user, row):
             raise HTTPException(status_code=404, detail="Memory not found")
 
         # 作成者または管理者のみ削除可能
@@ -2231,7 +2233,8 @@ async def deprecate_memory(
         cursor = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,))
         row = cursor.fetchone()
 
-        if not row:
+        # 読めない記憶（メンバーでないプロジェクトなど）は、存在しない記憶と同じ 404 にする（あることを知らせない）
+        if not row or not can_read_memory(current_user, row):
             raise HTTPException(status_code=404, detail="Memory not found")
 
         # 作成者または管理者のみ操作可能

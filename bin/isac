@@ -1238,7 +1238,7 @@ get_memory_url() {
     local url="${MEMORY_SERVICE_URL:-}"
 
     if [ -z "${url}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
-        url=$(grep -E "^memory_service_url:" "${ISAC_GLOBAL_DIR}/config.yaml" | sed 's/memory_service_url: *//' | tr -d '"' || true)
+        url=$(grep -E "^memory_service_url:" "${ISAC_GLOBAL_DIR}/config.yaml" | sed 's/memory_service_url: *//' | sed 's/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"' || true)
     fi
 
     echo "${url:-http://localhost:8100}"
@@ -1250,7 +1250,7 @@ isac_curl() {
     local key="${ISAC_MEMORY_API_KEY:-}"
     if [ -z "${key}" ]; then
         key=$(grep -E '^memory_api_key:' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | head -1 \
-            | sed 's/^memory_api_key:[[:space:]]*//; s/[[:space:]]*$//' | tr -d "\"'" || true)
+            | sed 's/^memory_api_key:[[:space:]]*//; s/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d "\"'" || true)
     fi
     if [ -n "${key}" ]; then
         curl -H @<(printf 'X-API-Key: %s\n' "${key}") "$@"

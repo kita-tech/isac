@@ -1337,7 +1337,8 @@ spec:
 | `GET /projects`・`GET /projects/suggest` | メンバーのプロジェクトだけ |
 | `GET /auto-changes`・`/summary`・`/sample`・`POST /auto-changes/audit` | 読める記憶の変更だけ |
 | `POST /cleanup`・`POST /import` | 管理者のみ（403）。`/import` は ID・作成者を指定して既存の記憶を上書きできるため |
-| `PATCH`・`DELETE /memory/{id}`・`/deprecate` | 作成者本人か管理者（従来どおり） |
+| `PATCH`・`DELETE /memory/{id}`・`/deprecate` | 作成者本人か管理者（従来どおり。他人の記憶は 403）。読めない記憶は 404（存在しない記憶と区別しない） |
+| `/batch` の廃止・`supersedes`・同じ `key` での上書き | 他人の記憶は廃止・上書きしない（`/batch` は 403 で全体を取り消し、`supersedes` は `skipped_supersedes` に `permission_denied`、key の上書きは 403） |
 
 ### 機密情報の保護
 

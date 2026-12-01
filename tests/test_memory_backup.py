@@ -147,3 +147,15 @@ def test_list(env, capsys):
     capsys.readouterr()
     B.main(["--list"])
     assert "memory-" in capsys.readouterr().out
+
+
+def test_keep_from_config_with_comment(env):
+    """行末コメント付きの memory_backup_keep も読める（以前は '2 # 世代' を数値にできず失敗した）"""
+    B = env["B"]
+    (B.ISAC_GLOBAL_DIR).mkdir(parents=True)
+    (B.ISAC_GLOBAL_DIR / "config.yaml").write_text("memory_backup_keep: 2   # 残す世代\r\n")
+    B.BACKUP_DIR.mkdir(parents=True)
+    for i in range(4):
+        (B.BACKUP_DIR / f"memory-2026010{i}-000000.db.gz").write_bytes(b"x")
+    assert B.main(["--quiet"]) == 0
+    assert len(B.backups()) == 2

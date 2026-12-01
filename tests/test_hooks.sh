@@ -678,6 +678,20 @@ else
     FAILED=$((FAILED + 1))
 fi
 
+# テスト1d2: 誤った API キー（401）でも、フックは止まらない（プロンプトの送信やセッションの開始を妨げない）
+for H in on-prompt.sh on-session-start.sh; do
+    RC=$(cd "$TEST_DIR" && echo '{"prompt":"テスト","session_id":"s"}' | ISAC_MEMORY_API_KEY="wrong-key" ISAC_SKIP_UPDATE_CHECK=1 \
+        bash "$HOOKS_DIR/$H" > /dev/null 2>&1; echo $?)
+    assert_equals "0" "$RC" "誤った API キーでも $H は 0 で終わる"
+done
+
+# テスト1d3: config.yaml の値に行末コメントがあっても読める（docs/TEAM_SHARING.md の例の書き方）
+CMT_HOME="$TEST_DIR/cmt-isac"
+mkdir -p "$CMT_HOME"
+printf 'memory_service_url: %s   # 共有のサーバー\r\n' "$MEMORY_SERVICE_URL" > "$CMT_HOME/config.yaml"
+OUTPUT=$(cd "$TEST_DIR" && env -u MEMORY_SERVICE_URL ISAC_GLOBAL_DIR="$CMT_HOME" ISAC_SKIP_UPDATE_CHECK=1 bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "Memory connected" "memory_service_url の行末コメントと CRLF を取り除いて接続する"
+
 # テスト1e: _memory.sh が無いプロジェクト（isac init 前）でも、~/.isac/hooks から読むか素の curl で動く
 OUTPUT=$(cd "$TEST_DIR" && echo '{"prompt":"テスト"}' | ISAC_GLOBAL_DIR=/nonexistent bash -c 'D=$(mktemp -d); cp "'"$HOOKS_DIR"'/on-prompt.sh" "'"$HOOKS_DIR"'/_log.sh" "'"$HOOKS_DIR"'/resolve-project.sh" "$D/"; bash "$D/on-prompt.sh"; echo "rc=$?"; rm -rf "$D"' 2>/dev/null | tail -1)
 assert_equals "rc=0" "$OUTPUT" "_memory.sh が無くてもフックは止まらない"

@@ -25,7 +25,7 @@ INPUT=$(cat 2>/dev/null || echo "")
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
 CONFIG="${ISAC_GLOBAL_DIR}/config.yaml"
 config_value() {
-    grep -E "^$1:" "$CONFIG" 2>/dev/null | head -1 | sed "s/^$1:[[:space:]]*//; s/[[:space:]]*\$//" | tr -d '"'"'"
+    grep -E "^$1:" "$CONFIG" 2>/dev/null | head -1 | sed "s/^$1:[[:space:]]*//; s/[[:space:]]\\{1,\\}#.*\$//; s/[[:space:]]*\$//" | tr -d '"'"'"
 }
 
 ENABLED="${ISAC_AUTO_SUMMARY:-}"

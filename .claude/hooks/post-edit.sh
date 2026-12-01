@@ -31,14 +31,14 @@ fi
 source "${SCRIPT_DIR}/_log.sh"
 
 # 自動要約を有効にしているときは、編集の記録を保存しない（作業の中身は自動要約が書くので、役目が重なる）
-AUTO_SUMMARY=$(grep -E "^auto_summary_enabled:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/auto_summary_enabled:[[:space:]]*//' | tr -d '"'"'" || true)
+AUTO_SUMMARY=$(grep -E "^auto_summary_enabled:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/auto_summary_enabled:[[:space:]]*//' | sed 's/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"'"'" || true)
 case "${ISAC_AUTO_SUMMARY:-$AUTO_SUMMARY}" in
     1|true|yes) exit 0 ;;
 esac
 
 # グローバル設定からMemory URLを取得
 if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
-    CONFIGURED_URL=$(grep -E "^memory_service_url:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/memory_service_url:[[:space:]]*//' | tr -d '"' || true)
+    CONFIGURED_URL=$(grep -E "^memory_service_url:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | sed 's/memory_service_url:[[:space:]]*//' | sed 's/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"' || true)
     if [ -n "$CONFIGURED_URL" ]; then
         MEMORY_URL="$CONFIGURED_URL"
     fi

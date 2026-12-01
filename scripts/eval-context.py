@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -51,11 +52,16 @@ TIERS = ("global_knowledge", "team_knowledge", "project_decisions", "project_rec
 TOP_K = 5
 
 
+def _strip_config_value(raw: str) -> str:
+    """config.yaml の値から、行末のコメント（空白のあとの #...）・前後の空白・引用符を取り除く"""
+    return re.sub(r"\s+#.*$", "", raw).strip().strip("\"'")
+
+
 def config_value(key: str) -> str:
     try:
         for line in (ISAC_GLOBAL_DIR / "config.yaml").read_text(encoding="utf-8").splitlines():
             if line.startswith(f"{key}:"):
-                return line.split(":", 1)[1].strip().strip("\"'")
+                return _strip_config_value(line.split(":", 1)[1])
     except OSError:
         pass
     return ""

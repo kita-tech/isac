@@ -51,12 +51,17 @@ def log(msg: str) -> None:
         pass
 
 
+def _strip_config_value(raw: str) -> str:
+    """config.yaml の値から、行末のコメント（空白のあとの #...）・前後の空白・引用符を取り除く"""
+    return re.sub(r"\s+#.*$", "", raw).strip().strip("\"'")
+
+
 def config_value(key: str) -> str:
     try:
         for line in (ISAC_GLOBAL_DIR / "config.yaml").read_text(encoding="utf-8").splitlines():
             m = re.match(rf"^{re.escape(key)}:\s*(.*?)\s*$", line)
             if m:
-                return m.group(1).strip("\"'")
+                return _strip_config_value(m.group(1))
     except OSError:
         pass
     return ""
