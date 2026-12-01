@@ -4,6 +4,9 @@
 #
 # 使用方法: post_tool_execution hookとして設定（Edit/Write matcher）
 
+# 自動要約のワーカーが動かす claude -p の中では何もしない（再帰と、要約用のセッションへの注入・記録を防ぐ）
+[ "${ISAC_AUTO_SUMMARY_WORKER:-}" = "1" ] && exit 0
+
 set -e
 
 # stdin JSON から file_path を取得（公式 hooks 仕様）

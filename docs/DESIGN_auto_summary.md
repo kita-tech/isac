@@ -167,6 +167,20 @@ SessionStart（次の開始時）─┘   ← 前回動かなかったセッシ�
 | 3 | 書くときの突き合わせと検証役 |
 | 4 | 1 日 1 行のまとめ・抜き取りの監査・`/isac-memory` の追加 |
 
+## 8.5 PR 2 で実装した形（2026-12-01）
+
+- フック: `.claude/hooks/on-auto-summary.sh <stop|pre-compact|session-end|session-start>`。何もしない条件（無効・ワーカーの中・
+  ヘッドレス（`CLAUDE_CODE_ENTRYPOINT` が `cli` 以外。✅ 実機で `claude -p` は `sdk-cli`、対話は `cli`）・`stop_hook_active`）を
+  先に判定し、ワーカーを `nohup` で起動して戻る（✅ テストで 47ms）。既存のフック（on-session-start / on-prompt / post-edit）にも
+  `ISAC_AUTO_SUMMARY_WORKER=1` のガードを入れた。
+- ワーカー: `.claude/hooks/auto-summary-worker.py`（`isac update` で `~/.isac/hooks/` に配布）。間引き（編集3回・発言5回・10分）は
+  ワーカーが判定し、間引いたときは処理位置を進めない（差分を次回に持ち越す）。最後の部分は最初から確定として保存する
+  （確定のためだけの上書きで版を増やさない）。
+- 登録: `isac init` が settings.json の hooks を非破壊でマージする（足りない ISAC のフックだけを追記し、廃止した on-stop.sh を外す）。
+- 有効化: `~/.isac/config.yaml` の `auto_summary_enabled: true`（既定は無効）。
+- 実測（✅ 合成した 5 発言の会話で、実際の `claude -p`）: 症状・原因・はまった点・解決・教訓に整理された記憶が 1 件保存され、会話に
+  出た人名は書かれなかった。1 回あたり入力約 1.2 万トークン（大半は Claude Code 自体の前置き）、出力約 500 トークン。
+
 ## 9. レビューでの指摘と対応（2026-12-01、/isac-review インライン 4 ペルソナ）
 
 | 指摘 | 対応 |
