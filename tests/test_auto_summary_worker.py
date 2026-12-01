@@ -204,6 +204,110 @@ class TestMainSkips:
         assert W.load_state("s").get("processed_lines", 0) == 0   # 次回に持ち越す
 
 
+class TestFinalizeHandoff:
+    """SessionEnd がロックを取れなかったとき、仕上げを処理中のワーカーに引き継ぐ（2026-12-01 に観測した取りこぼしの対策）"""
+
+    @pytest.fixture
+    def calls(self, W, monkeypatch):
+        rec = []
+
+        def fake(sid, transcript, project_dir, event, cfg):
+            rec.append((sid, event, str(transcript), project_dir))
+            return "ok: stub"
+        monkeypatch.setattr(W, "process_session", fake)
+        return rec
+
+    def _end(self, W, sid, t, proj="/proj"):
+        return W.main(["--event", "session-end", "--session-id", sid, "--transcript", str(t), "--project-dir", proj])
+
+    def test_busy_session_end_leaves_request(self, W, tmp_path, calls):
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        lock = W.acquire_lock("s1")   # PreCompact のワーカーが処理中
+        assert self._end(W, "s1", t) == 0
+        assert calls == []
+        assert W.finalize_marker("s1").exists()
+        assert "s1 session-end defer:" in W.LOG_FILE.read_text()
+        assert lock.exists()          # 他人のロックは外さない
+
+    def test_running_worker_takes_over_after_release(self, W, tmp_path, calls):
+        t1 = write_transcript(tmp_path / "t1.jsonl", [user("a")])
+        t2 = write_transcript(tmp_path / "t2.jsonl", [user("b")])
+        lock = W.acquire_lock("s1")
+        self._end(W, "s1", t1, "/p1")
+        lock.unlink()                 # 処理中だったワーカー（ここでは s2 の stop で代用）が終わる
+        W.main(["--event", "stop", "--session-id", "s2", "--transcript", str(t2)])
+        assert [(c[0], c[1]) for c in calls] == [("s2", "stop"), ("s1", "session-end")]
+        assert calls[1][2:] == (str(t1), "/p1")
+        assert not W.finalize_marker("s1").exists()
+        assert not list(W.STATE_DIR.glob("*.lock"))
+        assert "handoff s1: ok: stub" in W.LOG_FILE.read_text()
+
+    def test_session_end_with_lock_processes_once(self, W, tmp_path, calls):
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        self._end(W, "s1", t)
+        assert [(c[0], c[1]) for c in calls] == [("s1", "session-end")]   # 自分で処理し、引き継ぎで二重にしない
+        assert not W.finalize_marker("s1").exists()
+
+    def test_other_events_leave_no_request(self, W, tmp_path, calls):
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        W.acquire_lock("s1")
+        W.main(["--event", "pre-compact", "--session-id", "s1", "--transcript", str(t)])
+        assert not list(W.STATE_DIR.glob("*.finalize"))
+        assert "s1 pre-compact skip:" in W.LOG_FILE.read_text()
+
+    def test_concurrency_limit_then_session_start_takes_over(self, W, tmp_path, calls):
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        a, b = W.acquire_lock("a"), W.acquire_lock("b")   # 同時実行の上限
+        self._end(W, "c", t)
+        assert calls == [] and W.finalize_marker("c").exists()
+        a.unlink(); b.unlink()
+        W.main(["--event", "session-start", "--session-id", "new"])
+        assert [(c[0], c[1]) for c in calls] == [("c", "session-end")]
+
+    def test_request_is_not_taken_while_session_is_locked(self, W, tmp_path, calls):
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        W.request_finalize("s1", t, "")
+        lock = W.acquire_lock("s1")
+        assert W.handoff_finalize({}) == []
+        assert W.finalize_marker("s1").exists()   # ロックを持つワーカーが終わり際に拾う
+        lock.unlink()
+        assert len(W.handoff_finalize({})) == 1
+        assert W.handoff_finalize({}) == []       # 二度は処理しない
+
+    def test_request_with_missing_transcript_is_dropped(self, W, tmp_path, calls):
+        W.request_finalize("s1", tmp_path / "gone.jsonl", "")
+        r = W.handoff_finalize({})
+        assert calls == [] and "会話の記録が無い" in r[0]
+        assert not W.finalize_marker("s1").exists()
+
+    def test_broken_or_mismatched_request_is_ignored(self, W, tmp_path, calls):
+        W.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        (W.STATE_DIR / "x.finalize").write_text("{broken")
+        (W.STATE_DIR / "y.finalize").write_text(json.dumps({"session_id": "z", "transcript_path": "/t"}))
+        (W.STATE_DIR / "e.finalize").write_text(json.dumps({"session_id": "", "transcript_path": "/t"}))
+        assert W.handoff_finalize({}) == [] and calls == []
+
+    def test_unsafe_session_id_stays_in_state_dir(self, W, tmp_path, calls):
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        m = W.request_finalize("../../evil", t, "")
+        assert m.parent == W.STATE_DIR
+        assert [c[0] for c in calls] == [] and len(W.handoff_finalize({})) == 1
+        assert calls[0][0] == "../../evil"
+
+    def test_handoff_error_is_logged_and_lock_released(self, W, tmp_path, monkeypatch):
+        def boom(*a):
+            raise RuntimeError("down")
+        monkeypatch.setattr(W, "process_session", boom)
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        W.request_finalize("s1", t, "")
+        r = W.handoff_finalize({})
+        assert r == ["s1: error: RuntimeError: down"]
+        assert not list(W.STATE_DIR.glob("*.lock"))   # 未確定のまま残り、セッション開始時の拾い直しが再試行する
+
+    def test_no_state_dir(self, W, calls):
+        assert W.handoff_finalize({}) == []
+
+
 # ======================================================================
 # 結合: スタブの claude ＋ テスト用の Memory Service
 # ======================================================================
@@ -292,6 +396,21 @@ class TestEndToEnd:
         assert W.main(["--event", "session-start", "--session-id", "other"]) == 0
         assert W.load_state(sid)["finalized"] is True
         assert self._search(env["pid"], sid)[0]["provisional"] is False
+
+    def test_busy_session_end_is_finalized_by_handoff(self, env):
+        """PreCompact の処理中に SessionEnd が来ても、終わり際の引き継ぎで確定する（拾い直しの 30 分を待たない）"""
+        W, tmp, sid = env["W"], env["tmp"], f"sess-{uuid.uuid4().hex[:8]}"
+        t = write_transcript(tmp / "t.jsonl", [user("JWT の話")])
+        W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
+        assert self._search(env["pid"], sid)[0]["provisional"] is True
+        lock = W.acquire_lock(sid)
+        W.main(["--event", "session-end", "--session-id", sid, "--transcript", str(t), "--project-dir", str(env["proj"])])
+        assert self._search(env["pid"], sid)[0]["provisional"] is True
+        lock.unlink()
+        assert W.main(["--event", "session-start", "--session-id", "other"]) == 0
+        assert W.load_state(sid)["finalized"] is True
+        assert self._search(env["pid"], sid)[0]["provisional"] is False
+        assert f"handoff {sid}: skip: 差分なし、確定 1 件" in W.LOG_FILE.read_text()
 
 
 # ======================================================================
