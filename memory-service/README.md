@@ -193,7 +193,11 @@ POST /store
 | `importance` | No | 重要度（0.0-1.0、デフォルト0.5） |
 | `summary` | No | 要約（省略時は自動生成） |
 | `metadata` | No | メタデータ（JSON形式） |
-| `expires_at` | No | 有効期限（ISO 8601形式、省略時は自動TTL計算） |
+| `expires_at` | No | 有効期限（ISO 8601形式、省略時は自動TTL計算。todo は未完了の間は期限なし、完了にしてから30日） |
+| `source` | No | 何が書いたか（`hook:post-edit`、`skill:<スキル名>`、`auto-summary`、`manual`、`import` など。英小文字・数字と `:_-` で64文字まで。後から変更不可） |
+| `session_id` | No | 書いた Claude Code のセッションの ID（後から変更不可） |
+| `source_ref` | No | 根拠の場所（会話の記録の位置、PR、コミットなど。500文字まで） |
+| `provisional` | No | 暫定の記憶か（デフォルト: `false`）。暫定の記憶は `/context` に既定で入らない |
 
 ### 記憶の検索
 
@@ -210,8 +214,14 @@ GET /search?query={検索文字列}&scope_id={プロジェクトID}
 | `category` | No | カテゴリでフィルタ |
 | `tags` | No | タグでフィルタ（カンマ区切り） |
 | `include_deprecated` | No | `true` で廃止済みも含める |
+| `source` | No | 出どころで絞り込む |
+| `session_id` | No | 書いたセッションで絞り込む |
+| `provisional` | No | `true` で暫定だけ、`false` で確定だけ（未指定は両方） |
 | `limit` | No | 最大件数（デフォルト: 10、最大: 100） |
 | `offset` | No | 結果のオフセット（デフォルト: 0） |
+
+クエリは日本語の文でもよい。英数字・カタカナ・漢字の語を取り出して、本文とタグに含まれるかで照合する
+（仕組みは [docs/MEMORY_SERVICE.md](../docs/MEMORY_SERVICE.md) の「クエリとの照合」）。一致が無ければ重要度順の一覧を返す。
 
 ### 記憶の廃止
 
@@ -239,10 +249,14 @@ PATCH /memory/{id}
 | `remove_tags` | No | 削除するタグ |
 | `importance` | No | 新しい重要度 |
 | `summary` | No | 新しい要約 |
-| `metadata` | No | メタデータの更新（既存とマージ） |
+| `metadata` | No | メタデータの更新（既存とマージ）。todo の `status` を `done` にすると30日の期限が付き、`pending` に戻すと外れる |
+| `provisional` | No | 暫定かどうか（`false` で確定させる） |
+| `source_ref` | No | 根拠の場所 |
+
+更新すると、変える前の版が残り、`revision` が1増える。以前の版は `GET /memory/{id}/revisions` で古い順に取得できる。
 
 **注意**:
-- `scope`, `scope_id`, `type` は変更不可（イミュータブルフィールド）
+- `scope`, `scope_id`, `type`, `source`, `session_id` は変更不可（イミュータブルフィールド）
 - これらのフィールドを送信した場合、無視されて `warnings` フィールドで通知されます
 - スコープ変更が必要な場合は `POST /store` の `supersedes` を使って新規作成してください
 

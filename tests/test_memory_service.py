@@ -3442,3 +3442,107 @@ class TestTodoExpiry:
         mid = self._todo(scope_id=pid)
         r = requests.get(f"{BASE_URL}/my/todos", params={"project_id": pid, "owner": "tester@example.com", "status": "pending"})
         assert mid in [t["id"] for t in r.json()["todos"]]
+
+
+# ======================================================================
+# 出どころ・暫定・版の履歴（docs/DESIGN_memory_api_v2.md の PR 1）
+# ======================================================================
+
+class TestProvenance:
+    def _store(self, **extra):
+        body = {"content": f"出どころテスト {uuid.uuid4().hex[:8]}", "type": "knowledge", "scope": "project",
+                "scope_id": f"prov-{uuid.uuid4().hex[:8]}"}
+        body.update(extra)
+        r = requests.post(f"{BASE_URL}/store", json=body)
+        return r
+
+    def test_store_and_read_provenance(self):
+        r = self._store(source="auto-summary", session_id="sess-A", source_ref="transcript.jsonl#L10-L42", provisional=True)
+        assert r.status_code == 200, r.text
+        m = requests.get(f"{BASE_URL}/memory/{r.json()['id']}").json()
+        assert (m["source"], m["session_id"], m["source_ref"], m["provisional"], m["revision"]) == \
+            ("auto-summary", "sess-A", "transcript.jsonl#L10-L42", True, 1)
+
+    def test_defaults_for_old_style_store(self):
+        m = requests.get(f"{BASE_URL}/memory/{self._store().json()['id']}").json()
+        assert (m["source"], m["session_id"], m["source_ref"], m["provisional"], m["revision"]) == (None, None, None, False, 1)
+
+    @pytest.mark.parametrize("bad", ["Auto Summary", "hook/post-edit", "a" * 65, "日本語", ""])
+    def test_invalid_source_rejected(self, bad):
+        assert self._store(source=bad).status_code == 422
+
+    @pytest.mark.parametrize("ok", ["hook:post-edit", "skill:isac-todo", "auto-summary", "manual", "import", "a" * 64])
+    def test_valid_source_accepted(self, ok):
+        assert self._store(source=ok).status_code == 200
+
+    def test_source_ref_length_limit(self):
+        assert self._store(source_ref="x" * 500).status_code == 200
+        assert self._store(source_ref="x" * 501).status_code == 422
+
+    def test_search_filters(self):
+        pid = f"prov-{uuid.uuid4().hex[:8]}"
+        a = self._store(scope_id=pid, content="照合語 A", source="auto-summary", session_id="s1", provisional=True).json()["id"]
+        b = self._store(scope_id=pid, content="照合語 B", source="hook:post-edit", session_id="s2").json()["id"]
+        ids = lambda **p: {m["id"] for m in requests.get(f"{BASE_URL}/search", params={"query": "照合語", "scope_id": pid, **p}).json()["memories"]}
+        assert ids() == {a, b}                                # 暫定も既定で含める
+        assert ids(source="auto-summary") == {a}
+        assert ids(session_id="s2") == {b}
+        assert ids(provisional="true") == {a}
+        assert ids(provisional="false") == {b}
+
+    def test_context_hides_provisional_except_own_session(self):
+        pid = f"prov-{uuid.uuid4().hex[:8]}"
+        conf = self._store(scope_id=pid, content="ワークツリー 確定", type="work").json()["id"]
+        prov = self._store(scope_id=pid, content="ワークツリー 暫定", type="work", session_id="mine", provisional=True).json()["id"]
+        other = self._store(scope_id=pid, content="ワークツリー 他人の暫定", type="work", session_id="other", provisional=True).json()["id"]
+        get = lambda **p: {m["id"] for m in requests.get(f"{BASE_URL}/context/{pid}", params={"query": "ワークツリー", **p}).json()["project_recent"]}
+        assert get() == {conf}
+        assert get(session_id="mine") == {conf, prov}
+        assert other not in get(session_id="mine")
+
+    def test_source_and_session_are_immutable(self):
+        mid = self._store(source="manual", session_id="s1").json()["id"]
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"source": "import", "session_id": "s2", "importance": 0.7})
+        assert r.status_code == 200
+        assert "source" in " ".join(r.json().get("warnings", []))
+        m = requests.get(f"{BASE_URL}/memory/{mid}").json()
+        assert (m["source"], m["session_id"]) == ("manual", "s1")
+
+
+class TestRevisions:
+    def _mem(self):
+        r = requests.post(f"{BASE_URL}/store", json={"content": "版1の本文", "type": "knowledge", "scope": "project",
+                                                     "scope_id": f"rev-{uuid.uuid4().hex[:8]}", "provisional": True,
+                                                     "source_ref": "ref-1"})
+        return r.json()["id"]
+
+    def test_patch_keeps_previous_version(self):
+        mid = self._mem()
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "版2の本文", "provisional": False, "source_ref": "ref-2"})
+        assert r.status_code == 200
+        assert (r.json()["revision"], r.json()["provisional"]) == (2, False)
+        requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "版3の本文"})
+        cur = requests.get(f"{BASE_URL}/memory/{mid}").json()
+        assert (cur["content"], cur["revision"], cur["source_ref"]) == ("版3の本文", 3, "ref-2")
+        rev = requests.get(f"{BASE_URL}/memory/{mid}/revisions").json()
+        assert rev["current_revision"] == 3
+        assert [(x["revision"], x["content"], x["provisional"], x["source_ref"]) for x in rev["revisions"]] == \
+            [(1, "版1の本文", True, "ref-1"), (2, "版2の本文", False, "ref-2")]
+        assert all(x["changed_at"] for x in rev["revisions"])
+
+    def test_no_revisions_before_any_patch(self):
+        rev = requests.get(f"{BASE_URL}/memory/{self._mem()}/revisions").json()
+        assert (rev["current_revision"], rev["revisions"]) == (1, [])
+
+    def test_failed_patch_does_not_add_revision(self):
+        mid = self._mem()
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={}).status_code == 400
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": ""}).status_code in (400, 422)
+        assert requests.get(f"{BASE_URL}/memory/{mid}/revisions").json()["revisions"] == []
+
+    def test_revisions_404_and_deleted_with_memory(self):
+        assert requests.get(f"{BASE_URL}/memory/nonexistent-id/revisions").status_code == 404
+        mid = self._mem()
+        requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "版2"})
+        assert requests.delete(f"{BASE_URL}/memory/{mid}").status_code == 200
+        assert requests.get(f"{BASE_URL}/memory/{mid}/revisions").status_code == 404
