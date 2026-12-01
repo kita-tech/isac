@@ -21,7 +21,16 @@ export const meta = {
 }
 
 let A = args || {}
-if (typeof A === 'string') { try { A = JSON.parse(A) } catch (e) { A = {} } }
+// args は JSON 文字列で届くこともあるのでパースする。読めないときに黙って {} にすると、空の入力のままエージェントが
+// 起動して「レビュー済み」の記録だけが残る（実例: 議題も材料も空のまま 4 体が起動した）。読めなければ起動前に止める
+if (typeof A === 'string') {
+  try { A = JSON.parse(A) } catch (e) {
+    return { error: `args が JSON として読めない（オブジェクトで渡すこと）。受け取った先頭: ${A.slice(0, 80)}` }
+  }
+}
+if (!A || typeof A !== 'object' || Array.isArray(A)) {
+  return { error: 'args はオブジェクトで渡すこと（例: { "topic": "...", "context": "..." }）' }
+}
 const ARTIFACT_PATH = A.artifact_path || ''
 const ARTIFACT = A.artifact || ''
 const CONTEXT = A.context || ''

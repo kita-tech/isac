@@ -197,4 +197,12 @@ await test('対象の固定: レンズと検証者に「対象はこの PR だ�
   assert.match(noPr.calls[0].prompt, /このプロンプトで渡した差分だけ/)
 })
 
+await test('args が JSON として読めない・オブジェクトでないなら、起動前に error', async () => {
+  for (const a of ['not json', '[1]', ['x']]) {
+    const { result, calls } = await run(a, EMPTY)
+    assert.match(result.error, /args が JSON として読めない|args はオブジェクトで渡すこと/)
+    assert.equal(calls.length, 0)
+  }
+})
+
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`)
