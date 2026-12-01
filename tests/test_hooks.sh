@@ -1126,6 +1126,12 @@ OUTPUT=$(MEMORY_SERVICE_URL="$MEMORY_SERVICE_URL" ISAC_SKIP_UPDATE_CHECK=1 ISAC_
 assert_contains "$OUTPUT" "／要約 2 回・入力 3万・出力 2000 トークン" "1行のまとめに要約の回数とトークンの合計を出す"
 rm -f "$AS_HOME/logs/auto-summary.log"
 
+# テスト7b2: 照合の候補が上限に近ければ 1 行で知らせる（テスト用のコンテナは CANDIDATE_WARN_RATIO=0 で毎回記録する）
+curl -s "$MEMORY_SERVICE_URL/search?query=x" > /dev/null
+OUTPUT=$(MEMORY_SERVICE_URL="$MEMORY_SERVICE_URL" ISAC_SKIP_UPDATE_CHECK=1 ISAC_GLOBAL_DIR="$AS_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "記憶の照合の候補が上限に近づいています: " "照合の候補が上限に近いことを 1 行で知らせる"
+assert_contains "$OUTPUT" "/5000" "候補の数と上限を出す"
+
 # テスト7c: セッション開始時に、記憶のデータベースの自動バックアップを裏で起動する（設定で止められる）
 BK_HOME="$TEST_DIR/bk-isac"
 mkdir -p "$BK_HOME/hooks"

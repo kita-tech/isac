@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -32,6 +33,34 @@ import text_match
 # 記憶は数千件規模で、上限内ならすべて照合しても数十ミリ秒で済む。
 SEARCH_MAX_CANDIDATES = 5000
 CONTEXT_MAX_CANDIDATES = 2000
+# 候補がこの割合（既定 8 割）を超えたら、ログと /health で知らせる（上限で黙って見落とすのを防ぐ。todo [運用9]）
+CANDIDATE_WARN_RATIO = float(os.environ.get("CANDIDATE_WARN_RATIO", "0.8"))
+# 同じ種類の警告をログに出す間隔（秒）。/health には毎回の最新を載せる
+CANDIDATE_LOG_INTERVAL_SECONDS = 3600
+logger = logging.getLogger("isac-memory")
+# 種類（search / context:global など）ごとの、上限に近づいた最新の記録。/health で返す（プロジェクト名は載せない）
+_candidate_pressure: dict[str, dict] = {}
+_candidate_logged_at: dict[str, float] = {}
+
+
+def note_candidates(kind: str, count: int, cap: int, detail: str = "") -> None:
+    """照合にかけた候補の数が上限に近ければ記録し、ログに警告を出す（同じ種類は 1 時間に 1 回）。
+
+    上限ちょうど（count >= cap）なら、それより古い・重要度の低い記憶は照合されていない（取りこぼしがある）。
+    detail（プロジェクト ID など）はログにだけ出し、認証なしで読める /health には載せない。
+    """
+    if cap <= 0 or count < cap * CANDIDATE_WARN_RATIO:
+        return
+    reached = count >= cap
+    _candidate_pressure[kind] = {"count": count, "cap": cap, "reached": reached,
+                                 "at": datetime.utcnow().isoformat(timespec="seconds")}
+    now = time.time()
+    if now - _candidate_logged_at.get(kind, 0.0) >= CANDIDATE_LOG_INTERVAL_SECONDS:
+        _candidate_logged_at[kind] = now
+        logger.warning("照合の候補が上限に%s: %s %d/%d%s", "達した（これより古い・重要度の低い記憶は照合されていない）" if reached else "近い",
+                       kind, count, cap, f" ({detail})" if detail else "")
+
+
 # /context で category を指定したとき、そのカテゴリの記憶に足すスコア（従来の +5 相当の扱い）
 CONTEXT_CATEGORY_BONUS = 5.0
 # POST /context のクエリの上限（プロンプト全文を受け取るため長めにする）
@@ -1105,7 +1134,9 @@ async def health():
         "service": "isac-memory",
         "version": "2.1.0",
         "auth_required": REQUIRE_AUTH,
-        "uptime_seconds": round(time.time() - _START_TIME, 1)
+        "uptime_seconds": round(time.time() - _START_TIME, 1),
+        # 照合の候補が上限に近づいた種類（無ければ空）。上限を上げるか、古い記憶を整理する目安
+        "candidate_pressure": _candidate_pressure,
     }
 
 
@@ -1495,6 +1526,7 @@ def build_context(
             LIMIT ?
         """, (now, session_id, CONTEXT_MAX_CANDIDATES))
         global_raw = [row_to_memory(row) for row in cursor.fetchall()]
+        note_candidates("context:global", len(global_raw), CONTEXT_MAX_CANDIDATES)
         global_knowledge = select_within_budget(filter_by_query(global_raw), global_budget)
 
         # Team knowledge
@@ -1510,6 +1542,7 @@ def build_context(
                 LIMIT ?
             """, (team_id, now, session_id, CONTEXT_MAX_CANDIDATES))
             team_raw = [row_to_memory(row) for row in cursor.fetchall()]
+            note_candidates("context:team", len(team_raw), CONTEXT_MAX_CANDIDATES, team_id)
             team_knowledge = select_within_budget(filter_by_query(team_raw), team_budget)
 
         # Project decisions
@@ -1523,6 +1556,7 @@ def build_context(
             LIMIT ?
         """, (project_id, now, session_id, CONTEXT_MAX_CANDIDATES))
         decisions_raw = [row_to_memory(row) for row in cursor.fetchall()]
+        note_candidates("context:project_decisions", len(decisions_raw), CONTEXT_MAX_CANDIDATES, project_id)
         project_decisions = select_within_budget(filter_by_query(decisions_raw), decision_budget)
 
         # Project recent work
@@ -1542,6 +1576,7 @@ def build_context(
             LIMIT ?
         """, (project_id, now, session_id, CONTEXT_MAX_CANDIDATES))
         recent_raw = [row_to_memory(row) for row in cursor.fetchall()]
+        note_candidates("context:project_recent", len(recent_raw), CONTEXT_MAX_CANDIDATES, project_id)
         project_recent = select_within_budget(filter_by_query(recent_raw), recent_budget)
 
         # 自分の未完了の todo（クエリに一致したものだけ。一致が無ければ入れない）
@@ -1558,6 +1593,7 @@ def build_context(
                 LIMIT ?
             """, (project_id, owner, now, CONTEXT_MAX_CANDIDATES))
             todos_raw = [row_to_memory(row) for row in cursor.fetchall()]
+            note_candidates("context:my_todos", len(todos_raw), CONTEXT_MAX_CANDIDATES, project_id)
             my_todos = select_within_budget(filter_by_query(todos_raw, fallback=False), todo_budget)
 
         # アクセス記録更新
@@ -1660,6 +1696,7 @@ async def search_memories(
 
         cursor = conn.execute(sql, params)
         all_memories = [row_to_memory(row) for row in cursor.fetchall()]
+    note_candidates("search", len(all_memories), SEARCH_MAX_CANDIDATES, scope_id or "")
 
     # タグでフィルタ（指定されている場合）
     if tags:

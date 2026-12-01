@@ -45,7 +45,8 @@ fi
 # 1. Memory Service ヘルスチェック
 # ========================================
 MEMORY_STATUS=""
-if isac_curl -s --connect-timeout 1 "${MEMORY_URL}/health" > /dev/null 2>&1; then
+HEALTH=""
+if HEALTH=$(isac_curl -s --connect-timeout 1 "${MEMORY_URL}/health" 2>/dev/null) && [ -n "${HEALTH}" ]; then
     MEMORY_STATUS="ok"
 else
     MEMORY_STATUS="down"
@@ -177,6 +178,13 @@ if [ "${MEMORY_STATUS}" = "ok" ]; then
             else empty end' 2>/dev/null || true)
         [ -n "${LINE}" ] && echo "${LINE}"
     fi
+
+    # 照合の候補が上限に近い（上限ちょうどなら、古い・重要度の低い記憶は照合されていない）。/health の candidate_pressure
+    PRESSURE=$(printf '%s\n' "${HEALTH}" | jq -r '
+        (.candidate_pressure // {}) | to_entries | select(length > 0) |
+        "ISAC: 記憶の照合の候補が上限に" + (if any(.[]; .value.reached) then "達しています（取りこぼしあり）" else "近づいています" end)
+        + ": " + (map("\(.key) \(.value.count)/\(.value.cap)") | join("・")) + " → docs/MEMORY_SERVICE.md「クエリとの照合」"' 2>/dev/null || true)
+    [ -n "${PRESSURE}" ] && echo "${PRESSURE}"
 fi
 
 # ========================================
