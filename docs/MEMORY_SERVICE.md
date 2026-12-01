@@ -1058,6 +1058,13 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 
 照合は、条件に合う記憶すべてに対して行う。上限は `/search` が5,000件、`/context` が各層2,000件で、応答時間の歯止めにしている。
 
+**上限に近づいたとき**: 照合にかけた候補が上限の 8 割（環境変数 `CANDIDATE_WARN_RATIO`）を超えると、コンテナのログに警告を出し
+（同じ種類は 1 時間に 1 回。プロジェクト ID も出す）、`GET /health` の `candidate_pressure` に種類（`search`・`context:global`・
+`context:project_recent` など）ごとの件数と上限を載せる（認証なしで読めるので、プロジェクト名は載せない）。セッション開始時の 1 行と
+`isac status` にも出る。上限ちょうど（`reached: true`）なら、それより古い・重要度の低い記憶は照合されていない。対応は、
+`memory-service/main.py` の `SEARCH_MAX_CANDIDATES` / `CONTEXT_MAX_CANDIDATES` を上げる（応答時間を `/context` の 5 秒の打ち切りと比べて
+確かめる）か、古い記憶を整理する。前後は `scripts/eval-context.py --compare` で比べる（[EVAL_context.md](EVAL_context.md)）。
+
 > 以前は、クエリと本文を空白で区切った単語の一致だけで照合していた。日本語の文には空白がほとんど無いため、日本語のクエリはほぼ一致せず、一致0件のときの重要度順の一覧が毎回返っていた。
 > また、照合するのは重要度（`/context` は層ごとの並び）の上位の一部だけで、それより下の記憶は一致しても見つからなかった。
 

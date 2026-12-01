@@ -4307,3 +4307,34 @@ class TestSharedScopeWrite:
     def test_member_can_write_global(self, user_b_client):
         """一般のメンバーは全体共有に書ける（自動要約がプロジェクトをまたぐ知見を global に保存するため）"""
         assert user_b_client.post("/store", json={"content": "全体の知見", "type": "knowledge", "scope": "global"}).status_code == 200
+
+
+class TestCandidatePressure:
+    """照合の候補が上限に近づいたら /health の candidate_pressure に出る（todo [運用9]）。
+
+    テスト用のコンテナは CANDIDATE_WARN_RATIO=0 で動かし、候補の数を毎回記録させて確かめる。
+    """
+
+    def test_search_records_pressure(self):
+        requests.post(f"{BASE_URL}/store", json={"content": "候補の記録のテスト", "type": "knowledge", "scope": "global"})
+        assert requests.get(f"{BASE_URL}/search", params={"query": "候補"}).status_code == 200
+        p = requests.get(f"{BASE_URL}/health").json()["candidate_pressure"]
+        assert p["search"]["cap"] == 5000
+        assert 0 < p["search"]["count"] <= 5000
+        assert p["search"]["reached"] is False
+
+    def test_context_records_each_tier(self):
+        project = f"cand-{uuid.uuid4().hex[:8]}"
+        requests.post(f"{BASE_URL}/store", json={"content": "最近の作業", "type": "work", "scope": "project", "scope_id": project})
+        assert requests.post(f"{BASE_URL}/context/{project}", json={"query": "作業"}).status_code == 200
+        p = requests.get(f"{BASE_URL}/health").json()["candidate_pressure"]
+        assert p["context:project_recent"]["cap"] == 2000
+        assert "context:global" in p
+
+    def test_health_does_not_leak_project_names(self):
+        """/health は認証なしで読めるので、プロジェクト名を載せない（ログにだけ出す）"""
+        project = f"secretname-{uuid.uuid4().hex[:8]}"
+        requests.post(f"{BASE_URL}/store", json={"content": "x", "type": "work", "scope": "project", "scope_id": project})
+        requests.post(f"{BASE_URL}/context/{project}", json={"query": "x"})
+        requests.get(f"{BASE_URL}/search", params={"query": "x", "scope_id": project})
+        assert project not in requests.get(f"{BASE_URL}/health").text

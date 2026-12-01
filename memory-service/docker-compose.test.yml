@@ -19,6 +19,7 @@ services:
       - REQUIRE_AUTH=false
       - ADMIN_API_KEY=isac_test_admin_key_12345
       - RATE_LIMIT_REQUESTS=999999  # テスト時はレートリミット実質無効
+      - CANDIDATE_WARN_RATIO=0  # 候補の数を毎回記録する（上限に近いときの記録と /health の表示を、少ない記憶で確かめるため）
     restart: "no"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
