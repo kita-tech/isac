@@ -123,7 +123,7 @@ claude
 6. **既存プロジェクトでの再実行（`.claude/` がすでにある場合）**
    - `~/.isac/` に増えたスキル・Workflow・Hooks・Agents へのリンクを追加する（`isac update` で新しいスキルが入ったときに実行）
    - ISAC から消えた項目を指すリンク切れは削除する
-   - `settings.json` には ISAC の許可設定を非破壊でマージする
+   - `settings.json` には ISAC の許可設定とフックの登録（自動要約のフックを含む）を非破壊でマージする（ユーザー独自の設定・フックは残す）
    - **リンクではない実ファイル・ディレクトリ（プロジェクト独自のスキル等）は、`--force` でも削除しない**。ISAC と同名の実ディレクトリがある場合は残して警告する
    - MCP サーバーの再登録は行わない（`--force` 時のみ）
 
@@ -161,6 +161,7 @@ $ isac init
 │  │  - on-session-start.sh: 起動時ステータス表示   │  │
 │  │  - on-prompt.sh: 関連記憶を自動表示            │  │
 │  │  - on-auto-summary.sh: 自動要約のきっかけ      │  │
+│  │  - memory-backup.py: 記憶のバックアップ        │  │
 │  │  - post-edit.sh: 作業履歴を自動保存            │  │
 │  │  - resolve-project.sh: プロジェクトID解決      │  │
 │  │  - save-memory.sh: AI分類結果の記憶保存        │  │
@@ -171,6 +172,7 @@ $ isac init
 │  │  - /isac-review: 設計レビュー                  │  │
 │  │  - /isac-code-review: コードレビュー           │  │
 │  │  - /isac-pr-review: PRレビュー                 │  │
+│  │  - /isac-pr-review-v2: PRレビュー（実験版）    │  │
 │  │  - /isac-memory: 記憶管理                      │  │
 │  │  - /isac-decide: 重要決定の記録                │  │
 │  │  - /isac-suggest: Skill提案                    │  │
@@ -198,11 +200,14 @@ $ isac init
 
 ## 記憶の階層
 
-| Scope | 内容 | 共有範囲 | TTL |
-|-------|------|----------|-----|
-| Global | 全体で共有すべきナレッジ | 全員 | 1年 |
-| Team | チーム固有のナレッジ | チームメンバー | 1年 |
-| Project | プロジェクトの決定事項・作業履歴 | プロジェクト参加者 | 決定:1年, 作業:30日 |
+| Scope | 内容 | 共有範囲 |
+|-------|------|----------|
+| Global | 全体で共有すべきナレッジ | 全員 |
+| Team | チーム固有のナレッジ | チームメンバー |
+| Project | プロジェクトの決定事項・作業履歴 | プロジェクト参加者 |
+
+有効期限はスコープではなく種類で決まる: 決定（decision）と知見（knowledge）は期限で消えず、保存から1年で「要確認」の印が付く
+（注入されるときに表示され、その話題で作業した人が確かめる）。作業（work）は30日。todo は未完了の間は期限なし、完了にしてから30日。
 
 ## プロジェクト設定
 
@@ -237,6 +242,10 @@ memory_service_url: http://localhost:8100
 # auto_summary_enabled: true
 # auto_summary_model: sonnet            # 省略時は Claude Code の既定のモデル
 # auto_summary_include_headless: false  # claude -p（ヘッドレス）のセッションも要約するか
+
+# 記憶のデータベースの自動バックアップ（セッション開始時に24時間ごと。既定は有効）
+# memory_backup_enabled: false          # 止めるとき
+# memory_backup_keep: 14                # 残す世代の数
 ```
 
 **自動要約**（[docs/DESIGN_auto_summary.md](docs/DESIGN_auto_summary.md)）: 有効にすると、Stop（作業の区切り。編集3回・発言5回・10分のどれかで間引く）、
@@ -246,7 +255,8 @@ memory_service_url: http://localhost:8100
 社内データの中身は書かせない。書くときに既存の記憶と突き合わせ、同じ内容は保存せず、覆った AI の記憶は置き換え、
 食い違う人の記憶（決定を含む）には「要確認」の印を付ける（置き換え・印付けは、別の Claude が会話の記録とリポジトリで裏を取ったものだけ）。
 ログは `~/.isac/logs/auto-summary.log`（1回あたりのトークン数も記録）。セッション開始時に、直近24時間の自動整理の件数が1行で出る
-（`/isac-memory changes` で一覧、`/isac-memory review` で要確認の記憶、`/isac-memory audit` で抜き取りの監査）。
+（`/isac-memory changes` で一覧、`/isac-memory review` で要確認の記憶、`/isac-memory audit` で抜き取りの監査。監査は置き換え・
+要確認の印付け・全体共有への保存が対象で、全体共有への保存は全プロジェクトに注入されるので分けて誤りの率を数える）。
 有効にした後、既存のプロジェクトでは `isac init` を再実行してフックを登録する。
 
 ## チーム開発での使用
@@ -310,6 +320,7 @@ isac/
 │   │   ├── on-prompt.sh        # 記憶検索
 │   │   ├── on-auto-summary.sh  # 自動要約のきっかけ（ワーカーを裏で起動）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー
+│   │   ├── memory-backup.py    # 記憶のデータベースのバックアップ（isac backup・自動バックアップ）
 │   │   ├── post-edit.sh        # 記憶保存
 │   │   ├── resolve-project.sh  # プロジェクトID解決
 │   │   ├── save-memory.sh      # AI分類結果の記憶保存
@@ -330,6 +341,8 @@ isac/
 │       └── isac-pr-review-v2-issues.js  # PRレビューv2（実験・/code-review を補う多レンズ）
 ├── docs/                       # 設計・ガイド
 │   ├── DESIGN_isac-review-agents.md
+│   ├── DESIGN_memory_api_v2.md # Memory Service の API の見直し（出どころ・版の履歴・key での保存・/batch）
+│   ├── DESIGN_auto_summary.md  # 自動要約と記憶の棚卸し
 │   ├── MEMORY_SERVICE.md
 │   └── TEST_DESIGN_GUIDE.md
 ├── memory-service/
@@ -337,6 +350,8 @@ isac/
 │   ├── docker-compose.test.yml
 │   ├── Dockerfile
 │   ├── main.py
+│   ├── text_match.py           # 検索の照合（日本語対応）
+│   ├── migrations.py           # 起動時のデータ移行
 │   ├── requirements.txt
 │   └── README.md
 ├── tests/                      # テストスイート
@@ -347,7 +362,10 @@ isac/
 ├── hooks/                      # グローバルHooks
 ├── skills/                     # グローバルSkills
 ├── agents/                     # グローバルAgents
-└── workflows/                  # グローバルWorkflows
+├── workflows/                  # グローバルWorkflows
+├── backups/                    # 記憶のデータベースのバックアップ（isac backup）
+├── state/auto-summary/         # 自動要約の処理位置（セッションごと）
+└── logs/                       # auto-summary.log・memory-backup.log など
 ```
 
 ## 環境変数

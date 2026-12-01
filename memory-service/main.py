@@ -1733,8 +1733,13 @@ def list_auto_changes(conn: sqlite3.Connection, since: str, actor: str) -> list[
                 row = conn.execute("SELECT superseded_by FROM memories WHERE id = ?", (old,)).fetchone()
                 items.append(("superseded", old, row["superseded_by"] if row else None))
         for n, (kind, mid, related) in enumerate(items):
-            changes.append({"change_id": f"{r['id']}:{n}", "kind": kind, "memory_id": mid, "related_id": related,
-                            "at": r["created_at"]})
+            scope_row = conn.execute("SELECT scope FROM memories WHERE id = ?", (mid,)).fetchone() if mid else None
+            scope = scope_row["scope"] if scope_row else None
+            # 監査で数える種類: 全体共有（global）への保存・上書きは global_stored として分ける。global は全プロジェクトの作業に
+            # 注入されるので、誤りの影響が最も大きく、抜き取りの監査の既定の対象にする
+            audit_kind = "global_stored" if kind in ("stored", "updated") and scope == "global" else kind
+            changes.append({"change_id": f"{r['id']}:{n}", "kind": kind, "audit_kind": audit_kind, "scope": scope,
+                            "memory_id": mid, "related_id": related, "at": r["created_at"]})
     return changes
 
 
@@ -1742,7 +1747,7 @@ def list_auto_changes(conn: sqlite3.Connection, since: str, actor: str) -> list[
 async def auto_changes(
     since: str = Query(..., description="この時刻（ISO 8601）以降の変更"),
     actor: str = Query("auto-summary"),
-    kind: Optional[str] = Query(None, description="stored / updated / superseded / deprecated / flagged（カンマ区切り）"),
+    kind: Optional[str] = Query(None, description="stored / updated / superseded / deprecated / flagged / global_stored（カンマ区切り）"),
     limit: int = Query(50, ge=1, le=500),
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
@@ -1750,7 +1755,8 @@ async def auto_changes(
     validate_expires_at(since)
     kinds = {k.strip() for k in kind.split(",")} if kind else None
     with get_db() as conn:
-        changes = [c for c in list_auto_changes(conn, since, actor) if not kinds or c["kind"] in kinds][:limit]
+        changes = [c for c in list_auto_changes(conn, since, actor)
+                   if not kinds or c["kind"] in kinds or c["audit_kind"] in kinds][:limit]
         for c in changes:
             a = conn.execute("SELECT verdict, note FROM auto_change_audits WHERE change_id = ?", (c["change_id"],)).fetchone()
             c["audit"] = dict(a) if a else None
@@ -1761,7 +1767,8 @@ async def auto_changes(
 async def auto_changes_sample(
     since: str = Query(...),
     actor: str = Query("auto-summary"),
-    kind: str = Query("superseded,flagged", description="抜き取る変更の種類（カンマ区切り。既定は人が確かめる価値の高い置き換えと印付け）"),
+    kind: str = Query("superseded,flagged,global_stored",
+                      description="抜き取る変更の種類（カンマ区切り。既定は人が確かめる価値の高い置き換え・印付け・全体共有への保存）"),
     n: int = Query(5, ge=1, le=50),
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
@@ -1771,7 +1778,7 @@ async def auto_changes_sample(
     kinds = {k.strip() for k in kind.split(",")}
     with get_db() as conn:
         audited = {r[0] for r in conn.execute("SELECT change_id FROM auto_change_audits").fetchall()}
-        pool = [c for c in list_auto_changes(conn, since, actor) if c["kind"] in kinds and c["change_id"] not in audited]
+        pool = [c for c in list_auto_changes(conn, since, actor) if c["audit_kind"] in kinds and c["change_id"] not in audited]
         picked = random.sample(pool, min(n, len(pool)))
         for c in picked:
             for key in ("memory_id", "related_id"):
@@ -1804,10 +1811,10 @@ async def audit_auto_change(
         conn.execute("""
             INSERT OR REPLACE INTO auto_change_audits (change_id, kind, verdict, note, audited_by, audited_at)
             VALUES (?, ?, ?, ?, ?, ?)
-        """, (body.change_id, change["kind"], body.verdict, body.note,
+        """, (body.change_id, change["audit_kind"], body.verdict, body.note,
               current_user.user_id if current_user else None, datetime.utcnow().isoformat()))
         conn.commit()
-    return {"change_id": body.change_id, "kind": change["kind"], "verdict": body.verdict}
+    return {"change_id": body.change_id, "kind": change["audit_kind"], "verdict": body.verdict}
 
 
 @app.get("/auto-changes/audit-stats")

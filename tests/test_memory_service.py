@@ -4036,6 +4036,28 @@ class TestAutoChangesAudit:
         bad = c["change_id"].split(":")[0] + ":99"
         assert requests.post(f"{BASE_URL}/auto-changes/audit", params={"actor": actor}, json={"change_id": bad, "verdict": "correct"}).status_code == 404
 
+    def test_global_stored_is_sampled_and_counted_separately(self):
+        """全体共有（global）への自動の保存・上書きは global_stored として抜き取りの対象になり、集計も分かれる"""
+        actor = f"audit-test-{uuid.uuid4().hex[:6]}"
+        H = {"X-ISAC-Actor": actor}
+        since = datetime.utcnow().isoformat()
+        g = requests.post(f"{BASE_URL}/store", json={"content": "全体共有のツールの知見", "type": "knowledge", "scope": "global", "key": f"k-{actor}"}, headers=H).json()["id"]
+        requests.post(f"{BASE_URL}/store", json={"content": "全体共有のツールの知見（上書き）", "type": "knowledge", "scope": "global", "key": f"k-{actor}"}, headers=H)
+        p = requests.post(f"{BASE_URL}/store", json=_entry(f"audit-{uuid.uuid4().hex[:8]}", "プロジェクトの知見"), headers=H).json()["id"]
+        listed = requests.get(f"{BASE_URL}/auto-changes", params={"since": since, "actor": actor}).json()["changes"]
+        assert {(c["kind"], c["audit_kind"], c["scope"], c["memory_id"]) for c in listed} == {
+            ("stored", "global_stored", "global", g), ("updated", "global_stored", "global", g), ("stored", "stored", "project", p)}
+        only = requests.get(f"{BASE_URL}/auto-changes", params={"since": since, "actor": actor, "kind": "global_stored"}).json()["changes"]
+        assert len(only) == 2
+        s = requests.get(f"{BASE_URL}/auto-changes/sample", params={"since": since, "actor": actor, "n": 10}).json()
+        assert {c["audit_kind"] for c in s["changes"]} == {"global_stored"} and s["count"] == 2   # プロジェクトへの保存は既定では抜き取らない
+        assert s["changes"][0]["memory"]["scope"] == "global"
+        before = requests.get(f"{BASE_URL}/auto-changes/audit-stats").json()["by_kind"].get("global_stored", {"wrong": 0})
+        r = requests.post(f"{BASE_URL}/auto-changes/audit", params={"actor": actor}, json={"change_id": s["changes"][0]["change_id"], "verdict": "wrong", "note": "プロジェクト固有だった"})
+        assert r.json()["kind"] == "global_stored"
+        after = requests.get(f"{BASE_URL}/auto-changes/audit-stats").json()["by_kind"]["global_stored"]
+        assert after["wrong"] == before["wrong"] + 1
+
     def test_search_review_flag(self):
         actor, since, pid, old, new, dec = self._setup()
         r = requests.get(f"{BASE_URL}/search", params={"query": "*", "scope_id": pid, "review_flag": "needs_review"}).json()
