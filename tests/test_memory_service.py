@@ -3967,3 +3967,13 @@ class TestAutoChangesSummary:
         requests.post(f"{BASE_URL}/store", json=_entry(f"autochg-{uuid.uuid4().hex[:8]}", "X"), headers={"X-ISAC-Actor": "Bad Actor!"})
         r = requests.get(f"{BASE_URL}/auto-changes/summary", params={"since": since, "actor": "Bad Actor!"}).json()
         assert r["counts"]["stored"] == 0
+
+
+class TestSearchNoFallback:
+    def test_fallback_false_returns_empty_when_no_match(self):
+        pid = f"nofb-{uuid.uuid4().hex[:8]}"
+        mid = requests.post(f"{BASE_URL}/store", json={"content": "署名付きクッキーの決定", "type": "decision", "scope": "project", "scope_id": pid}).json()["id"]
+        get = lambda q, **p: [m["id"] for m in requests.get(f"{BASE_URL}/search", params={"query": q, "scope_id": pid, **p}).json()["memories"]]
+        assert get("zzzqqq") == [mid]                         # 既定は重要度順の一覧
+        assert get("zzzqqq", fallback="false") == []          # 一致なしなら空
+        assert get("署名付きクッキー", fallback="false") == [mid]
