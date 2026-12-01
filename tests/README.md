@@ -64,6 +64,9 @@ bash tests/test_todo.sh
 
 # APIテストのみ（pytest必要）
 pytest tests/test_memory_service.py -v
+
+# 検索の照合（text_match.py）の単体テストのみ（Memory Service の起動は不要）
+pytest tests/test_text_match.py -v
 ```
 
 ## テスト内容
@@ -124,6 +127,11 @@ pytest tests/test_memory_service.py -v
 | TestExport | エクスポート |
 | TestMemoryOperations | 個別メモリの取得・削除 |
 | TestImport | インポート |
+| TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）と、合成した評価用データでの上位3件の的中 |
+
+### 検索の照合の単体テスト (`test_text_match.py`)
+
+`memory-service/text_match.py` を直接読み込んで、検索語の取り出しと順位付けを確かめる（`--api-only` でも一緒に流れる）。
 
 ### Workflowテスト (`test_workflows.sh` → `workflow_*.test.mjs`)
 
