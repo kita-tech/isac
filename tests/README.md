@@ -137,6 +137,7 @@ pytest tests/test_text_match.py -v
 | TestContextBudget / TestContextBudgetSummary | 予算を超える記憶で層を打ち切らない、書き手の要約への置き換え、先頭からの切り詰め、要約の出どころ（writer / auto） |
 | TestReviewFlag | 決定・知見に期限が付かない、フィードバックで要確認の印（廃止はしない）、useful は印なし、検証、PATCH での付け外し、`/context` での返却 |
 | TestAutoChangesSummary | `X-ISAC-Actor` ごとの自動操作の件数（保存・上書き・置き換え・まとめて保存・印付け・廃止）、不正な値 |
+| TestSearchNoFallback | `/search?fallback=false` は一致が無ければ空を返す |
 | TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）と、合成した評価用データでの上位3件の的中 |
 
 ### 起動時のデータ移行の単体テスト (`test_migrations.py`)
@@ -149,6 +150,9 @@ pytest tests/test_text_match.py -v
 単体テストは Memory Service も claude も不要（会話の記録の読み取り、間引き、claude -p のフックを止める引数、返事の検証、保存の組み立て、
 機密のマスキング、ロックと同時実行の上限、失敗時に処理位置を進めないこと）。結合テストは claude をスタブに差し替え、
 テスト用の Memory Service に保存・上書き・確定・拾い直しされることを確かめる（サービスに繋がらなければ飛ばす）。
+書くときの突き合わせ（引用の実在の確認、反映の規則、検証役に判定理由を渡さないこと、検証役の引用の実在の確認とリポジトリの外を読まないこと）
+は単体テストで、置き換え・印付け・保存しない・検証を通らない案は反映しない・突き合わせ失敗でも要約は保存する、は役割ごとに返事を
+変えるスタブでの結合テストで確かめる。
 
 ### 検索の照合の単体テスト (`test_text_match.py`)
 

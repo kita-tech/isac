@@ -1500,6 +1500,7 @@ async def search_memories(
     source: Optional[str] = Query(None, description="出どころで絞り込む（例: hook:post-edit）"),
     session_id: Optional[str] = Query(None, description="書いたセッションで絞り込む"),
     provisional: Optional[bool] = Query(None, description="true で暫定だけ、false で確定だけ。未指定は両方"),
+    fallback: bool = Query(True, description="false なら、クエリに一致する記憶が無いときに空を返す（既定は重要度順の一覧を返す）"),
     limit: int = Query(10, le=100),
     offset: int = Query(0, ge=0, description="結果のオフセット"),
     current_user: Optional[CurrentUser] = Depends(get_current_user)
@@ -1565,8 +1566,9 @@ async def search_memories(
     # クエリとの照合（日本語対応。text_match.py を参照）。同点は重要度順を保つ
     results = [m for _, m in text_match.rank(all_memories, query, lambda m: m.content, lambda m: m.tags)]
 
-    # 一致が無ければ、従来どおり重要度順の一覧を返す（query=* での一覧取得もこの経路）
-    if not results:
+    # 一致が無ければ、従来どおり重要度順の一覧を返す（query=* での一覧取得もこの経路）。
+    # fallback=false なら空を返す（自動要約が既存の記憶の候補を探すとき、無関係な記憶を候補にしないため）
+    if not results and fallback:
         results = all_memories
 
     # offset と limit を適用

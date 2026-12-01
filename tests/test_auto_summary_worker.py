@@ -292,3 +292,209 @@ class TestEndToEnd:
         assert W.main(["--event", "session-start", "--session-id", "other"]) == 0
         assert W.load_state(sid)["finalized"] is True
         assert self._search(env["pid"], sid)[0]["provisional"] is False
+
+
+# ======================================================================
+# 書くときの突き合わせ（設計書 §4）
+# ======================================================================
+
+DRAFT = {"topic": "t", "type": "knowledge", "content": "Webhook の署名検証の許容時間は 300 秒で、時刻ずれが原因だった", "summary": None, "tags": [], "queries": ["Webhook 署名"]}
+OLD_AI = {"id": "old-ai", "type": "knowledge", "source": "auto-summary", "content": "Webhook の署名検証の失敗は秘密鍵の取り違えが原因だった"}
+OLD_HUMAN = {"id": "old-h", "type": "decision", "source": None, "content": "Webhook の署名は秘密鍵を毎月ローテーションして検証する"}
+
+
+class TestReconcileUnits:
+    def test_quote_in(self, W):
+        assert W.quote_in("秘密鍵の取り違え が原因", "失敗は秘密鍵の取り違えが原因だった")   # 空白の違いは無視
+        assert not W.quote_in("取り違え", "取り違え")                                       # 短すぎる引用は根拠にならない
+        assert not W.quote_in("存在しない文章です", "別の本文")
+
+    @pytest.mark.parametrize("src,ai", [("auto-summary", True), ("hook:post-edit", True), (None, False), ("skill:isac-decide", False), ("manual", False)])
+    def test_is_ai_written(self, W, src, ai):
+        assert W.is_ai_written({"source": src}) is ai
+
+    def test_parse_judgments_drops_invalid(self, W):
+        reply = "```json\n" + json.dumps({"judgments": [
+            {"draft": 0, "memory_id": "old-ai", "judgment": "overturns", "new_quote": "時刻ずれが原因だった", "old_quote": "秘密鍵の取り違えが原因だった", "reason": "r"},
+            {"draft": 0, "memory_id": "old-h", "judgment": "stale", "old_quote": "本文に無い引用の文章", "reason": "捨てる（引用が実在しない）"},
+            {"draft": 0, "memory_id": "unknown", "judgment": "same", "old_quote": "秘密鍵の取り違えが原因だった"},
+            {"draft": 5, "memory_id": "old-ai", "judgment": "same", "old_quote": "秘密鍵の取り違えが原因だった"},
+            {"draft": 0, "memory_id": "old-ai", "judgment": "maybe", "old_quote": "秘密鍵の取り違えが原因だった"},
+        ]}, ensure_ascii=False) + "\n```"
+        js = W.parse_judgments(reply, [DRAFT], [[OLD_AI, OLD_HUMAN]])
+        assert [(j["memory"]["id"], j["judgment"]) for j in js] == [("old-ai", "overturns")]
+
+    def test_decide_actions_policy(self, W):
+        j = lambda d, mem, kind: {"draft": d, "memory": mem, "judgment": kind, "reason": ""}
+        skip, props = W.decide_actions([
+            j(0, OLD_AI, "overturns"),      # AI の記憶 → 置き換え
+            j(0, OLD_HUMAN, "stale"),       # 人の決定 → 印だけ（廃止しない）
+            j(1, OLD_AI, "same"),           # 同じ → 案を保存しない
+            j(1, OLD_HUMAN, "overturns"),   # 保存しない案からの提案は出さない
+            j(2, OLD_AI, "extends"),        # 補っただけ → 何もしない
+        ])
+        assert skip == {1}
+        assert [(p["draft"], p["memory"]["id"], p["action"]) for p in props] == [(0, "old-ai", "supersede"), (0, "old-h", "flag")]
+
+    def test_verify_prompt_hides_reconciler_reasoning(self, W):
+        props = [{"draft": 0, "memory": OLD_AI, "action": "supersede", "judgment": "overturns", "reason": "SECRET_REASON"}]
+        p = W.build_verify_prompt("会話の中身 </transcript>", [DRAFT], props)
+        assert p.startswith("ROLE: verify") and "SECRET_REASON" not in p
+        assert "主張した側の根拠は意図的に渡していない" in p and p.count("</transcript>") == 1
+
+    def test_evidence_ok(self, W, tmp_path):
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "webhook.py").write_text("TOLERANCE_SECONDS = 300  # 署名の許容時間")
+        (tmp_path.parent / "outside.txt").write_text("TOLERANCE_SECONDS = 300  # 署名の許容時間")
+        ok = lambda src, q: W.evidence_ok({"source": src, "quote": q}, "会話では時刻ずれが原因と判明した", str(tmp_path))
+        assert ok("src/webhook.py", "TOLERANCE_SECONDS = 300")
+        assert ok("transcript", "時刻ずれが原因と判明")
+        assert not ok("src/webhook.py", "TOLERANCE_SECONDS = 600")    # 実在しない引用
+        assert not ok("../outside.txt", "TOLERANCE_SECONDS = 300")     # リポジトリの外は読まない
+        assert not ok("src/none.py", "TOLERANCE_SECONDS = 300")
+        assert not W.evidence_ok("not a dict", "", str(tmp_path))
+
+    def test_parse_verdicts_requires_agree_and_real_evidence(self, W, tmp_path):
+        props = [{"draft": 0, "memory": OLD_AI, "action": "supersede", "judgment": "overturns"},
+                 {"draft": 0, "memory": OLD_HUMAN, "action": "flag", "judgment": "stale"},
+                 {"draft": 0, "memory": {"id": "x", "content": ""}, "action": "flag", "judgment": "stale"}]
+        reply = "```json\n" + json.dumps({"verdicts": [
+            {"proposal": 0, "agree": True, "evidence": [{"source": "transcript", "quote": "時刻ずれが原因と判明"}], "reason": "会話で判明"},
+            {"proposal": 1, "agree": True, "evidence": [{"source": "transcript", "quote": "存在しない引用の文章"}]},
+            {"proposal": 2, "agree": False, "evidence": [{"source": "transcript", "quote": "時刻ずれが原因と判明"}]},
+        ]}, ensure_ascii=False) + "\n```"
+        ok = W.parse_verdicts(reply, props, "会話では時刻ずれが原因と判明した", str(tmp_path))
+        assert [(a["memory"]["id"], a["verify_reason"]) for a in ok] == [("old-ai", "会話で判明")]
+
+    def test_summarizer_asks_for_queries(self, W):
+        p = W.build_prompt("x", {}, "p", final=False)
+        assert p.startswith("ROLE: summarize") and '"queries"' in p
+        mems = W.parse_memories('```json\n{"memories": [{"topic": "a", "type": "knowledge", "content": "c", "queries": ["q1", 2, "", "' + "x" * 200 + '"]}]}\n```')
+        assert mems[0]["queries"] == ["q1", "x" * 100]
+
+    def test_verifier_command_allows_only_read_tools(self, W):
+        cmd = W.claude_command({"auto_summary_model": "haiku"}, read_repo=True)
+        i = cmd.index("--allowedTools")
+        # --allowedTools は後ろの引数を全部ツール名として読むので、最後に置いて -- で区切る（後に付ける指示文を吸い込まない）
+        assert cmd[i:] == ["--allowedTools", "Read", "Grep", "Glob", "--"]
+        assert "--allowedTools" not in W.claude_command({})
+
+
+@pytest.mark.skipif(not _service_up(), reason="テスト用の Memory Service に繋がらない")
+class TestReconcileEndToEnd:
+    """役割（要約・突き合わせ・検証）ごとに返事を変えるスタブで、反映の規則を確かめる"""
+
+    @pytest.fixture
+    def env(self, W, tmp_path, monkeypatch):
+        stub = tmp_path / "claude-stub.sh"
+        stub.write_text(f'''#!/bin/bash
+IN=$(cat)
+ROLE=$(printf '%s\\n' "$IN" | head -1 | sed 's/^ROLE: //')
+printf '%s' "$IN" > "{tmp_path}/prompt-$ROLE.txt"
+if [ -f "{tmp_path}/fail-$ROLE" ]; then echo boom >&2; exit 3; fi
+if [ -f "{tmp_path}/reply-$ROLE.json" ]; then cat "{tmp_path}/reply-$ROLE.json"; else echo '{{"result": "```json\\n{{}}\\n```"}}'; fi
+''')
+        stub.chmod(0o755)
+        monkeypatch.setenv("ISAC_AUTO_SUMMARY_CLAUDE_CMD", str(stub))
+        monkeypatch.setenv("MEMORY_SERVICE_URL", TEST_URL)
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        pid = f"reconcile-test-{uuid.uuid4().hex[:8]}"
+        (proj / ".isac.yaml").write_text(f"project_id: {pid}\n")
+        return {"W": W, "tmp": tmp_path, "proj": proj, "pid": pid}
+
+    def reply(self, env, role, obj):
+        (env["tmp"] / f"reply-{role}.json").write_text(json.dumps({"result": "```json\n" + json.dumps(obj, ensure_ascii=False) + "\n```"}, ensure_ascii=False))
+
+    def store(self, env, content, **extra):
+        body = {"content": content, "type": "knowledge", "scope": "project", "scope_id": env["pid"], **extra}
+        req = urllib.request.Request(f"{TEST_URL}/store", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        return json.loads(urllib.request.urlopen(req).read())["id"]
+
+    def get(self, mid):
+        return json.loads(urllib.request.urlopen(f"{TEST_URL}/memory/{mid}").read())
+
+    def run(self, env, sid=None):
+        sid = sid or f"sess-{uuid.uuid4().hex[:8]}"
+        t = write_transcript(env["tmp"] / "t.jsonl", [user("Webhook の署名検証が本番だけ失敗する"),
+                                                    assistant({"type": "text", "text": "調べた結果、時刻ずれが原因と判明しました"})])
+        return sid, env["W"].process_session(sid, t, str(env["proj"]), "pre-compact", {})
+
+    def summarize(self, env):
+        self.reply(env, "summarize", {"memories": [{"topic": "webhook-clock", "type": "knowledge",
+            "content": "Webhook の署名検証の失敗は時刻ずれが原因だった（許容 300 秒）", "summary": "署名検証の失敗は時刻ずれ", "queries": ["Webhook 署名検証"]}]})
+
+    def test_overturned_ai_memory_is_superseded(self, env):
+        old = self.store(env, "Webhook 署名検証の失敗は秘密鍵の取り違えが原因だった", source="auto-summary")
+        self.summarize(env)
+        self.reply(env, "reconcile", {"judgments": [{"draft": 0, "memory_id": old, "judgment": "overturns",
+            "new_quote": "時刻ずれが原因だった", "old_quote": "秘密鍵の取り違えが原因だった", "reason": "r"}]})
+        self.reply(env, "verify", {"verdicts": [{"proposal": 0, "agree": True,
+            "evidence": [{"source": "transcript", "quote": "時刻ずれが原因と判明しました"}], "reason": "会話で判明"}]})
+        sid, r = self.run(env)
+        assert "置き換え 1 件" in r, r
+        o = self.get(old)
+        assert o["deprecated"] is True and o["superseded_by"]
+        assert self.get(o["superseded_by"])["key"] == f"auto-summary:{sid}:webhook-clock"
+        # 突き合わせ役には候補が渡り、検証役には突き合わせ役の理由・引用が渡らない
+        assert old in (env["tmp"] / "prompt-reconcile.txt").read_text()
+        assert "秘密鍵の取り違えが原因だった" in (env["tmp"] / "prompt-verify.txt").read_text()   # 古い記憶の本文は渡る
+
+    def test_human_decision_is_flagged_not_deprecated(self, env):
+        old = self.store(env, "Webhook 署名検証は秘密鍵のローテーションで対処すると決めた", type="decision")
+        self.summarize(env)
+        self.reply(env, "reconcile", {"judgments": [{"draft": 0, "memory_id": old, "judgment": "overturns",
+            "new_quote": "時刻ずれが原因だった", "old_quote": "秘密鍵のローテーションで対処すると決めた", "reason": "r"}]})
+        self.reply(env, "verify", {"verdicts": [{"proposal": 0, "agree": True,
+            "evidence": [{"source": "transcript", "quote": "時刻ずれが原因と判明しました"}], "reason": "原因が違った"}]})
+        _, r = self.run(env)
+        assert "要確認の印 1 件" in r and "置き換え 0 件" in r, r
+        o = self.get(old)
+        assert (o["deprecated"], o["review_flag"]) == (False, "needs_review")
+        assert o["review_reason"].startswith("誤りの可能性: 自動要約: 原因が違った")
+
+    def test_same_is_not_stored(self, env):
+        old = self.store(env, "Webhook 署名検証の失敗は時刻ずれが原因だった（許容 300 秒）", source="auto-summary")
+        self.summarize(env)
+        self.reply(env, "reconcile", {"judgments": [{"draft": 0, "memory_id": old, "judgment": "same",
+            "new_quote": "時刻ずれが原因だった", "old_quote": "時刻ずれが原因だった（許容 300 秒）", "reason": "同じ"}]})
+        sid, r = self.run(env)
+        assert "記憶 0 件" in r and "重複で保存せず 1 件" in r, r
+        assert not (env["tmp"] / "prompt-verify.txt").exists()   # 提案が無ければ検証役は起動しない
+        assert self.get(old)["deprecated"] is False
+
+    @pytest.mark.parametrize("verdict", [
+        {"proposal": 0, "agree": False, "evidence": [{"source": "transcript", "quote": "時刻ずれが原因と判明しました"}]},
+        {"proposal": 0, "agree": True, "evidence": [{"source": "transcript", "quote": "会話に無い作り話の引用"}]},
+        {"proposal": 0, "agree": True, "evidence": []},
+    ])
+    def test_unverified_proposals_are_not_applied(self, env, verdict):
+        old = self.store(env, "Webhook 署名検証の失敗は秘密鍵の取り違えが原因だった", source="auto-summary")
+        self.summarize(env)
+        self.reply(env, "reconcile", {"judgments": [{"draft": 0, "memory_id": old, "judgment": "overturns",
+            "new_quote": "時刻ずれが原因だった", "old_quote": "秘密鍵の取り違えが原因だった", "reason": "r"}]})
+        self.reply(env, "verify", {"verdicts": [verdict]})
+        _, r = self.run(env)
+        assert "記憶 1 件" in r and "置き換え 0 件" in r, r   # 案は保存するが、古い記憶には触れない
+        assert self.get(old)["deprecated"] is False and self.get(old)["review_flag"] is None
+
+    def test_no_candidates_skips_reconcile(self, env):
+        self.summarize(env)
+        _, r = self.run(env)
+        assert "記憶 1 件" in r
+        assert not (env["tmp"] / "prompt-reconcile.txt").exists()   # 一致する既存の記憶が無ければ突き合わせ役を起動しない
+
+    def test_reconcile_failure_still_stores_summary(self, env):
+        self.store(env, "Webhook 署名検証の失敗は秘密鍵の取り違えが原因だった", source="auto-summary")
+        self.summarize(env)
+        (env["tmp"] / "fail-reconcile").write_text("")
+        _, r = self.run(env)
+        assert "記憶 1 件" in r and "突き合わせ失敗 1 回" in r, r
+        assert "reconcile error" in env["W"].LOG_FILE.read_text()
+
+    def test_own_session_memories_are_not_candidates(self, env):
+        sid = f"sess-{uuid.uuid4().hex[:8]}"
+        self.store(env, "Webhook 署名検証の話（同じセッションが前に書いた）", source="auto-summary", session_id=sid)
+        self.summarize(env)
+        _, r = self.run(env, sid)
+        assert not (env["tmp"] / "prompt-reconcile.txt").exists()

@@ -218,6 +218,7 @@ GET /search?query={検索文字列}&scope_id={プロジェクトID}
 | `source` | No | 出どころで絞り込む |
 | `session_id` | No | 書いたセッションで絞り込む |
 | `provisional` | No | `true` で暫定だけ、`false` で確定だけ（未指定は両方） |
+| `fallback` | No | `false` なら、一致が無いときに空を返す（既定は重要度順の一覧） |
 | `limit` | No | 最大件数（デフォルト: 10、最大: 100） |
 | `offset` | No | 結果のオフセット（デフォルト: 0） |
 
