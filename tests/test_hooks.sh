@@ -32,6 +32,8 @@ BIN_DIR="$SCRIPT_DIR/bin"
 export MEMORY_SERVICE_URL="${MEMORY_SERVICE_URL:-http://localhost:8200}"
 # on-session-start.sh の自動バックアップは、テスト中は止める（手元の本物の Memory Service をバックアップしないように）
 export ISAC_SKIP_BACKUP=1
+# 自動要約の有効・無効は、手元の ~/.isac/config.yaml に左右されないよう無効に固定する（post-edit は有効なら保存しないため）
+export ISAC_AUTO_SUMMARY=0
 
 # クリーンアップ
 cleanup() {
@@ -601,6 +603,20 @@ else
 fi
 echo "project_id: test-post-edit" > "$TEST_DIR/.isac.yaml"
 
+# テスト1c: 自動要約が有効なら、編集の記録は保存しない（作業の中身は自動要約が書く）
+echo "project_id: test-post-edit-autosum" > "$TEST_DIR/.isac.yaml"
+echo '{"session_id":"sess-pe-2","tool_input":{"file_path":"/path/to/autosum_skip.py"}}' | ISAC_AUTO_SUMMARY=1 bash "$HOOKS_DIR/post-edit.sh" 2>/dev/null
+sleep 1
+FOUND=$(curl -s "$MEMORY_SERVICE_URL/search?query=autosum_skip.py&scope_id=test-post-edit-autosum&fallback=false" | jq -r '.memories | length')
+if [ "$FOUND" = "0" ]; then
+    echo -e "${GREEN}✓ PASS${NC}: 自動要約が有効なら post-edit は保存しない"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: 自動要約が有効なのに post-edit が保存した（$FOUND 件）"
+    FAILED=$((FAILED + 1))
+fi
+echo "project_id: test-post-edit" > "$TEST_DIR/.isac.yaml"
+
 # テスト2: 空のfile_pathではスキップ
 echo '{"tool_input":{"file_path":""}}' | bash "$HOOKS_DIR/post-edit.sh" 2>/dev/null && {
     echo -e "${GREEN}✓ PASS${NC}: 空のfile_pathでエラーにならない"
@@ -974,7 +990,7 @@ AS_LOG="$TEST_DIR/as.log"
 # ワーカーは裏で動くので、ログに書かれるまで少し待つ
 run_auto_summary() {
     rm -f "$AS_LOG"
-    printf '%s\n' "$2" | env ISAC_GLOBAL_DIR="$AS_HOME" ISAC_AUTO_SUMMARY_LOG="$AS_LOG" \
+    printf '%s\n' "$2" | env -u ISAC_AUTO_SUMMARY ISAC_GLOBAL_DIR="$AS_HOME" ISAC_AUTO_SUMMARY_LOG="$AS_LOG" \
         ISAC_AUTO_SUMMARY_STATE_DIR="$AS_HOME/state" $3 bash "$HOOKS_DIR/on-auto-summary.sh" "$1"
     sleep 1
 }

@@ -79,7 +79,7 @@ claude
 |---------|------|---------------|
 | `isac install` | ~/.isac/ にhooksとskillsをインストール | 初回のみ |
 | `isac update` | ISACを更新した後、グローバル設定を最新化 | ISACをgit pullした後 |
-| `isac init` | プロジェクト初期化。既存プロジェクトで再実行すると、足りないリンクの追加と許可設定のマージだけを行う（非破壊） | 新しいプロジェクトを始めるとき／ISAC に新しいスキル等が増えたとき |
+| `isac init` | プロジェクト初期化。既存プロジェクトで再実行すると、足りないリンクの追加と、許可設定・フック登録のマージだけを行う（非破壊） | 新しいプロジェクトを始めるとき／ISAC に新しいスキル等が増えたとき |
 | `isac init --yes` | 確認なしで初期化（CI/CD向け） | 自動化スクリプトで使う |
 | `isac init --force` | `settings.json` を作り直して再初期化（既存は `settings.json.isac-bak` に退避）。別の場所を指すリンクも張り替える | 設定をリセットしたいとき |
 | `isac status` | 現在のプロジェクト情報・Memory Service接続状況・バージョン情報を表示 | 状態確認したいとき |
@@ -162,7 +162,7 @@ $ isac init
 │  │  - on-prompt.sh: 関連記憶を自動表示            │  │
 │  │  - on-auto-summary.sh: 自動要約のきっかけ      │  │
 │  │  - memory-backup.py: 記憶のバックアップ        │  │
-│  │  - post-edit.sh: 作業履歴を自動保存            │  │
+│  │  - post-edit.sh: 編集の記録を保存（※）         │  │
 │  │  - resolve-project.sh: プロジェクトID解決      │  │
 │  │  - save-memory.sh: AI分類結果の記憶保存        │  │
 │  │  - sensitive-filter.sh: 機密情報マスキング     │  │
@@ -193,6 +193,8 @@ $ isac init
 │  - 全体共有       - チーム共有     - プロジェクト固有 │
 └─────────────────────────────────────────────────────┘
 ```
+
+> ※ post-edit.sh は自動要約が無効のときだけ編集の記録（「X を編集」）を保存する。この記録はプロンプトに注入する記憶には入れない（検索では引ける）。
 
 > **Agents / Workflows**: 上記の Skills に加え、`~/.isac/agents/`（サブエージェント定義: memory-classifier ほか）と
 > `~/.isac/workflows/`（マルチエージェントWorkflow: `isac-review-agents` / `isac-review-issues` / `isac-review-dialectic` /
@@ -257,7 +259,8 @@ memory_service_url: http://localhost:8100
 ログは `~/.isac/logs/auto-summary.log`（1回あたりのトークン数も記録）。セッション開始時に、直近24時間の自動整理の件数が1行で出る
 （`/isac-memory changes` で一覧、`/isac-memory review` で要確認の記憶、`/isac-memory audit` で抜き取りの監査。監査は置き換え・
 要確認の印付け・全体共有への保存が対象で、全体共有への保存は全プロジェクトに注入されるので分けて誤りの率を数える）。
-有効にした後、既存のプロジェクトでは `isac init` を再実行してフックを登録する。
+有効にした後、既存のプロジェクトでは `isac init` を再実行してフックを登録する。有効にしている間は、post-edit による編集の記録
+（「X を編集」）は保存しない（作業の中身は自動要約が書くため）。
 
 ## チーム開発での使用
 
@@ -321,7 +324,7 @@ isac/
 │   │   ├── on-auto-summary.sh  # 自動要約のきっかけ（ワーカーを裏で起動）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー
 │   │   ├── memory-backup.py    # 記憶のデータベースのバックアップ（isac backup・自動バックアップ）
-│   │   ├── post-edit.sh        # 記憶保存
+│   │   ├── post-edit.sh        # 編集の記録を保存（自動要約が無効のときだけ。注入には使わない）
 │   │   ├── resolve-project.sh  # プロジェクトID解決
 │   │   ├── save-memory.sh      # AI分類結果の記憶保存
 │   │   └── sensitive-filter.sh # 機密情報フィルター

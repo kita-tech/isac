@@ -140,6 +140,7 @@ pytest tests/test_text_match.py -v
 | TestSearchNoFallback | `/search?fallback=false` は一致が無ければ空を返す |
 | TestAutoChangesAudit | 自動の変更の一覧（種類・関係する記憶）、抜き取り（置き換え・印付け・全体共有への保存だけ・中身つき・監査済みは除く）、全体共有への保存は global_stored として分けて数える、監査の記録と集計、不正な change_id、要確認の絞り込み |
 | TestPatchMetadataIgnored | PATCH の metadata で更新できないキー（owner・未知のキー）を ignored_fields で知らせる、全部反映できなければ 400 で版も増えない、todo の status の検証 |
+| TestContextExcludesEditLogs | 編集の自動記録（source あり・なし）を /context の最近の作業に入れない、include_edit_logs で含める、検索では引ける、ほかの action の work は入れる |
 | TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）と、合成した評価用データでの上位3件の的中 |
 
 ### 起動時のデータ移行の単体テスト (`test_migrations.py`)
