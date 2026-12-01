@@ -1048,6 +1048,18 @@ DIGEST_SID=$(curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: appli
 OUTPUT=$(MEMORY_SERVICE_URL="$MEMORY_SERVICE_URL" ISAC_SKIP_UPDATE_CHECK=1 ISAC_GLOBAL_DIR="$AS_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "ISAC: AI の記憶整理（24時間）: 保存" "セッション開始時に自動整理の件数を1行で知らせる"
 assert_contains "$OUTPUT" "/isac-memory changes" "一覧の見方を添える"
+# 直近24時間の要約の回数とトークンの合計（ログの tokens in=N out=M）も出す。24時間より前の行と失敗の行は数えない
+mkdir -p "$AS_HOME/logs"
+NOW_ISO=$(date -u +%Y-%m-%dT%H:%M:%S)
+{
+    echo "2000-01-01T00:00:00+00:00 s1 stop ok: 記憶 1 件、tokens in=999999 out=999999"
+    echo "${NOW_ISO}+00:00 s1 stop ok: 記憶 1 件、確定 0 件、tokens in=24000 out=1100"
+    echo "${NOW_ISO}+00:00 s2 pre-compact ok: 記憶 2 件、tokens in=6000 out=900"
+    echo "${NOW_ISO}+00:00 s3 stop skip: 間引き"
+} > "$AS_HOME/logs/auto-summary.log"
+OUTPUT=$(MEMORY_SERVICE_URL="$MEMORY_SERVICE_URL" ISAC_SKIP_UPDATE_CHECK=1 ISAC_GLOBAL_DIR="$AS_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "／要約 2 回・入力 3万・出力 2000 トークン" "1行のまとめに要約の回数とトークンの合計を出す"
+rm -f "$AS_HOME/logs/auto-summary.log"
 
 # テスト7c: セッション開始時に、記憶のデータベースの自動バックアップを裏で起動する（設定で止められる）
 BK_HOME="$TEST_DIR/bk-isac"
