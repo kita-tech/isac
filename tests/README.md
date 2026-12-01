@@ -138,6 +138,7 @@ pytest tests/test_text_match.py -v
 | TestReviewFlag | 決定・知見に期限が付かない、フィードバックで要確認の印（廃止はしない）、useful は印なし、検証、PATCH での付け外し、`/context` での返却 |
 | TestAutoChangesSummary | `X-ISAC-Actor` ごとの自動操作の件数（保存・上書き・置き換え・まとめて保存・印付け・廃止）、不正な値 |
 | TestSearchNoFallback | `/search?fallback=false` は一致が無ければ空を返す |
+| TestAutoChangesAudit | 自動の変更の一覧（種類・関係する記憶）、抜き取り（置き換えと印付けだけ・中身つき・監査済みは除く）、監査の記録と集計、不正な change_id、要確認の絞り込み |
 | TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）と、合成した評価用データでの上位3件の的中 |
 
 ### 起動時のデータ移行の単体テスト (`test_migrations.py`)

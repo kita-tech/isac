@@ -131,6 +131,35 @@ else
     [ -n "${WARN_PROJECT}" ] && echo "${WARN_PROJECT}" || true
 fi
 
+# ========================================
+# 4. AI による記憶の自動整理（直近24時間）を 1 行で知らせる（docs/DESIGN_auto_summary.md §6）
+#    承認は求めない。変更・要確認・失敗が無ければ何も出さない
+# ========================================
+if [ "${MEMORY_STATUS}" = "ok" ]; then
+    SINCE=$(date -u -v-24H +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%S 2>/dev/null || true)
+    if [ -n "${SINCE}" ]; then
+        DIGEST=$(curl -s --max-time 1 "${MEMORY_URL}/auto-changes/summary?since=${SINCE}&actor=auto-summary" 2>/dev/null || true)
+        FAILS=0
+        AS_LOG="${ISAC_GLOBAL_DIR}/logs/auto-summary.log"
+        if [ -f "${AS_LOG}" ]; then
+            FAILS=$(awk -v s="${SINCE}" '$1 >= s && / (error|reconcile error)/ {n++} END {print n+0}' "${AS_LOG}" 2>/dev/null || echo 0)
+        fi
+        LINE=$(printf '%s\n' "${DIGEST}" | jq -r --argjson fails "${FAILS:-0}" '
+            select(.counts) |
+            [ (if .counts.stored > 0 then "保存 \(.counts.stored)" else empty end),
+              (if .counts.updated > 0 then "更新 \(.counts.updated)" else empty end),
+              (if .counts.deprecated > 0 then "置き換え・廃止 \(.counts.deprecated)" else empty end),
+              (if .counts.flagged > 0 then "要確認の印 \(.counts.flagged)" else empty end),
+              (if $fails > 0 then "失敗 \($fails)" else empty end) ] as $parts |
+            if ($parts | length) > 0 or .needs_review_total > 0 then
+                "ISAC: AI の記憶整理（24時間）: " + (if ($parts | length) > 0 then ($parts | join("・")) else "変更なし" end)
+                + (if .needs_review_total > 0 then "（要確認の記憶 計 \(.needs_review_total) 件）" else "" end)
+                + " → /isac-memory changes で一覧"
+            else empty end' 2>/dev/null || true)
+        [ -n "${LINE}" ] && echo "${LINE}"
+    fi
+fi
+
 isac_log "on-session-start" "OK project=${PROJECT_ID:-none} memory=$MEMORY_STATUS update=$UPDATE_STATUS"
 
 exit 0

@@ -1024,6 +1024,13 @@ else
 fi
 sleep 1
 
+# テスト7b: セッション開始時に、直近24時間の AI の記憶整理を 1 行で知らせる（変更が無ければ出さない）
+DIGEST_SID=$(curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -H "X-ISAC-Actor: auto-summary" \
+    -d '{"content":"自動要約が書いた知見（1行まとめのテスト）","type":"knowledge","scope":"project","scope_id":"test-digest"}' | jq -r '.id')
+OUTPUT=$(MEMORY_SERVICE_URL="$MEMORY_SERVICE_URL" ISAC_SKIP_UPDATE_CHECK=1 ISAC_GLOBAL_DIR="$AS_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "ISAC: AI の記憶整理（24時間）: 保存" "セッション開始時に自動整理の件数を1行で知らせる"
+assert_contains "$OUTPUT" "/isac-memory changes" "一覧の見方を添える"
+
 # テスト8: 既存のフックも、ワーカーの claude -p の中では何もしない（再帰と、要約用セッションへの注入・記録を防ぐ）
 for H in on-session-start.sh on-prompt.sh post-edit.sh; do
     OUT=$(echo '{"prompt":"テスト","tool_input":{"file_path":"/tmp/x.py"}}' | ISAC_AUTO_SUMMARY_WORKER=1 bash "$HOOKS_DIR/$H" 2>&1)

@@ -189,6 +189,75 @@ else
 fi
 ```
 
+## AI による自動整理の確認（changes / review / audit）
+
+自動要約（[docs/DESIGN_auto_summary.md](../../../docs/DESIGN_auto_summary.md)）が行った記憶の変更を確かめる。
+セッション開始時に「AI の記憶整理（24時間）」の 1 行が出たら、ここで中身を見る。承認は求めていないので、見なくても動く。
+
+```
+/isac-memory changes [日数]   # 自動で行った変更の一覧（既定は直近 1 日）
+/isac-memory review           # 「要確認」の印が付いた記憶の一覧（このプロジェクト）
+/isac-memory audit [件数]      # 抜き取りの監査: 置き換え・印付けを無作為に数件見て、正誤を記録する（既定 5 件）
+```
+
+### changes — 自動で行った変更の一覧
+
+```bash
+MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+DAYS=1   # 引数の日数
+SINCE=$(date -u -v-${DAYS}d +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d "${DAYS} days ago" +%Y-%m-%dT%H:%M:%S)
+RESULT=$(curl -s --get "$MEMORY_URL/auto-changes" --data-urlencode "since=$SINCE" --data-urlencode "limit=100")
+printf '%s\n' "$RESULT" | jq -r '.changes[] | "- \(.at[0:16]) \(.kind) \(.memory_id)\(if .related_id then " → \(.related_id)" else "" end)\(if .audit then " [監査: \(.audit.verdict)]" else "" end)"'
+```
+
+種類: `stored`（保存）/ `updated`（同じ話題の記憶の上書き）/ `superseded`（置き換えで古い記憶を廃止。→ の先が新しい記憶）/
+`deprecated`（廃止）/ `flagged`（要確認の印）。中身は `curl -s "$MEMORY_URL/memory/<ID>"`、以前の版は `/memory/<ID>/revisions` で見る。
+誤った置き換えは `PATCH /memory/<古いID>/deprecate` に `{"deprecated": false}` で復元できる。
+
+### review — 「要確認」の印が付いた記憶
+
+```bash
+PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
+MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+RESULT=$(curl -s --get "$MEMORY_URL/search" --data-urlencode "query=*" --data-urlencode "scope_id=$PROJECT_ID" \
+  --data-urlencode "review_flag=needs_review" --data-urlencode "limit=100")
+printf '%s\n' "$RESULT" | jq -r '.memories[] | "- [\(.type)] \(.summary // .content[0:80]) (ID: \(.id))\n    理由: \(.review_reason // "なし")"'
+```
+
+1 件ずつ、今のコードやドキュメントと照らして判断する（その話題で作業しているときに、ついでに見るのでよい）。
+
+- 問題なければ印を外す: `curl -s -X PATCH "$MEMORY_URL/memory/<ID>" -H "Content-Type: application/json" -d '{"review_flag": null}'`
+  （確認した時刻が残り、そこから 1 年は経過年数による印は付かない）
+- 古ければ廃止する（`PATCH /memory/<ID>/deprecate`）か、新しい記憶で置き換える（`POST /store` の `supersedes`）。決定の更新は `/isac-decide` で
+
+### audit — 抜き取りの監査
+
+自動の置き換え・印付けから、まだ監査していないものを無作為に取り出す。1 件ずつ、古い記憶と新しい記憶（置き換えの場合）を読み比べ、
+自動の判断が正しかったかをユーザーに確かめて記録する。誤りの率は、自動化の範囲を広げる・絞る判断に使う（例: 人が書いた知見の
+自動の置き換えを始めるのは、置き換えの誤りの率が十分低いと確かめてから）。
+
+```bash
+MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+N=5   # 引数の件数
+SINCE=$(date -u -v-30d +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d "30 days ago" +%Y-%m-%dT%H:%M:%S)
+SAMPLE=$(curl -s --get "$MEMORY_URL/auto-changes/sample" --data-urlencode "since=$SINCE" --data-urlencode "n=$N")
+printf '%s\n' "$SAMPLE" | jq -r '.changes[] | "=== \(.change_id)（\(.kind)）===\n古い記憶: \(.memory.content // "（削除済み）")\n\(if .related then "新しい記憶: \(.related.content)\n" else "" end)\(if .memory.review_reason then "印の理由: \(.memory.review_reason)\n" else "" end)"'
+printf '%s\n' "$SAMPLE" | jq -r '"未監査の残り: \(.remaining_unaudited) 件"'
+```
+
+各件について、ユーザーに「正しかった（correct）／誤りだった（wrong）」を確かめてから記録する（AI が自分で判定して記録しない）:
+
+```bash
+curl -s -X POST "$MEMORY_URL/auto-changes/audit" -H "Content-Type: application/json" \
+  -d "$(jq -n --arg id "<change_id>" --arg v "correct" --arg note "<任意のメモ>" '{change_id: $id, verdict: $v, note: $note}')"
+```
+
+誤りだった置き換えは、上の changes の手順で古い記憶を復元する。最後に集計を見せる:
+
+```bash
+curl -s "$MEMORY_URL/auto-changes/audit-stats" | jq -r '"監査済み \(.audited) 件、誤り \(.wrong) 件（誤りの率 \(.error_rate // "-")）", (.by_kind | to_entries[] | "  \(.key): 正 \(.value.correct)・誤 \(.value.wrong)（\(.value.error_rate // "-")）")'
+```
+
 ## 出力フォーマット
 
 ### 検索結果

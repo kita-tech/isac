@@ -897,6 +897,10 @@ Claudeが今回の作業を分析して出力:
 | GET | /memory/{id}/revisions | 記憶の以前の版の一覧（古い順。今の版は含めない） | オプション |
 | POST | /memory/{id}/feedback | 記憶へのフィードバック（stale / wrong は「要確認」の印を付ける。useful は記録だけ） | オプション |
 | GET | /auto-changes/summary | 自動で行われた操作の件数（`X-ISAC-Actor` ごと）と、要確認の記憶の数 | オプション |
+| GET | /auto-changes | 自動で行われた変更の一覧（stored / updated / superseded / deprecated / flagged。監査の結果つき） | オプション |
+| GET | /auto-changes/sample | まだ監査していない自動の変更を無作為に取り出す（既定は置き換えと印付け。関係する記憶の中身つき） | オプション |
+| POST | /auto-changes/audit | 抜き取り監査の結果（correct / wrong）を記録する | オプション |
+| GET | /auto-changes/audit-stats | 抜き取り監査の集計（種類ごとの誤りの率） | オプション |
 | POST | /context/{project_id} | コンテキスト取得（本文で受け取る版） | オプション |
 | POST | /batch | 複数の保存（key 付きの上書きを含む）と廃止を1つのトランザクションで行う | オプション |
 | PATCH | /memory/{id} | 記憶のコンテンツ・タグ・カテゴリ・重要度を更新 | オプション |
@@ -1023,6 +1027,7 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 - `session_id` (オプション): 書いたセッションで絞り込む
 - `provisional` (オプション): `true` で暫定だけ、`false` で確定だけ（未指定は両方）
 - `fallback` (オプション): `false` なら、クエリに一致する記憶が無いときに空を返す（既定 `true` は重要度順の一覧を返す）
+- `review_flag` (オプション): `needs_review` で「要確認」の印が付いた記憶だけ
 - `limit` (オプション): 最大件数（デフォルト: 10、最大: 100）
 - `offset` (オプション): 結果のオフセット（デフォルト: 0）
 
@@ -1074,6 +1079,11 @@ POST /memory/{id}/feedback
 **操作者（`X-ISAC-Actor` ヘッダ）**: 自動要約のワーカーなど、人に代わって操作するものはヘッダ `X-ISAC-Actor`（例: `auto-summary`）を付ける。
 保存・まとめて保存・更新・廃止・フィードバックの監査ログに残り、`GET /auto-changes/summary?since=<ISO 8601>&actor=auto-summary` で
 件数（`stored` / `updated` / `deprecated` / `flagged`）と、今要確認の印が付いている記憶の数を返す（1日1行のまとめに使う）。
+
+**見える化と抜き取りの監査**: セッション開始時に `on-session-start.sh` が、直近24時間の自動の変更の件数・要確認の記憶の数・自動要約の失敗の数を
+1行で出す（何も無ければ出さない。承認は求めない）。`/isac-memory changes` で一覧、`/isac-memory review` で要確認の記憶、
+`/isac-memory audit` で自動の置き換え・印付けを無作為に数件取り出して人が正誤を記録する（`GET /auto-changes/sample` →
+`POST /auto-changes/audit`）。`GET /auto-changes/audit-stats` の誤りの率で、自動化の範囲を広げる・絞るかを決める。
 
 #### PATCH /memory/{id} - 記憶を更新
 
