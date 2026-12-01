@@ -224,6 +224,17 @@ GET /search?query={検索文字列}&scope_id={プロジェクトID}
 クエリは日本語の文でもよい。英数字・カタカナ・漢字の語を取り出して、本文とタグに含まれるかで照合する
 （仕組みは [docs/MEMORY_SERVICE.md](../docs/MEMORY_SERVICE.md) の「クエリとの照合」）。一致が無ければ重要度順の一覧を返す。
 
+### コンテキストの取得
+
+```
+GET  /context/{project_id}?query=...
+POST /context/{project_id}   本文: {"query": "...", "max_tokens": 2000, "session_id": "...", "owner": "...", "debug": false}
+```
+
+プロンプトに注入する記憶を、層ごとのトークン予算の中で選んで返す。`owner` を渡すと、その人の未完了の todo のうちクエリに
+一致するものを `my_todos` に入れる。`debug: true` で各記憶に `score` と `matched_terms` を付ける。
+予算に入りきらない記憶は、書き手が書いた要約に置き換えるか先頭から切り詰めて入れる（`abridged`。全文は `GET /memory/{id}`）。
+
 ### まとめて保存・廃止
 
 ```

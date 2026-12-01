@@ -34,6 +34,8 @@ SEARCH_MAX_CANDIDATES = 5000
 CONTEXT_MAX_CANDIDATES = 2000
 # /context で category を指定したとき、そのカテゴリの記憶に足すスコア（従来の +5 相当の扱い）
 CONTEXT_CATEGORY_BONUS = 5.0
+# POST /context のクエリの上限（プロンプト全文を受け取るため長めにする）
+CONTEXT_MAX_QUERY_LENGTH = 20000
 
 # ============================================================
 # アプリケーション設定
@@ -188,6 +190,12 @@ class MemoryResponse(BaseModel):
     provisional: bool = False
     revision: int = 1
     key: Optional[str] = None
+    # /context の debug=true のときだけ入る（クエリとの一致のスコアと、効いた検索語）
+    score: Optional[float] = None
+    matched_terms: Optional[list[str]] = None
+    summary_source: Optional[str] = None   # writer（書き手が書いた要約）/ auto（1 行目から機械的に作った要約）/ None（以前の記憶）
+    # /context で予算に合わせて本文を短くしたとき、その方法: summary（書き手の要約に置き換えた）/ truncated（先頭から切り詰めた）。全文は GET /memory/{id}
+    abridged: Optional[str] = None
 
 
 class ContextResponse(BaseModel):
@@ -195,6 +203,7 @@ class ContextResponse(BaseModel):
     team_knowledge: list[MemoryResponse]
     project_decisions: list[MemoryResponse]
     project_recent: list[MemoryResponse]
+    my_todos: list[MemoryResponse] = Field(default_factory=list)   # owner を渡したときの、自分の未完了の todo（クエリに一致したもの）
     total_tokens: int
 
 
@@ -502,16 +511,57 @@ def auto_extract_tags(content: str, file_path: Optional[str] = None) -> list[str
     return sorted(list(tags))[:10]
 
 
+# 1 件の記憶が層の予算に占めてよい割合（長い記憶 1 件で層が埋まり、ほかの関連する記憶が入らなくなるのを防ぐ）
+BUDGET_PER_ITEM_RATIO = 0.5
+# 切り詰めて入れるときの最小のトークン数（これより残りが少なければ、切り詰めても意味のある長さにならない）
+BUDGET_MIN_TRUNCATED_TOKENS = 40
+TRUNCATION_MARK = "…（以下略。全文は GET /memory/{id}）"
+SUMMARY_MARK = "（要約。全文は GET /memory/{id}）"
+
+
+def truncate_to_tokens(text: str, max_tokens: int, memory_id: str = "") -> str:
+    """text を max_tokens 以内に切り詰める（末尾に省略の印を付ける。印の分も含めて収める）"""
+    if count_tokens(text) <= max_tokens:
+        return text
+    mark = TRUNCATION_MARK.replace("{id}", memory_id or "{id}")
+    limit = max(1, max_tokens - count_tokens(mark))
+    chars = max(1, int(len(text) * limit / max(1, count_tokens(text))))
+    while chars > 1 and count_tokens(text[:chars].rstrip() + mark) > max_tokens:
+        chars = int(chars * 0.9)
+    return text[:chars].rstrip() + mark
+
+
 def select_within_budget(
     memories: list[MemoryResponse],
     max_tokens: int
 ) -> list[MemoryResponse]:
-    """トークン予算内で記憶を選択"""
+    """関連の強い順に並んだ記憶から、トークン予算内に収まるものを選ぶ。
+
+    以前は、予算を超える記憶に当たった時点で残りをすべて打ち切っていた（関連の最も強い記憶が長いと、その層に 1 件も入らなかった）。
+    入りきらない記憶（1 件が層の予算の BUDGET_PER_ITEM_RATIO を超える、または残りの予算を超える）は、短くして入れる:
+    1. 書き手が書いた要約（summary_source=writer）が収まるなら、本文の代わりに要約を入れる（abridged="summary"）
+    2. そうでなければ、本文を先頭から切り詰めて入れる（abridged="truncated"）。1 行目からの機械的な要約は使わない（質が低い）
+    残りが BUDGET_MIN_TRUNCATED_TOKENS 未満で短くしても意味のある長さにならなければ、飛ばして次の記憶を見る（打ち切らない）
+    """
+    if max_tokens <= 0:
+        return []
+    per_item = max(BUDGET_MIN_TRUNCATED_TOKENS, int(max_tokens * BUDGET_PER_ITEM_RATIO))
     selected = []
     total = 0
     for memory in memories:
-        if total + memory.tokens > max_tokens:
-            break
+        remaining = max_tokens - total
+        if remaining < min(memory.tokens, BUDGET_MIN_TRUNCATED_TOKENS):
+            continue
+        limit = min(per_item, remaining)
+        if memory.tokens > limit:
+            if limit < BUDGET_MIN_TRUNCATED_TOKENS:
+                continue
+            summary_content = (memory.summary or "").rstrip() + SUMMARY_MARK.replace("{id}", memory.id)
+            if memory.summary_source == "writer" and memory.summary and count_tokens(summary_content) <= limit:
+                memory = memory.model_copy(update={"content": summary_content, "tokens": count_tokens(summary_content), "abridged": "summary"})
+            else:
+                content = truncate_to_tokens(memory.content, limit, memory.id)
+                memory = memory.model_copy(update={"content": content, "tokens": count_tokens(content), "abridged": "truncated"})
         selected.append(memory)
         total += memory.tokens
     return selected
@@ -625,6 +675,7 @@ def init_db():
         for column, ddl in [
             ("source", "TEXT"), ("session_id", "TEXT"), ("source_ref", "TEXT"),
             ("provisional", "INTEGER DEFAULT 0"), ("revision", "INTEGER DEFAULT 1"), ("memory_key", "TEXT"),
+            ("summary_source", "TEXT"),
         ]:
             try:
                 conn.execute(f"ALTER TABLE memories ADD COLUMN {column} {ddl}")
@@ -908,6 +959,7 @@ def row_to_memory(row: sqlite3.Row) -> MemoryResponse:
         provisional=bool(row["provisional"]) if "provisional" in row.keys() and row["provisional"] else False,
         revision=row["revision"] if "revision" in row.keys() and row["revision"] else 1,
         key=row["memory_key"] if "memory_key" in row.keys() else None,
+        summary_source=row["summary_source"] if "summary_source" in row.keys() else None,
     )
 
 
@@ -1010,6 +1062,8 @@ def store_entry_tx(conn: sqlite3.Connection, entry: "MemoryEntry", current_user:
     # TTL計算（ユーザー指定があればそちらを優先）
     expires_at = entry.expires_at or default_expires_at(entry.type.value, entry.metadata)
     summary = entry.summary or create_summary(entry.content)
+    # 要約を書き手が書いたか（writer）、1 行目から機械的に作ったか（auto）。/context の予算を超えたとき、writer の要約だけを代わりに使う
+    summary_source = "writer" if entry.summary else "auto"
     # カテゴリ・タグ: 指定がなければ自動推定。タグは指定 + 自動抽出（最大10個）
     file_path = entry.metadata.get("file")
     category = entry.category.value if entry.category else auto_detect_category(entry.content, file_path)
@@ -1039,20 +1093,20 @@ def store_entry_tx(conn: sqlite3.Connection, entry: "MemoryEntry", current_user:
         revision = save_revision_tx(conn, existing, user_id)
         conn.execute("""
             UPDATE memories
-            SET content = ?, summary = ?, importance = ?, metadata = ?, category = ?, tags = ?, expires_at = ?,
+            SET content = ?, summary = ?, summary_source = ?, importance = ?, metadata = ?, category = ?, tags = ?, expires_at = ?,
                 source_ref = ?, provisional = ?, revision = ?
             WHERE id = ?
-        """, (entry.content, summary, entry.importance, json.dumps(entry.metadata), category, json.dumps(all_tags),
+        """, (entry.content, summary, summary_source, entry.importance, json.dumps(entry.metadata), category, json.dumps(all_tags),
               expires_at, entry.source_ref, 1 if entry.provisional else 0, revision, memory_id))
     else:
         revision = 1
         conn.execute("""
             INSERT INTO memories (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at, deprecated,
-                                  source, session_id, source_ref, provisional, revision, memory_key)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, 1, ?)
+                                  source, session_id, source_ref, provisional, revision, memory_key, summary_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, 1, ?, ?)
         """, (memory_id, entry.scope.value, entry.scope_id, entry.type.value, entry.content, summary, entry.importance,
               json.dumps(entry.metadata), category, json.dumps(all_tags), user_id, now, expires_at,
-              entry.source, entry.session_id, entry.source_ref, 1 if entry.provisional else 0, entry.key))
+              entry.source, entry.session_id, entry.source_ref, 1 if entry.provisional else 0, entry.key, summary_source))
 
     return {
         "id": memory_id,
@@ -1179,6 +1233,17 @@ async def batch_operations(
     return {"results": results, "count": len(results)}
 
 
+class ContextRequest(BaseModel):
+    """POST /context/{project_id} の本文（GET のクエリ文字列と同じ項目）"""
+    query: str = Field(..., min_length=1, max_length=CONTEXT_MAX_QUERY_LENGTH, description="検索クエリ（プロンプト全文でよい）")
+    max_tokens: int = Field(2000, description="最大トークン数")
+    category: Optional[MemoryCategory] = None
+    include_deprecated: bool = False
+    session_id: Optional[str] = Field(None, max_length=128)
+    owner: Optional[str] = Field(None, max_length=320, description="この人の未完了の todo のうち、クエリに一致するものを my_todos に入れる")
+    debug: bool = Field(False, description="各記憶に score と matched_terms を付ける")
+
+
 @app.get("/context/{project_id}", response_model=ContextResponse)
 async def get_context(
     project_id: str,
@@ -1187,10 +1252,38 @@ async def get_context(
     category: Optional[MemoryCategory] = Query(None, description="カテゴリで優先フィルタ"),
     include_deprecated: bool = Query(False, description="廃止済み記憶を含めるか"),
     session_id: Optional[str] = Query(None, description="このセッションが書いた暫定の記憶だけは含める（ほかの暫定の記憶は含めない）"),
+    owner: Optional[str] = Query(None, description="この人の未完了の todo のうち、クエリに一致するものを my_todos に入れる"),
+    debug: bool = Query(False, description="各記憶に score と matched_terms を付ける"),
     request: Request = None,
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
-    """階層化されたコンテキストを取得"""
+    """階層化されたコンテキストを取得（長いクエリは POST /context/{project_id} を使う）"""
+    return build_context(project_id, query, max_tokens, category, include_deprecated, session_id, owner, debug, current_user)
+
+
+@app.post("/context/{project_id}", response_model=ContextResponse)
+async def post_context(
+    project_id: str,
+    body: ContextRequest,
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """階層化されたコンテキストを取得（本文で受け取る版。プロンプト全文を URL に載せないため）"""
+    return build_context(project_id, body.query, body.max_tokens, body.category, body.include_deprecated,
+                         body.session_id, body.owner, body.debug, current_user)
+
+
+def build_context(
+    project_id: str,
+    query: str,
+    max_tokens: int,
+    category: Optional[MemoryCategory],
+    include_deprecated: bool,
+    session_id: Optional[str],
+    owner: Optional[str],
+    debug: bool,
+    current_user: Optional[CurrentUser],
+) -> ContextResponse:
+    """GET / POST の /context で共有する本体"""
     user_id = current_user.user_id if current_user else None
     team_id = current_user.team_id if current_user else None
 
@@ -1198,30 +1291,40 @@ async def get_context(
     if current_user and not current_user.can_access_project(project_id):
         raise HTTPException(status_code=403, detail="No access to this project")
 
-    # トークン予算を分配
+    # トークン予算を分配（owner があれば、最近の作業の 10% を自分の todo に回す）
     global_budget = int(max_tokens * 0.15)   # 15%
     team_budget = int(max_tokens * 0.15)     # 15%
     decision_budget = int(max_tokens * 0.30) # 30%
-    recent_budget = int(max_tokens * 0.40)   # 40%
+    recent_budget = int(max_tokens * (0.30 if owner else 0.40))
+    todo_budget = int(max_tokens * 0.10) if owner else 0
 
     now = datetime.utcnow().isoformat()
 
-    def filter_by_query(memories: list[MemoryResponse]) -> list[MemoryResponse]:
+    def filter_by_query(memories: list[MemoryResponse], fallback: bool = True) -> list[MemoryResponse]:
         """クエリに関連する記憶を関連の強い順に返す（日本語対応。text_match.py を参照）。
 
-        一致が無ければ、渡された順（重要度順・新しい順）の先頭 5 件を返す（従来どおり）。
+        一致が無ければ、渡された順（重要度順・新しい順）の先頭 5 件を返す（従来どおり。fallback=False なら空）。
         カテゴリが指定されていれば、そのカテゴリの記憶を優先する（一致の有無にかかわらず）。
+        debug のときは、各記憶に score と matched_terms を付ける。
         """
-        scored = {id(m): s for s, m in text_match.rank(memories, query, lambda m: m.content, lambda m: m.tags)}
+        detailed = text_match.rank_detailed(memories, query, lambda m: m.content, lambda m: m.tags)
+        scored = {id(m): s for s, m, _ in detailed}
+        terms = {id(m): t for _, m, t in detailed}
         if category:
             for m in memories:
                 if m.category == category.value:
                     scored[id(m)] = scored.get(id(m), 0.0) + CONTEXT_CATEGORY_BONUS
         if not scored:
-            return memories[:5]
+            if not fallback:
+                return []
+            head = memories[:5]
+            return [m.model_copy(update={"score": 0.0, "matched_terms": []}) for m in head] if debug else head
         order = {id(m): i for i, m in enumerate(memories)}
         matched = [m for m in memories if id(m) in scored]
         matched.sort(key=lambda m: (-scored[id(m)], order[id(m)]))
+        if debug:
+            matched = [m.model_copy(update={"score": round(scored[id(m)], 4), "matched_terms": terms.get(id(m), [])})
+                       for m in matched]
         return matched
 
     # deprecated フィルタ条件
@@ -1282,8 +1385,24 @@ async def get_context(
         recent_raw = [row_to_memory(row) for row in cursor.fetchall()]
         project_recent = select_within_budget(filter_by_query(recent_raw), recent_budget)
 
+        # 自分の未完了の todo（クエリに一致したものだけ。一致が無ければ入れない）
+        my_todos = []
+        if owner:
+            cursor = conn.execute(f"""
+                SELECT * FROM memories
+                WHERE scope = 'project' AND scope_id = ? AND type = 'todo'
+                AND json_extract(metadata, '$.owner') = ?
+                AND COALESCE(json_extract(metadata, '$.status'), 'pending') = 'pending'
+                AND (expires_at IS NULL OR expires_at > ?)
+                {deprecated_filter}
+                ORDER BY importance DESC, created_at DESC
+                LIMIT ?
+            """, (project_id, owner, now, CONTEXT_MAX_CANDIDATES))
+            todos_raw = [row_to_memory(row) for row in cursor.fetchall()]
+            my_todos = select_within_budget(filter_by_query(todos_raw, fallback=False), todo_budget)
+
         # アクセス記録更新
-        all_memories = global_knowledge + team_knowledge + project_decisions + project_recent
+        all_memories = global_knowledge + team_knowledge + project_decisions + project_recent + my_todos
         memory_ids = [m.id for m in all_memories]
         if memory_ids:
             placeholders = ",".join("?" * len(memory_ids))
@@ -1301,6 +1420,7 @@ async def get_context(
         team_knowledge=team_knowledge,
         project_decisions=project_decisions,
         project_recent=project_recent,
+        my_todos=my_todos,
         total_tokens=total_tokens
     )
 
@@ -1503,6 +1623,7 @@ async def update_memory(
 
         # 要約の更新
         if update.summary is not None:
+            updates.append("summary_source = 'writer'")
             updates.append("summary = ?")
             params.append(update.summary)
 
