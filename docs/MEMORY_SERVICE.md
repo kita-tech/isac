@@ -227,7 +227,8 @@ CREATE TABLE memories (
     session_id TEXT,                  -- 書いた Claude Code のセッション
     source_ref TEXT,                  -- 根拠の場所（会話の記録の位置、PR など）
     provisional INTEGER DEFAULT 0,    -- 暫定なら 1（/context に既定で入らない）
-    revision INTEGER DEFAULT 1        -- 版の番号（上書きのたびに 1 増える）
+    revision INTEGER DEFAULT 1,       -- 版の番号（上書きのたびに 1 増える）
+    memory_key TEXT                   -- 呼び出し側が決める識別子（key での保存に使う）
 );
 
 -- 版の履歴: 上書き（PATCH）の前の版
@@ -251,6 +252,9 @@ CREATE INDEX idx_memories_category ON memories(category);
 CREATE INDEX idx_memories_deprecated ON memories(deprecated);
 CREATE INDEX idx_memories_session ON memories(session_id);
 CREATE INDEX idx_memories_source ON memories(source);
+-- key は同じスコープの有効な記憶の間で一意（廃止済みは対象外）
+CREATE UNIQUE INDEX idx_memories_key ON memories(scope, IFNULL(scope_id, ''), memory_key)
+    WHERE memory_key IS NOT NULL AND (deprecated IS NULL OR deprecated = FALSE);
 ```
 
 ### 記憶のライフサイクル
@@ -862,6 +866,7 @@ Claudeが今回の作業を分析して出力:
 | GET | /search | 記憶を検索 | オプション |
 | GET | /memory/{id} | 特定の記憶を取得 | オプション |
 | GET | /memory/{id}/revisions | 記憶の以前の版の一覧（古い順。今の版は含めない） | オプション |
+| POST | /batch | 複数の保存（key 付きの上書きを含む）と廃止を1つのトランザクションで行う | オプション |
 | PATCH | /memory/{id} | 記憶のコンテンツ・タグ・カテゴリ・重要度を更新 | オプション |
 | DELETE | /memory/{id} | 記憶を削除 | 必要 |
 | PATCH | /memory/{id}/deprecate | 記憶を廃止/復元 | オプション |
@@ -902,9 +907,16 @@ Claudeが今回の作業を分析して出力:
   "source": "auto-summary",       // 何が書いたか（任意。英小文字・数字と :_- で64文字まで。後から変更不可）
   "session_id": "<セッションID>",  // 書いた Claude Code のセッション（任意。後から変更不可）
   "source_ref": "transcript.jsonl#L10-L42", // 根拠の場所（任意。500文字まで）
-  "provisional": false            // 暫定か（任意。true は /context に既定で入らない）
+  "provisional": false,           // 暫定か（任意。true は /context に既定で入らない）
+  "key": "auto-summary:<セッションID>:<話題>" // 任意。同じスコープで key が同じ有効な記憶があれば、新しく作らずに上書きする
 }
 ```
+
+**key での保存（upsert）**: `scope` + `scope_id` + `key` が同じ有効な記憶（廃止済みは除く）があれば、その記憶を上書きする
+（以前の版は `memory_revisions` に残る）。無ければ新しく作る。再試行しても重複しない。
+- `supersedes` に既存の記憶自身を入れたときは、上書きせずに新しい記憶を作り、古い方を廃止する（結論が覆ったときの置き換え）
+- タイプが違う記憶をキーで上書きしようとしたら 409
+- `source` / `session_id` / 作成者 / 作成日時は、上書きしても変わらない
 
 `source` の値の慣例: `hook:post-edit`（編集の自動記録）、`skill:<スキル名>`、`auto-summary`（自動要約）、`manual`、`import`。
 設計は [DESIGN_memory_api_v2.md](DESIGN_memory_api_v2.md) を参照。
@@ -920,9 +932,28 @@ Claudeが今回の作業を分析して出力:
   "tags": ["jwt", "auth"],
   "message": "Memory stored (project/decision)",
   "superseded_ids": [],
-  "skipped_supersedes": []
+  "skipped_supersedes": [],
+  "created": true,   // false なら key が同じ既存の記憶を上書きした
+  "revision": 1
 }
 ```
+
+#### POST /batch - まとめて保存・廃止
+
+複数の保存（key 付きの上書きを含む）と廃止を、1 つのトランザクションで行う。どれか 1 件でも失敗したら全部取り消す。
+
+```json
+{
+  "operations": [
+    {"op": "store", "entry": { /* POST /store と同じ形 */ }},
+    {"op": "deprecate", "id": "abc12345", "superseded_by": "def67890"}
+  ]
+}
+```
+
+- 1 回の上限は 50 操作
+- 成功: `{"results": [{"index": 0, "op": "store", "id": "...", "created": true, ...}, ...], "count": 2}`
+- 失敗: 失敗した操作の HTTP ステータス（404 / 409 / 422 など）で、`{"detail": {"failed_index": 1, "op": "store", "error": "..."}}`
 
 #### GET /context/{project_id} - コンテキスト取得
 

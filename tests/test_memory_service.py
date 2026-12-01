@@ -3546,3 +3546,146 @@ class TestRevisions:
         requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "版2"})
         assert requests.delete(f"{BASE_URL}/memory/{mid}").status_code == 200
         assert requests.get(f"{BASE_URL}/memory/{mid}/revisions").status_code == 404
+
+
+# ======================================================================
+# key での保存（upsert）とまとめて保存（docs/DESIGN_memory_api_v2.md の PR 2）
+# ======================================================================
+
+def _entry(pid, content, **extra):
+    body = {"content": content, "type": "knowledge", "scope": "project", "scope_id": pid}
+    body.update(extra)
+    return body
+
+
+class TestUpsertByKey:
+    def test_same_key_updates_same_memory(self):
+        pid = f"upsert-{uuid.uuid4().hex[:8]}"
+        r1 = requests.post(f"{BASE_URL}/store", json=_entry(pid, "版1", key="auto-summary:s1:topic", provisional=True, session_id="s1"))
+        assert r1.status_code == 200 and r1.json()["created"] is True and r1.json()["revision"] == 1
+        r2 = requests.post(f"{BASE_URL}/store", json=_entry(pid, "版2", key="auto-summary:s1:topic", provisional=False))
+        assert r2.json()["id"] == r1.json()["id"]
+        assert (r2.json()["created"], r2.json()["revision"]) == (False, 2)
+        m = requests.get(f"{BASE_URL}/memory/{r1.json()['id']}").json()
+        assert (m["content"], m["provisional"], m["key"], m["session_id"]) == ("版2", False, "auto-summary:s1:topic", "s1")
+        revs = requests.get(f"{BASE_URL}/memory/{m['id']}/revisions").json()["revisions"]
+        assert [x["content"] for x in revs] == ["版1"]
+
+    def test_retry_does_not_duplicate(self):
+        pid = f"upsert-{uuid.uuid4().hex[:8]}"
+        for _ in range(3):
+            requests.post(f"{BASE_URL}/store", json=_entry(pid, "同じ内容", key="k"))
+        assert requests.get(f"{BASE_URL}/search", params={"query": "*", "scope_id": pid}).json()["count"] == 1
+
+    def test_key_is_scoped_by_scope_id(self):
+        a = requests.post(f"{BASE_URL}/store", json=_entry(f"upsert-{uuid.uuid4().hex[:8]}", "A", key="k")).json()["id"]
+        b = requests.post(f"{BASE_URL}/store", json=_entry(f"upsert-{uuid.uuid4().hex[:8]}", "B", key="k")).json()["id"]
+        assert a != b
+
+    def test_type_mismatch_is_409(self):
+        pid = f"upsert-{uuid.uuid4().hex[:8]}"
+        requests.post(f"{BASE_URL}/store", json=_entry(pid, "知見", key="k"))
+        r = requests.post(f"{BASE_URL}/store", json=_entry(pid, "作業", key="k", type="work"))
+        assert r.status_code == 409
+
+    def test_deprecated_key_holder_is_not_revived(self):
+        pid = f"upsert-{uuid.uuid4().hex[:8]}"
+        old = requests.post(f"{BASE_URL}/store", json=_entry(pid, "古い", key="k")).json()["id"]
+        requests.patch(f"{BASE_URL}/memory/{old}/deprecate", json={"deprecated": True})
+        new = requests.post(f"{BASE_URL}/store", json=_entry(pid, "新しい", key="k")).json()
+        assert new["created"] is True and new["id"] != old
+        # 同じ key の有効な記憶があるので、古い方は復元できない
+        assert requests.patch(f"{BASE_URL}/memory/{old}/deprecate", json={"deprecated": False}).status_code == 409
+
+    def test_supersede_self_replaces_instead_of_updating(self):
+        """結論が覆ったときは、同じ key でも supersedes で置き換える（新しい ID、古い方は廃止で経緯が残る）"""
+        pid = f"upsert-{uuid.uuid4().hex[:8]}"
+        old = requests.post(f"{BASE_URL}/store", json=_entry(pid, "最初の結論", key="k")).json()["id"]
+        r = requests.post(f"{BASE_URL}/store", json=_entry(pid, "覆った結論", key="k", supersedes=[old])).json()
+        assert r["created"] is True and r["id"] != old and r["superseded_ids"] == [old]
+        assert requests.get(f"{BASE_URL}/memory/{old}").json()["superseded_by"] == r["id"]
+
+    def test_source_and_session_kept_with_warning(self):
+        pid = f"upsert-{uuid.uuid4().hex[:8]}"
+        mid = requests.post(f"{BASE_URL}/store", json=_entry(pid, "A", key="k", source="auto-summary", session_id="s1")).json()["id"]
+        r = requests.post(f"{BASE_URL}/store", json=_entry(pid, "B", key="k", source="manual", session_id="s2")).json()
+        assert r["warnings"]
+        m = requests.get(f"{BASE_URL}/memory/{mid}").json()
+        assert (m["source"], m["session_id"]) == ("auto-summary", "s1")
+
+    @pytest.mark.parametrize("bad", ["", "x" * 201])
+    def test_key_length(self, bad):
+        assert requests.post(f"{BASE_URL}/store", json=_entry("upsert-len", "A", key=bad)).status_code == 422
+
+    def test_key_with_special_chars(self):
+        pid = f"upsert-{uuid.uuid4().hex[:8]}"
+        key = "auto-summary:セッション/話題 'quote' \"dq\" 🔥"
+        a = requests.post(f"{BASE_URL}/store", json=_entry(pid, "A", key=key)).json()["id"]
+        b = requests.post(f"{BASE_URL}/store", json=_entry(pid, "B", key=key)).json()["id"]
+        assert a == b
+
+
+class TestBatch:
+    def test_store_and_deprecate_in_one_transaction(self):
+        pid = f"batch-{uuid.uuid4().hex[:8]}"
+        old = requests.post(f"{BASE_URL}/store", json=_entry(pid, "覆る前")).json()["id"]
+        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+            {"op": "store", "entry": _entry(pid, "新しい知見 1", key="t1")},
+            {"op": "store", "entry": _entry(pid, "新しい知見 2", key="t2")},
+            {"op": "deprecate", "id": old},
+        ]})
+        assert r.status_code == 200, r.text
+        res = r.json()["results"]
+        assert [x["op"] for x in res] == ["store", "store", "deprecate"] and r.json()["count"] == 3
+        assert requests.get(f"{BASE_URL}/memory/{old}").json()["deprecated"] is True
+
+    def test_failure_rolls_back_everything(self):
+        pid = f"batch-{uuid.uuid4().hex[:8]}"
+        before = requests.post(f"{BASE_URL}/store", json=_entry(pid, "既存", key="t1")).json()["id"]
+        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+            {"op": "store", "entry": _entry(pid, "上書きされるはず", key="t1")},
+            {"op": "store", "entry": _entry(pid, "新規")},
+            {"op": "deprecate", "id": "no-such-id"},
+        ]})
+        assert r.status_code == 404
+        assert r.json()["detail"]["failed_index"] == 2
+        # 1 件目の上書きも 2 件目の新規も残っていない
+        assert requests.get(f"{BASE_URL}/memory/{before}").json()["content"] == "既存"
+        assert requests.get(f"{BASE_URL}/search", params={"query": "*", "scope_id": pid}).json()["count"] == 1
+        assert requests.get(f"{BASE_URL}/memory/{before}/revisions").json()["revisions"] == []
+
+    def test_type_conflict_in_batch_reports_index(self):
+        pid = f"batch-{uuid.uuid4().hex[:8]}"
+        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+            {"op": "store", "entry": _entry(pid, "A", key="k")},
+            {"op": "store", "entry": _entry(pid, "B", key="k", type="work")},
+        ]})
+        assert r.status_code == 409 and r.json()["detail"]["failed_index"] == 1
+        assert requests.get(f"{BASE_URL}/search", params={"query": "*", "scope_id": pid}).json()["count"] == 0
+
+    def test_same_key_twice_in_batch_updates(self):
+        pid = f"batch-{uuid.uuid4().hex[:8]}"
+        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+            {"op": "store", "entry": _entry(pid, "A", key="k")},
+            {"op": "store", "entry": _entry(pid, "B", key="k")},
+        ]}).json()["results"]
+        assert r[0]["id"] == r[1]["id"] and (r[0]["created"], r[1]["created"]) == (True, False)
+
+    @pytest.mark.parametrize("ops,status", [
+        ([], 422),
+        ([{"op": "store"}], 422),
+        ([{"op": "deprecate"}], 422),
+        ([{"op": "delete", "id": "x"}], 422),
+    ])
+    def test_invalid_requests(self, ops, status):
+        assert requests.post(f"{BASE_URL}/batch", json={"operations": ops}).status_code == status
+
+    def test_max_operations(self):
+        pid = f"batch-{uuid.uuid4().hex[:8]}"
+        ok = [{"op": "store", "entry": _entry(pid, f"件 {i}")} for i in range(50)]
+        assert requests.post(f"{BASE_URL}/batch", json={"operations": ok}).status_code == 200
+        assert requests.post(f"{BASE_URL}/batch", json={"operations": ok + ok[:1]}).status_code == 422
+
+    def test_invalid_entry_in_batch(self):
+        r = requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "store", "entry": _entry("batch-x", "   ")}]})
+        assert r.status_code == 422 and r.json()["detail"]["failed_index"] == 0   # /store と同じく空の本文は 422
