@@ -437,6 +437,11 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 7. **懐疑的レビュアー必須**: ペルソナを使うスキル（`/isac-review`, `/isac-code-review`, `/isac-pr-review`, `/isac-pr-review-v2`, `/isac-autopilot`）では、ペルソナ数に関わらず最低1人は懐疑的レビュアーを含めること
 8. **correctness は実行で、設計判断はペルソナで**: 後述「レビューの限界と実行検証」を厳守すること
 9. **AI は推奨する、決定は人間が下す**: レビュー系スキル（`/isac-review` 等）の結論は *推奨* であって *チームの決定* ではない。AI の推奨を `type=decision` として自動保存しない（人間が決めていないものが「決定事項」として権威を持って想起されるのを防ぐ）。決定として残すのは人間が明示的に `/isac-decide` で確定した時のみ（＝記憶に "決定" として出るものは必ず人間が著者）。「AI による PR のマージ禁止」と同型の原則。詳細は [docs/DESIGN_isac-review-agents.md](docs/DESIGN_isac-review-agents.md) §11。
+   **例外（記憶の自動整理。2026-12-01 に `/isac-decide` で確定）**: AI は人の決定を廃止しない。ただし次は自動で行う。
+   (1) より新しい人の決定が同じ論点を覆している場合の古い決定の置き換え（独立した検証者の同意と、引用の機械的な確認が要る）
+   (2) 決定が現状と食い違う可能性がある場合の「要確認」の印付け（廃止はしない。注入時に表示し、その話題で作業した人が判断する）
+   (3) AI が書いた記憶（自動要約・フック）の整理（重複の統合・置き換え）。人が書いた知見は当面は印付けだけにする。
+   設計は [docs/DESIGN_auto_summary.md](docs/DESIGN_auto_summary.md)。
 
 ### レビューの限界と実行検証（重要）
 
@@ -553,6 +558,7 @@ open htmlcov/index.html
 
 - 記憶には出どころ（`source` / `session_id` / `source_ref`）と暫定フラグ（`provisional`）を持たせ、上書き（`PATCH`）の前の版を `memory_revisions` に残す。暫定の記憶は、書いたセッション以外の `/context` に入れない。`key` を指定した保存は、同じスコープで key が同じ有効な記憶を上書きする（upsert）。複数の保存と廃止は `POST /batch` で1つのトランザクションにまとめる。`/context` は予算を超える記憶で層を打ち切らず、書き手の要約に置き換えるか先頭から切り詰める。自動要約の受け皿としての設計は [docs/DESIGN_memory_api_v2.md](docs/DESIGN_memory_api_v2.md)
 - todo は未完了の間は有効期限を付けない（完了にしてから30日）。以前は保存から30日で、未完了の todo が一覧から黙って消えていた
+- 決定（decision）と知見（knowledge）は有効期限で消さない。保存から1年で「要確認」の印を付け、使われるときに人が確かめる（以前は365日で期限切れになり、`/cleanup` で削除されていた）。作業中に古い・誤りと気づいた記憶は `POST /memory/{id}/feedback` で報告する
 
 ## 記憶の廃止機能
 

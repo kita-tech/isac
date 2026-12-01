@@ -135,11 +135,13 @@ pytest tests/test_text_match.py -v
 | TestContextPost | POST /context（GET と同じ結果、長いクエリ、不正な本文）、`debug` でのスコアと一致した語 |
 | TestContextMyTodos | 自分の未完了で一致する todo だけが入る、一致が無ければ入れない、`owner` なしでは入れない、予算の10% |
 | TestContextBudget / TestContextBudgetSummary | 予算を超える記憶で層を打ち切らない、書き手の要約への置き換え、先頭からの切り詰め、要約の出どころ（writer / auto） |
+| TestReviewFlag | 決定・知見に期限が付かない、フィードバックで要確認の印（廃止はしない）、useful は印なし、検証、PATCH での付け外し、`/context` での返却 |
+| TestAutoChangesSummary | `X-ISAC-Actor` ごとの自動操作の件数（保存・上書き・置き換え・まとめて保存・印付け・廃止）、不正な値 |
 | TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）と、合成した評価用データでの上位3件の的中 |
 
 ### 起動時のデータ移行の単体テスト (`test_migrations.py`)
 
-`memory-service/migrations.py` を sqlite3 のメモリ上の DB で確かめる（Memory Service の起動は不要。`--api-only` でも一緒に流れる）。
+`memory-service/migrations.py` を sqlite3 のメモリ上の DB で確かめる（未完了の todo の期限、決定・知見の期限、1年たった記憶への印付け）（Memory Service の起動は不要。`--api-only` でも一緒に流れる）。
 
 ### 検索の照合の単体テスト (`test_text_match.py`)
 

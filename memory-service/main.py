@@ -66,7 +66,16 @@ REQUIRE_AUTH = os.getenv("REQUIRE_AUTH", "false").lower() == "true"
 RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "100"))
 RATE_LIMIT_WINDOW = int(os.getenv("RATE_LIMIT_WINDOW", "60"))  # seconds
 
-DEFAULT_TTL_DAYS = {"decision": 365, "work": 30, "knowledge": 365}
+# 決定（decision）と知見（knowledge）には期限を付けない。以前は保存から 365 日で期限切れになり、/cleanup で物理削除されていた。
+# 代わりに、保存から REVIEW_AFTER_DAYS 日たったら「要確認」の印を付ける（docs/DESIGN_auto_summary.md §5）。
+DEFAULT_TTL_DAYS = {"work": 30}
+REVIEW_AFTER_DAYS = 365
+AGED_REVIEW_REASON = "保存から1年が経過した（まだ有効か確認する）"
+# 「要確認」の印の値と、フィードバックの判定
+REVIEW_FLAG_NEEDS_REVIEW = "needs_review"
+# 1 年たった記憶への印付けは起動時に加えて、/context の呼び出しのついでに 1 時間に 1 回まで行う（常駐のジョブを持たないため）
+AGED_CHECK_INTERVAL_SECONDS = 3600
+_last_aged_check = 0.0
 # todo は未完了（pending）の間は期限を付けず、完了（done）にした時点から数える。
 # 以前は保存から 30 日で期限切れになり、未完了の todo が一覧から黙って消えていた。
 TODO_DONE_TTL_DAYS = 30
@@ -77,6 +86,8 @@ def default_expires_at(memory_type: str, metadata: Optional[dict] = None) -> Opt
     if memory_type == "todo":
         if (metadata or {}).get("status", "pending") == "done":
             return (datetime.utcnow() + timedelta(days=TODO_DONE_TTL_DAYS)).isoformat()
+        return None
+    if memory_type in ("decision", "knowledge"):
         return None
     ttl_days = DEFAULT_TTL_DAYS.get(memory_type, 30)
     return (datetime.utcnow() + timedelta(days=ttl_days)).isoformat()
@@ -193,6 +204,9 @@ class MemoryResponse(BaseModel):
     # /context の debug=true のときだけ入る（クエリとの一致のスコアと、効いた検索語）
     score: Optional[float] = None
     matched_terms: Optional[list[str]] = None
+    review_flag: Optional[str] = None      # needs_review なら「要確認」（/context で理由を添えて表示する）
+    review_reason: Optional[str] = None
+    review_flagged_at: Optional[str] = None
     summary_source: Optional[str] = None   # writer（書き手が書いた要約）/ auto（1 行目から機械的に作った要約）/ None（以前の記憶）
     # /context で予算に合わせて本文を短くしたとき、その方法: summary（書き手の要約に置き換えた）/ truncated（先頭から切り詰めた）。全文は GET /memory/{id}
     abridged: Optional[str] = None
@@ -254,6 +268,9 @@ class MemoryUpdate(BaseModel):
     metadata: Optional[dict] = Field(None, description="メタデータの更新（マージ）")
     provisional: Optional[bool] = Field(None, description="暫定かどうか（false で確定させる）")
     source_ref: Optional[str] = Field(None, max_length=500, description="根拠の場所")
+    review_flag: Optional[str] = Field(None, pattern="^needs_review$",
+                                       description="「要確認」の印。null を送ると外す（確認して問題なかったとき）")
+    review_reason: Optional[str] = Field(None, max_length=200, description="印を付ける理由")
 
 
 # ============================================================
@@ -676,6 +693,8 @@ def init_db():
             ("source", "TEXT"), ("session_id", "TEXT"), ("source_ref", "TEXT"),
             ("provisional", "INTEGER DEFAULT 0"), ("revision", "INTEGER DEFAULT 1"), ("memory_key", "TEXT"),
             ("summary_source", "TEXT"),
+            ("review_flag", "TEXT"), ("review_reason", "TEXT"), ("review_flagged_at", "TEXT"),
+            ("review_checked_at", "TEXT"),
         ]:
             try:
                 conn.execute(f"ALTER TABLE memories ADD COLUMN {column} {ddl}")
@@ -688,6 +707,22 @@ def init_db():
             CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_key ON memories(scope, IFNULL(scope_id, ''), memory_key)
             WHERE memory_key IS NOT NULL AND (deprecated IS NULL OR deprecated = FALSE)
         """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_review_flag ON memories(review_flag)")
+        # 記憶へのフィードバック（作業中に、注入された記憶が古い・誤り・役に立ったと報告されたもの）
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS memory_feedback (
+                id TEXT PRIMARY KEY,
+                memory_id TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                reason TEXT,
+                session_id TEXT,
+                actor TEXT,
+                created_by TEXT,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_memory ON memory_feedback(memory_id)")
+
         # 版の履歴: 上書き（PATCH）の前の版を残す
         conn.execute("""
             CREATE TABLE IF NOT EXISTS memory_revisions (
@@ -711,6 +746,13 @@ def init_db():
         # 未完了の todo の期限を外す（以前は保存から 30 日で期限切れになり、一覧から黙って消えていた）。
         # 期限切れで見えなくなっていた未完了の todo も、これで一覧に戻る。完了済み（done）はそのまま。冪等。
         restored = migrations.clear_pending_todo_expiry(conn)
+        # 決定と知見の期限を外し（消さずに残す）、保存から 1 年たったものに「要確認」の印を付ける。冪等
+        unexpired = migrations.clear_decision_knowledge_expiry(conn)
+        if unexpired:
+            print(f"[migration] 決定・知見 {unexpired} 件の有効期限を外した")
+        flagged = migrations.flag_aged_memories(conn, REVIEW_AFTER_DAYS, AGED_REVIEW_REASON)
+        if flagged:
+            print(f"[migration] 保存から1年たった決定・知見 {flagged} 件に「要確認」の印を付けた")
         if restored:
             print(f"[migration] 未完了の todo {restored} 件の有効期限を外した")
 
@@ -900,6 +942,13 @@ def require_admin(func):
 # 監査ログ
 # ============================================================
 
+def actor_of(x_isac_actor: Optional[str]) -> Optional[str]:
+    """X-ISAC-Actor ヘッダの値（自動要約のワーカーなど、誰の代わりに操作したか）。64 文字までの英小文字・数字と :_- だけ"""
+    if x_isac_actor and re.fullmatch(r"[a-z0-9:_\-]{1,64}", x_isac_actor.strip()):
+        return x_isac_actor.strip()
+    return None
+
+
 def log_audit(
     user_id: Optional[str],
     action: str,
@@ -960,6 +1009,9 @@ def row_to_memory(row: sqlite3.Row) -> MemoryResponse:
         revision=row["revision"] if "revision" in row.keys() and row["revision"] else 1,
         key=row["memory_key"] if "memory_key" in row.keys() else None,
         summary_source=row["summary_source"] if "summary_source" in row.keys() else None,
+        review_flag=row["review_flag"] if "review_flag" in row.keys() else None,
+        review_reason=row["review_reason"] if "review_reason" in row.keys() else None,
+        review_flagged_at=row["review_flagged_at"] if "review_flagged_at" in row.keys() else None,
     )
 
 
@@ -1128,6 +1180,7 @@ def store_entry_tx(conn: sqlite3.Connection, entry: "MemoryEntry", current_user:
 async def store_memory(
     entry: MemoryEntry,
     request: Request,
+    x_isac_actor: Optional[str] = Header(None),
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
     """記憶を保存（key を指定すると、同じ key の記憶があれば上書きする）"""
@@ -1148,7 +1201,7 @@ async def store_memory(
         action="store_memory" if result["created"] else "upsert_memory",
         resource_type="memory",
         resource_id=result["id"],
-        details={"scope": entry.scope.value, "type": entry.type.value, "key": entry.key,
+        details={"actor": actor_of(x_isac_actor), "scope": entry.scope.value, "type": entry.type.value, "key": entry.key,
                  "superseded": result["superseded_ids"], "skipped": result["skipped_supersedes"]},
         ip_address=client_ip
     )
@@ -1175,6 +1228,7 @@ class BatchRequest(BaseModel):
 async def batch_operations(
     body: BatchRequest,
     request: Request,
+    x_isac_actor: Optional[str] = Header(None),
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
     """複数の保存（key 付きの上書きを含む）と廃止を、1 つのトランザクションで行う。
@@ -1227,7 +1281,10 @@ async def batch_operations(
         action="batch",
         resource_type="memory",
         resource_id=None,
-        details={"operations": [{"op": r["op"], "id": r["id"]} for r in results]},
+        details={"actor": actor_of(x_isac_actor),
+                 "operations": [{"op": ("update" if r["op"] == "store" and not r.get("created", True) else r["op"]), "id": r["id"]}
+                                for r in results],
+                 "superseded": [i for r in results for i in (r.get("superseded_ids") or [])]},
         ip_address=client_ip
     )
     return {"results": results, "count": len(results)}
@@ -1330,7 +1387,13 @@ def build_context(
     # deprecated フィルタ条件
     deprecated_filter = "" if include_deprecated else "AND (deprecated IS NULL OR deprecated = FALSE)"
 
+    global _last_aged_check
     with get_db() as conn:
+        if time.time() - _last_aged_check >= AGED_CHECK_INTERVAL_SECONDS:
+            _last_aged_check = time.time()
+            if migrations.flag_aged_memories(conn, REVIEW_AFTER_DAYS, AGED_REVIEW_REASON):
+                conn.commit()
+
         # Global knowledge
         cursor = conn.execute(f"""
             SELECT * FROM memories
@@ -1535,6 +1598,82 @@ async def get_memory(
         return row_to_memory(row)
 
 
+class FeedbackRequest(BaseModel):
+    """記憶へのフィードバック。作業中に、注入された記憶が今のコードやドキュメントと合わないと気づいたときなどに送る"""
+    verdict: str = Field(..., pattern="^(stale|wrong|useful)$", description="stale（古い）/ wrong（誤り）/ useful（役に立った）")
+    reason: Optional[str] = Field(None, max_length=200, description="理由（stale / wrong のときは「要確認」の理由として表示する）")
+    session_id: Optional[str] = Field(None, max_length=128)
+
+
+@app.post("/memory/{memory_id}/feedback")
+async def memory_feedback(
+    memory_id: str,
+    body: FeedbackRequest,
+    x_isac_actor: Optional[str] = Header(None),
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """記憶へのフィードバックを記録する。stale / wrong は「要確認」の印を付ける（廃止はしない）。useful は記録だけ"""
+    if body.verdict in ("stale", "wrong") and not (body.reason and body.reason.strip()):
+        raise HTTPException(status_code=422, detail="stale / wrong には reason（なぜ古い・誤りと思ったか）が必要")
+    user_id = current_user.user_id if current_user else None
+    now = datetime.utcnow().isoformat()
+    with get_db() as conn:
+        row = conn.execute("SELECT id FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        conn.execute("""
+            INSERT INTO memory_feedback (id, memory_id, verdict, reason, session_id, actor, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (generate_id(), memory_id, body.verdict, body.reason, body.session_id, actor_of(x_isac_actor), user_id, now))
+        flagged = body.verdict in ("stale", "wrong")
+        if flagged:
+            label = "古い可能性" if body.verdict == "stale" else "誤りの可能性"
+            conn.execute("""
+                UPDATE memories SET review_flag = ?, review_reason = ?, review_flagged_at = ? WHERE id = ?
+            """, (REVIEW_FLAG_NEEDS_REVIEW, f"{label}: {body.reason.strip()}"[:200], now, memory_id))
+        conn.commit()
+    log_audit(user_id=user_id, action="memory_feedback", resource_type="memory", resource_id=memory_id,
+              details={"actor": actor_of(x_isac_actor), "verdict": body.verdict, "flagged": flagged})
+    return {"memory_id": memory_id, "verdict": body.verdict, "review_flag": REVIEW_FLAG_NEEDS_REVIEW if flagged else None}
+
+
+@app.get("/auto-changes/summary")
+async def auto_changes_summary(
+    since: str = Query(..., description="この時刻（ISO 8601）以降の操作を数える"),
+    actor: str = Query("auto-summary", description="数える操作者（X-ISAC-Actor の値）"),
+    current_user: Optional[CurrentUser] = Depends(get_current_user)
+):
+    """自動で行われた操作の件数（1 日 1 行のまとめ用）。あわせて、今「要確認」の印が付いている記憶の数を返す"""
+    validate_expires_at(since)
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT action, details FROM audit_logs
+            WHERE created_at >= ? AND json_extract(details, '$.actor') = ?
+        """, (since, actor)).fetchall()
+        needs_review = conn.execute("""
+            SELECT COUNT(*) FROM memories
+            WHERE review_flag = ? AND (deprecated IS NULL OR deprecated = FALSE)
+        """, (REVIEW_FLAG_NEEDS_REVIEW,)).fetchone()[0]
+    counts = {"stored": 0, "updated": 0, "deprecated": 0, "flagged": 0}
+    for r in rows:
+        d = json.loads(r["details"] or "{}")
+        if r["action"] == "store_memory":
+            counts["stored"] += 1
+        elif r["action"] in ("upsert_memory", "update_memory"):
+            counts["updated"] += 1
+        elif r["action"] == "deprecate_memory":
+            counts["deprecated"] += 1
+        elif r["action"] == "memory_feedback" and d.get("flagged"):
+            counts["flagged"] += 1
+        elif r["action"] == "batch":
+            for op in d.get("operations", []):
+                key = {"store": "stored", "update": "updated", "deprecate": "deprecated"}.get(op.get("op"))
+                if key:
+                    counts[key] += 1
+        counts["deprecated"] += len(d.get("superseded") or [])
+    return {"since": since, "actor": actor, "counts": counts, "needs_review_total": needs_review}
+
+
 @app.get("/memory/{memory_id}/revisions")
 async def get_memory_revisions(
     memory_id: str,
@@ -1571,6 +1710,7 @@ async def update_memory(
     memory_id: str,
     update: MemoryUpdate,
     request: Request,
+    x_isac_actor: Optional[str] = Header(None),
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
     """記憶のコンテンツ、タグ、カテゴリ、重要度を更新"""
@@ -1674,6 +1814,15 @@ async def update_memory(
         if update.source_ref is not None:
             updates.append("source_ref = ?")
             params.append(update.source_ref)
+        # 「要確認」の印: null を明示して送ると外す。値を送ると付ける
+        if "review_flag" in update.model_fields_set:
+            if update.review_flag:
+                updates += ["review_flag = ?", "review_reason = ?", "review_flagged_at = ?"]
+                params += [update.review_flag, update.review_reason, datetime.utcnow().isoformat()]
+            else:
+                # 確認して問題なかった。確認した時刻を残し、1 年たつまでは経過年数による印を付け直さない
+                updates += ["review_flag = NULL", "review_reason = NULL", "review_flagged_at = NULL", "review_checked_at = ?"]
+                params.append(datetime.utcnow().isoformat())
 
         if not updates:
             raise HTTPException(status_code=400, detail="No updates provided")
@@ -1698,7 +1847,7 @@ async def update_memory(
             action="update_memory",
             resource_type="memory",
             resource_id=memory_id,
-            details={"updates": updates}
+            details={"actor": actor_of(x_isac_actor), "updates": updates}
         )
 
         response = {
@@ -1758,6 +1907,7 @@ class DeprecateRequest(BaseModel):
 async def deprecate_memory(
     memory_id: str,
     request: DeprecateRequest,
+    x_isac_actor: Optional[str] = Header(None),
     current_user: Optional[CurrentUser] = Depends(get_current_user)
 ):
     """記憶を廃止または復元"""
@@ -1809,7 +1959,7 @@ async def deprecate_memory(
             action=action,
             resource_type="memory",
             resource_id=memory_id,
-            details={"superseded_by": request.superseded_by} if request.deprecated else None
+            details={"actor": actor_of(x_isac_actor), "superseded_by": request.superseded_by} if request.deprecated else None
         )
 
         return {

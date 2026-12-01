@@ -3866,3 +3866,104 @@ class TestContextBudgetSummary:
         self._dec(pid, "版2の本文", key="k")
         m = requests.get(f"{BASE_URL}/memory/{mid}").json()
         assert (m["summary"], m["summary_source"]) == ("版2の本文", "auto")   # 古い要約を新しい本文に残さない
+
+
+# ======================================================================
+# 「要確認」の印・フィードバック・自動操作のまとめ（docs/DESIGN_auto_summary.md の PR 1）
+# ======================================================================
+
+class TestReviewFlag:
+    def _mem(self, type_="decision", **extra):
+        body = {"content": f"要確認テスト {uuid.uuid4().hex[:8]} 署名付きクッキー", "type": type_, "scope": "project",
+                "scope_id": f"review-{uuid.uuid4().hex[:8]}"}
+        body.update(extra)
+        return requests.post(f"{BASE_URL}/store", json=body).json()["id"]
+
+    def get(self, mid):
+        return requests.get(f"{BASE_URL}/memory/{mid}").json()
+
+    @pytest.mark.parametrize("type_", ["decision", "knowledge"])
+    def test_decision_and_knowledge_have_no_expiry(self, type_):
+        assert self.get(self._mem(type_))["expires_at"] is None
+
+    def test_feedback_stale_flags_without_deprecating(self):
+        mid = self._mem()
+        r = requests.post(f"{BASE_URL}/memory/{mid}/feedback", json={"verdict": "stale", "reason": "今のコードは別の方式を使っている", "session_id": "s1"})
+        assert r.status_code == 200 and r.json()["review_flag"] == "needs_review"
+        m = self.get(mid)
+        assert (m["review_flag"], m["review_reason"], m["deprecated"]) == ("needs_review", "古い可能性: 今のコードは別の方式を使っている", False)
+        assert m["review_flagged_at"]
+
+    def test_feedback_wrong_label(self):
+        mid = self._mem()
+        requests.post(f"{BASE_URL}/memory/{mid}/feedback", json={"verdict": "wrong", "reason": "手順が逆"})
+        assert self.get(mid)["review_reason"] == "誤りの可能性: 手順が逆"
+
+    def test_feedback_useful_does_not_flag(self):
+        mid = self._mem()
+        r = requests.post(f"{BASE_URL}/memory/{mid}/feedback", json={"verdict": "useful"})
+        assert r.status_code == 200 and r.json()["review_flag"] is None
+        assert self.get(mid)["review_flag"] is None
+
+    @pytest.mark.parametrize("body,status", [
+        ({"verdict": "stale"}, 422), ({"verdict": "stale", "reason": "  "}, 422), ({"verdict": "bad", "reason": "x"}, 422),
+        ({"verdict": "wrong", "reason": "x" * 201}, 422),
+    ])
+    def test_feedback_validation(self, body, status):
+        assert requests.post(f"{BASE_URL}/memory/{self._mem()}/feedback", json=body).status_code == status
+
+    def test_feedback_404(self):
+        assert requests.post(f"{BASE_URL}/memory/no-such-id/feedback", json={"verdict": "useful"}).status_code == 404
+
+    def test_patch_clears_and_sets_flag(self):
+        mid = self._mem()
+        requests.post(f"{BASE_URL}/memory/{mid}/feedback", json={"verdict": "stale", "reason": "r"})
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"review_flag": None}).status_code == 200
+        m = self.get(mid)
+        assert (m["review_flag"], m["review_reason"]) == (None, None)
+        requests.patch(f"{BASE_URL}/memory/{mid}", json={"review_flag": "needs_review", "review_reason": "手で付けた"})
+        assert self.get(mid)["review_reason"] == "手で付けた"
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"review_flag": "other"}).status_code == 422
+
+    def test_patch_without_review_flag_keeps_it(self):
+        mid = self._mem()
+        requests.post(f"{BASE_URL}/memory/{mid}/feedback", json={"verdict": "stale", "reason": "r"})
+        requests.patch(f"{BASE_URL}/memory/{mid}", json={"importance": 0.7})
+        assert self.get(mid)["review_flag"] == "needs_review"
+
+    def test_context_returns_flag(self):
+        mid = self._mem()
+        pid = self.get(mid)["scope_id"]
+        requests.post(f"{BASE_URL}/memory/{mid}/feedback", json={"verdict": "stale", "reason": "r"})
+        d = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "署名付きクッキー"}).json()["project_decisions"][0]
+        assert (d["id"], d["review_flag"], d["review_reason"]) == (mid, "needs_review", "古い可能性: r")
+
+
+class TestAutoChangesSummary:
+    def test_counts_only_the_actor(self):
+        since = datetime.utcnow().isoformat()
+        pid = f"autochg-{uuid.uuid4().hex[:8]}"
+        H = {"X-ISAC-Actor": f"auto-summary-test-{uuid.uuid4().hex[:6]}"}
+        actor = H["X-ISAC-Actor"]
+        a = requests.post(f"{BASE_URL}/store", json=_entry(pid, "A", key="k"), headers=H).json()["id"]
+        requests.post(f"{BASE_URL}/store", json=_entry(pid, "A2", key="k"), headers=H)                 # 上書き
+        requests.post(f"{BASE_URL}/store", json=_entry(pid, "B", supersedes=[a]), headers=H)            # 置き換え（a を廃止）
+        requests.post(f"{BASE_URL}/batch", json={"operations": [
+            {"op": "store", "entry": _entry(pid, "C")},
+            {"op": "store", "entry": _entry(pid, "B2", key="k2")},
+        ]}, headers=H)
+        c = requests.post(f"{BASE_URL}/store", json=_entry(pid, "D")).json()["id"]                       # 人（ヘッダなし）
+        requests.post(f"{BASE_URL}/memory/{c}/feedback", json={"verdict": "stale", "reason": "r"}, headers=H)
+        requests.patch(f"{BASE_URL}/memory/{c}/deprecate", json={"deprecated": True}, headers=H)
+        r = requests.get(f"{BASE_URL}/auto-changes/summary", params={"since": since, "actor": actor}).json()
+        assert r["counts"] == {"stored": 4, "updated": 1, "deprecated": 2, "flagged": 1}
+        assert r["needs_review_total"] >= 0
+
+    def test_invalid_since(self):
+        assert requests.get(f"{BASE_URL}/auto-changes/summary", params={"since": "yesterday"}).status_code in (400, 422)
+
+    def test_invalid_actor_header_is_ignored(self):
+        since = datetime.utcnow().isoformat()
+        requests.post(f"{BASE_URL}/store", json=_entry(f"autochg-{uuid.uuid4().hex[:8]}", "X"), headers={"X-ISAC-Actor": "Bad Actor!"})
+        r = requests.get(f"{BASE_URL}/auto-changes/summary", params={"since": since, "actor": "Bad Actor!"}).json()
+        assert r["counts"]["stored"] == 0
