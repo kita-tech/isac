@@ -107,13 +107,13 @@ PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//'
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（3秒タイムアウト）
-if ! curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
+if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
     echo "❌ Memory Service に接続できません（$MEMORY_URL）"
     echo "Docker が起動しているか確認してください: docker compose -f memory-service/docker-compose.yml up -d"
     exit 1
 fi
 
-RESPONSE=$(curl -s -X POST "$MEMORY_URL/store" \
+RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "【決定】[決定内容]\n【理由】[主な理由]\n【検討過程】4人のペルソナでレビュー実施。[簡潔な経緯]" \

@@ -144,6 +144,25 @@ get_remote_version() {
 }
 
 # グローバルインストール
+# ~/.local/bin に isac と isac-curl へのリンクを置く。
+# Claude Code の Bash ツールは ~/.zshrc を読まないので、そこで PATH に足した ISAC の bin が見えない（スキルのコード例が使う
+# isac-curl が「command not found」になる）。~/.local/bin はネイティブインストールの Claude Code 本体の置き場所で、
+# Bash ツールの PATH に入っている。既にある実ファイル（リンクではないもの）は上書きしない
+link_commands_to_local_bin() {
+    local dir="${ISAC_LOCAL_BIN_DIR:-$HOME/.local/bin}" name target
+    mkdir -p "${dir}"
+    for name in isac isac-curl; do
+        target="${ISAC_SOURCE_DIR}/bin/${name}"
+        [ -f "${target}" ] || continue
+        if [ -e "${dir}/${name}" ] && [ ! -L "${dir}/${name}" ]; then
+            echo -e "  ${YELLOW}⚠${NC} ${dir}/${name} is not a symlink (left unchanged)"
+            continue
+        fi
+        ln -sfn "${target}" "${dir}/${name}"
+    done
+    echo -e "  Linked isac and isac-curl into ${dir}"
+}
+
 cmd_install() {
     echo -e "${BLUE}=== ISAC Global Install ===${NC}"
     echo ""
@@ -229,6 +248,7 @@ CLAUDEMD_EOF
     # Statusline セットアップ
     echo -e "${GREEN}[6/7] Setting up statusline...${NC}"
     setup_statusline
+    link_commands_to_local_bin
 
     # 設定ファイル作成
     echo -e "${GREEN}[7/7] Creating config.yaml...${NC}"
@@ -329,6 +349,7 @@ cmd_update() {
     # Statusline 更新
     echo -e "${GREEN}[5/5] Updating statusline...${NC}"
     setup_statusline
+    link_commands_to_local_bin
 
     echo ""
     echo -e "${GREEN}Update complete!${NC}"

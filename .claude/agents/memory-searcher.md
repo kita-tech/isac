@@ -24,39 +24,39 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 
 ### 1. キーワード検索
 ```bash
-curl -s "http://localhost:8100/search?query={検索キーワード}&scope=project&scope_id={project_id}&limit=10"
+isac-curl -s "http://localhost:8100/search?query={検索キーワード}&scope=project&scope_id={project_id}&limit=10"
 ```
 
 ### 2. カテゴリフィルタ検索
 ```bash
-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&category={category}"
+isac-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&category={category}"
 ```
 カテゴリ: backend, frontend, infra, security, database, api, ui, test, docs, architecture, other
 
 ### 3. タグフィルタ検索
 ```bash
-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&tags={tag1,tag2}"
+isac-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&tags={tag1,tag2}"
 ```
 
 ### 4. タイプフィルタ検索
 ```bash
-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&type={type}"
+isac-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&type={type}"
 ```
 タイプ: decision, work, knowledge
 
 ### 5. コンテキスト取得（推奨）
 ```bash
-curl -s "http://localhost:8100/context/{project_id}?query={query}&max_tokens=2000"
+isac-curl -s "http://localhost:8100/context/{project_id}?query={query}&max_tokens=2000"
 ```
 
 ### 6. 使用中タグ一覧
 ```bash
-curl -s "http://localhost:8100/tags/{project_id}"
+isac-curl -s "http://localhost:8100/tags/{project_id}"
 ```
 
 ### 7. カテゴリ一覧
 ```bash
-curl -s "http://localhost:8100/categories"
+isac-curl -s "http://localhost:8100/categories"
 ```
 
 ## 出力形式

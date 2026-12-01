@@ -78,7 +78,7 @@ claude
 | コマンド | 説明 | 使うタイミング |
 |---------|------|---------------|
 | `isac install` | ~/.isac/ にhooksとskillsをインストール | 初回のみ |
-| `isac update` | ISACを更新した後、グローバル設定を最新化 | ISACをgit pullした後 |
+| `isac update` | ISACを更新した後、グローバル設定を最新化。`~/.local/bin` に `isac` と `isac-curl` へのリンクも置く（Claude Code の Bash ツールは `~/.zshrc` の PATH を読まないため。既存の実ファイルは上書きしない） | ISACをgit pullした後 |
 | `isac init` | プロジェクト初期化。既存プロジェクトで再実行すると、足りないリンクの追加と、許可設定・フック登録のマージだけを行う（非破壊） | 新しいプロジェクトを始めるとき／ISAC に新しいスキル等が増えたとき |
 | `isac init --yes` | 確認なしで初期化（CI/CD向け） | 自動化スクリプトで使う |
 | `isac init --force` | `settings.json` を作り直して再初期化（既存は `settings.json.isac-bak` に退避）。別の場所を指すリンクも張り替える | 設定をリセットしたいとき |
@@ -343,7 +343,7 @@ curl -X POST http://shared-server:8100/projects/shared-project/members -H "X-API
 isac/
 ├── bin/
 │   ├── isac                    # メインCLI
-│   └── isac-curl               # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける。スキルのコード例が使う）
+│   └── isac-curl               # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける。スキル・サブエージェントのコード例はすべてこれを使う）
 ├── .claude/
 │   ├── settings.json           # Hooks設定（MCPサーバーは~/.claude.jsonで管理）
 │   ├── hooks/

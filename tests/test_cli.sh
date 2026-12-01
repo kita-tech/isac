@@ -362,6 +362,27 @@ else
 fi
 rm -rf "$KC_DIR"
 
+# isac update が ~/.local/bin に isac と isac-curl へのリンクを置く（Claude Code の Bash ツールは ~/.zshrc の PATH を読まないため）。
+# リンクではない実ファイルは上書きしない
+LB_DIR=$(mktemp -d)
+printf 'my own isac\n' > "$LB_DIR/isac"
+ISAC_LOCAL_BIN_DIR="$LB_DIR" "$ISAC_CMD" update > /dev/null 2>&1
+if [ -L "$LB_DIR/isac-curl" ] && [ "$(readlink "$LB_DIR/isac-curl")" = "$SCRIPT_DIR/bin/isac-curl" ] && [ ! -L "$LB_DIR/isac" ] \
+   && [ "$(cat "$LB_DIR/isac")" = "my own isac" ]; then
+    test_pass "isac update が ~/.local/bin に isac-curl のリンクを置き、既存の実ファイルは上書きしない"
+else
+    test_fail "~/.local/bin へのリンク" "$(ls -la "$LB_DIR")"
+fi
+rm -rf "$LB_DIR"
+
+# スキル・定義ファイルのコード例は、Memory Service を素の curl ではなく isac-curl で呼ぶ（認証を有効にしても動くように）
+RAW=$(grep -n -E '(^|[[:space:]$(|;`])curl[[:space:]]+(-|"|\$)' "$SCRIPT_DIR"/.claude/skills/*/SKILL.md "$SCRIPT_DIR"/.claude/agents/*.md 2>/dev/null || true)
+if [ -z "$RAW" ]; then
+    test_pass "スキル・定義ファイルに素の curl のコマンドが無い（Memory Service は isac-curl で呼ぶ）"
+else
+    test_fail "素の curl のコマンドが残っている" "$RAW"
+fi
+
 echo ""
 
 # ========================================
