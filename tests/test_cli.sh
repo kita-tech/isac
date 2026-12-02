@@ -185,6 +185,19 @@ if [ -f "$CACHE_FILE" ]; then
     fi
 fi
 
+# 4-3. キャッシュの経過時間を数字で表示する（Linux の GNU stat でも壊れない）
+#      GNU stat の -f はファイルシステムの情報を出して成功するため、macOS 用の
+#      `stat -f %m` を先に試すと Linux では経過時間の計算が壊れていた
+if [ -f "$CACHE_FILE" ]; then
+    CACHE_AGE_OUTPUT=$("$ISAC_CMD" status 2>&1)
+    if echo "$CACHE_AGE_OUTPUT" | grep -qE "Cache: [0-9]+m ago" && \
+       ! echo "$CACHE_AGE_OUTPUT" | grep -q "syntax error"; then
+        test_pass "キャッシュの経過時間が数字で表示される（Cache: Nm ago）"
+    else
+        test_fail "キャッシュの経過時間の表示" "$(echo "$CACHE_AGE_OUTPUT" | grep -E 'Cache|error' | head -3)"
+    fi
+fi
+
 echo ""
 
 # ========================================
@@ -763,7 +776,7 @@ else
 fi
 
 # 12-10. 書き換えるときも元ファイルのパーミッションを保つ（mktemp の 600 にしない）
-if [ "$(stat -f %Lp .claude/settings.json 2>/dev/null || stat -c %a .claude/settings.json)" = "640" ]; then
+if [ "$(stat -c %a .claude/settings.json 2>/dev/null || stat -f %Lp .claude/settings.json)" = "640" ]; then
     test_pass "マージで書き換えても settings.json のパーミッション（640）を保つ"
 else
     test_fail "パーミッション保持" "$(ls -l .claude/settings.json)"
