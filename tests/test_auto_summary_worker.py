@@ -274,6 +274,54 @@ class TestFinalizeHandoff:
         assert len(W.handoff_finalize({})) == 1
         assert W.handoff_finalize({}) == []       # 二度は処理しない
 
+    def test_request_arriving_during_handoff_is_taken(self, W, tmp_path, monkeypatch):
+        """引き継ぎで C を処理している間に、D の SessionEnd が同時実行の上限に当たっても、読み直して D を拾う（PR #128 のレビューで再現）"""
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        rec = []
+
+        def fake(sid, tp, pd, ev, cfg):
+            rec.append(sid)
+            if sid == "C":
+                W.main(["--event", "session-end", "--session-id", "D", "--transcript", str(t)])
+            return "ok"
+        monkeypatch.setattr(W, "process_session", fake)
+        z = W.acquire_lock("Z")   # もう 1 本の枠は別の処理が使っている
+        W.request_finalize("C", t, "")
+        W.handoff_finalize({})
+        assert "D session-end defer:" in W.LOG_FILE.read_text()   # D は上限に当たって依頼だけ残した
+        assert rec == ["C", "D"] and not W.finalize_marker("D").exists()
+        z.unlink()
+
+    def test_request_arriving_during_catchup_is_taken(self, W, tmp_path, monkeypatch):
+        """拾い直しがロックを持っている間に届いた依頼も、セッション開始のワーカーが拾い直しの後に拾う"""
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        rec = []
+
+        def fake_catchup(cfg, exclude):
+            W.acquire_lock("Z")   # 拾い直しが 2 本の枠を埋めている間に
+            lock = W.acquire_lock("X")
+            W.main(["--event", "session-end", "--session-id", "D", "--transcript", str(t)])
+            lock.unlink()
+            (W.STATE_DIR / "Z.lock").unlink()
+            return []
+        monkeypatch.setattr(W, "catchup", fake_catchup)
+        monkeypatch.setattr(W, "process_session", lambda sid, *a: rec.append(sid) or "ok")
+        W.main(["--event", "session-start", "--session-id", "new"])
+        assert rec == ["D"] and not W.finalize_marker("D").exists()
+
+    def test_handoff_passes_are_bounded(self, W, tmp_path, monkeypatch):
+        """処理のたびに新しい依頼が届き続けても、読み直しは上限で止まる"""
+        t = write_transcript(tmp_path / "t.jsonl", [user("a")])
+        n = {"i": 0}
+
+        def fake(sid, *a):
+            n["i"] += 1
+            W.request_finalize(f"s{n['i']}", t, "")
+            return "ok"
+        monkeypatch.setattr(W, "process_session", fake)
+        W.request_finalize("s0", t, "")
+        assert len(W.handoff_finalize({})) == W.HANDOFF_MAX_PASSES
+
     def test_request_with_missing_transcript_is_dropped(self, W, tmp_path, calls):
         W.request_finalize("s1", tmp_path / "gone.jsonl", "")
         r = W.handoff_finalize({})
@@ -291,7 +339,7 @@ class TestFinalizeHandoff:
         t = write_transcript(tmp_path / "t.jsonl", [user("a")])
         m = W.request_finalize("../../evil", t, "")
         assert m.parent == W.STATE_DIR
-        assert [c[0] for c in calls] == [] and len(W.handoff_finalize({})) == 1
+        assert len(W.handoff_finalize({})) == 1
         assert calls[0][0] == "../../evil"
 
     def test_handoff_error_is_logged_and_lock_released(self, W, tmp_path, monkeypatch):

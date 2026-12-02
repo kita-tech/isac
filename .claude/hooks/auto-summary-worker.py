@@ -879,15 +879,29 @@ def catchup(cfg: dict, exclude_session: str | None) -> list[str]:
     return results
 
 
-def handoff_finalize(cfg: dict) -> list[str]:
-    """残っている SessionEnd の仕上げの依頼を処理する（自分のロックを外したあとに呼ぶ）。
+HANDOFF_MAX_PASSES = 20
 
-    SessionEnd は、依頼を残してからロックを取りにいく。ロックが取れなかったなら、その時点でロックを持っていたワーカーが
-    まだ外す前なので、そのワーカーが外したあとのこの関数で必ず依頼が見える（取り漏らしたら、セッション開始時の拾い直しが拾う）。
+
+def handoff_finalize(cfg: dict) -> list[str]:
+    """残っている SessionEnd の仕上げの依頼を処理する。ロックを外したあと（main・catchup の後）に呼ぶ。
+
+    SessionEnd は、依頼を残してからロックを取りにいく。ロックが取れなかったなら、その時点でロックを持っていた処理は
+    まだ外す前で、外したあとにこの関数を通る（main の終わり・catchup の後・この関数の中で依頼を 1 件処理した後）。
+    この関数は、依頼を 1 件でも処理したら一覧を読み直すので、処理している間に届いた依頼も拾う。
+    例外: ワーカーが強制終了されたときは、古いロックが外れたあとのセッション開始時の引き継ぎか、拾い直しが拾う。
     """
-    results = []
+    results: list[str] = []
+    for _ in range(HANDOFF_MAX_PASSES):
+        if not _handoff_pass(cfg, results):
+            break
+    return results
+
+
+def _handoff_pass(cfg: dict, results: list[str]) -> bool:
+    """依頼の一覧を 1 回なめる。1 件でも引き受けたら True（＝その間に新しい依頼が届いたかもしれないので読み直す）。"""
     if not STATE_DIR.exists():
-        return results
+        return False
+    took = False
     for marker in sorted(STATE_DIR.glob("*.finalize")):
         try:
             req = json.loads(marker.read_text(encoding="utf-8"))
@@ -898,10 +912,11 @@ def handoff_finalize(cfg: dict) -> list[str]:
             continue
         lock = acquire_lock(sid)
         if not lock:
-            continue   # 別のワーカーが処理中。そのワーカーが終わり際に拾う
+            continue   # ロックを持っている処理が、外したあとに拾う
         try:
             if not claim_finalize(marker):
                 continue
+            took = True
             tp = Path(str(req.get("transcript_path") or ""))
             if not tp.is_file():
                 results.append(f"{sid}: skip: 会話の記録が無い ({tp})")
@@ -912,7 +927,7 @@ def handoff_finalize(cfg: dict) -> list[str]:
                 results.append(f"{sid}: error: {type(e).__name__}: {str(e)[:300]}")
         finally:
             lock.unlink(missing_ok=True)
-    return results
+    return took
 
 
 def main(argv: list[str]) -> int:
@@ -929,6 +944,9 @@ def main(argv: list[str]) -> int:
             log(f"handoff {r}")
         for r in catchup(cfg, args.session_id):
             log(f"catchup {r}")
+        # 拾い直しがロックを持っている間に届いた依頼を拾う
+        for r in handoff_finalize(cfg):
+            log(f"handoff {r}")
         return 0
 
     transcript = Path(args.transcript)
