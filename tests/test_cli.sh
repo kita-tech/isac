@@ -1613,6 +1613,27 @@ echo ""
 rm -f "$_LOAD_SECRETS_FUNC_FILE" 2>/dev/null
 
 # ========================================
+# テスト19.7: Memory Service のヘルスチェックはイメージにあるコマンドで行う
+# ========================================
+echo -e "${BLUE}テスト19.7: Memory Service のヘルスチェック${NC}"
+echo "----------------------------------------"
+
+# イメージ（python:3.11-slim）に curl は無い。curl でヘルスチェックすると、
+# サービスが動いていても docker では常に unhealthy になっていた
+for compose_file in "$SCRIPT_DIR"/memory-service/docker-compose*.yml; do
+    name=$(basename "$compose_file")
+    if grep -qE '"CMD",[[:space:]]*"(curl|wget)"' "$compose_file"; then
+        test_fail "$name のヘルスチェック" "イメージに無い curl/wget を呼んでいる: $(grep -nE '"CMD",[[:space:]]*"(curl|wget)"' "$compose_file")"
+    elif grep -qE '"CMD",[[:space:]]*"python"' "$compose_file"; then
+        test_pass "$name のヘルスチェックはイメージにある python で行う"
+    else
+        test_fail "$name のヘルスチェック" "python のヘルスチェックが見つからない"
+    fi
+done
+
+echo ""
+
+# ========================================
 # テスト20: 実 HOME の隔離確認
 # ========================================
 echo -e "${BLUE}テスト20: 実 HOME の隔離確認${NC}"
