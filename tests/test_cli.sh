@@ -492,6 +492,24 @@ else
     test_fail "素の curl のコマンドが残っている" "$RAW"
 fi
 
+# PR レビューの「実施側の問題点の保存」の節は、/isac-pr-review と /isac-pr-review-v2 で同じ文（片方だけ直して食い違わないように）
+self_issues_block() { sed -n '/<!-- self-issues:begin/,/<!-- self-issues:end -->/p' "$1"; }
+SI_V1=$(self_issues_block "$SCRIPT_DIR/.claude/skills/isac-pr-review/SKILL.md")
+SI_V2=$(self_issues_block "$SCRIPT_DIR/.claude/skills/isac-pr-review-v2/SKILL.md")
+if [ -n "$SI_V1" ] && [ "$SI_V1" = "$SI_V2" ] && [ "$(printf '%s\n' "$SI_V1" | tail -1)" = "<!-- self-issues:end -->" ]; then
+    test_pass "実施側の問題点の保存の節が /isac-pr-review と /isac-pr-review-v2 で一致する"
+else
+    test_fail "実施側の問題点の保存の節が食い違っている（または節が無い・閉じていない）" "$(diff <(printf '%s\n' "$SI_V1") <(printf '%s\n' "$SI_V2") | head -5)"
+fi
+# 保存の例が運用ルールの形になっている（全体共有の知見・分類 process・タグ pr-review と verification）
+if printf '%s\n' "$SI_V1" | grep -q 'scope: "global"' && printf '%s\n' "$SI_V1" | grep -q 'type: "knowledge"' \
+   && printf '%s\n' "$SI_V1" | grep -q 'category: "process"' && printf '%s\n' "$SI_V1" | grep -q '"pr-review", "verification"' \
+   && printf '%s\n' "$SI_V1" | grep -q 'sensitive-filter.sh'; then
+    test_pass "実施側の問題点の保存の例が、全体共有の知見・分類 process・タグ pr-review と verification で、機密フィルタを通す"
+else
+    test_fail "実施側の問題点の保存の例" "scope / type / category / tags / 機密フィルタのどれかが無い"
+fi
+
 echo ""
 
 # ========================================

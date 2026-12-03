@@ -376,6 +376,8 @@ curl -X PATCH http://localhost:8100/memory/{id}/deprecate -d '{"deprecated": tru
 
 - **専用スキルを優先する**: todo は `/isac-todo`（`isac-todo add`）、決定は `/isac-decide`、
   汎用記憶は `/isac-save-memory` を使う。これらは owner / status 等を自動設定する。
+  PR レビューの「実施側の問題点」は、`/isac-pr-review`・`/isac-pr-review-v2` の最後の手順で保存する
+  （全体共有の知見、`category: process`、タグに `pr-review` と `verification`。同じ型の記憶があれば追記）。
 - **生API直叩きは最小限に**。やむを得ず直叩きする場合は、保存先と同じ scope/type の既存
   レコードを 1〜2 件サンプリング（`GET /search` 等）して metadata の慣例を踏襲する。
 - todo の `owner` はサーバ側でも認証principalから自動補完を試み、補完できない場合は

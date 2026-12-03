@@ -452,6 +452,154 @@ rm -f /tmp/isac-pr-review-v2-<PR番号>-repo-before.txt /tmp/isac-pr-review-v2-<
 差分が出たら、**元に戻そうとせず**、変わった内容（ブランチ・HEAD・ファイル）をそのままユーザーに伝える
 （レビュー中にユーザー自身が作業した変更かもしれないため。勝手に reset / checkout しない）。
 
+### 9. レビュー実施側の問題点の保存
+
+振り返りの材料: 検証で除外した指摘（`filtered_out_detail`）、⚠️未検証 に回した指摘（`unverified_reason`）、対象の取り違え（`scope_warnings`）、
+レンズが追えなかった範囲（`coverage_gaps`）、`/code-review` が見つけてレンズが見つけなかった指摘、実行できなかった理由（`not_executed_reason`）。
+
+<!-- self-issues:begin（この節は /isac-pr-review と /isac-pr-review-v2 で同じ文にする。tests/test_cli.sh が一致を確かめる） -->
+PR レビューを実施したら、その回で分かった**レビューする側の問題点**を記憶に保存する（人が決めた運用ルール。同じ形の検証ミスが
+回をまたいで再発していて、レビューの本文に書くだけでは次の回に引き継がれないため）。投稿したかどうか（`--dry-run`、`--post` なし）に
+関わらず行う。
+
+**何を書くか**: PR への指摘の内容ではなく、レビューを実施した自分の、検証手順の欠陥・誤判定・見落としの**型**。この回を振り返り、次を拾う。
+
+- 断定したが、実行・検証者・ユーザーの指摘で誤りと分かったこと（何を確かめずに断定したか）
+- 検証者が偽陽性として除外した指摘（なぜ誤って挙げたか）、⚠️未検証 のまま残した主張（なぜ確かめきれなかったか）
+- ほかの手段（`/code-review`・別のレンズ・ユーザー）が見つけ、自分は見落としたこと
+- 手順や道具の不具合（対象の取り違え、実行環境が渡らない など）と、その回避のしかた
+- うまくいった型（公開する前に実行して取り下げた など）も書いてよい
+
+**問題点が無ければ保存しない**。「実施側の問題点: なし」と報告して終える（無理に作らない）。
+
+**書き方**: 1 件 500 文字を目安に、「何を確かめずに何を断定したか → 次はどうするか」を型として書く。全プロジェクトの作業に
+注入される（global）ので、レビューしたコードの中身・顧客の情報・人名は書かず、そのプロジェクトを知らない人が読んでも使える形にする。
+
+#### 保存のしかた（a → b → c の順。各コードブロックは単独で動く）
+
+**a. 同じ型の記憶を探す**（タグ `pr-review` の付いた全体共有の知見）。`QUERY` には問題点の主な語を 2〜3 語入れる。
+
+```bash
+QUERY="問題点の主な語 2〜3語"
+MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+
+RESULT=$(isac-curl -s --max-time 10 --get "$MEMORY_URL/search" \
+  --data-urlencode "query=$QUERY" \
+  --data-urlencode "scope=global" \
+  --data-urlencode "type=knowledge" \
+  --data-urlencode "tags=pr-review" \
+  --data-urlencode "fallback=false" \
+  --data-urlencode "limit=10")
+if printf '%s\n' "$RESULT" | jq -e '.memories | type == "array"' > /dev/null 2>&1; then
+    echo "候補: $(printf '%s\n' "$RESULT" | jq -r '.memories | length')件"
+    printf '%s\n' "$RESULT" | jq -r '.memories[] | "\(.id) (\(.content | length)文字) \(.content | split("\n")[0] | .[0:100])"'
+else
+    # 候補が無いのではなく、検索そのものが失敗している（繋がらない・認証の失敗など）。「同じ型は無い」と判断しない
+    echo "❌ 検索に失敗しました（${MEMORY_URL}）"
+    printf '%s\n' "$RESULT"
+fi
+```
+
+**b. 追記か新規かを決める**。候補の本文を `isac-curl -s "$MEMORY_URL/memory/<ID>"` で読み、**同じ型**の記憶があれば、新しく作らず
+そこに追記する（再発の記録。回ごとに別の記憶を作ると、同じ教訓が散らばる）。迷ったら新規にする。検索に失敗したときは保存せず、c の「未保存」で報告する。
+
+**c. 保存する**。先頭の 3 つの変数を埋めて実行する。
+
+- 追記: `MEMORY_ID` に追記先の ID、`BODY` に足す文（`（再発: PR #<番号>、<日付>）…` で始める）
+- 新規: `MEMORY_ID` は空、`BODY` に本文（`【PRレビュー実施側の問題点（PR #<番号>、<日付>）】…` で始める）、`TOPIC_TAGS` に主題の語を 3 つまで
+- 追記先が他人の記憶で変えられない（403）とき、追記先の本文が 3,000 文字を超えているときは、追記の代わりに新しい記憶を作り、
+  本文の最後に `関連: <追記先のID>` を付ける（長い記憶は注入のときに先頭だけに切り詰められ、後ろに足した教訓が読まれないため）
+- 機密情報が見つかったら保存せずに止まる。マスクした文をユーザーに見せ、「マスクして保存」なら `USE_MASKED=1` にして同じブロックを
+  もう一度実行する。「保存しない」なら「未保存」で報告する
+
+```bash
+MEMORY_ID=""                                  # 追記のときは追記先の ID。新規のときは空
+BODY="【PRレビュー実施側の問題点（PR #<番号>、<日付>）】何を確かめずに何を断定したか。
+次はどうするか。"
+TOPIC_TAGS='["主題の語"]'                     # 新規のときだけ使う。主題の語を 3 つまで（JSON の配列）
+USE_MASKED=0                                  # 機密情報をマスクして保存するとユーザーが決めたときだけ 1
+
+MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MAX_APPEND_CHARS=3000
+fail() { echo "❌ 実施側の問題点は未保存: $1"; exit 1; }
+
+isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1 || fail "Memory Service に接続できない（${MEMORY_URL}）"
+[ -n "$BODY" ] || fail "本文（BODY）が空"
+
+# 追記: 今の本文を取り出す。取り出せなければ止める（空のまま進むと、蓄積した本文が追記の 1 行に置き換わる）
+TEXT="$BODY"
+RELATED=""
+if [ -n "$MEMORY_ID" ]; then
+    OLD=$(isac-curl -s --max-time 10 "$MEMORY_URL/memory/$MEMORY_ID")
+    OLD_CONTENT=$(printf '%s\n' "$OLD" | jq -er '.content | select(type == "string" and length > 0)') \
+        || fail "追記先（${MEMORY_ID}）の本文を取り出せない"
+    if [ "$(printf '%s\n' "$OLD" | jq -r '.content | length')" -gt "$MAX_APPEND_CHARS" ]; then
+        RELATED="$MEMORY_ID"; MEMORY_ID=""        # 長すぎるので新規にする
+    else
+        TEXT="$OLD_CONTENT
+$BODY"
+    fi
+fi
+
+# 機密情報のフィルタ（通せなければ保存しない）
+FILTER=".claude/hooks/sensitive-filter.sh"; [ -f "$FILTER" ] || FILTER="$HOME/.isac/hooks/sensitive-filter.sh"
+mask_check() {
+    FILTER_RESULT=$(printf '%s' "$1" | bash "$FILTER" 2>/dev/null) || true
+    IS_SENSITIVE=$(printf '%s\n' "$FILTER_RESULT" | jq -r '.is_sensitive' 2>/dev/null)
+}
+mask_check "$TEXT"
+if [ "$IS_SENSITIVE" = "true" ] && [ "$USE_MASKED" = "1" ]; then
+    TEXT=$(printf '%s\n' "$FILTER_RESULT" | jq -r '.filtered'); BODY=$(printf '%s' "$BODY" | bash "$FILTER" 2>/dev/null | jq -r '.filtered')
+elif [ "$IS_SENSITIVE" = "true" ]; then
+    echo "⚠️ 機密情報が検出されました: $(printf '%s\n' "$FILTER_RESULT" | jq -r '.detected | join(", ")')"
+    echo "マスク後の文:"; printf '%s\n' "$FILTER_RESULT" | jq -r '.filtered'
+    fail "ユーザーの確認が要る（マスクして保存するなら USE_MASKED=1 で再実行）"
+elif [ "$IS_SENSITIVE" != "false" ]; then
+    fail "機密情報のフィルタを通せない（${FILTER}）"
+fi
+
+store_new() {   # $1: 本文
+    isac-curl -s --max-time 10 -X POST "$MEMORY_URL/store" -H "Content-Type: application/json" \
+      -d "$(jq -n --arg content "$1" --argjson topic "$TOPIC_TAGS" \
+        '{content: $content, type: "knowledge", scope: "global", importance: 0.8, category: "process",
+          tags: (["pr-review", "verification"] + ([$topic[] | select(. != "pr-review" and . != "verification")] | .[0:3]))}')"
+}
+
+DONE="保存"
+if [ -n "$MEMORY_ID" ]; then
+    # 追記: 本文だけを変える（分類・タグ・重要度はそのまま）
+    RESPONSE=$(isac-curl -s --max-time 10 -w '\n%{http_code}' -X PATCH "$MEMORY_URL/memory/$MEMORY_ID" \
+      -H "Content-Type: application/json" -d "$(jq -n --arg content "$TEXT" '{content: $content}')")
+    if [ "$(printf '%s\n' "$RESPONSE" | tail -1)" = "403" ]; then
+        RELATED="$MEMORY_ID"; MEMORY_ID=""        # 他人の記憶は変えられない。新規にする
+    else
+        RESPONSE=$(printf '%s\n' "$RESPONSE" | sed '$d'); DONE="追記"
+    fi
+fi
+if [ -z "$MEMORY_ID" ]; then
+    if [ -n "$RELATED" ]; then
+        # 追記の代わりに作る記憶: 見出しを付け、追記先を示す
+        BODY="【PRレビュー実施側の問題点】$BODY
+関連: $RELATED"
+    fi
+    RESPONSE=$(store_new "$BODY")
+fi
+
+if printf '%s\n' "$RESPONSE" | jq -e '.id' > /dev/null 2>&1; then
+    echo "🧠 実施側の問題点: ${DONE}（ID: $(printf '%s\n' "$RESPONSE" | jq -r '.id')）"
+else
+    printf '%s\n' "$RESPONSE"
+    fail "Memory Service が保存を断った"
+fi
+```
+
+**ユーザーへの報告の最後に 1 行で書く**（PR コメントには書かない。レビューする側の内省で、PR の作者に向けた内容ではないため）。
+
+- `🧠 実施側の問題点: 保存（ID: …）` / `🧠 実施側の問題点: 追記（ID: …）` / `🧠 実施側の問題点: なし`
+- 保存できなかったとき: `🧠 実施側の問題点: 未保存（理由）` と書き、**問題点の本文もそのまま報告に載せる**（「なし」と書かない。
+  記憶にも報告にも残らないと、教訓が失われる）
+<!-- self-issues:end -->
+
 ## v1 との比較のしかた
 
 同じ PR に対して両方を**投稿なし**で実行し、結果を並べる。
