@@ -96,8 +96,11 @@ Step 1 で「📝 記憶として保存」が選択された場合、保存前�
 
 #### 2-1. 既存記憶の検索
 
-`/search` API で同じプロジェクト・カテゴリの既存記憶を取得します（最大5件）。
+`/search` API で同じプロジェクトの既存記憶を取得します（最大5件）。
 `query` には Step 1 で生成した summary のキーワード2-3語を使用してください。
+
+**カテゴリでは絞り込まない**。既存の記憶のカテゴリは、新しい記憶に付けるカテゴリと一致するとは限らない
+（以前は本文の語から機械的に付けていたため、主題とずれているものが残っている）。絞り込むと、同じ話題の記憶を見逃す。
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
@@ -108,7 +111,6 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
   --data-urlencode "query=キーワード2-3語" \
   --data-urlencode "scope_id=$PROJECT_ID" \
-  --data-urlencode "category=カテゴリ" \
   --data-urlencode "limit=5")
 ```
 
@@ -193,7 +195,7 @@ RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
 | docs | ドキュメント、README、コメント |
 | architecture | 全体設計、パターン、構造決定 |
 | github | GitHub の設定、ワークフロー、PR・Issue・ラベルの運用 |
-| tooling | 開発の道具の使い方・はまり方（Claude Code、シェル、git、エディタ、ISAC） |
+| tooling | 作業に使う道具の使い方・はまり方（Claude Code、シェル、git、エディタ、ISAC）。そのプロジェクトが作っているもの自体の仕組みは中身で選ぶ（architecture・backend 等） |
 | process | 開発の進め方（レビューの手順、チームのルール、作業の流れ） |
 | operations | 本番の運用（監視、アラーム、障害、負荷の実測） |
 | other | 上記に当てはまらないもの |

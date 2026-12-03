@@ -127,7 +127,7 @@ isac/
 ├── memory-service/        # Memory Service (Docker)
 ├── templates/             # プロジェクトテンプレート
 ├── tests/                 # テストスイート
-└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定
@@ -574,7 +574,7 @@ open htmlcov/index.html
 - `isac init` はプロジェクトの `.claude/settings.json` に **ISAC スキル用のコマンド許可（`permissions.allow`）** を配布する（他プロジェクトで `curl`/`jq`/`git`/`gh` 等の実行確認が多発する問題への対策）。許可は `bin/isac` の `isac_permissions_json()` が単一定義。`git push --force` 等とルート全削除（`rm -rf /`・`rm -rf / *`）は `deny` で保護（Bash ルールの `*` は任意の文字列に当たるため、`rm -rf /*` と書くと絶対パス指定の削除がすべて拒否される。この旧ルールは再 init で取り除く。deny はセキュリティ境界ではない）。`defaultMode` は `acceptEdits`。既存の `settings.json` には**非破壊マージ**（`allow`/`deny` は既存の並び順を保ったまま、足りない ISAC の項目だけを末尾に追加。`defaultMode` は未設定時のみ付与、ユーザー独自キーは保持。追加が無ければファイルを書き換えない。冪等）するため、**既存プロジェクトは `isac init` を再実行すれば治癒**する。`.claude/settings.json` が git で管理されている（チームで共有）リポジトリでは、本人だけに効く `.claude/settings.local.json` に書き、`settings.local.json` と `.isac.secrets.yaml` は `.git/info/exclude` で git から外す（共有のファイルを変えない。ISAC のフックは本人の `~/.isac` へのリンクを呼ぶので、共有の settings.json にコミットすると ISAC の無いメンバーでエラーになる）。
 
 - 記憶には出どころ（`source` / `session_id` / `source_ref`）と暫定フラグ（`provisional`）を持たせ、上書き（`PATCH`）の前の版を `memory_revisions` に残す。暫定の記憶は、書いたセッション以外の `/context` に入れない。`key` を指定した保存は、同じスコープで key が同じ有効な記憶を上書きする（upsert）。複数の保存と廃止は `POST /batch` で1つのトランザクションにまとめる。`/context` は予算を超える記憶で層を打ち切らず、書き手の要約に置き換えるか先頭から切り詰める。自動要約の受け皿としての設計は [docs/DESIGN_memory_api_v2.md](docs/DESIGN_memory_api_v2.md)
-- 記憶のタグは、書き手が `tags` を指定したらそれだけを使う（Memory Service は本文から拾ったタグを足さない。省略時だけ自動抽出）。カテゴリも、主題が分かっている書き手（スキル・自動要約）が指定する。自動要約は一覧から必ず 1 つを送る（決められなければ `other`）。本文の語からの自動推定は「出てくる語」と「主題」を区別できず、環境の説明に出てくるだけの語でカテゴリ・タグがずれて、検索で関係の薄い記憶が上に来ていたため。カテゴリの一覧は `memory-service/main.py` の `MemoryCategory` が元で、自動要約のワーカー（`CATEGORIES`）と一致することをテストが確かめる。一覧を変えるときは `/isac-save-memory`・`memory-classifier`・`memory-searcher`・[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) の表も合わせる
+- 記憶のタグは、書き手が `tags` を指定したらそれだけを使う（Memory Service は本文から拾ったタグを足さない。省略時だけ自動抽出）。カテゴリも、主題が分かっている書き手（スキル・自動要約）が指定する。自動要約は一覧から必ず 1 つを送る（決められなければ `other`）。本文の語からの自動推定は「出てくる語」と「主題」を区別できず、環境の説明に出てくるだけの語でカテゴリ・タグがずれて、検索で関係の薄い記憶が上に来ていたため。カテゴリの一覧は `memory-service/main.py` の `MemoryCategory` が元で、自動要約のワーカー（`CATEGORIES`）と一致することをテストが確かめる。既存の記憶は `scripts/retag-memories.py` で付け直す（案を作る plan と反映する apply の 2 段階。人が書いた記憶は 1 件ずつ指定し、案を人が確かめてから反映する）。一覧を変えるときは `/isac-save-memory`・`/isac-decide`・`memory-classifier`・`memory-searcher`・[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) の表も合わせる
 - todo は未完了の間は有効期限を付けない（完了にしてから30日）。以前は保存から30日で、未完了の todo が一覧から黙って消えていた
 - 決定（decision）と知見（knowledge）は有効期限で消さない。保存から1年で「要確認」の印を付け、使われるときに人が確かめる（以前は365日で期限切れになり、`/cleanup` で削除されていた）。作業中に古い・誤りと気づいた記憶は `POST /memory/{id}/feedback` で報告する
 
@@ -640,7 +640,7 @@ POST /store
 
 `/isac-save-memory` で記憶を保存する際、既存記憶との重複を自動検出し廃止を提案する：
 
-1. **検索**: 保存前に `/search` API で同プロジェクト・同カテゴリの既存記憶を検索
+1. **検索**: 保存前に `/search` API で同プロジェクトの既存記憶を検索（カテゴリでは絞り込まない。既存の記憶のカテゴリが主題とずれていると、同じ話題の記憶を見逃すため）
 2. **比較判定**: AIが新旧記憶を比較し、🔴廃止すべき / 🟡可能性あり / 🟢不要 の3段階で判定
 3. **ユーザー確認**: 🔴判定がある場合のみ、廃止候補をテーブル形式で提示しユーザーに確認
 4. **保存実行**: `POST /store` の `supersedes` フィールドに廃止対象IDを指定して保存

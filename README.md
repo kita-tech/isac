@@ -402,7 +402,8 @@ isac/
 │   └── README.md
 ├── scripts/
 │   ├── setup.sh
-│   └── eval-context.py         # 記憶の注入の評価（実際のプロンプトで、出てほしい記憶が注入されるか）
+│   ├── eval-context.py         # 記憶の注入の評価（実際のプロンプトで、出てほしい記憶が注入されるか）
+│   └── retag-memories.py       # 既存の記憶のカテゴリ・タグを主題で付け直す（plan で案を作り、apply で反映）
 ├── tests/                      # テストスイート
 └── README.md
 

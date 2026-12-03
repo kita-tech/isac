@@ -47,7 +47,34 @@ fi
 
 ## 決定の記録
 
-重要な決定を記録する際は、以下の形式で Memory Service に保存してください:
+重要な決定を記録する際は、以下の形式で Memory Service に保存してください。
+
+**分類は、トップレベルの `category` と `tags` に入れる**（`metadata.category` には入れない。検索の絞り込みやタグの一致に
+使われるのはトップレベルの欄だけで、`metadata` に入れた分類は使われない）。
+
+- `category`: 決定の主題を、下の一覧から 1 つ選ぶ（一覧に無い値は 422 で断られる）
+- `tags`: 主題を表す語を 5 つまで（英小文字・数字・ハイフン。例: `auth`, `jwt`）。一覧に無い細かい分類（`technology-stack` など）は
+  タグにする。本文に出てくるだけの語は付けない（`tags` を指定すると、Memory Service は本文からのタグを足さない）
+
+| category | 説明 |
+|---------|------|
+| backend | サーバーサイド、API実装、データ処理 |
+| frontend | UI/UX、クライアントサイド、Webアプリ |
+| infra | インフラの構成、CI/CD、Docker、デプロイ（本番の監視・障害は operations） |
+| security | 認証、認可、セキュリティ対策 |
+| database | DB設計、マイグレーション、クエリ最適化 |
+| api | API設計、エンドポイント、OpenAPI |
+| ui | コンポーネント、スタイリング、レスポンシブ |
+| test | テスト、品質保証、カバレッジ |
+| docs | ドキュメント、README、コメント |
+| architecture | 全体設計、パターン、構造決定 |
+| github | GitHub の設定、ワークフロー、PR・Issue・ラベルの運用 |
+| tooling | 作業に使う道具の使い方・はまり方（Claude Code、シェル、git、エディタ、ISAC）。そのプロジェクトが作っているもの自体の仕組みは中身で選ぶ（architecture・backend 等） |
+| process | 開発の進め方（レビューの手順、チームのルール、作業の流れ） |
+| operations | 本番の運用（監視、アラーム、障害、負荷の実測） |
+| other | 上記に当てはまらないもの |
+
+本文の改行は、**文字列の中に実際の改行を書く**（`"...\n..."` と書くと、`jq --arg` は改行にせず `\n` という 2 文字のまま保存する）。
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
@@ -55,12 +82,17 @@ MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
+CONTENT="【決定内容】認証にはJWTを採用する
+【理由】ステートレスでスケーラブル、マイクロサービスに適している
+【代替案】セッションベース認証 - サーバー側の状態管理が必要なため不採用"
+
 RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
-    --arg content "【決定内容】認証にはJWTを採用する\n【理由】ステートレスでスケーラブル、マイクロサービスに適している\n【代替案】セッションベース認証 - サーバー側の状態管理が必要なため不採用" \
+    --arg content "$CONTENT" \
     --arg scope_id "$PROJECT_ID" \
-    --arg category "authentication" \
+    --arg category "security" \
+    --argjson tags '["auth", "jwt"]' \
     --arg decision "JWT採用" \
     '{
       content: $content,
@@ -68,8 +100,9 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
       importance: 0.8,
       scope: "project",
       scope_id: $scope_id,
+      category: $category,
+      tags: $tags,
       metadata: {
-        category: $category,
         decision: $decision
       }
     }')")
@@ -80,7 +113,7 @@ if printf '%s\n' "$RESPONSE" | jq -e '.id' > /dev/null 2>&1; then
     echo "✅ 決定を記録しました (ID: $MEMORY_ID)"
 else
     echo "❌ 決定の記録に失敗しました"
-    echo "$RESPONSE"
+    printf '%s\n' "$RESPONSE"
 fi
 ```
 
@@ -97,15 +130,15 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "【決定内容】全プロジェクトでPython 3.11以上を使用する" \
-    --arg category "technology-stack" \
+    --arg category "architecture" \
+    --argjson tags '["python", "technology-stack"]' \
     '{
       content: $content,
       type: "decision",
       importance: 0.9,
       scope: "global",
-      metadata: {
-        category: $category
-      }
+      category: $category,
+      tags: $tags
     }')")
 
 # 保存結果の確認
@@ -114,7 +147,7 @@ if printf '%s\n' "$RESPONSE" | jq -e '.id' > /dev/null 2>&1; then
     echo "✅ グローバル決定を記録しました (ID: $MEMORY_ID)"
 else
     echo "❌ 決定の記録に失敗しました"
-    echo "$RESPONSE"
+    printf '%s\n' "$RESPONSE"
 fi
 ```
 
