@@ -204,7 +204,9 @@ OLDER_HEAD=$(git -C "$SCRIPT_DIR" rev-list --max-count=1 --skip=1 HEAD 2>/dev/nu
 if [ -n "$OLDER_HEAD" ]; then
     echo "$OLDER_HEAD" > "$CACHE_FILE"
     STALE_OUTPUT=$("$ISAC_CMD" status 2>&1)
-    if echo "$STALE_OUTPUT" | grep -q "Up to date" && ! echo "$STALE_OUTPUT" | grep -q "Update available"; then
+    # Status: の行だけを見る（Recent Changes に並ぶコミットメッセージにも「Update available」が出うるため）
+    STALE_STATUS=$(echo "$STALE_OUTPUT" | grep "Status:")
+    if echo "$STALE_STATUS" | grep -q "Up to date" && ! echo "$STALE_STATUS" | grep -q "Update available"; then
         test_pass "キャッシュの最新版が手元より古いなら Up to date と表示する"
     else
         test_fail "古いキャッシュでの更新表示" "$(echo "$STALE_OUTPUT" | grep -E 'Status:|Remote:' | head -2)"
@@ -1671,6 +1673,13 @@ if [ "$HOME" = "$TEST_HOME" ] && [ "$HOME" != "$REAL_HOME" ] && [ -d "$TEST_HOME
     test_pass "CLI テストは一時 HOME で実行され、そこに ISAC がインストールされた"
 else
     test_fail "一時 HOME" "HOME=$HOME"
+fi
+
+# 20-1b. isac install はソースの場所を ~/.isac/.source_dir に書き残す（セッション開始フックの更新の確認が使う）
+if [ "$(head -1 "$TEST_HOME/.isac/.source_dir" 2>/dev/null)" = "$SCRIPT_DIR" ]; then
+    test_pass "isac install が ~/.isac/.source_dir に ISAC のソースの場所を書く"
+else
+    test_fail "~/.isac/.source_dir" "$(cat "$TEST_HOME/.isac/.source_dir" 2>&1)"
 fi
 
 # 20-2. 実 HOME の ISAC 配布物がテスト中に変更されていない

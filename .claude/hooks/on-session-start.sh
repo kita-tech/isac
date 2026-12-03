@@ -56,14 +56,25 @@ fi
 # 2. ISACアップデート通知（キャッシュのみ）
 # ========================================
 UPDATE_STATUS=""
-ISAC_SOURCE_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# ISAC のソースの場所: isac install / isac update が ~/.isac/.source_dir に書き残したものを使う。
+# 無ければ（古いインストール、ISAC リポジトリ自身の .claude/hooks から動くとき）フックの2つ上を使うが、
+# そこが ISAC のリポジトリ（bin/isac がある）のときだけにする。プロジェクトの .claude/hooks（~/.isac/hooks への
+# リンク）から動くと2つ上はプロジェクト自身なので、その git と ISAC のバージョンを比べて「更新あり」と誤判定していた
+ISAC_SOURCE_DIR=""
+if [ -f "${ISAC_GLOBAL_DIR}/.source_dir" ]; then
+    ISAC_SOURCE_DIR=$(head -1 "${ISAC_GLOBAL_DIR}/.source_dir" 2>/dev/null || true)
+fi
+if [ -z "${ISAC_SOURCE_DIR}" ] || [ ! -f "${ISAC_SOURCE_DIR}/bin/isac" ]; then
+    ISAC_SOURCE_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+    [ -f "${ISAC_SOURCE_DIR}/bin/isac" ] || ISAC_SOURCE_DIR=""
+fi
 ISAC_CACHE_FILE="${ISAC_GLOBAL_DIR}/.version_cache"
 
 # ISAC_SKIP_UPDATE_CHECK=1 で更新チェックを明示スキップ（更新バナー抑止・テストの決定化用）
 # -e: ファイルでもディレクトリでも存在すれば真（git worktree では .git はファイル）
 if [ "${ISAC_SKIP_UPDATE_CHECK:-}" = "1" ]; then
     UPDATE_STATUS="up_to_date"
-elif [ -e "${ISAC_SOURCE_DIR}/.git" ] && [ -f "${ISAC_CACHE_FILE}" ]; then
+elif [ -n "${ISAC_SOURCE_DIR}" ] && [ -e "${ISAC_SOURCE_DIR}/.git" ] && [ -f "${ISAC_CACHE_FILE}" ]; then
     LOCAL_HEAD=$(git -C "${ISAC_SOURCE_DIR}" rev-parse --short HEAD 2>/dev/null || true)
     CACHED_REMOTE=$(cat "${ISAC_CACHE_FILE}" 2>/dev/null || true)
 
