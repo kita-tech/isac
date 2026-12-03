@@ -53,6 +53,11 @@ cd ~/isac/memory-service
 docker compose up -d
 ```
 
+> **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない）。ISAC を更新（`git pull`）した後は、
+> **先に `isac update`**（フックを新しくする。古いフックのままだと、新しいコンテナで自動バックアップが取れない）、次に
+> `docker compose up -d --build` でイメージを作り直す。データ（Docker ボリューム `isac-memory-data`）はそのまま引き継がれ、
+> Python 版だった頃のデータベースも、初回の起動時に自動で移行して開く。
+
 > **Note**: Dockerがインストールされていない場合は、先に[Docker Desktop](https://www.docker.com/products/docker-desktop/)をインストールしてください。
 
 ### 3. プロジェクトで使用
@@ -387,6 +392,7 @@ isac/
 │   ├── DESIGN_isac-review-agents.md
 │   ├── DESIGN_memory_api_v2.md # Memory Service の API の見直し（出どころ・版の履歴・key での保存・/batch）
 │   ├── DESIGN_auto_summary.md  # 自動要約と記憶の棚卸し
+│   ├── DESIGN_memory_service_ts.md # Memory Service の TypeScript への書き直し（設計と経緯）
 │   ├── EVAL_context.md         # 記憶の注入の評価（やり方と測定結果）
 │   ├── MEMORY_SERVICE.md
 │   ├── TEAM_SHARING.md         # チームで Memory Service を共有する手順
@@ -394,11 +400,20 @@ isac/
 ├── memory-service/
 │   ├── docker-compose.yml
 │   ├── docker-compose.test.yml
-│   ├── Dockerfile
-│   ├── main.py
-│   ├── text_match.py           # 検索の照合（日本語対応）
-│   ├── migrations.py           # 起動時のデータ移行
-│   ├── requirements.txt
+│   ├── Dockerfile              # Node 24（node:24-bookworm-slim）
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── wrangler.toml           # Cloudflare Workers + D1 で動かすときの設定
+│   ├── src/
+│   │   ├── app.ts              # アプリ本体（エンドポイントの登録）
+│   │   ├── entry-node.ts       # Docker 版の入口（起動時のマイグレーション、HTTP サーバー）
+│   │   ├── entry-worker.ts     # Cloudflare Workers 版の入口
+│   │   ├── context.ts          # リクエストの処理で共有する型と道具
+│   │   ├── core/               # 実行環境に依らない処理（text_match.ts = 検索の照合（日本語対応）、tokens.ts、validate.ts、auth.ts、constants.ts ほか）
+│   │   ├── db/                 # DB の差し込み口（sqlite.ts・d1.ts）とマイグレーションの適用（migrate.ts）
+│   │   └── routes/             # エンドポイントごとの処理
+│   ├── migrations/             # スキーマの SQL（起動時に番号順に当てる）
+│   ├── test/                   # 単体テストと正解データ（fixtures/）
 │   └── README.md
 ├── scripts/
 │   ├── setup.sh
@@ -425,7 +440,7 @@ isac/
 | `MEMORY_SERVICE_URL` | http://localhost:8100 | Memory Service URL |
 | `ISAC_GLOBAL_DIR` | ~/.isac | グローバル設定ディレクトリ |
 | `ISAC_MEMORY_API_KEY` | （なし） | Memory Service の API キー（`~/.isac/config.yaml` の `memory_api_key` より優先） |
-| `MEMORY_MAX_TOKENS` | 2000 | コンテキスト取得時の最大トークン数 |
+| `MEMORY_MAX_TOKENS` | 2000 | コンテキスト取得時の最大トークン数（1〜100000。範囲の外は、フックが範囲に丸める） |
 
 ## テスト
 
@@ -435,6 +450,9 @@ bash tests/run_all_tests.sh --quick
 
 # フルテスト
 bash tests/run_all_tests.sh
+
+# Memory Service の単体テストのみ（Docker の中で流す。ホストに node は要らない）
+bash tests/run_all_tests.sh --unit-only
 ```
 
 ## ライセンス

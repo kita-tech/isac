@@ -67,7 +67,7 @@ Phase 1.5 で git worktree を作成し `cd` で移動する。
 
 - Bash コマンド: そのまま実行（`cd` 後なので worktree 内で動作）
 - Read/Edit/Write tool: `pwd` の結果を使って絶対パスを構築
-  - 例: `${PWD}/memory-service/main.py`（`pwd` を Bash で取得してから使う）
+  - 例: `${PWD}/memory-service/src/app.ts`（`pwd` を Bash で取得してから使う）
 - worktree 作成に失敗した場合: 元ディレクトリで従来通り作業する
 
 ## 要件

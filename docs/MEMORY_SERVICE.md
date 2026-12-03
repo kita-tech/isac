@@ -1,7 +1,7 @@
 # ISAC Memory Service 詳細ドキュメント
 
 > このドキュメントは10人の専門家による議論を経て作成されました。
-> 最終更新: 2026-02-05 | バージョン: 2.2.0
+> 最終更新: 2026-12-03 | バージョン: 3.0.0
 
 ---
 
@@ -102,7 +102,7 @@ Memory Serviceは、ISACシステムの中核を担う**長期記憶管理サー
 │                    Docker Container                                  │
 │  ┌─────────────────────────────────────────────────────────────┐   │
 │  │                   Memory Service                             │   │
-│  │                   (FastAPI + Uvicorn)                        │   │
+│  │                   (Hono + Node.js)                           │   │
 │  │                                                              │   │
 │  │  ┌────────────┐  ┌────────────┐  ┌────────────┐            │   │
 │  │  │ Store API  │  │ Search API │  │ Context API│            │   │
@@ -129,12 +129,30 @@ Memory Serviceは、ISACシステムの中核を担う**長期記憶管理サー
 
 | レイヤー | 技術 | 選定理由 |
 |---------|------|----------|
-| **言語** | Python 3.11 | 型ヒント対応、FastAPIとの親和性 |
-| **フレームワーク** | FastAPI | 高速、自動ドキュメント生成、型安全 |
-| **ASGI サーバー** | Uvicorn | 高パフォーマンス、非同期対応 |
-| **データベース** | SQLite | 軽量、設定不要、ACID準拠 |
-| **トークンカウント** | tiktoken | OpenAI互換の正確なトークン計算 |
-| **コンテナ** | Docker | 環境の一貫性、デプロイの容易さ |
+| **言語** | TypeScript（Node.js 24） | 型安全。同じソースを Docker と Cloudflare Workers の両方で動かせる |
+| **フレームワーク** | Hono | Node と Workers の両方で同じコードが動く。依存が小さい |
+| **HTTP サーバー** | Node 標準の `node:http` | 追加の依存が要らない（`src/entry-node.ts`） |
+| **データベース** | SQLite（Node 標準の `node:sqlite`。WAL モード） | 軽量、設定不要、ACID準拠。ネイティブのビルドが要らない |
+| **トークンカウント** | cl100k_base（`js-tiktoken` の表 + 自前の結合） | OpenAI互換の正確なトークン計算（Python 版だった頃の tiktoken と同じ数） |
+| **コンテナ** | Docker（`node:24-bookworm-slim`） | 環境の一貫性、デプロイの容易さ |
+
+> v3.0.0（2026-12）で、Python（FastAPI + Uvicorn + tiktoken）から TypeScript に書き直した。HTTP API（エンドポイント・リクエスト・レスポンスの形）は
+> 変えていない。既存の `memory.db` はそのまま開ける（「[デプロイメント](#デプロイメント)」の「起動時のマイグレーション」）。
+> 挙動が変わった所は「[v3.0.0 で変わった挙動](#v300-で変わった挙動)」、設計と経緯は [DESIGN_memory_service_ts.md](DESIGN_memory_service_ts.md)。
+> FastAPI が自動で出していた `/docs`（Swagger UI）・`/redoc`・`/openapi.json` は無くなった（API の説明はこのドキュメント）。
+
+**ソースの構成**（`memory-service/`。詳しくは [memory-service/README.md](../memory-service/README.md) の「ソースの構成と開発」）:
+
+| 場所 | 中身 |
+|------|------|
+| `src/app.ts` | アプリ本体（全エンドポイントの登録、`/health`） |
+| `src/routes/` | エンドポイントごとの処理 |
+| `src/core/` | 実行環境に依らない処理（検索の照合 `text_match.ts`、トークン数 `tokens.ts`、入力の検証 `validate.ts`、認証・権限 `auth.ts`、定数 `constants.ts` ほか） |
+| `src/db/` | DB の差し込み口（`sqlite.ts` = Node の `node:sqlite`、`d1.ts` = Cloudflare D1）と、起動時のマイグレーション（`migrate.ts`） |
+| `src/entry-node.ts` / `src/entry-worker.ts` | Docker 版・Cloudflare Workers 版の入口 |
+| `migrations/*.sql` | スキーマ（起動時に番号順に当てる） |
+
+同じソースを Cloudflare Workers + D1 でも動かせる（`src/entry-worker.ts`・`wrangler.toml`）。手順は [TEAM_SHARING.md](TEAM_SHARING.md)「6. Cloudflare で動かす」。
 
 **佐藤（DevOpsエンジニア）のコメント**:
 > 「SQLiteを選んだのは意図的。PostgreSQLやRedisは運用コストが高い。
@@ -204,6 +222,9 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
 
 ### データベーススキーマ
 
+スキーマの元は `memory-service/migrations/*.sql`（`0001_initial.sql`・`0002_derived_columns.sql`）。Docker 版は起動時に、まだ当てていない
+ファイルを番号順に当て、当てたファイルの名前を `schema_migrations` 表に記録する。下は主な表の抜粋（説明のコメントつき）。
+
 ```sql
 -- メインテーブル: 記憶
 CREATE TABLE memories (
@@ -234,7 +255,11 @@ CREATE TABLE memories (
     review_flag TEXT,                 -- 'needs_review' なら要確認
     review_reason TEXT,               -- 要確認の理由
     review_flagged_at TEXT,           -- 印を付けた時刻
-    review_checked_at TEXT            -- 人が確認して印を外した時刻（そこから1年は経過年数による印を付けない）
+    review_checked_at TEXT,           -- 人が確認して印を外した時刻（そこから1年は経過年数による印を付けない）
+    -- 検索用の列（v3.0.0〜。0002_derived_columns.sql）。本文・タグを書くときに必ず一緒に書く
+    tokens INTEGER,                   -- 本文のトークン数（読むたびに数え直さない）
+    content_norm TEXT,                -- 照合用に正規化した本文（NFKC + 小文字）
+    tags_norm TEXT                    -- 照合用に正規化したタグ（空白でつないだもの）
 );
 
 -- 記憶へのフィードバック
@@ -243,6 +268,7 @@ CREATE TABLE memory_feedback (
     verdict TEXT NOT NULL,            -- stale / wrong / useful
     reason TEXT, session_id TEXT, actor TEXT, created_by TEXT, created_at TEXT NOT NULL
 );
+CREATE INDEX idx_feedback_memory ON memory_feedback(memory_id);
 
 -- 版の履歴: 上書き（PATCH）の前の版
 CREATE TABLE memory_revisions (
@@ -265,10 +291,17 @@ CREATE INDEX idx_memories_category ON memories(category);
 CREATE INDEX idx_memories_deprecated ON memories(deprecated);
 CREATE INDEX idx_memories_session ON memories(session_id);
 CREATE INDEX idx_memories_source ON memories(source);
+CREATE INDEX idx_memories_review_flag ON memories(review_flag);
 -- key は同じスコープの有効な記憶の間で一意（廃止済みは対象外）
 CREATE UNIQUE INDEX idx_memories_key ON memories(scope, IFNULL(scope_id, ''), memory_key)
     WHERE memory_key IS NOT NULL AND (deprecated IS NULL OR deprecated = FALSE);
+-- 検索用の列がまだ埋まっていない記憶を数えるための索引（/health の underived_memories）
+CREATE INDEX idx_memories_underived ON memories(id) WHERE content_norm IS NULL;
 ```
+
+ほかの表: `teams`・`users`・`project_members`（認証と権限）、`audit_logs`（監査ログ）、`auto_change_audits`（自動の変更の抜き取り監査の結果）、
+`schema_migrations`（当てたマイグレーションの記録）、`service_state`（プロセスをまたいで持つ小さな状態。「要確認」の印付けを最後に行った時刻）、
+`_guard`（同時の書き込みを見つけるための表。行は入らない）。
 
 ### 記憶のライフサイクル
 
@@ -294,7 +327,8 @@ CREATE UNIQUE INDEX idx_memories_key ON memories(scope, IFNULL(scope_id, ''), me
 | todo | 未完了の間は期限なし／完了（`status: done`）にしてから30日 | 未完了のタスクが期限切れで黙って消えないように。完了にすると期限が付き、未完了に戻すと外れる |
 
 > 以前は todo にも保存から30日の期限が付き、未完了のまま期限が過ぎた todo が `/my/todos` から黙って消えていた。
-> 起動時のデータ移行（`memory-service/migrations.py`）で、未完了の todo の期限を外して一覧に戻す。
+> Python 版だった頃に作った DB を初めて開くときのデータの修正（`memory-service/src/db/migrate.ts`。1回だけ）で、未完了の todo の期限を外して一覧に戻す
+> （決定・知見の期限も同じ所で外す）。
 
 **鈴木（セキュリティエンジニア）のコメント**:
 > 「TTLはデータ肥大化を防ぐだけでなく、古い情報による誤判断を防ぐ役割もある。
@@ -453,8 +487,9 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
 ### type別メタデータスキーマ
 
 `metadata` フィールドは自由形式の dict だが、一部の type では Memory Service が
-保存時に **自動補完・検証** を行う。スキーマ定義は `main.py` の `TYPE_METADATA_SCHEMA`
-が単一の真実とする（ドキュメントと実装の二重管理を避けるため、変更時は両方更新すること）。
+保存時に **自動補完・検証** を行う。実装は `memory-service/src/routes/store.ts` の `enforceTypeMetadata`（保存時の補完と検証）と、
+`src/routes/update.ts` の `TYPE_METADATA_ENUM`・`PATCH_METADATA_KEYS`（PATCH での検証と、更新できるキー）で、これが単一の真実
+（ドキュメントと実装の二重管理を避けるため、変更時は両方更新すること）。
 
 | type | キー | 必須 | 既定値 | 取りうる値 | 補完・検証の挙動 |
 |------|------|------|--------|-----------|----------------|
@@ -483,7 +518,8 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
 `POST /store` は保存前に、`content` / `summary` / `metadata` の文字列値から
 **制御文字（タブ・改行・復帰を除く U+0000–U+001F と DEL U+007F）を除去** する。
 ANSI エスケープシーケンスや CLI のページトークン等が保存され、後段の JSON 処理を
-壊すのを防ぐための堅牢化措置（`sanitize_control_chars` / `sanitize_metadata`）。
+壊すのを防ぐための堅牢化措置（`memory-service/src/core/classify.ts` の `sanitizeControlChars` / `sanitizeMetadata`）。
+`PATCH /memory/{id}` は除去しない（`/store` と `/batch` の保存だけ）。
 
 > **補足（クライアント側の堅牢化）**: シェルで JSON を扱う際、`echo "$VAR" | jq` は
 > **zsh の `echo` がエスケープ列 `\n` を実際の改行に変換**して JSON を壊すため使用しない。
@@ -789,7 +825,7 @@ curl "http://localhost:8100/search?query=認証&scope_id=webapp&type=decision"
       "content": "認証にはJWTを採用する。理由: ステートレスでスケールしやすい、モバイルアプリとの共通化が容易",
       "type": "decision",
       "importance": 0.85,
-      "created_at": "2026-01-15T10:30:00Z"
+      "created_at": "2026-01-15T10:30:00.000000"
     }
   ]
 }
@@ -949,7 +985,7 @@ Claudeが今回の作業を分析して出力:
 | GET | /projects/suggest | 類似プロジェクト提案 | オプション |
 | GET | /stats/{project_id} | 統計情報 | オプション |
 | GET | /export/{project_id} | エクスポート | オプション |
-| POST | /import | インポート | オプション |
+| POST | /import | インポート（形の合わない項目は飛ばす。50 件ずつ書き込む） | オプション |
 | POST | /cleanup | 期限切れ削除 | オプション |
 | POST | /projects/{project_id}/members | プロジェクトメンバー追加 | オプション |
 | GET | /projects/{project_id}/members | プロジェクトメンバー一覧 | オプション |
@@ -959,6 +995,30 @@ Claudeが今回の作業を分析して出力:
 | GET | /admin/users | ユーザー一覧 | 管理者 |
 | POST | /admin/users/{user_id}/regenerate-key | APIキー再生成 | 管理者 |
 | GET | /admin/audit-logs | 監査ログ | 管理者 |
+
+FastAPI が自動で出していた `/docs`（Swagger UI）・`/redoc`・`/openapi.json` は、v3.0.0 で無くなった。
+
+### v3.0.0 で変わった挙動
+
+TypeScript への書き直し（v3.0.0）で、API の形は変えていないが、次の挙動は Python 版だった頃と違う
+（一覧と理由は [DESIGN_memory_service_ts.md](DESIGN_memory_service_ts.md) §13）。
+
+| 項目 | いまの挙動 |
+|------|-----------|
+| 同時の書き込み | 同じ記憶・同じ `key` への書き込み（`/store`・`/batch`・`PATCH /memory/{id}`）が重なったら、読み直して 3 回まで試す。重なり続けたら 409（`ほかの書き込みと重なった。もう一度試すこと`）で、何も書かない。以前は 500 になったり、版の履歴が欠けたりした |
+| 変更と監査ログ | 記憶の保存・更新・廃止・削除と、その監査ログを 1 つのトランザクションで書く（片方だけ残ることが無い） |
+| `supersedes` | 1 回の保存（`/batch` は 1 操作）あたり 50 件まで。超えると 422 |
+| `/context` の `max_tokens` | 1〜100,000。範囲の外は 422（以前は上限・下限が無かった） |
+| 想定外の失敗（500） | 本文が JSON（`{"detail": "Internal Server Error"}`）。以前は素のテキスト |
+| 他人の `key` つきの記憶の置き換え | 同じ `key` で、他人の有効な記憶を `supersedes` して置き換えようとすると 409（以前は 500） |
+| `POST /import` | 形の合わない項目（本文が文字列でない、タイプ・スコープ・カテゴリが一覧に無い、タグが文字列の配列でない、metadata が辞書でない など）を飛ばす。`memories` が配列でなければ 422。50 件ずつ書くので、取り込み全体は 1 つのトランザクションではない（途中で失敗すると、そこまでの分は入っている） |
+| 小数の書き方 | 値が整数に等しい小数は、JSON で小数点なしで出る（`"importance": 1.0` ではなく `1`）。数としては同じ |
+| 時刻 | タイムゾーンなしの UTC で、小数 6 桁を常に付ける（`2026-12-03T04:05:06.123001`）。以前は、マイクロ秒が 0 のとき小数部が省かれた。以前に保存された記憶の時刻はそのまま |
+| PATCH のタグの順 | 重複を除くとき、入力の順を保つ（以前は順が不定で、10 個を超えたときに残るタグが毎回変わりえた） |
+| 特殊トークンの文字列 | `<\|endoftext\|>` などを含む本文を保存できる（ふつうの文字として数える。以前は 500） |
+| `users.last_accessed_at` | 更新は 1 時間に 1 回まで（以前は呼び出しのたび） |
+| metadata の大きな整数 | 2^53 を超える整数は丸められる（JavaScript の数の限界）。ID のような大きな数は文字列で入れること |
+| SQLite のジャーナル | WAL モードで開く（`memory.db` の隣に `memory.db-wal`・`memory.db-shm` ができる。バックアップは「[運用ガイド](#運用ガイド)」） |
 
 ### 主要API詳細
 
@@ -989,6 +1049,9 @@ Claudeが今回の作業を分析して出力:
 - `supersedes` に既存の記憶自身を入れたときは、上書きせずに新しい記憶を作り、古い方を廃止する（結論が覆ったときの置き換え）
 - タイプが違う記憶をキーで上書きしようとしたら 409
 - `source` / `session_id` / 作成者 / 作成日時は、上書きしても変わらない
+- 同じ key への保存が同時に来たら、読み直してやり直す（3 回試しても重なり続けたら 409）
+
+`supersedes`（廃止する記憶の ID のリスト）は、1 回の保存で 50 件まで（超えると 422）。
 
 `source` の値の慣例: `hook:post-edit`（編集の自動記録）、`skill:<スキル名>`、`auto-summary`（自動要約）、`manual`、`import`。
 設計は [DESIGN_memory_api_v2.md](DESIGN_memory_api_v2.md) を参照。
@@ -1023,7 +1086,8 @@ Claudeが今回の作業を分析して出力:
 }
 ```
 
-- 1 回の上限は 50 操作
+- 1 回の上限は 50 操作（`supersedes` は 1 操作あたり 50 件まで）
+- ほかの書き込みと重なったら、全体を読み直してやり直す（3 回試しても重なり続けたら 409 で、何も書かない）
 - 成功: `{"results": [{"index": 0, "op": "store", "id": "...", "created": true, ...}, ...], "count": 2}`
 - 失敗: 失敗した操作の HTTP ステータス（404 / 409 / 422 など）で、`{"detail": {"failed_index": 1, "op": "store", "error": "..."}}`
 
@@ -1033,7 +1097,7 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 
 **パラメータ**:
 - `query` (必須): 検索クエリ
-- `max_tokens` (オプション): 最大トークン数（デフォルト: 2000）
+- `max_tokens` (オプション): 最大トークン数（デフォルト: 2000。1〜100,000。範囲の外は 422）
 - `owner` (オプション): この人の未完了の todo のうち、クエリに一致するものを `my_todos` に入れる（一致が無ければ空。予算の10%）
 - `include_edit_logs` (オプション): `true` で、編集の自動記録（post-edit の「X を編集」。`source: hook:post-edit`、または `metadata.action: edit` の work）も
   最近の作業に含める。既定は含めない（中身が薄く、注入の枠を占めていたため。検索では引ける）
@@ -1079,7 +1143,8 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 
 #### クエリとの照合（`/search` と `/context` 共通）
 
-実装は `memory-service/text_match.py`。追加の依存は無い。
+実装は `memory-service/src/core/text_match.ts`。追加の依存は無い。照合に使う正規化した本文とタグは、保存のときに
+`content_norm`・`tags_norm` の列に作っておき、SQL で「語が含まれるか」だけを調べる（候補の本文は読まない）。
 
 1. **検索語を取り出す**: クエリを NFKC で正規化し、小文字にする。そのうえで次を検索語にする。
    - 英数字の語（2文字以上。`isac-pr-review-v2` のように記号でつながった語は、部品も弱い重みで足す）
@@ -1098,7 +1163,7 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 （同じ種類は 1 時間に 1 回。プロジェクト ID も出す）、`GET /health` の `candidate_pressure` に種類（`search`・`context:global`・
 `context:project_recent` など）ごとの件数と上限を載せる（認証なしで読めるので、プロジェクト名は載せない）。セッション開始時の 1 行と
 `isac status` にも出る。上限ちょうど（`reached: true`）なら、それより古い・重要度の低い記憶は照合されていない。対応は、
-`memory-service/main.py` の `SEARCH_MAX_CANDIDATES` / `CONTEXT_MAX_CANDIDATES` を上げる（応答時間を `/context` の 5 秒の打ち切りと比べて
+`memory-service/src/core/constants.ts` の `SEARCH_MAX_CANDIDATES` / `CONTEXT_MAX_CANDIDATES` を上げる（イメージを作り直す。応答時間を `/context` の 5 秒の打ち切りと比べて
 確かめる）か、古い記憶を整理する。前後は `scripts/eval-context.py --compare` で比べる（[EVAL_context.md](EVAL_context.md)）。
 
 > 以前は、クエリと本文を空白で区切った単語の一致だけで照合していた。日本語の文には空白がほとんど無いため、日本語のクエリはほぼ一致せず、一致0件のときの重要度順の一覧が毎回返っていた。
@@ -1110,7 +1175,7 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 印が付いても廃止はしない。`/context` で注入されるときに「⚠️要確認: 理由」と表示され、その話題で作業した人が判断する
 （確認の量を「全件」から「使われたものだけ」にする。設計は [DESIGN_auto_summary.md](DESIGN_auto_summary.md) §5）。
 
-- **印が付くとき**: 保存から1年たった決定・知見（起動時と、`/context` のついでに1時間に1回確かめる）。`POST /memory/{id}/feedback` で
+- **印が付くとき**: 保存から1年たった決定・知見（`/context` のついでに1時間に1回確かめる。`memory-service/src/routes/context.ts` の `flagAgedMemories`）。`POST /memory/{id}/feedback` で
   `stale` / `wrong` と報告されたとき。
 - **確認して問題なければ**: `PATCH /memory/{id}` に `{"review_flag": null}` を送る。確認した時刻が残り、そこから1年は経過年数による印は付かない。
 - **古ければ**: 廃止する（`PATCH /memory/{id}/deprecate`）か、新しい記憶で置き換える（`supersedes`）。
@@ -1155,13 +1220,14 @@ POST /memory/{id}/feedback
 **注意**:
 - `tags`と`add_tags`/`remove_tags`は同時に指定しないでください
 - `tags`を指定すると既存のタグは完全に置き換わります
-- 最大タグ数は10個です
+- 最大タグ数は10個です（小文字にして重複を除く。順は入力の順を保ち、先頭の10個が残る）
 - **metadata で更新できるのは `status` / `completed_at` / `priority` / `due_date` だけ**。`owner` などの保護フィールドや未知のキーは
   反映せず、応答の `ignored_fields`（例: `["metadata.owner"]`）と `warnings` で知らせる。送ったものが全部反映できないキーで、
   ほかに更新も無ければ 400（`detail.ignored_fields` と `detail.updatable_metadata_keys` つき）。以前は黙って無視して 200 を返していた
 - todo の `metadata.status` は `pending` / `done` のどちらか（それ以外は 422）
 - **`scope`, `scope_id`, `type`, `source`, `session_id` は変更不可**（イミュータブルフィールド）。これらを送信した場合、無視されて `warnings` フィールドで通知されます
 - スコープ変更が必要な場合は `POST /store` の `supersedes` を使って新規作成し旧記憶を廃止してください
+- 同じ記憶への更新が同時に来たら、読み直してやり直す（3 回試しても重なり続けたら 409。版の履歴は欠けない）
 
 **レスポンス**:
 ```json
@@ -1170,7 +1236,9 @@ POST /memory/{id}/feedback
   "message": "Memory updated",
   "category": "backend",
   "tags": ["python", "api", "new-tag"],
-  "importance": 0.8
+  "importance": 0.8,
+  "revision": 2,
+  "provisional": false
 }
 ```
 
@@ -1182,7 +1250,9 @@ POST /memory/{id}/feedback
   "category": "backend",
   "tags": ["python", "api"],
   "importance": 0.8,
-  "warnings": ["scope, scope_id, type は変更できません（送信されたフィールドは無視されました）"]
+  "revision": 2,
+  "provisional": false,
+  "warnings": ["scope, scope_id, type, source, session_id は変更できません（送信されたフィールドは無視されました）"]
 }
 ```
 
@@ -1236,7 +1306,7 @@ POST /memory/{id}/feedback
         "owner": "user@example.com",
         "status": "pending"
       },
-      "created_at": "2026-02-05T10:00:00Z"
+      "created_at": "2026-02-05T10:00:00.000000"
     }
   ],
   "count": 1
@@ -1251,12 +1321,23 @@ POST /memory/{id}/feedback
 
 ```bash
 cd memory-service
-docker compose up -d
+docker compose up -d --build
 ```
 
-**ポート**: 8100（ホスト）→ 8000（コンテナ）
+**ポート**: 8100（ホスト。既定は `127.0.0.1` だけで待ち受ける）→ 8000（コンテナ）
 
 **データ永続化**: Docker Volume `isac-memory-data` に `/data/memory.db` を保存
+
+**イメージ**: `node:24-bookworm-slim` の 2 段ビルド（1 段目で `src/` を 1 つのファイルにまとめ、2 段目はそのファイルと `migrations/` だけを持つ）。
+イメージの中に curl も python も無いので、ヘルスチェックは `node -e "fetch(...)"` で行う（`docker-compose.yml`）。
+
+**起動時のマイグレーション**: 起動のたびに、`migrations/*.sql` のうちまだ当てていないものを番号順に当て（`schema_migrations` 表に記録）、
+検索用の列（`tokens`・`content_norm`・`tags_norm`）が空の記憶を埋めてから、リクエストを受け付ける。
+Python 版だった頃（v2 まで）のボリュームの `memory.db` も、そのまま開ける（初回の起動時に、足りない列の追加と検索用の列の埋め込みを行う。
+記憶が多いと、初回だけ起動に時間がかかる）。コンテナのログに `[migration] ...` と出る。
+`project_id` 列の頃（v1）の形式の DB は、そのままでは開けない（起動時にエラーで止まる。「[トラブルシューティング](#トラブルシューティング)」の 8）。
+
+**Cloudflare Workers + D1**: 同じソースを Cloudflare Workers + D1 でも動かせる（`src/entry-worker.ts`・`wrangler.toml`）。デプロイ・データの移行・バックアップの手順は [TEAM_SHARING.md](TEAM_SHARING.md)「6. Cloudflare で動かす」。
 
 ### 本番環境へのデプロイ
 
@@ -1297,7 +1378,7 @@ spec:
     spec:
       containers:
         - name: memory
-          image: isac-memory:2.0.0
+          image: isac-memory:3.0.0
           ports:
             - containerPort: 8000
           env:
@@ -1322,6 +1403,10 @@ spec:
 | `CORS_ORIGINS` | * | 許可するオリジン |
 | `RATE_LIMIT_REQUESTS` | 100 | レート制限（リクエスト数） |
 | `RATE_LIMIT_WINDOW` | 60 | レート制限（秒） |
+| `CANDIDATE_WARN_RATIO` | 0.8 | 照合の候補が上限のこの割合を超えたら、ログと `/health` の `candidate_pressure` で知らせる |
+| `REBUILD_DERIVED_COLUMNS` | (なし) | `true` で起動すると、全記憶の検索用の列（`tokens`・`content_norm`・`tags_norm`）を作り直す。本文やタグを Memory Service を通さずに書き換えた後（Python 版に戻して使った後、`sqlite3` での手作業の後）に 1 回だけ使い、終わったら外す |
+| `MIGRATIONS_DIR` | /app/migrations（イメージの既定） | マイグレーションの SQL の場所 |
+| `PORT` | 8000 | コンテナの中で待ち受けるポート |
 
 ---
 
@@ -1414,24 +1499,31 @@ SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 10;
 ### バックアップ
 
 ```bash
-# SQLiteファイルをバックアップ
-docker cp isac-memory:/data/memory.db ./backup/memory-$(date +%Y%m%d).db
-
-# または Docker Volume から直接
-cp /var/lib/docker/volumes/isac-memory-data/_data/memory.db ./backup/
+isac backup           # ~/.isac/backups/memory-YYYYmmdd-HHMMSS.db.gz に写しを作る
+isac backup --list    # 一覧
 ```
+
+`isac backup`（`.claude/hooks/memory-backup.py`。セッション開始時にも 24 時間ごとに自動で取る）は、動いているコンテナの中の `node`
+（`node:sqlite` の `backup()`）で整合した写しを作って取り出す。作り直していない古い（Python 版の）コンテナなら、`python3` で同じことをする。
+置き場所・世代の数・ログは [memory-service/README.md](../memory-service/README.md) の「バックアップと戻し方」。
+
+> **動いている間に `memory.db` だけをコピーしない**（`docker cp isac-memory:/data/memory.db ...` や、ボリュームの中のファイルの `cp`）。
+> v3.0.0 から SQLite を WAL モードで開くので、直近の書き込みは `memory.db-wal` の側にあり、`memory.db` だけの写しは古いか壊れていることがある。
 
 ### リストア
 
+今のデータは上書きされる（先に `isac backup` で今の状態も残しておくこと）。
+
 ```bash
-# サービス停止
-docker compose down
-
-# バックアップからリストア
-docker cp ./backup/memory-20260201.db isac-memory:/data/memory.db
-
+gunzip -c ~/.isac/backups/memory-YYYYmmdd-HHMMSS.db.gz > /tmp/restore.db
+# サービス停止（コンテナは消さない）
+docker compose -f memory-service/docker-compose.yml stop
+# バックアップからリストア（前の WAL のファイルが残っていれば消す。ファイルをコピーするだけなので、イメージは何でもよい）
+docker run --rm -v isac-memory-data:/data -v /tmp:/in node:24-bookworm-slim \
+  sh -c 'rm -f /data/memory.db-wal /data/memory.db-shm && cp /in/restore.db /data/memory.db'
 # サービス再開
-docker compose up -d
+docker compose -f memory-service/docker-compose.yml start
+rm /tmp/restore.db
 ```
 
 ### 期限切れデータのクリーンアップ
@@ -1457,11 +1549,17 @@ curl http://localhost:8100/health
 {
   "status": "healthy",
   "service": "isac-memory",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "auth_required": false,
-  "uptime_seconds": 123.4
+  "uptime_seconds": 123.4,
+  "candidate_pressure": {},
+  "underived_memories": 0
 }
 ```
+
+- `candidate_pressure`: 照合の候補が上限に近づいた種類（無ければ空。「クエリとの照合」の「上限に近づいたとき」）
+- `underived_memories`: 検索用の列（`content_norm` など）がまだ埋まっていない記憶の数。ふつうは 0。0 でなければ、その記憶は検索・注入に
+  当たらない（Memory Service を通さずに書かれた行）。コンテナを再起動すると起動時に埋める
 
 #### メトリクス収集（推奨）
 
@@ -1500,12 +1598,13 @@ docker logs isac-memory
 
 #### 2. 記憶が保存されない
 
-**症状**: `/store` API が 400 エラー
+**症状**: `/store` API が 400 / 422 エラー
 
 **確認ポイント**:
 - `scope` が `team` の場合、`scope_id` は必須
-- `type` は `decision`, `work`, `knowledge` のいずれか
+- `type` は `decision`, `work`, `knowledge`, `todo` のいずれか
 - `importance` は 0.0〜1.0 の範囲
+- `supersedes` は 50 件まで
 
 #### 3. コンテキストが取得できない
 
@@ -1543,6 +1642,25 @@ docker compose restart
 docker exec isac-memory ls -la /data/
 ```
 
+#### 6. 書き込みが 409（`ほかの書き込みと重なった。もう一度試すこと`）
+
+**症状**: `/store`・`/batch`・`PATCH /memory/{id}` が 409
+
+同じ記憶・同じ `key` への書き込みが同時に来て、3 回やり直しても重なり続けた。何も書かれていないので、少し待ってもう一度送る。
+
+#### 7. 保存した記憶が検索・注入に出てこない
+
+**確認ポイント**:
+- `curl http://localhost:8100/health` の `underived_memories` が 0 か。0 でなければ、検索用の列が埋まっていない記憶がある。
+  コンテナを再起動する（起動時に埋める）
+- 本文やタグを Memory Service を通さずに書き換えた（Python 版に戻して使った、`sqlite3` で直接書いた）なら、`docker-compose.yml` の
+  `environment` に `REBUILD_DERIVED_COLUMNS=true` を足して 1 回起動し、全記憶の検索用の列を作り直す（終わったら外す）
+
+#### 8. 起動しない（コンテナが再起動を繰り返す）
+
+**解決策**: `docker logs isac-memory` を見る。`マイグレーション ... に失敗した` などの起動時のエラーが出ていれば、その内容に従う。
+`この DB は古い形式（project_id の列）のまま` と出たら、v1 の頃の DB で、この版では直接は開けない（先に Python 版だった頃の Memory Service で 1 回起動して、今の形式に移す）。
+
 ---
 
 ## FAQ
@@ -1553,11 +1671,11 @@ docker exec isac-memory ls -la /data/
 
 ### Q: 複数人で同時に書き込んでも大丈夫？
 
-**A**: はい。SQLiteはACID準拠のため、複数人が同時に書き込んでもデータ整合性は保たれます。ただし、大規模チーム（50人以上）では、PostgreSQLへの移行を検討してください。
+**A**: はい。SQLiteはACID準拠のため、複数人が同時に書き込んでもデータ整合性は保たれます。同じ記憶・同じ `key` への書き込みが重なったときは、読み直して3回までやり直し、それでも重なり続けたら 409 を返します（何も書かれないので、もう一度送ってください）。ただし、大規模チーム（50人以上）では、PostgreSQLへの移行を検討してください。
 
 ### Q: トークン数はどのように計算される？
 
-**A**: OpenAIの `cl100k_base` エンコーディング（tiktoken）を使用しています。これはClaude APIでも近似的に有効です。
+**A**: OpenAIの `cl100k_base` エンコーディングを使用しています（`js-tiktoken` の表を使い、結合は自前。Python 版だった頃の tiktoken と同じ数になります。実装は `memory-service/src/core/tokens.ts`）。これはClaude APIでも近似的に有効です。
 
 ### Q: 記憶の重複を防ぐには？
 
@@ -1599,6 +1717,7 @@ curl "http://localhost:8100/export/my-project" > memories.json
 
 | バージョン | 日付 | 変更内容 |
 |-----------|------|----------|
+| 3.0.0 | 2026-12-03 | TypeScript（Hono + Node 24 + `node:sqlite`）に書き直し。API の形は変えていない。スキーマを `migrations/*.sql` に移し、検索用の列を追加。`/docs`・`/openapi.json` は廃止 |
 | 2.2.0 | 2026-02-05 | todoタイプ追加、/my/todosエンドポイント追加、metadata更新機能追加 |
 | 2.1.0 | 2026-02-02 | カテゴリ・タグ機能追加、自動タグ付け |
 | 2.0.0 | 2026-02-02 | マルチテナント対応、スコープ追加 |

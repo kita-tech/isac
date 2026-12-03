@@ -165,11 +165,11 @@ class TestClaudeIO:
         assert W.clean_tags([]) == [] and W.clean_tags(None) == []
 
     def test_categories_match_memory_service(self, W):
-        """ワーカーの分類の一覧が Memory Service の MemoryCategory と同じ（ずれると、送った分類が 422 で断られる）"""
+        """ワーカーの分類の一覧が Memory Service の MEMORY_CATEGORIES と同じ（ずれると、送った分類が 422 で断られる）"""
         import re
-        src = (HOOKS.parent.parent / "memory-service" / "main.py").read_text(encoding="utf-8")
-        body = src.split("class MemoryCategory(str, Enum):", 1)[1].split("\n\n\n", 1)[0]
-        server = re.findall(r'^\s+[A-Z_]+ = "([a-z]+)"', body, flags=re.M)
+        src = (HOOKS.parent.parent / "memory-service" / "src" / "core" / "constants.ts").read_text(encoding="utf-8")
+        body = src.split("export const MEMORY_CATEGORIES = [", 1)[1].split("] as const;", 1)[0]
+        server = re.findall(r'"([a-z]+)"', body)
         assert len(server) >= 15 and sorted(server) == sorted(W.CATEGORIES)
 
     def test_prompt_explains_category_and_tags(self, W):

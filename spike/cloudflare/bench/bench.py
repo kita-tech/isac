@@ -12,7 +12,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "memory-service"))
+# Python 版（memory-service/text_match.py）は切り替えで消したので、検証のときに取った写しを使う
+sys.path.insert(0, str(ROOT / "spike" / "cloudflare" / "py" / "src"))
 import text_match  # noqa: E402
 
 DATA = json.loads(Path(__file__).with_name("data.json").read_text())

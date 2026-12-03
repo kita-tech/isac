@@ -1,0 +1,336 @@
+// 入力の検証（Python 版の pydantic のモデルと同じ規則・同じエラーの種類と場所。test/golden.test.ts が正解データと突き合わせる）。
+// 検証ライブラリを使わないのは、エラーの形を今の API（422 の detail）に合わせるため。
+import { BATCH_MAX_OPERATIONS, CONTEXT_MAX_QUERY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES } from "./constants";
+import { pyLen } from "./py";
+
+export interface ValidationIssue {
+  type: string;
+  loc: (string | number)[];
+  msg: string;
+  input: unknown;
+  ctx?: Record<string, unknown>;
+}
+
+type Field =
+  | { kind: "str"; min?: number; max?: number; pattern?: string }
+  | { kind: "enum"; values: readonly string[] }
+  | { kind: "float"; ge?: number; le?: number }
+  | { kind: "int"; ge?: number; le?: number }
+  | { kind: "bool" }
+  | { kind: "strList" }
+  | { kind: "dict" }
+  | { kind: "model"; model: Model }
+  | { kind: "modelList"; model: Model; min?: number; max?: number };
+
+interface FieldSpec {
+  field: Field;
+  /** 必須（既定値なし） */
+  required?: boolean;
+  /** null を受け付ける（Optional[...]） */
+  nullable?: boolean;
+  /** 省略時の値を作る */
+  default?: () => unknown;
+}
+
+export type Model = Record<string, FieldSpec>;
+
+export type Validated<T> = { ok: true; value: T; fieldsSet: Set<string> } | { ok: false; errors: ValidationIssue[] };
+
+const TRUE_STRINGS = new Set(["1", "true", "t", "yes", "y", "on"]);
+const FALSE_STRINGS = new Set(["0", "false", "f", "no", "n", "off"]);
+
+function quoteList(values: readonly string[]): string {
+  const quoted = values.map((v) => `'${v}'`);
+  return quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function checkField(field: Field, input: unknown, loc: (string | number)[], errors: ValidationIssue[]): unknown {
+  const fail = (type: string, msg: string, ctx?: Record<string, unknown>) => {
+    errors.push({ type, loc, msg, input, ...(ctx ? { ctx } : {}) });
+    return undefined;
+  };
+  switch (field.kind) {
+    case "str": {
+      if (typeof input !== "string") return fail("string_type", "Input should be a valid string");
+      const length = pyLen(input);
+      if (field.min !== undefined && length < field.min) {
+        return fail("string_too_short", `String should have at least ${plural(field.min, "character")}`, { min_length: field.min });
+      }
+      if (field.max !== undefined && length > field.max) {
+        return fail("string_too_long", `String should have at most ${plural(field.max, "character")}`, { max_length: field.max });
+      }
+      if (field.pattern !== undefined && !new RegExp(field.pattern).test(input)) {
+        return fail("string_pattern_mismatch", `String should match pattern '${field.pattern}'`, { pattern: field.pattern });
+      }
+      return input;
+    }
+    case "enum":
+      if (typeof input !== "string" || !field.values.includes(input)) {
+        return fail("enum", `Input should be ${quoteList(field.values)}`, { expected: quoteList(field.values) });
+      }
+      return input;
+    case "float": {
+      let value: number;
+      if (typeof input === "number") value = input;
+      else if (typeof input === "boolean") value = input ? 1 : 0;
+      else if (typeof input === "string") {
+        const text = input.trim();
+        if (!/^[+-]?(\d+\.?\d*([eE][+-]?\d+)?|\.\d+([eE][+-]?\d+)?)$/.test(text)) {
+          return fail("float_parsing", "Input should be a valid number, unable to parse string as a number");
+        }
+        value = Number(text);
+      } else return fail("float_type", "Input should be a valid number");
+      if (field.ge !== undefined && !(value >= field.ge)) {
+        return fail("greater_than_equal", `Input should be greater than or equal to ${field.ge}`, { ge: field.ge });
+      }
+      if (field.le !== undefined && !(value <= field.le)) {
+        return fail("less_than_equal", `Input should be less than or equal to ${field.le}`, { le: field.le });
+      }
+      return value;
+    }
+    case "int": {
+      let value: number;
+      if (typeof input === "number") {
+        if (!Number.isInteger(input)) return fail("int_from_float", "Input should be a valid integer, got a number with a fractional part");
+        value = input;
+      } else if (typeof input === "boolean") value = input ? 1 : 0;
+      else if (typeof input === "string") {
+        const text = input.trim();
+        if (!/^[+-]?\d+(\.0*)?$/.test(text)) return fail("int_parsing", "Input should be a valid integer, unable to parse string as an integer");
+        value = Number(text.replace(/\.0*$/, ""));
+      } else return fail("int_type", "Input should be a valid integer");
+      if (field.ge !== undefined && !(value >= field.ge)) {
+        return fail("greater_than_equal", `Input should be greater than or equal to ${field.ge}`, { ge: field.ge });
+      }
+      if (field.le !== undefined && !(value <= field.le)) {
+        return fail("less_than_equal", `Input should be less than or equal to ${field.le}`, { le: field.le });
+      }
+      return value;
+    }
+    case "bool": {
+      if (typeof input === "boolean") return input;
+      if (typeof input === "number") {
+        if (input === 1) return true;
+        if (input === 0) return false;
+        return fail("bool_parsing", "Input should be a valid boolean, unable to interpret input");
+      }
+      if (typeof input === "string") {
+        const text = input.toLowerCase();
+        if (TRUE_STRINGS.has(text)) return true;
+        if (FALSE_STRINGS.has(text)) return false;
+        return fail("bool_parsing", "Input should be a valid boolean, unable to interpret input");
+      }
+      return fail("bool_type", "Input should be a valid boolean");
+    }
+    case "strList": {
+      if (!Array.isArray(input)) return fail("list_type", "Input should be a valid list");
+      return input.map((item, i) => checkField({ kind: "str" }, item, [...loc, i], errors));
+    }
+    case "dict":
+      if (input === null || typeof input !== "object" || Array.isArray(input)) return fail("dict_type", "Input should be a valid dictionary");
+      return input;
+    case "model":
+      return checkModel(field.model, input, loc, errors)?.value;
+    case "modelList": {
+      if (!Array.isArray(input)) return fail("list_type", "Input should be a valid list");
+      if (field.min !== undefined && input.length < field.min) {
+        return fail("too_short", `List should have at least ${plural(field.min, "item")} after validation, not ${input.length}`,
+          { field_type: "List", min_length: field.min, actual_length: input.length });
+      }
+      if (field.max !== undefined && input.length > field.max) {
+        return fail("too_long", `List should have at most ${plural(field.max, "item")} after validation, not ${input.length}`,
+          { field_type: "List", max_length: field.max, actual_length: input.length });
+      }
+      return input.map((item, i) => checkModel(field.model, item, [...loc, i], errors)?.value);
+    }
+  }
+}
+
+function checkModel(model: Model, input: unknown, loc: (string | number)[], errors: ValidationIssue[]):
+  { value: Record<string, unknown>; fieldsSet: Set<string> } | undefined {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+    errors.push({ type: "model_attributes_type", loc, msg: "Input should be a valid dictionary or object to extract fields from", input });
+    return undefined;
+  }
+  const source = input as Record<string, unknown>;
+  const value: Record<string, unknown> = {};
+  const fieldsSet = new Set<string>();
+  for (const [name, spec] of Object.entries(model)) {
+    if (!Object.prototype.hasOwnProperty.call(source, name)) {
+      if (spec.required) errors.push({ type: "missing", loc: [...loc, name], msg: "Field required", input });
+      else value[name] = spec.default ? spec.default() : null;
+      continue;
+    }
+    fieldsSet.add(name);
+    const raw = source[name];
+    value[name] = raw === null && spec.nullable ? null : checkField(spec.field, raw, [...loc, name], errors);
+  }
+  return { value, fieldsSet };
+}
+
+/** モデルに照らして検証する。fieldsSet は、リクエストに実際に入っていた項目（null と「項目なし」を区別するため） */
+export function validate<T>(model: Model, input: unknown): Validated<T> {
+  const errors: ValidationIssue[] = [];
+  const result = checkModel(model, input, [], errors);
+  if (errors.length || !result) return { ok: false, errors };
+  return { ok: true, value: result.value as T, fieldsSet: result.fieldsSet };
+}
+
+// ---- モデル（Python 版だった頃の main.py の pydantic のモデルと同じ項目・同じ順） ----
+
+const optStr = (max?: number, extra: Partial<{ min: number; pattern: string }> = {}): FieldSpec =>
+  ({ field: { kind: "str", max, ...extra }, nullable: true });
+const optCategory: FieldSpec = { field: { kind: "enum", values: MEMORY_CATEGORIES }, nullable: true };
+const flag: FieldSpec = { field: { kind: "bool" }, default: () => false };
+
+export const MemoryEntryModel: Model = {
+  content: { field: { kind: "str" }, required: true },
+  type: { field: { kind: "enum", values: MEMORY_TYPES }, default: () => "work" },
+  scope: { field: { kind: "enum", values: MEMORY_SCOPES }, default: () => "project" },
+  scope_id: optStr(),
+  importance: { field: { kind: "float", ge: 0, le: 1 }, default: () => 0.5 },
+  summary: optStr(),
+  metadata: { field: { kind: "dict" }, default: () => ({}) },
+  category: optCategory,
+  tags: { field: { kind: "strList" }, default: () => [] },
+  supersedes: { field: { kind: "strList" }, default: () => [] },
+  expires_at: optStr(),
+  source: optStr(64, { pattern: "^[a-z0-9:_\\-]+$" }),
+  session_id: optStr(128),
+  source_ref: optStr(500),
+  provisional: flag,
+  key: optStr(200, { min: 1 }),
+};
+
+export interface MemoryEntry {
+  content: string;
+  type: (typeof MEMORY_TYPES)[number];
+  scope: (typeof MEMORY_SCOPES)[number];
+  scope_id: string | null;
+  importance: number;
+  summary: string | null;
+  metadata: Record<string, unknown>;
+  category: string | null;
+  tags: string[];
+  supersedes: string[];
+  expires_at: string | null;
+  source: string | null;
+  session_id: string | null;
+  source_ref: string | null;
+  provisional: boolean;
+  key: string | null;
+}
+
+export const MemoryUpdateModel: Model = {
+  content: optStr(),
+  category: optCategory,
+  tags: { field: { kind: "strList" }, nullable: true },
+  add_tags: { field: { kind: "strList" }, nullable: true },
+  remove_tags: { field: { kind: "strList" }, nullable: true },
+  importance: { field: { kind: "float", ge: 0, le: 1 }, nullable: true },
+  summary: optStr(),
+  metadata: { field: { kind: "dict" }, nullable: true },
+  provisional: { field: { kind: "bool" }, nullable: true },
+  source_ref: optStr(500),
+  review_flag: optStr(undefined, { pattern: "^needs_review$" }),
+  review_reason: optStr(200),
+};
+
+export const ContextRequestModel: Model = {
+  query: { field: { kind: "str", min: 1, max: CONTEXT_MAX_QUERY_LENGTH }, required: true },
+  max_tokens: { field: { kind: "int", ge: 1, le: 100000 }, default: () => 2000 },
+  category: optCategory,
+  include_deprecated: flag,
+  session_id: optStr(128),
+  owner: optStr(320),
+  debug: flag,
+  include_edit_logs: flag,
+};
+
+export interface ContextRequest {
+  query: string;
+  max_tokens: number;
+  category: string | null;
+  include_deprecated: boolean;
+  session_id: string | null;
+  owner: string | null;
+  debug: boolean;
+  include_edit_logs: boolean;
+}
+
+export const BatchOperationModel: Model = {
+  op: { field: { kind: "str", pattern: "^(store|deprecate)$" }, required: true },
+  entry: { field: { kind: "model", model: MemoryEntryModel }, nullable: true },
+  id: optStr(),
+  superseded_by: optStr(),
+};
+
+export const BatchRequestModel: Model = {
+  operations: { field: { kind: "modelList", model: BatchOperationModel, min: 1, max: BATCH_MAX_OPERATIONS }, required: true },
+};
+
+export const FeedbackRequestModel: Model = {
+  verdict: { field: { kind: "str", pattern: "^(stale|wrong|useful)$" }, required: true },
+  reason: optStr(200),
+  session_id: optStr(128),
+};
+
+export const AuditRequestModel: Model = {
+  change_id: { field: { kind: "str", max: 64 }, required: true },
+  verdict: { field: { kind: "str", pattern: "^(correct|wrong)$" }, required: true },
+  note: optStr(500),
+};
+
+export const DeprecateRequestModel: Model = {
+  deprecated: { field: { kind: "bool" }, required: true },
+  superseded_by: optStr(),
+};
+
+// ---- クエリ文字列のモデル（GET のエンドポイント。値は文字列で届き、ここで変換する） ----
+
+export const ContextQueryModel: Model = {
+  query: { field: { kind: "str" }, required: true },
+  max_tokens: { field: { kind: "int", ge: 1, le: 100000 }, default: () => 2000 },
+  category: optCategory,
+  include_deprecated: flag,
+  session_id: optStr(),
+  owner: optStr(),
+  debug: flag,
+  include_edit_logs: flag,
+};
+
+export const SearchQueryModel: Model = {
+  query: { field: { kind: "str" }, required: true },
+  scope: { field: { kind: "enum", values: MEMORY_SCOPES }, nullable: true },
+  scope_id: optStr(),
+  type: { field: { kind: "enum", values: MEMORY_TYPES }, nullable: true },
+  category: optCategory,
+  tags: optStr(),
+  include_deprecated: flag,
+  source: optStr(),
+  session_id: optStr(),
+  provisional: { field: { kind: "bool" }, nullable: true },
+  fallback: { field: { kind: "bool" }, default: () => true },
+  review_flag: optStr(undefined, { pattern: "^needs_review$" }),
+  limit: { field: { kind: "int", le: 100 }, default: () => 10 },
+  offset: { field: { kind: "int", ge: 0 }, default: () => 0 },
+};
+
+export interface SearchQuery {
+  query: string;
+  scope: string | null;
+  scope_id: string | null;
+  type: string | null;
+  category: string | null;
+  tags: string | null;
+  include_deprecated: boolean;
+  source: string | null;
+  session_id: string | null;
+  provisional: boolean | null;
+  fallback: boolean;
+  review_flag: string | null;
+  limit: number;
+  offset: number;
+}

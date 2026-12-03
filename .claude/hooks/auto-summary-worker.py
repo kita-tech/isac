@@ -391,7 +391,7 @@ def extract_json(text: str) -> dict:
     return data
 
 
-# 記憶の分類。Memory Service の MemoryCategory（memory-service/main.py）と同じ並び（tests/test_auto_summary_worker.py が一致を確かめる）
+# 記憶の分類。Memory Service の MEMORY_CATEGORIES（memory-service/src/core/constants.ts）と同じ並び（tests/test_auto_summary_worker.py が一致を確かめる）
 CATEGORIES = ("backend", "frontend", "infra", "security", "database", "api", "ui", "test", "docs", "architecture",
               "github", "tooling", "process", "operations", "other")
 

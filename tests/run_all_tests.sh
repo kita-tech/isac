@@ -12,7 +12,8 @@
 #   --hooks-only    Hookテストのみ実行
 #   --integration   統合テストのみ実行
 #   --quick         Hookテストと統合テストのみ（pytest不要）
-#   --coverage      カバレッジ計測を有効化（HTMLレポート生成）
+#   --unit-only     Memory Service の単体テストのみ（Docker 必要）
+#   --coverage      Memory Service の単体テストのカバレッジを出す
 
 set -e
 
@@ -34,6 +35,8 @@ RUN_TODO=true
 RUN_CLI=true
 RUN_WORKFLOWS=true
 RUN_COVERAGE=false
+RUN_UNIT=false
+UNIT_ONLY=false
 
 for arg in "$@"; do
     case $arg in
@@ -82,6 +85,17 @@ for arg in "$@"; do
         --quick)
             RUN_API=false
             ;;
+        --unit-only)
+            # Memory Service の単体テストだけ（テスト用のサービスも jq も要らないので、引数を読み終えたら流して終わる）
+            UNIT_ONLY=true
+            RUN_API=false
+            RUN_UNIT=true
+            RUN_HOOKS=false
+            RUN_INTEGRATION=false
+            RUN_TODO=false
+            RUN_CLI=false
+            RUN_WORKFLOWS=false
+            ;;
         --coverage)
             RUN_COVERAGE=true
             ;;
@@ -95,13 +109,23 @@ for arg in "$@"; do
             echo "  --todo-only     Todoテストのみ実行"
             echo "  --cli-only      CLIテストのみ実行"
             echo "  --workflows-only Workflowテストのみ実行 (node必要。無ければスキップ)"
+            echo "  --unit-only     Memory Service の単体テストのみ (Docker 必要)"
             echo "  --quick         Hookテストと統合テストとTodoテストとCLIテストとWorkflowテストのみ (pytest不要)"
-            echo "  --coverage      カバレッジ計測を有効化 (HTMLレポート生成)"
+            echo "  --coverage      Memory Service の単体テストのカバレッジを出す"
             echo ""
             exit 0
             ;;
     esac
 done
+
+if [ "$UNIT_ONLY" = true ]; then
+    UNIT_ARGS=()
+    [ "$RUN_COVERAGE" = true ] && UNIT_ARGS+=("--coverage")
+    UNIT_STATUS=0
+    bash "$SCRIPT_DIR/test_service_unit.sh" "${UNIT_ARGS[@]}" || UNIT_STATUS=$?
+    # 77 = docker が無くて流せなかった（成功として扱わない）
+    exit "$UNIT_STATUS"
+fi
 
 # Workflow テストを1回走らせて結果を RESULTS に積む（node が無ければ SKIPPED。PASSED と表示しない）
 run_workflow_tests() {
@@ -242,6 +266,7 @@ if [ "$RUN_API" = true ]; then
         echo "  APIテストをスキップします"
         RUN_API=false
         API_SKIPPED=true
+        RUN_UNIT=true  # Memory Service の単体テストは pytest が無くても流せる
     else
         echo -e "${GREEN}✓ pytest: OK${NC}"
     fi
@@ -269,19 +294,8 @@ if [ "$RUN_API" = true ]; then
 
     cd "$PROJECT_DIR"
 
-    # カバレッジオプションの構築
-    PYTEST_OPTS="-v --tb=short"
-    if [ "$RUN_COVERAGE" = true ]; then
-        PYTEST_OPTS="$PYTEST_OPTS --cov=memory-service --cov-report=term-missing --cov-report=html"
-        echo -e "${YELLOW}カバレッジ計測を有効化${NC}"
-    fi
-
-    if pytest tests/test_memory_service.py tests/test_text_match.py tests/test_migrations.py tests/test_auto_summary_worker.py tests/test_memory_backup.py tests/test_eval_context.py tests/test_retag_memories.py tests/test_golden_fixtures.py $PYTEST_OPTS; then
+    if pytest tests/test_memory_service.py tests/test_auto_summary_worker.py tests/test_memory_backup.py tests/test_eval_context.py tests/test_retag_memories.py tests/test_export_for_d1.py -v --tb=short; then
         RESULTS+=("API Tests: ${GREEN}PASSED${NC}")
-        if [ "$RUN_COVERAGE" = true ]; then
-            echo ""
-            echo -e "${GREEN}カバレッジレポート生成完了: htmlcov/index.html${NC}"
-        fi
     else
         RESULTS+=("API Tests: ${RED}FAILED${NC}")
         EXIT_CODE=1
@@ -303,6 +317,30 @@ if [ "$RUN_API" = true ]; then
         RESULTS+=("Permission Tests: ${GREEN}PASSED${NC}")
     else
         RESULTS+=("Permission Tests: ${RED}FAILED${NC}")
+        EXIT_CODE=1
+    fi
+    echo ""
+fi
+
+# ========================================
+# Memory Service の単体テスト（Docker の中で流す。型検査を含む）
+# ========================================
+if [ "$RUN_API" = true ] || [ "$RUN_UNIT" = true ]; then
+    echo "========================================"
+    echo -e "${BLUE}1c. Memory Service 単体テスト${NC}"
+    echo "========================================"
+    echo ""
+
+    UNIT_STATUS=0
+    UNIT_ARGS=()
+    [ "$RUN_COVERAGE" = true ] && UNIT_ARGS+=("--coverage")
+    bash "$SCRIPT_DIR/test_service_unit.sh" "${UNIT_ARGS[@]}" || UNIT_STATUS=$?
+    if [ "$UNIT_STATUS" -eq 0 ]; then
+        RESULTS+=("Service Unit Tests: ${GREEN}PASSED${NC}")
+    elif [ "$UNIT_STATUS" -eq 77 ]; then
+        RESULTS+=("Service Unit Tests: ${YELLOW}SKIPPED (docker が無い)${NC}")
+    else
+        RESULTS+=("Service Unit Tests: ${RED}FAILED${NC}")
         EXIT_CODE=1
     fi
     echo ""
