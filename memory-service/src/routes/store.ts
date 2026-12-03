@@ -58,6 +58,9 @@ export async function prepareEntry(entry: MemoryEntry, user: CurrentUser): Promi
       hint: "内容を要約するか、複数の記憶に分割して保存してください",
     });
   }
+  if (entry.supersedes.length > MAX_SUPERSEDES) {
+    throw new HttpError(422, `supersedes は ${MAX_SUPERSEDES} 件まで（受け取った数: ${entry.supersedes.length}）`);
+  }
   if (entry.expires_at && !isIsoDatetime(entry.expires_at)) {
     throw new HttpError(422, "expires_at は ISO 8601 形式で指定してください（例: 2025-12-31T23:59:59）");
   }
@@ -110,10 +113,81 @@ export function saveRevisionStatement(row: MemoryRow, changedBy: string | null):
 }
 
 /**
- * 記憶 1 件の保存に要る行を読み、書く文を組み立てる（まだ書かない）。key があり、同じ key の有効な記憶があれば上書きになる。
- * prepareEntry を済ませた entry を渡すこと。返した文を 1 回の batch で実行する。
+ * 1 回の書き込み（/store の 1 件、/batch の全操作）が見る記憶の状態（§4.4）。
+ * DB から読んだ行に「この書き込みでこれから書く内容」を重ねて持つ。D1 では書き込みの途中で読み直せないので、
+ * 前の操作の結果（保存した記憶・廃止した記憶）を、後の操作はここから読む。
+ * 書く文は statements に、「読んだときから変わっていないこと」の確認は guards にためる。最後に guards → statements の順で 1 回の batch にする。
  */
-export async function planStore(db: Db, entry: MemoryEntry, user: CurrentUser): Promise<{ statements: Statement[]; result: StoreResult }> {
+export class MemoryView {
+  private rows = new Map<string, MemoryRow | null>();
+  /** DB から読んだときの版（この書き込みの中で作った記憶は入らない） */
+  private readRevisions = new Map<string, number>();
+  private guarded = new Set<string>();
+  readonly guards: Statement[] = [];
+  readonly statements: Statement[] = [];
+
+  constructor(private db: Db) {}
+
+  /** まだ読んでいない記憶をまとめて読む */
+  async load(ids: string[]): Promise<void> {
+    const missing = [...new Set(ids)].filter((id) => !this.rows.has(id));
+    for (const part of chunks(missing)) {
+      const rows = await this.db.all<MemoryRow>(`SELECT * FROM memories WHERE id IN (${part.map(() => "?").join(",")})`, part);
+      for (const id of part) this.rows.set(id, null);
+      for (const row of rows) this.remember(row);
+    }
+  }
+
+  private remember(row: MemoryRow): void {
+    this.rows.set(row.id, row);
+    this.readRevisions.set(row.id, row.revision || 1);
+  }
+
+  /** 記憶 1 件（無ければ null）。この書き込みの前の操作が書いた内容を反映している */
+  async get(id: string): Promise<MemoryRow | null> {
+    await this.load([id]);
+    return this.rows.get(id) ?? null;
+  }
+
+  /** 同じスコープで key が同じ有効な記憶（廃止済みは除く） */
+  async findActiveByKey(scope: string, scopeId: string | null, key: string): Promise<MemoryRow | null> {
+    const found = await this.db.all<MemoryRow>(
+      `SELECT * FROM memories WHERE scope = ? AND IFNULL(scope_id, '') = IFNULL(?, '') AND memory_key = ?
+       AND (deprecated IS NULL OR deprecated = FALSE)`, [scope, scopeId, key]);
+    for (const row of found) if (!this.rows.has(row.id)) this.remember(row);
+    for (const row of this.rows.values()) {
+      if (row && row.scope === scope && (row.scope_id ?? "") === (scopeId ?? "") && row.memory_key === key && !row.deprecated) return row;
+    }
+    return null;
+  }
+
+  /** この書き込みが書いた後の行を覚える */
+  set(row: MemoryRow): void {
+    this.rows.set(row.id, row);
+  }
+
+  /** 「DB から読んだときの版のまま、有効」でなければ、書き込み全体を取り消す確認を足す（この書き込みの中で作った記憶には要らない） */
+  guardUnchanged(id: string): void {
+    const revision = this.readRevisions.get(id);
+    if (revision === undefined || this.guarded.has(id)) return;
+    this.guarded.add(id);
+    this.guards.push(guard("id = ? AND COALESCE(revision, 1) = ? AND (deprecated IS NULL OR deprecated = FALSE)", [id, revision]));
+  }
+
+  /** 実行する文（確認が先） */
+  all(): Statement[] {
+    return [...this.guards, ...this.statements];
+  }
+}
+
+/** supersedes に書ける id の数（1 回の batch の文の数を抑える。§4.4） */
+export const MAX_SUPERSEDES = 50;
+
+/**
+ * 記憶 1 件の保存に要る行を読み、書く文を view に足す（まだ書かない）。key があり、同じ key の有効な記憶があれば上書きになる。
+ * prepareEntry を済ませた entry を渡すこと。
+ */
+export async function planStore(view: MemoryView, entry: MemoryEntry, user: CurrentUser): Promise<StoreResult> {
   const userId = user.userId;
   const now = nowIso();
   const warnings: string[] = [];
@@ -121,10 +195,7 @@ export async function planStore(db: Db, entry: MemoryEntry, user: CurrentUser): 
   // key が同じ有効な記憶（廃止済みは除く。廃止済みを生き返らせない）
   let existing: MemoryRow | null = null;
   if (entry.key) {
-    const rows = await db.all<MemoryRow>(
-      `SELECT * FROM memories WHERE scope = ? AND IFNULL(scope_id, '') = IFNULL(?, '') AND memory_key = ?
-       AND (deprecated IS NULL OR deprecated = FALSE)`, [entry.scope, entry.scope_id, entry.key]);
-    existing = rows[0] ?? null;
+    existing = await view.findActiveByKey(entry.scope, entry.scope_id, entry.key);
     // supersedes に自分自身が入っていれば、上書きではなく置き換え（新しい記憶を作り、古い方を廃止する）
     if (existing && entry.supersedes.includes(existing.id)) {
       // 他人の記憶は廃止できないので、同じ key の新しい記憶も作れない（一意の索引に必ずぶつかる）。やり直しても同じなので、ここで断る
@@ -155,20 +226,15 @@ export async function planStore(db: Db, entry: MemoryEntry, user: CurrentUser): 
   const tags = mergeTags(entry.tags, entry.content, filePath);
   const derived = derivedColumns(entry.content, tags);
 
-  const statements: Statement[] = [];
+  const statements = view.statements;
 
   // supersedes で指定された記憶を廃止する（重複・自分自身は除く）。key の一意の索引にぶつからないよう、保存より先に並べる
   const oldIds = [...new Set(entry.supersedes)].filter((id) => id !== memoryId);
-  const oldRows = new Map<string, { id: string; created_by: string | null }>();
-  for (const ids of chunks(oldIds)) {
-    const rows = await db.all<{ id: string; created_by: string | null }>(
-      `SELECT id, created_by FROM memories WHERE id IN (${ids.map(() => "?").join(",")})`, ids);
-    for (const row of rows) oldRows.set(row.id, row);
-  }
+  await view.load(oldIds);
   const supersededIds: string[] = [];
   const skipped: { id: string; reason: string }[] = [];
   for (const oldId of oldIds) {
-    const row = oldRows.get(oldId);
+    const row = await view.get(oldId);
     if (!row) {
       skipped.push({ id: oldId, reason: "not_found" });
     } else if (!user.isAdmin && row.created_by && row.created_by !== userId) {
@@ -176,6 +242,7 @@ export async function planStore(db: Db, entry: MemoryEntry, user: CurrentUser): 
       skipped.push({ id: oldId, reason: "permission_denied" });
     } else {
       statements.push({ sql: "UPDATE memories SET deprecated = TRUE, superseded_by = ? WHERE id = ?", params: [memoryId, oldId] });
+      view.set({ ...row, deprecated: 1, superseded_by: memoryId });
       supersededIds.push(oldId);
     }
   }
@@ -185,7 +252,7 @@ export async function planStore(db: Db, entry: MemoryEntry, user: CurrentUser): 
     // 上書き: 読んだときの版のまま（ほかの書き込みが先に入っていない）ことを確かめてから、前の版を残して置き換える。
     // source / session_id / 作成者・作成日時は変えない
     revision = (existing.revision || 1) + 1;
-    statements.unshift(guard("id = ? AND COALESCE(revision, 1) = ? AND (deprecated IS NULL OR deprecated = FALSE)", [existing.id, existing.revision || 1]));
+    view.guardUnchanged(existing.id);
     statements.push(saveRevisionStatement(existing, userId));
     statements.push({
       sql: `UPDATE memories
@@ -194,6 +261,11 @@ export async function planStore(db: Db, entry: MemoryEntry, user: CurrentUser): 
             WHERE id = ?`,
       params: [entry.content, summary, summarySource, entry.importance, JSON.stringify(entry.metadata), category, JSON.stringify(tags), expiresAt,
         entry.source_ref, entry.provisional ? 1 : 0, revision, derived.tokens, derived.content_norm, derived.tags_norm, memoryId],
+    });
+    view.set({
+      ...existing, content: entry.content, summary, summary_source: summarySource, importance: entry.importance, metadata: JSON.stringify(entry.metadata),
+      category, tags: JSON.stringify(tags), expires_at: expiresAt, source_ref: entry.source_ref, provisional: entry.provisional ? 1 : 0, revision,
+      tokens: derived.tokens,
     });
   } else {
     statements.push({
@@ -204,24 +276,28 @@ export async function planStore(db: Db, entry: MemoryEntry, user: CurrentUser): 
         JSON.stringify(tags), userId, now, expiresAt, entry.source, entry.session_id, entry.source_ref, entry.provisional ? 1 : 0, entry.key, summarySource,
         derived.tokens, derived.content_norm, derived.tags_norm],
     });
+    view.set({
+      id: memoryId, scope: entry.scope, scope_id: entry.scope_id, type: entry.type, content: entry.content, summary, importance: entry.importance,
+      metadata: JSON.stringify(entry.metadata), category, tags: JSON.stringify(tags), created_by: userId, created_at: now, expires_at: expiresAt,
+      deprecated: 0, superseded_by: null, source: entry.source, session_id: entry.session_id, source_ref: entry.source_ref,
+      provisional: entry.provisional ? 1 : 0, revision: 1, memory_key: entry.key, summary_source: summarySource,
+      review_flag: null, review_reason: null, review_flagged_at: null, tokens: derived.tokens,
+    });
   }
 
   return {
-    statements,
-    result: {
-      id: memoryId,
-      tokens: derived.tokens,
-      scope: entry.scope,
-      scope_id: entry.scope_id,
-      category,
-      tags,
-      message: `Memory ${existing ? "updated by key" : "stored"} (${entry.scope}/${entry.type})`,
-      superseded_ids: supersededIds,
-      skipped_supersedes: skipped,
-      warnings,
-      created: existing === null,
-      revision,
-    },
+    id: memoryId,
+    tokens: derived.tokens,
+    scope: entry.scope,
+    scope_id: entry.scope_id,
+    category,
+    tags,
+    message: `Memory ${existing ? "updated by key" : "stored"} (${entry.scope}/${entry.type})`,
+    superseded_ids: supersededIds,
+    skipped_supersedes: skipped,
+    warnings,
+    created: existing === null,
+    revision,
   };
 }
 
@@ -266,10 +342,11 @@ export async function storeMemory(c: Ctx): Promise<Response> {
   const db = c.get("db");
   const actor = actorOf(c.req.header("X-ISAC-Actor"));
   const result = await writeWithRetry(db, async () => {
-    const plan = await planStore(db, entry, user);
-    plan.statements.push(auditStatement(user.userId, plan.result.created ? "store_memory" : "upsert_memory", "memory", plan.result.id,
-      { actor, scope: entry.scope, type: entry.type, key: entry.key, superseded: plan.result.superseded_ids, skipped: plan.result.skipped_supersedes }, ip));
-    return plan;
+    const view = new MemoryView(db);
+    const stored = await planStore(view, entry, user);
+    view.statements.push(auditStatement(user.userId, stored.created ? "store_memory" : "upsert_memory", "memory", stored.id,
+      { actor, scope: entry.scope, type: entry.type, key: entry.key, superseded: stored.superseded_ids, skipped: stored.skipped_supersedes }, ip));
+    return { statements: view.all(), result: stored };
   });
   result.warnings = [...metadataWarnings, ...result.warnings];
   return c.json(result);

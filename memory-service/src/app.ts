@@ -5,7 +5,9 @@ import { type AppEnv, configOf, dbOf } from "./context";
 import { HttpError } from "./core/errors";
 import { candidatePressure, uptimeSeconds } from "./core/state";
 import { getContext, postContext } from "./routes/context";
+import { batchOperations } from "./routes/batch";
 import { getMemory } from "./routes/memory";
+import { deleteMemory, deprecateMemory, getMemoryRevisions, memoryFeedback, updateMemory } from "./routes/update";
 import { searchMemories } from "./routes/search";
 import { storeMemory } from "./routes/store";
 
@@ -41,7 +43,13 @@ export function createApp(): Hono<AppEnv> {
   });
 
   app.post("/store", storeMemory);
+  app.post("/batch", batchOperations);
   app.get("/memory/:id", getMemory);
+  app.patch("/memory/:id", updateMemory);
+  app.delete("/memory/:id", deleteMemory);
+  app.patch("/memory/:id/deprecate", deprecateMemory);
+  app.get("/memory/:id/revisions", getMemoryRevisions);
+  app.post("/memory/:id/feedback", memoryFeedback);
   app.get("/search", searchMemories);
   app.get("/context/:project_id", getContext);
   app.post("/context/:project_id", postContext);

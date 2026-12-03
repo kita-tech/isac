@@ -85,7 +85,7 @@ function isJsonContentType(header: string | undefined): boolean {
  * JSON の本文を読んで、モデルで検証する。失敗は 422。認証もここで行う（順序を Python 版に合わせるため）:
  * JSON として読めない本文は認証より先に 422、認証の失敗（401）は項目の検証（422）より先。
  */
-export async function readBody<T>(c: Ctx, model: Model): Promise<{ value: T; fieldsSet: Set<string> }> {
+export async function readBody<T>(c: Ctx, model: Model): Promise<{ value: T; fieldsSet: Set<string>; raw: unknown }> {
   const text = await c.req.text();
   let json: unknown;
   if (text === "") {
@@ -97,7 +97,7 @@ export async function readBody<T>(c: Ctx, model: Model): Promise<{ value: T; fie
     await currentUser(c);
     const result = validate<T>(model, text);
     if (!result.ok) throw validationError("body", result.errors);
-    return result;
+    return { ...result, raw: text };
   }
   try {
     json = JSON.parse(text);
@@ -110,7 +110,7 @@ export async function readBody<T>(c: Ctx, model: Model): Promise<{ value: T; fie
   await currentUser(c);
   const result = validate<T>(model, json);
   if (!result.ok) throw validationError("body", result.errors);
-  return result;
+  return { ...result, raw: json };
 }
 
 /** クエリ文字列をモデルで検証する（値はすべて文字列で届くので、数値・真偽値はモデルが変換する）。失敗は 422 */

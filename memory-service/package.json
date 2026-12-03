@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "esbuild src/entry-node.ts --bundle --platform=node --format=esm --outfile=dist/node.mjs --log-level=warning",
-    "test": "esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --out-extension:.js=.mjs --log-level=warning && node --test \"dist-test/*.test.mjs\""
+    "test": "esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --out-extension:.js=.mjs --log-level=warning && node --test --test-reporter=tap \"dist-test/*.test.mjs\""
   },
   "dependencies": {
     "hono": "4.13.23",

@@ -306,3 +306,247 @@ def test_empty_query_is_accepted_by_get(seeded: dict) -> None:
     py, ts = both("GET", "/search", params={"query": "", "scope_id": seeded["project"], "limit": 100})
     assert py.status_code == ts.status_code == 200
     assert_same_memories(py.json()["memories"], ts.json()["memories"], seeded["py_ids"], seeded["ts_ids"], "search 空のクエリ")
+
+
+# ---- 書き込みの操作（PATCH・廃止と復元・/batch・フィードバック・版の履歴・削除）の突き合わせ ----
+
+VOLATILE_KEYS = ("created_at", "changed_at", "review_flagged_at")
+
+
+def normalized(value, ids: dict[str, str]):
+    """応答から、実行ごとに変わる値を除く（id は名前に、時刻は除くか日付だけに、タグは並べ替える）"""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k in VOLATILE_KEYS:
+                out[k] = v is not None
+            elif k == "expires_at" and isinstance(v, str):
+                out[k] = v[:10]
+            elif k == "tags" and isinstance(v, list):
+                out[k] = sorted(v)  # Python 版は、PATCH の後のタグの順が決まっていない
+            else:
+                out[k] = normalized(v, ids)
+        return out
+    if isinstance(value, list):
+        return [normalized(v, ids) for v in value]
+    if isinstance(value, str):
+        for real, name in ids.items():
+            value = value.replace(real, name)
+    return value
+
+
+class Scenario:
+    """1 つのサービスに対して一連の操作を行い、応答を記録する"""
+
+    def __init__(self, url: str, project: str):
+        self.url, self.project, self.ids, self.log = url, project, {}, []
+
+    def call(self, label: str, method: str, path: str, name: str | None = None, **kwargs):
+        """要求を送り、(ラベル, 状態コード, 本文) を記録する。name を渡すと、応答の id にその名前を付ける"""
+        r = requests.request(method, f"{self.url}{path}", timeout=TIMEOUT, **kwargs)
+        try:
+            body = r.json()
+        except ValueError:
+            body = r.text
+        if name and isinstance(body, dict) and "id" in body:
+            self.ids[body["id"]] = f"<{name}>"
+        # /batch が新しく作った記憶にも、順に名前を付ける
+        if isinstance(body, dict) and isinstance(body.get("results"), list):
+            for item in body["results"]:
+                if isinstance(item, dict) and item.get("id") and item["id"] not in self.ids:
+                    self.ids[item["id"]] = f"<{label}#{item['index']}>"
+        self.log.append((label, r.status_code, body))
+        return body
+
+    def entry(self, content: str, **extra) -> dict:
+        return {"content": content, "type": "knowledge", "scope": "project", "scope_id": self.project, **extra}
+
+    def result(self) -> list:
+        return [(label, status, normalized(body, self.ids)) for label, status, body in self.log]
+
+
+def write_scenario(s: Scenario) -> None:
+    """書き込みの操作をひととおり行う"""
+    e = s.entry
+    a = s.call("store a", "POST", "/store", "a", json=e("最初の本文", key="k1", tags=["x"]))["id"]
+    M = f"/memory/{a}"
+    s.call("patch 本文・タグ・分類", "PATCH", M, json={"content": "書き直した本文\n2 行目", "tags": [" B ", "a", "a", "C", " "], "category": "api", "importance": 0.9, "summary": "書いた要約"})
+    s.call("get", "GET", M)
+    s.call("patch タグの追加と削除", "PATCH", M, json={"add_tags": ["New", "a"], "remove_tags": [" B", "none"]})
+    s.call("patch タグの削除だけ", "PATCH", M, json={"remove_tags": ["new"]})
+    s.call("patch tags があれば add は見ない", "PATCH", M, json={"tags": ["only"], "add_tags": ["ignored"]})
+    s.call("patch 空の add_tags", "PATCH", M, json={"add_tags": []})
+    s.call("patch metadata（更新できるキーとできないキー）", "PATCH", M, json={"metadata": {"priority": "high", "owner": "x", "zzz": 1, "due_date": None}})
+    s.call("patch metadata（できないキーだけ）", "PATCH", M, json={"metadata": {"owner": "x"}})
+    s.call("patch 空の metadata", "PATCH", M, json={"metadata": {}})
+    s.call("patch 変えられない項目つき", "PATCH", M, json={"scope": "global", "type": "work", "importance": 0.2})
+    s.call("patch 変えられない項目だけ", "PATCH", M, json={"session_id": "s"})
+    s.call("patch 何も無い", "PATCH", M, json={})
+    s.call("patch 空の本文", "PATCH", M, json={"content": " \n"})
+    s.call("patch 長すぎる本文", "PATCH", M, json={"content": "x" * 65537})
+    s.call("patch 範囲外の重要度", "PATCH", M, json={"importance": 2})
+    s.call("patch 一覧に無い分類", "PATCH", M, json={"category": "nope"})
+    s.call("patch 暫定と根拠", "PATCH", M, json={"provisional": True, "source_ref": "PR #1"})
+    s.call("patch 印を付ける", "PATCH", M, json={"review_flag": "needs_review", "review_reason": "確かめる"})
+    s.call("patch 不正な印", "PATCH", M, json={"review_flag": "other"})
+    s.call("get 印つき", "GET", M)
+    s.call("patch 印を外す", "PATCH", M, json={"review_flag": None})
+    s.call("patch 制御文字", "PATCH", M, json={"content": "NUL\x00 と ESC\x1b[31m と\ttab"})
+    s.call("get 制御文字", "GET", M)
+    s.call("revisions", "GET", f"{M}/revisions")
+    s.call("patch 無い記憶", "PATCH", "/memory/no-such-id", json={"content": "x"})
+    s.call("revisions 無い記憶", "GET", "/memory/no-such-id/revisions")
+
+    t = s.call("store todo", "POST", "/store", "todo", json=e("やること", type="todo", metadata={"owner": "me@example.com"}))["id"]
+    s.call("todo 完了", "PATCH", f"/memory/{t}", json={"metadata": {"status": "done", "completed_at": "2026-12-03T00:00:00Z"}})
+    s.call("todo get（期限が付く）", "GET", f"/memory/{t}")
+    s.call("todo 不正な状態", "PATCH", f"/memory/{t}", json={"metadata": {"status": "doing"}})
+    s.call("todo 不正な状態（数）", "PATCH", f"/memory/{t}", json={"metadata": {"status": 1}})
+    s.call("todo 未完了に戻す", "PATCH", f"/memory/{t}", json={"metadata": {"status": "pending"}})
+    s.call("todo get（期限が外れる）", "GET", f"/memory/{t}")
+
+    for label, body in (("stale", {"verdict": "stale", "reason": "  手順が変わった  "}), ("wrong", {"verdict": "wrong", "reason": "逆" * 300}),
+                        ("理由なし", {"verdict": "wrong"}), ("空白だけの理由", {"verdict": "stale", "reason": "  "}), ("useful", {"verdict": "useful"}),
+                        ("不正な判定", {"verdict": "bad"}), ("長い理由", {"verdict": "stale", "reason": "x" * 201}), ("空", {})):
+        s.call(f"feedback {label}", "POST", f"{M}/feedback", json=body)
+        s.call(f"feedback {label} の後", "GET", M)
+    s.call("feedback 無い記憶", "POST", "/memory/no-such-id/feedback", json={"verdict": "useful"})
+
+    s.call("廃止: 後継が無い", "PATCH", f"{M}/deprecate", json={"deprecated": True, "superseded_by": "no-such-id"})
+    s.call("廃止", "PATCH", f"{M}/deprecate", json={"deprecated": True, "superseded_by": t})
+    s.call("廃止の後", "GET", M)
+    s.call("廃止: もう一度", "PATCH", f"{M}/deprecate", json={"deprecated": True})
+    b = s.call("store b（同じ key。a は廃止済みなので新しく作る）", "POST", "/store", "b", json=e("b の本文", key="k1"))["id"]
+    s.call("復元: 同じ key の有効な記憶がある", "PATCH", f"{M}/deprecate", json={"deprecated": False})
+    s.call("b を廃止", "PATCH", f"/memory/{b}/deprecate", json={"deprecated": True})
+    s.call("復元", "PATCH", f"{M}/deprecate", json={"deprecated": False, "superseded_by": "ignored"})
+    s.call("復元の後", "GET", M)
+    s.call("廃止: 項目なし", "PATCH", f"{M}/deprecate", json={})
+    s.call("廃止: 無い記憶", "PATCH", "/memory/no-such-id/deprecate", json={"deprecated": True})
+
+    # /batch: 前の操作の結果を、後の操作が見る
+    r = s.call("batch 同じ key を 2 回（2 回目は上書き）と廃止", "POST", "/batch", json={"operations": [
+        {"op": "store", "entry": e("1 回目", key="t1")},
+        {"op": "store", "entry": e("2 回目", key="t1", summary="要約")},
+        {"op": "store", "entry": e("key なし")},
+        {"op": "deprecate", "id": b},
+        {"op": "deprecate", "id": b, "superseded_by": a},
+    ]})
+    t1 = r["results"][0]["id"]
+    s.ids[t1], s.ids[r["results"][2]["id"]] = "<t1>", "<nokey>"
+    s.call("batch の後: t1", "GET", f"/memory/{t1}")
+    s.call("batch の後: t1 の履歴", "GET", f"/memory/{t1}/revisions")
+    s.call("batch の後: b", "GET", f"/memory/{b}")
+    r = s.call("batch 既存の key の記憶を廃止してから、同じ key で保存（新しく作る）し、もう一度保存（それを上書き）", "POST", "/batch", json={"operations": [
+        {"op": "deprecate", "id": t1},
+        {"op": "store", "entry": e("t1 の後継", key="t1")},
+        {"op": "store", "entry": e("t1 の後継を上書き", key="t1", tags=["z"])},
+    ]})
+    t1b = r["results"][1]["id"]
+    s.ids[t1b] = "<t1b>"
+    s.call("t1b", "GET", f"/memory/{t1b}")
+    r = s.call("batch 自分自身を supersedes（置き換え）してから、同じ key で保存（置き換えた方を上書き）", "POST", "/batch", json={"operations": [
+        {"op": "store", "entry": e("t1b を置き換え", key="t1", supersedes=[t1b, "no-such-id", t1b])},
+        {"op": "store", "entry": e("置き換えた方を上書き", key="t1")},
+        {"op": "store", "entry": e("上書き済みの古い方をもう一度 supersedes", supersedes=[t1b])},
+    ]})
+    t1c = r["results"][0]["id"]
+    s.ids[t1c], s.ids[r["results"][2]["id"]] = "<t1c>", "<extra>"
+    s.call("t1b（廃止された）", "GET", f"/memory/{t1b}")
+    s.call("t1c", "GET", f"/memory/{t1c}")
+    s.call("batch 途中で失敗（無い記憶の廃止）", "POST", "/batch", json={"operations": [
+        {"op": "store", "entry": e("上書きされるはず", key="t1")}, {"op": "store", "entry": e("新規")}, {"op": "deprecate", "id": "no-such-id"}]})
+    s.call("失敗の後: t1c は変わっていない", "GET", f"/memory/{t1c}")
+    s.call("batch タイプの違う上書き", "POST", "/batch", json={"operations": [
+        {"op": "store", "entry": e("ok")}, {"op": "store", "entry": e("作業", key="t1", type="work")}]})
+    s.call("batch 同じ batch の中でタイプの違う上書き", "POST", "/batch", json={"operations": [
+        {"op": "store", "entry": e("知見", key="t9")}, {"op": "store", "entry": e("作業", key="t9", type="work")}]})
+    s.call("batch entry なし", "POST", "/batch", json={"operations": [{"op": "store"}]})
+    s.call("batch id なし", "POST", "/batch", json={"operations": [{"op": "store", "entry": e("ok")}, {"op": "deprecate"}]})
+    s.call("batch 空の本文", "POST", "/batch", json={"operations": [{"op": "store", "entry": e("  ")}]})
+    s.call("batch 不正な op", "POST", "/batch", json={"operations": [{"op": "delete", "id": a}]})
+    s.call("batch 不正な entry", "POST", "/batch", json={"operations": [{"op": "store", "entry": {"content": "x", "type": "bad"}}]})
+    s.call("batch 空", "POST", "/batch", json={"operations": []})
+    s.call("batch 項目なし", "POST", "/batch", json={})
+    s.call("batch 51 件", "POST", "/batch", json={"operations": [{"op": "store", "entry": e(f"n{i}")} for i in range(51)]})
+    s.call("batch todo（owner なしの警告）", "POST", "/batch", json={"operations": [{"op": "store", "entry": e("todo", type="todo")}]})
+    s.call("検索: 有効な記憶", "GET", "/search", params={"query": "*", "scope_id": s.project, "limit": 100})
+    s.call("検索: 廃止済みも", "GET", "/search", params={"query": "*", "scope_id": s.project, "limit": 100, "include_deprecated": "true"})
+
+    s.call("削除", "DELETE", M)
+    s.call("削除の後", "GET", M)
+    s.call("削除の後の履歴", "GET", f"{M}/revisions")
+    s.call("削除: もう一度", "DELETE", M)
+    s.call("同じ key で保存（削除したので新しく作れる）", "POST", "/store", "a2", json=e("a の後", key="k1"))
+
+
+def test_write_operations_match() -> None:
+    """PATCH・廃止と復元・/batch・フィードバック・版の履歴・削除の応答が、一連の操作を通して同じ"""
+    project = f"parity-w-{uuid.uuid4().hex[:8]}"
+    py, ts = Scenario(PY_URL, project), Scenario(TS_URL, project)
+    write_scenario(py)
+    write_scenario(ts)
+    a, b = py.result(), ts.result()
+    assert len(a) == len(b) > 80
+    for (label, status_a, body_a), (_, status_b, body_b) in zip(a, b):
+        if label.startswith("検索"):
+            # 並びは作成時刻の順。同じ batch の中の記憶は Python 版では同じ時刻になりうるので、集合として比べる
+            key = lambda m: json.dumps(m, sort_keys=True, ensure_ascii=False)
+            strip = lambda body: sorted(({k: v for k, v in m.items() if k not in ("tokens",)} for m in body["memories"]), key=key)
+            assert (status_a, strip(body_a)) == (status_b, strip(body_b)), label
+            continue
+        if status_a == 422 and isinstance(body_a.get("detail"), list):
+            strip = lambda errors: [{k: e.get(k) for k in ("type", "loc", "msg")} for e in errors]
+            assert (status_a, strip(body_a["detail"])) == (status_b, strip(body_b["detail"])), label
+            continue
+        assert (status_a, body_a) == (status_b, body_b), label
+
+
+# ---- 同時の書き込み（TypeScript 版だけ。Python 版は要求を 1 本ずつ処理するので、競合が起きない） ----
+
+def _in_parallel(count: int, send) -> list[requests.Response]:
+    """send(i) を count 本、同時に呼ぶ"""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        return list(pool.map(send, range(count)))
+
+
+def _assert_history_is_complete(memory_id: str, succeeded: int, created: int = 1) -> None:
+    """成功した書き込みの数だけ版が進み、履歴に抜けが無い"""
+    memory = requests.get(f"{TS_URL}/memory/{memory_id}", timeout=TIMEOUT).json()
+    history = requests.get(f"{TS_URL}/memory/{memory_id}/revisions", timeout=TIMEOUT).json()
+    assert memory["revision"] == succeeded + (1 - created)
+    assert [r["revision"] for r in history["revisions"]] == list(range(1, memory["revision"]))
+
+
+def test_concurrent_upserts_keep_one_memory_and_full_history() -> None:
+    """同じ key への同時の保存: 1 件の記憶になり、成功した数だけ版が進み、履歴が欠けない。重なり続けた分は 409 で、500 にはならない"""
+    project = f"parity-race-{uuid.uuid4().hex[:8]}"
+    responses = _in_parallel(8, lambda i: requests.post(f"{TS_URL}/store", timeout=TIMEOUT, json={
+        "content": f"同時の保存 {i}", "type": "knowledge", "scope": "project", "scope_id": project, "key": "same"}))
+    assert {r.status_code for r in responses} <= {200, 409}, [r.text[:200] for r in responses if r.status_code not in (200, 409)]
+    ok = [r.json() for r in responses if r.status_code == 200]
+    assert ok and len({r["id"] for r in ok}) == 1
+    assert sorted(r["revision"] for r in ok) == list(range(1, len(ok) + 1))
+    assert sum(r["created"] for r in ok) == 1
+    found = requests.get(f"{TS_URL}/search", params={"query": "*", "scope_id": project, "include_deprecated": "true"}, timeout=TIMEOUT).json()
+    assert found["count"] == 1
+    _assert_history_is_complete(ok[0]["id"], len(ok))
+
+
+def test_concurrent_patches_and_batches_keep_full_history() -> None:
+    """同じ記憶への同時の PATCH と /batch（key での上書き）: 成功した数だけ版が進み、履歴が欠けない"""
+    project = f"parity-race-{uuid.uuid4().hex[:8]}"
+    entry = {"content": "最初", "type": "knowledge", "scope": "project", "scope_id": project, "key": "k"}
+    memory_id = requests.post(f"{TS_URL}/store", json=entry, timeout=TIMEOUT).json()["id"]
+
+    def send(i: int) -> requests.Response:
+        if i % 2:
+            return requests.patch(f"{TS_URL}/memory/{memory_id}", json={"add_tags": [f"t{i}"]}, timeout=TIMEOUT)
+        return requests.post(f"{TS_URL}/batch", timeout=TIMEOUT, json={"operations": [{"op": "store", "entry": {**entry, "content": f"batch {i}"}}]})
+
+    responses = _in_parallel(8, send)
+    assert {r.status_code for r in responses} <= {200, 409}, [r.text[:200] for r in responses if r.status_code not in (200, 409)]
+    succeeded = sum(r.status_code == 200 for r in responses)
+    assert succeeded >= 1
+    _assert_history_is_complete(memory_id, succeeded, created=0)

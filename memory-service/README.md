@@ -392,7 +392,7 @@ TypeScript 版に切り替えるまで、両方のソースがこのディレク
 |------|------|
 | `src/core/` | 環境に依らない処理（検索の照合、トークン数、分類、予算内の選択、入力の検証、認証・権限） |
 | `src/db/` | DB の差し込み口（`sqlite.ts` = Node の `node:sqlite`、`d1.ts` = Cloudflare D1）とマイグレーションの適用 |
-| `src/routes/` | エンドポイント（いまあるのは `/store`・`GET /memory/{id}`・`/search`・`/context`。`/health` は `src/app.ts`） |
+| `src/routes/` | エンドポイント（いまあるのは `/store`・`/batch`・`GET/PATCH/DELETE /memory/{id}`・`/memory/{id}/deprecate`・`/revisions`・`/feedback`・`/search`・`/context`。`/health` は `src/app.ts`。残りは段階 3） |
 | `src/entry-node.ts` / `src/entry-worker.ts` | Docker 版・Cloudflare 版の入口 |
 | `migrations/` | スキーマ（両方の環境で同じ SQL を当てる） |
 | `test/` | 単体テストと、Python 版から作った正解データ（`fixtures/`） |

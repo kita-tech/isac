@@ -168,7 +168,9 @@ Memory Service を TypeScript に書き直している間（[設計](../docs/DES
 |------|------|
 | 単体テスト（`memory-service/test/golden.test.ts`） | 純粋な関数の出力が、Python 版から作った正解データ（`golden.json`）と一致する |
 | 単体テスト（`memory-service/test/app.test.ts`） | メモリ上の SQLite でアプリを動かす。認証（キーなし・誤ったキー・Bearer）、権限（メンバーでないプロジェクト・viewer・チーム・他人の記憶）、todo の owner の補完、同じ key への同時の保存、やり直しの上限で 409、DB の差し込み口のエラーの種類と取り消し、Python 版の DB へのマイグレーション、回数制限 |
-| 突き合わせ（`test_ts_parity.py`） | Python 版（8200）と TypeScript 版（8300）に同じ記憶を入れ、保存・取得・検索・注入・不正な入力への応答が同じことを確かめる。id・時刻のように実行ごとに変わる値は比べない。どちらかが動いていなければ飛ばす。別の向き先（Cloudflare のローカル環境など）には `ISAC_PARITY_TS_URL` で向ける |
+| 単体テスト（`memory-service/test/tokens.test.ts`） | トークン数の計算（区切りの無い長い本文が Python 版と同じ数で、実用的な時間で数えられる） |
+| 単体テスト（`memory-service/test/write.test.ts`） | 書き込みの操作。同時の PATCH・`/batch` と `/store` の競合で版と履歴が欠けない、`/batch` は失敗したら何も書かない、同じ `/batch` の中で前の操作の結果を後の操作が使う、他人の記憶への操作の拒否、本文・タグを変えたときの検索用の列 |
+| 突き合わせ（`test_ts_parity.py`） | Python 版（8200）と TypeScript 版（8300）に同じ記憶を入れ、保存・取得・検索・注入・不正な入力への応答が同じことを確かめる。PATCH・廃止と復元・`/batch`・フィードバック・版の履歴・削除は、一連の操作（約 90 回の要求）を両方に行って応答を比べる。同時の書き込み（TypeScript 版だけ）で版と履歴が欠けないことも見る。id・時刻のように実行ごとに変わる値は比べない。どちらかが動いていなければ飛ばす。別の向き先（Cloudflare のローカル環境など）には `ISAC_PARITY_TS_URL` で向ける |
 
 TypeScript 版のテスト用サービスは `memory-service/docker-compose.test-ts.yml`（プロジェクト名 `isac-memory-test-ts`。認証なし 8300・認証あり 8301）。
 まだ無いエンドポイント（段階 2・3 で足す）を使う既存の API テストは、TypeScript 版に向けると 404 で落ちる。
