@@ -35,13 +35,32 @@ interface MemoryUpdate {
   review_reason: string | null;
 }
 
-/** Python の repr に近い表記（エラーの文面用） */
-function pyRepr(value: unknown): string {
-  if (typeof value === "string") return `'${value}'`;
+/**
+ * Python の repr と同じ表記（エラーの文面用）。文字列は、' を含み " を含まなければ " で囲む。
+ * 小数の指数表記（1e-07 と 1e-7）と、JSON で 1.0 と書いた値（Python は 1.0、こちらは 1）は合わない（§13）。
+ */
+export function pyRepr(value: unknown): string {
+  if (typeof value === "string") {
+    const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
+    let out = "";
+    for (const ch of value) {
+      const code = ch.codePointAt(0)!;
+      if (ch === "\\") out += "\\\\";
+      else if (ch === quote) out += `\\${ch}`;
+      else if (ch === "\n") out += "\\n";
+      else if (ch === "\r") out += "\\r";
+      else if (ch === "\t") out += "\\t";
+      else if (code < 0x20 || (code >= 0x7f && code <= 0xa0) || code === 0xad) out += `\\x${code.toString(16).padStart(2, "0")}`;
+      else out += ch;
+    }
+    return `${quote}${out}${quote}`;
+  }
   if (value === null || value === undefined) return "None";
   if (value === true) return "True";
   if (value === false) return "False";
-  return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(pyRepr).join(", ")}]`;
+  if (typeof value === "object") return `{${Object.entries(value as object).map(([k, v]) => `${pyRepr(k)}: ${pyRepr(v)}`).join(", ")}}`;
+  return String(value);
 }
 
 /** タグを小文字にして前後の空白を除き、空を除く */

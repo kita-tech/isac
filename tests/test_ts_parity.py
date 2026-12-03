@@ -402,6 +402,8 @@ def write_scenario(s: Scenario) -> None:
     s.call("todo get（期限が付く）", "GET", f"/memory/{t}")
     s.call("todo 不正な状態", "PATCH", f"/memory/{t}", json={"metadata": {"status": "doing"}})
     s.call("todo 不正な状態（数）", "PATCH", f"/memory/{t}", json={"metadata": {"status": 1}})
+    for n, bad in enumerate(["it's", 'say "x"', "a'b\"c\\d\n", ["done"], {"a": [True, None]}, 1.5]):
+        s.call(f"todo 不正な状態（文面 {n}）", "PATCH", f"/memory/{t}", json={"metadata": {"status": bad}})
     s.call("todo 未完了に戻す", "PATCH", f"/memory/{t}", json={"metadata": {"status": "pending"}})
     s.call("todo get（期限が外れる）", "GET", f"/memory/{t}")
 

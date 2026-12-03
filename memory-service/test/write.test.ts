@@ -30,11 +30,12 @@ async function addUser(db: SqliteDb, id: string, projects: Record<string, string
 function client(db: SqliteDb, env: Partial<Bindings> = {}) {
   const app = createApp();
   const bindings: Bindings = { db, REQUIRE_AUTH: "true", ADMIN_API_KEY: ADMIN_KEY, RATE_LIMIT_REQUESTS: "0", ...env };
-  return async (method: string, path: string, opts: { key?: string; json?: unknown } = {}) => {
+  return async (method: string, path: string, opts: { key?: string; json?: unknown; raw?: string } = {}) => {
     const headers: Record<string, string> = {};
     if (opts.key) headers["X-API-Key"] = opts.key;
-    if (opts.json !== undefined) headers["Content-Type"] = "application/json";
-    const response = await app.fetch(new Request(`http://test${path}`, { method, headers, body: opts.json === undefined ? undefined : JSON.stringify(opts.json) }), bindings);
+    const sent = opts.raw ?? (opts.json === undefined ? undefined : JSON.stringify(opts.json));
+    if (sent !== undefined) headers["Content-Type"] = "application/json";
+    const response = await app.fetch(new Request(`http://test${path}`, { method, headers, body: sent }), bindings);
     const text = await response.text();
     let body: any = text;
     try { body = JSON.parse(text); } catch { /* JSON でない応答はそのまま */ }
@@ -184,8 +185,16 @@ test("権限: 他人の記憶は PATCH・削除・廃止・/batch の廃止が�
   assert.equal((await call("DELETE", `/memory/${id}`, { key: ADMIN_KEY })).status, 200);
 });
 
-test("認証なしの本文の誤りと順序: /batch・PATCH も、JSON の誤りは 422、キーなしは 401", async () => {
-  const call = client(newDb());
+test("本文の誤りと認証の順序: /batch・PATCH も、JSON として読めない本文は認証より先に 422、キーなしは 401、項目の誤りは認証の後に 422", async () => {
+  const db = newDb();
+  const call = client(db);
+  const alice = await addUser(db, "alice", { p1: "member" });
+  for (const [method, path] of [["POST", "/batch"], ["PATCH", "/memory/x"], ["PATCH", "/memory/x/deprecate"], ["POST", "/memory/x/feedback"]] as const) {
+    const broken = await call(method, path, { raw: "{broken" });
+    assert.deepEqual([broken.status, broken.body.detail[0].type], [422, "json_invalid"], `${method} ${path}: 壊れた JSON はキーなしでも 422`);
+    assert.equal((await call(method, path, { json: { operations: "x", importance: "x", deprecated: "x", verdict: 1 } })).status, 401, `${method} ${path}: 項目の誤りはキーなしなら 401`);
+    assert.equal((await call(method, path, { key: alice, json: { operations: "x", importance: "x", deprecated: "x", verdict: 1 } })).status, 422, `${method} ${path}: キーありなら 422`);
+  }
   assert.equal((await call("POST", "/batch", { json: { operations: [] } })).status, 401);
   assert.equal((await call("PATCH", "/memory/x", { json: { content: "x" } })).status, 401);
   assert.equal((await call("DELETE", "/memory/x")).status, 401);
@@ -193,7 +202,8 @@ test("認証なしの本文の誤りと順序: /batch・PATCH も、JSON の誤�
 });
 
 test("supersedes は 50 件まで。/batch では失敗した操作の番号つきで断る", async () => {
-  const call = client(newDb(), { REQUIRE_AUTH: "false" });
+  const db = newDb();
+  const call = client(db, { REQUIRE_AUTH: "false" });
   const ids = Array.from({ length: 51 }, (_, i) => `id-${i}`);
   assert.equal((await call("POST", "/store", { json: entry("p", "x", { supersedes: ids.slice(0, 50) }) })).status, 200);
   const tooMany = await call("POST", "/store", { json: entry("p", "x", { supersedes: ids }) });
@@ -201,6 +211,17 @@ test("supersedes は 50 件まで。/batch では失敗した操作の番号つ�
   assert.match(tooMany.body.detail, /50 件まで/);
   const batch = await call("POST", "/batch", { json: { operations: [{ op: "store", entry: entry("p", "ok") }, { op: "store", entry: entry("p", "x", { supersedes: ids }) }] } });
   assert.deepEqual([batch.status, batch.body.detail.failed_index], [422, 1]);
+  // 上限を大きく超える supersedes を、断る前に DB から読まない（読むのは上限の件数まで）
+  const realAll = db.all.bind(db);
+  let bound = 0;
+  db.all = async (sql: string, params?: unknown[]) => {
+    bound += params?.length ?? 0;
+    return realAll(sql, params) as never;
+  };
+  const huge = await call("POST", "/batch", { json: { operations: [{ op: "store", entry: entry("p", "x", { supersedes: Array.from({ length: 5000 }, (_, i) => `h-${i}`) }) }] } });
+  db.all = realAll;
+  assert.equal(huge.status, 422);
+  assert.ok(bound <= 60, `読んだ id の数: ${bound}`);
 });
 
 test("削除は履歴も消す。廃止済みの記憶の key は、復元のときに重なれば 409", async () => {

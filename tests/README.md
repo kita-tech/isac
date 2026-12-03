@@ -173,7 +173,7 @@ Memory Service を TypeScript に書き直している間（[設計](../docs/DES
 | 突き合わせ（`test_ts_parity.py`） | Python 版（8200）と TypeScript 版（8300）に同じ記憶を入れ、保存・取得・検索・注入・不正な入力への応答が同じことを確かめる。PATCH・廃止と復元・`/batch`・フィードバック・版の履歴・削除は、一連の操作（約 90 回の要求）を両方に行って応答を比べる。同時の書き込み（TypeScript 版だけ）で版と履歴が欠けないことも見る。id・時刻のように実行ごとに変わる値は比べない。どちらかが動いていなければ飛ばす。別の向き先（Cloudflare のローカル環境など）には `ISAC_PARITY_TS_URL` で向ける |
 
 TypeScript 版のテスト用サービスは `memory-service/docker-compose.test-ts.yml`（プロジェクト名 `isac-memory-test-ts`。認証なし 8300・認証あり 8301）。
-まだ無いエンドポイント（段階 2・3 で足す）を使う既存の API テストは、TypeScript 版に向けると 404 で落ちる。
+まだ無いエンドポイント（段階 3 で足す）を使う既存の API テストは、TypeScript 版に向けると 404 で落ちる。
 
 ### 起動時のデータ移行の単体テスト (`test_migrations.py`)
 

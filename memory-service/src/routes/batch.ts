@@ -7,7 +7,7 @@ import { actorOf } from "../core/classify";
 import { HttpError } from "../core/errors";
 import { checkRateLimit } from "../core/state";
 import { BatchRequestModel, type MemoryEntry } from "../core/validate";
-import { MemoryView, type StoreResult, auditStatement, planStore, prepareEntry, writeWithRetry } from "./store";
+import { MAX_SUPERSEDES, MemoryView, type StoreResult, auditStatement, planStore, prepareEntry, writeWithRetry } from "./store";
 
 interface BatchOperation {
   op: "store" | "deprecate";
@@ -34,8 +34,10 @@ export async function batchOperations(c: Ctx): Promise<Response> {
 
   const results = await writeWithRetry(db, async () => {
     const view = new MemoryView(db);
-    // 廃止の対象と supersedes の対象を、先にまとめて読む（D1 では 1 件ずつ読むと往復が増える）
-    await view.load(body.operations.flatMap((op) => (op.op === "store" ? op.entry?.supersedes ?? [] : op.id ? [op.id] : [])));
+    // 廃止の対象と supersedes の対象を、先にまとめて読む（D1 では 1 件ずつ読むと往復が増える）。
+    // 件数の上限を超える supersedes は読まない（その操作は、下の prepareEntry が 422 で断る。断る前に大量に読まないため）
+    await view.load(body.operations.flatMap((op) =>
+      (op.op === "store" ? (op.entry?.supersedes ?? []).slice(0, MAX_SUPERSEDES) : op.id ? [op.id] : [])));
 
     const done: BatchResult[] = [];
     for (const [index, op] of body.operations.entries()) {
