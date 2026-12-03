@@ -23,6 +23,7 @@ case "$MAX_TOKENS" in
     ''|*[!0-9]*) MAX_TOKENS=2000 ;;
 esac
 if [ "${#MAX_TOKENS}" -gt 6 ] || [ "$MAX_TOKENS" -gt 100000 ]; then MAX_TOKENS=100000; fi
+MAX_TOKENS=$((10#$MAX_TOKENS))   # 先頭の 0 を落とす（0500 のままでは JSON の数として読めない）
 if [ "$MAX_TOKENS" -lt 1 ]; then MAX_TOKENS=1; fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）。プロジェクトに _memory.sh のリンクがまだ無い
