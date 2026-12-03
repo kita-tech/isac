@@ -2,7 +2,8 @@ version: '3.8'
 
 # テスト専用の docker-compose 設定
 # テスト用ポート: 8200（通常運用の 8100 と分離）
-# 認証を有効化し、テスト用の Admin API キーを設定
+# memory-test: 認証なし（既定の動作）。テスト用の Admin API キーを設定
+# memory-test-auth: 認証あり（REQUIRE_AUTH=true）。ポート 8201。権限のテスト（tests/test_permission.py）が使う
 
 services:
   memory-test:
@@ -28,6 +29,28 @@ services:
       retries: 3
       start_period: 3s
 
+  memory-test-auth:
+    build: .
+    container_name: isac-memory-test-auth
+    ports:
+      - "127.0.0.1:8201:8000"
+    volumes:
+      - memory-test-auth-data:/data
+    environment:
+      - DATABASE_PATH=/data/memory.db
+      - REQUIRE_AUTH=true
+      - ADMIN_API_KEY=isac_test_admin_key_12345
+      - RATE_LIMIT_REQUESTS=999999
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 3s
+
 volumes:
   memory-test-data:
     name: isac-memory-test-data
+  memory-test-auth-data:
+    name: isac-memory-test-auth-data

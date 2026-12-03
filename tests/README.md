@@ -4,7 +4,7 @@ ISAC の自動テストスイートです。
 
 ## 前提条件
 
-- Docker が起動していること（テスト用コンテナはポート 8200 で自動起動されます）
+- Docker が起動していること（テスト用コンテナはポート 8200 と 8201 で自動起動されます）
 - `jq` がインストールされていること
 - （APIテストのみ）`pytest` と `requests` がインストールされていること
 
@@ -19,6 +19,11 @@ pip install -r tests/requirements.txt
 
 > **注意**: テスト用 Memory Service はポート **8200** で起動します。
 > 通常運用（ポート 8100）とは分離されているため、テスト中も通常サービスに影響しません。
+> 認証あり（`REQUIRE_AUTH=true`）のサービスもポート **8201** で起動します（権限テストが使う）。
+
+> **別の URL のサービスに向ける**: pytest のテストは、環境変数 `ISAC_TEST_URL` で向き先を変えられます
+> （例: `ISAC_TEST_URL=http://localhost:8300 pytest tests/test_memory_service.py`）。
+> Memory Service の TypeScript 版（[設計](../docs/DESIGN_memory_service_ts.md)）に、同じテストを当てるために使います。
 
 > **手動起動時の注意**: `docker-compose.test.yml` のサービス名は `memory-test`（本番は `memory`）です。
 > 手動でテスト用コンテナを起動する場合は、必ず `-p` フラグでプロジェクト名を指定してください。
@@ -143,6 +148,17 @@ pytest tests/test_text_match.py -v
 | TestContextExcludesEditLogs | 編集の自動記録（source あり・なし）を /context の最近の作業に入れない、include_edit_logs で含める、検索では引ける、ほかの action の work は入れる |
 | TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）と、合成した評価用データでの上位3件の的中 |
 
+### 権限テスト (`test_permission.py`)
+
+認証あり（`REQUIRE_AUTH=true`）のサービス（ポート 8201）に向けて、認証なしの拒否、他人の記憶の廃止・置き換えの拒否、プロジェクトのメンバーでない利用者の拒否などを確かめる。`run_all_tests.sh` が `ISAC_TEST_URL` を 8201 に向けて実行する
+（単独で実行するときは `ISAC_TEST_URL=http://localhost:8201 pytest tests/test_permission.py -v`）。
+
+### 正解データのテスト (`test_golden_fixtures.py`)
+
+`memory-service/test/fixtures/golden.json`（Python 版の関数の出力を書き出したもの。TypeScript 版が同じ結果を返すことを確かめるのに使う）が、今の Python 版の出力と一致することを確かめる。Python 版の挙動を変えて食い違ったら、テストの冒頭の手順で作り直してコミットする。
+対象: 正規化・検索語の取り出し・順位とスコア・トークン数・カテゴリとタグの推定・要約・制御文字の除去・切り詰め・予算内の選択・入力の検証（通る／断る と、エラーの種類と場所）・Python に固有の挙動（空白の除去、丸め、日時の形式）。
+入力（`inputs.json`）は `scripts/make-golden-fixtures.py inputs` で作ったものを固定して使う。テスト用のコンテナの中で動かす（動いていなければ飛ばす）。
+
 ### 起動時のデータ移行の単体テスト (`test_migrations.py`)
 
 `memory-service/migrations.py` を sqlite3 のメモリ上の DB で確かめる（未完了の todo の期限、決定・知見の期限、1年たった記憶への印付け）（Memory Service の起動は不要。`--api-only` でも一緒に流れる）。
@@ -219,7 +235,7 @@ bash tests/run_all_tests.sh --help
 
 ### Memory Service に接続できない
 
-テストランナーはテスト用コンテナ（ポート 8200）を自動起動します。
+テストランナーはテスト用コンテナ（ポート 8200。認証ありは 8201）を自動起動します。
 手動で確認する場合:
 
 ```bash

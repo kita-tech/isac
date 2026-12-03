@@ -9,15 +9,17 @@ ISAC Memory Service API テスト
 
 前提条件:
     - Memory Service が http://localhost:8200 で起動していること
+      （別の URL のサービスに向けるときは、環境変数 ISAC_TEST_URL で指定する。TypeScript 版に同じテストを当てるために使う）
 """
 
+import os
 import pytest
 import re
 import requests
 import uuid
 from datetime import datetime
 
-BASE_URL = "http://localhost:8200"
+BASE_URL = os.environ.get("ISAC_TEST_URL", "http://localhost:8200")
 
 # サーバの sanitize_control_chars と同じ規則（タブ・改行・復帰を除く制御文字を除去）。
 # /store はこれらの制御文字を保存前に除去するため、round-trip 検証では期待値も同様に変換する。

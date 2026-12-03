@@ -127,7 +127,7 @@ isac/
 ├── memory-service/        # Memory Service (Docker)
 ├── templates/             # プロジェクトテンプレート
 ├── tests/                 # テストスイート
-└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、TypeScript 版と突き合わせる正解データの生成（make-golden-fixtures.py。docs/DESIGN_memory_service_ts.md）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定
