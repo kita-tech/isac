@@ -54,7 +54,9 @@ export async function searchMemories(c: Ctx): Promise<Response> {
   // 読める記憶だけ（global・自分のチーム・メンバーのプロジェクト）
   const readable = readableScopeFilter(user);
   let readableSql = readable.sql;
-  for (const value of readable.params) readableSql = readableSql.replace("?", () => p.add(value));
+  // 「?」を番号付き（?N）に置き換える。1 つずつ順に replace すると、2 つ目が、置き換えた後の「?N」の「?」に当たる
+  let nth = 0;
+  readableSql = readableSql.replace(/\?/g, () => p.add(readable.params[nth++]));
   where += readableSql;
   if (q.scope) where += ` AND scope = ${p.add(q.scope)}`;
   if (q.scope_id) where += ` AND scope_id = ${p.add(q.scope_id)}`;
