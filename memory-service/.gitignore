@@ -5,3 +5,4 @@ dist-test/
 .npm/
 .cache/
 wrangler.gate.toml
+.wrangler-migrate.log
