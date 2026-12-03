@@ -310,7 +310,7 @@ def test_empty_query_is_accepted_by_get(seeded: dict) -> None:
 
 # ---- 書き込みの操作（PATCH・廃止と復元・/batch・フィードバック・版の履歴・削除）の突き合わせ ----
 
-VOLATILE_KEYS = ("created_at", "changed_at", "review_flagged_at")
+VOLATILE_KEYS = ("created_at", "changed_at", "review_flagged_at", "last_accessed_at", "last_activity", "audited_at", "at", "api_key", "ip_address")
 
 
 def normalized(value, ids: dict[str, str]):
@@ -322,12 +322,12 @@ def normalized(value, ids: dict[str, str]):
                 out[k] = v is not None
             elif k == "expires_at" and isinstance(v, str):
                 out[k] = v[:10]
-            elif k == "tags" and isinstance(v, list):
+            elif k == "tags" and isinstance(v, list) and all(isinstance(t, str) for t in v):
                 out[k] = sorted(v)  # Python 版は、PATCH の後のタグの順が決まっていない
             else:
                 out[k] = normalized(v, ids)
         return out
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [normalized(v, ids) for v in value]
     if isinstance(value, str):
         for real, name in ids.items():
@@ -341,13 +341,19 @@ class Scenario:
     def __init__(self, url: str, project: str):
         self.url, self.project, self.ids, self.log = url, project, {}, []
 
-    def call(self, label: str, method: str, path: str, name: str | None = None, **kwargs):
-        """要求を送り、(ラベル, 状態コード, 本文) を記録する。name を渡すと、応答の id にその名前を付ける"""
+    def call(self, label: str, method: str, path: str, name: str | None = None, view=None, **kwargs):
+        """要求を送り、(ラベル, 状態コード, 本文) を記録する。name を渡すと、応答の id にその名前を付ける。
+
+        view を渡すと、記録するのは view(本文)（ほかのテストのデータが混ざる一覧から、このシナリオの分だけを取り出す）。返すのは元の本文。
+        """
         r = requests.request(method, f"{self.url}{path}", timeout=TIMEOUT, **kwargs)
         try:
             body = r.json()
         except ValueError:
             body = r.text
+        if view is not None and r.status_code == 200:
+            self.log.append((label, r.status_code, view(body)))
+            return body
         if name and isinstance(body, dict) and "id" in body:
             self.ids[body["id"]] = f"<{name}>"
         # /batch が新しく作った記憶にも、順に名前を付ける
@@ -552,3 +558,197 @@ def test_concurrent_patches_and_batches_keep_full_history() -> None:
     succeeded = sum(r.status_code == 200 for r in responses)
     assert succeeded >= 1
     _assert_history_is_complete(memory_id, succeeded, created=0)
+
+
+
+# ---- 管理・一覧・統計・自動整理の監査（段階 3） ----
+
+ADMIN = {"X-API-Key": os.environ.get("ISAC_PARITY_ADMIN_KEY", "isac_test_admin_key_12345")}
+
+
+def admin_scenario(s: Scenario, run: str) -> None:
+    """管理・一覧・統計・書き出しと取り込み・自動整理の監査をひととおり行う。run は、この実行だけの名前の印"""
+    e = s.entry
+    P, P2 = s.project, f"{s.project}-other"
+    team, alice, bob, viewer = f"team-{run}", f"alice-{run}", f"bob-{run}", f"viewer-{run}"
+    mine = lambda key, field: (lambda body: sorted((x for x in body[key] if run in str(x.get(field))), key=lambda x: str(x.get(field))))
+
+    # チームと利用者
+    s.call("team 作成", "POST", "/admin/teams", headers=ADMIN, json={"id": team, "name": "チーム"})
+    s.call("team 重複", "POST", "/admin/teams", headers=ADMIN, json={"id": team, "name": "x"})
+    s.call("team 項目なし", "POST", "/admin/teams", headers=ADMIN, json={"id": team})
+    s.call("team 一覧", "GET", "/admin/teams", headers=ADMIN, view=mine("teams", "id"))
+    keys = {}
+    for user, body in ((alice, {"team_id": team}), (bob, {}), (viewer, {"role": "viewer"})):
+        keys[user] = {"X-API-Key": s.call(f"user 作成 {user[:5]}", "POST", "/admin/users", headers=ADMIN, json={"id": user, **body})["api_key"]}
+    A, B, V = keys[alice], keys[bob], keys[viewer]
+    s.call("user 重複", "POST", "/admin/users", headers=ADMIN, json={"id": alice})
+    s.call("user 役割の誤り", "POST", "/admin/users", headers=ADMIN, json={"id": f"x-{run}", "role": "owner"})
+    s.call("user 無いチーム", "POST", "/admin/users", headers=ADMIN, json={"id": f"noteam-{run}", "team_id": f"none-{run}"})
+    s.call("user 一覧", "GET", "/admin/users", headers=ADMIN, view=mine("users", "id"))
+    for label, method, path in (("team 作成", "POST", "/admin/teams"), ("team 一覧", "GET", "/admin/teams"), ("user 作成", "POST", "/admin/users"),
+                                ("user 一覧", "GET", "/admin/users"), ("鍵の再発行", "POST", f"/admin/users/{bob}/regenerate-key"),
+                                ("監査ログ", "GET", "/admin/audit-logs"), ("掃除", "POST", "/cleanup"), ("取り込み", "POST", "/import")):
+        s.call(f"管理者でない: {label}", method, path, headers=A, **({"json": {"id": "x", "name": "x", "memories": []}} if method == "POST" else {}))
+    regenerated = s.call("鍵の再発行", "POST", f"/admin/users/{bob}/regenerate-key", headers=ADMIN)["api_key"]
+    s.call("古い鍵は使えない", "GET", f"/projects/{P}/members", headers=B)
+    B = {"X-API-Key": regenerated}
+    s.call("鍵の再発行（無い利用者）", "POST", f"/admin/users/none-{run}/regenerate-key", headers=ADMIN)
+
+    # プロジェクトのメンバー
+    s.call("member 追加（プロジェクトの管理者）", "POST", f"/projects/{P}/members", headers=ADMIN, json={"user_id": alice, "role": "admin"})
+    s.call("member 追加（管理者でないメンバーから）", "POST", f"/projects/{P}/members", headers=B, json={"user_id": bob})
+    s.call("member 追加（プロジェクトの管理者から）", "POST", f"/projects/{P}/members", headers=A, json={"user_id": bob})
+    s.call("member 追加（閲覧だけ）", "POST", f"/projects/{P}/members", headers=A, json={"user_id": viewer, "role": "viewer"})
+    s.call("member 重複", "POST", f"/projects/{P}/members", headers=A, json={"user_id": bob})
+    s.call("member 無い利用者", "POST", f"/projects/{P}/members", headers=A, json={"user_id": f"ghost-{run}"})
+    s.call("member 役割の誤り", "POST", f"/projects/{P}/members", headers=A, json={"user_id": bob, "role": "x"})
+    s.call("member 追加（別のプロジェクト）", "POST", f"/projects/{P2}/members", headers=ADMIN, json={"user_id": bob})
+    s.call("member 一覧", "GET", f"/projects/{P}/members", headers=V, view=lambda b: {**b, "members": sorted(b["members"], key=lambda m: m["user_id"])})
+    s.call("member 一覧（メンバーでない）", "GET", f"/projects/{P2}/members", headers=A)
+
+    # 記憶を入れる（自動整理の印つき・なし）
+    actor = {"X-ISAC-Actor": f"parity-{run}"}
+    auto = lambda h: {**h, **actor}
+    m1 = s.call("store m1（自動）", "POST", "/store", "m1", headers=auto(A), json=e("デプロイは金曜にしない", type="decision", tags=["deploy", "rule"], category="process", key="k1"))["id"]
+    s.call("store m1 上書き（自動）", "POST", "/store", headers=auto(A), json=e("デプロイは金曜と月曜にしない", type="decision", tags=["deploy"], key="k1"))
+    m2 = s.call("store m2", "POST", "/store", "m2", headers=B, json=e("ボブの知見", tags=["deploy", "bob"], importance=0.9))["id"]
+    s.call("store m3（m2 を置き換え。自動）", "POST", "/store", "m3", headers=auto(B), json=e("ボブの知見の改訂", tags=["bob"], supersedes=[m2]))
+    s.call("store 別のプロジェクト（自動）", "POST", "/store", "other", headers=auto(B), json={**e("別のプロジェクトの記憶"), "scope_id": P2})
+    g = s.call("store 全体共有（自動）", "POST", "/store", "g", headers=auto(A), json={"content": f"全体の知見 {run}", "type": "knowledge", "scope": "global", "tags": [f"g{run}"]})["id"]
+    s.call("store チーム", "POST", "/store", "team", headers=A, json={"content": "チームの知見", "type": "knowledge", "scope": "team", "tags": ["teamtag"]})
+    s.call("patch m1（自動）", "PATCH", f"/memory/{m1}", headers=auto(A), json={"importance": 0.8})
+    s.call("feedback 印つき（自動）", "POST", f"/memory/{m1}/feedback", headers=auto(B), json={"verdict": "stale", "reason": "古い"})
+    s.call("feedback 役に立った（自動）", "POST", f"/memory/{m1}/feedback", headers=auto(B), json={"verdict": "useful"})
+    s.call("batch（自動）", "POST", "/batch", headers=auto(A), json={"operations": [
+        {"op": "store", "entry": e("batch の 1 件目", key="bk")},
+        {"op": "store", "entry": e("batch の 2 件目（m1 を置き換え）", supersedes=[m1])},
+        {"op": "deprecate", "id": g}]})
+    s.call("廃止と復元（自動）", "PATCH", f"/memory/{g}/deprecate", headers=auto(A), json={"deprecated": False})
+    gone = s.call("store 消す記憶（自動）", "POST", "/store", "gone", headers=auto(A), json=e("消す記憶"))["id"]
+    s.call("削除", "DELETE", f"/memory/{gone}", headers=A)
+    for n, (owner, status) in enumerate((("alice@example.com", "pending"), ("alice@example.com", "done"), ("bob@example.com", "pending"))):
+        s.call(f"store todo {n}", "POST", "/store", f"todo{n}", headers=A, json=e(f"やること {n}", type="todo", metadata={"owner": owner, "status": status}))
+
+    # 一覧・統計
+    tags = lambda b: {**b, "tags": sorted(b["tags"], key=lambda t: (-t["count"], t["tag"]))}
+    s.call("tags（管理者）", "GET", f"/tags/{P}", headers=ADMIN, view=tags)
+    s.call("tags（メンバー）", "GET", f"/tags/{P}", headers=V, view=tags)
+    s.call("tags（メンバーでない）", "GET", f"/tags/{P2}", headers=A, view=tags)
+    s.call("tags（チーム）", "GET", f"/tags/{team}", headers=A, view=tags)
+    s.call("tags（チーム・ほかの人）", "GET", f"/tags/{team}", headers=B, view=tags)
+    s.call("categories", "GET", "/categories")
+    for status in ("pending", "done", "all", "x"):
+        s.call(f"todos {status}", "GET", "/my/todos", headers=A, params={"project_id": P, "owner": "alice@example.com", "status": status})
+    s.call("todos 既定", "GET", "/my/todos", headers=V, params={"project_id": P, "owner": "bob@example.com"})
+    s.call("todos owner なし", "GET", "/my/todos", headers=A, params={"project_id": P})
+    s.call("todos メンバーでない", "GET", "/my/todos", headers=A, params={"project_id": P2, "owner": "x"})
+    projects = lambda b: sorted((x for x in b if run in x["project_id"]), key=lambda x: x["project_id"])
+    s.call("projects（管理者）", "GET", "/projects", headers=ADMIN, view=projects)
+    s.call("projects（alice）", "GET", "/projects", headers=A, view=projects)
+    s.call("projects（bob）", "GET", "/projects", headers=B, view=projects)
+    suggest = lambda b: {**b, "suggestions": sorted(b["suggestions"], key=lambda x: (-x["similarity"], x["project_id"]))}
+    for name in (P, P[:-2], P.upper(), P + "zz", f"x{P}x"[2:], "zzzzzz", "", P[::-1]):
+        s.call(f"suggest {name.replace(run, 'RUN')!r}", "GET", "/projects/suggest", headers=B, params={"name": name}, view=suggest)
+    s.call("suggest name なし", "GET", "/projects/suggest", headers=B)
+    stats = lambda b: {"project_id": b["project_id"], "stats": {k: v for k, v in b["stats"].items() if k.startswith("project/")}, "project_total": b["by_scope"].get("project"),
+                       "consistent": b["total_memories"] == sum(b["by_type"].values()) == sum(b["by_scope"].values()) == sum(v["count"] for v in b["stats"].values())}
+    s.call("stats", "GET", f"/stats/{P}", headers=V, view=stats)
+    s.call("stats（廃止済みも）", "GET", f"/stats/{P}", headers=V, params={"include_deprecated": "true"}, view=stats)
+    s.call("stats メンバーでない", "GET", f"/stats/{P2}", headers=A)
+    s.call("stats 真偽値の誤り", "GET", f"/stats/{P}", headers=A, params={"include_deprecated": "maybe"})
+
+    # 自動で行われた変更
+    since = {"since": "2020-01-01T00:00:00", "actor": actor["X-ISAC-Actor"]}
+    # 並べる順は、id そのものではなく、id に付けた名前で決める（id は実行ごと・サービスごとに違う）
+    named = lambda i: s.ids.get(i, str(i))
+    order = lambda c: (c["kind"], named(c["memory_id"]), named(c["related_id"]))
+    change = lambda c: {**c, "change_id": c["change_id"].split(":")[1]}
+    changes = lambda b: {"count": b["count"], "changes": sorted((change(c) for c in b["changes"]), key=order)}
+    listed = s.call("変更の一覧（管理者）", "GET", "/auto-changes", headers=ADMIN, params={**since, "limit": 500}, view=changes)
+    for label, headers in (("alice", A), ("bob", B), ("閲覧だけ", V)):
+        s.call(f"変更の一覧（{label}）", "GET", "/auto-changes", headers=headers, params=since, view=changes)
+        s.call(f"変更の数（{label}）", "GET", "/auto-changes/summary", headers=headers, params=since, view=lambda b: {**b, "needs_review_total": b["needs_review_total"] >= 0})
+    s.call("変更の数（管理者）", "GET", "/auto-changes/summary", headers=ADMIN, params=since, view=lambda b: b["counts"])
+    for kind in ("superseded", "stored, flagged", "global_stored", "none"):
+        s.call(f"変更の一覧 kind={kind}", "GET", "/auto-changes", headers=ADMIN, params={**since, "kind": kind}, view=changes)
+    s.call("変更の一覧 limit=2 の件数", "GET", "/auto-changes", headers=ADMIN, params={**since, "limit": 2}, view=lambda b: b["count"])
+    for label, params in (("since なし", {}), ("since の誤り", {"since": "yesterday"}), ("limit 0", {**since, "limit": 0}), ("limit 501", {**since, "limit": 501})):
+        s.call(f"変更の一覧 {label}", "GET", "/auto-changes", headers=ADMIN, params=params)
+    s.call("変更の数 since の誤り", "GET", "/auto-changes/summary", headers=ADMIN, params={"since": "x"})
+    s.call("変更の一覧（ほかの actor）", "GET", "/auto-changes", headers=ADMIN, params={**since, "actor": f"nobody-{run}"})
+
+    # 抜き取りと監査
+    sample = lambda b: {"count": b["count"], "remaining": b["remaining_unaudited"],
+                        "changes": sorted(({**change(c), "memory": c.get("memory", "無い"), "related": c.get("related", "無い")} for c in b["changes"]), key=order)}
+    s.call("抜き取り（既定の種類・全部）", "GET", "/auto-changes/sample", headers=ADMIN, params={**since, "n": 50}, view=sample)
+    s.call("抜き取り（bob・全部の種類）", "GET", "/auto-changes/sample", headers=B, params={**since, "n": 50, "kind": "stored,updated,superseded,deprecated,flagged,global_stored"}, view=sample)
+    s.call("抜き取り 1 件の数", "GET", "/auto-changes/sample", headers=ADMIN, params={**since, "n": 1}, view=lambda b: (b["count"], b["remaining_unaudited"]))
+    s.call("抜き取り n=0", "GET", "/auto-changes/sample", headers=ADMIN, params={**since, "n": 0})
+    by_kind = {}
+    for c in sorted(listed["changes"], key=order):
+        by_kind.setdefault(c["audit_kind"], c["change_id"])
+    q = {"actor": actor["X-ISAC-Actor"]}
+    s.call("監査 正しい", "POST", "/auto-changes/audit", headers=A, params=q, json={"change_id": by_kind["superseded"], "verdict": "correct", "note": "よい"}, view=lambda b: {**b, "change_id": "ID"})
+    s.call("監査 誤り", "POST", "/auto-changes/audit", headers=ADMIN, params=q, json={"change_id": by_kind["global_stored"], "verdict": "wrong"}, view=lambda b: {**b, "change_id": "ID"})
+    s.call("監査 上書き", "POST", "/auto-changes/audit", headers=ADMIN, params=q, json={"change_id": by_kind["superseded"], "verdict": "wrong"}, view=lambda b: {**b, "change_id": "ID"})
+    s.call("監査 actor が違う", "POST", "/auto-changes/audit", headers=ADMIN, json={"change_id": by_kind["flagged"], "verdict": "correct"})
+    s.call("監査 無い変更", "POST", "/auto-changes/audit", headers=ADMIN, params=q, json={"change_id": "00000000:0", "verdict": "correct"})
+    s.call("監査 番号が無い", "POST", "/auto-changes/audit", headers=ADMIN, params=q, json={"change_id": by_kind["flagged"].split(":")[0] + ":99", "verdict": "correct"})
+    s.call("監査 判定の誤り", "POST", "/auto-changes/audit", headers=ADMIN, params=q, json={"change_id": by_kind["flagged"], "verdict": "maybe"})
+    s.call("変更の一覧（監査の結果つき）", "GET", "/auto-changes", headers=ADMIN, params={**since, "limit": 500}, view=changes)
+    s.call("抜き取り（監査済みは出ない）", "GET", "/auto-changes/sample", headers=ADMIN, params={**since, "n": 50}, view=sample)
+    s.call("監査の集計の形", "GET", "/auto-changes/audit-stats", headers=A,
+           view=lambda b: (sorted(b), b["audited"] == b["correct"] + b["wrong"], all(sorted(k) == ["correct", "error_rate", "wrong"] for k in b["by_kind"].values())))
+    s.call("監査の集計（先の日付から）", "GET", "/auto-changes/audit-stats", headers=A, params={"since": "9999"})
+
+    # 監査ログ（この実行の利用者の分だけ）
+    logs = lambda b: {"count": b["count"], "logs": [{k: v for k, v in log.items() if k != "id"} for log in b["logs"]]}
+    s.call("監査ログ（alice）", "GET", "/admin/audit-logs", headers=ADMIN, params={"user_id": alice, "limit": 1000}, view=logs)
+    s.call("監査ログ（bob・廃止だけ）", "GET", "/admin/audit-logs", headers=ADMIN, params={"user_id": bob, "action": "store_memory"}, view=logs)
+    s.call("監査ログ limit=1", "GET", "/admin/audit-logs", headers=ADMIN, params={"user_id": alice, "limit": 1}, view=lambda b: b["count"])
+    s.call("監査ログ limit の誤り", "GET", "/admin/audit-logs", headers=ADMIN, params={"limit": 1001})
+
+    # 書き出しと取り込み
+    exported = lambda b: {"project_id": b["project_id"], "memories": sorted((m for m in b["memories"] if m["scope"] == "project"), key=lambda m: m["content"]),
+                          "has_global": any(m["content"] == f"全体の知見 {run}" for m in b["memories"]), "count_ok": b["count"] == len(b["memories"])}
+    data = s.call("書き出し", "GET", f"/export/{P}", headers=V, view=exported)
+    s.call("書き出し メンバーでない", "GET", f"/export/{P2}", headers=A)
+    P3 = f"{P}-imported"
+    moved = [{**m, "id": f"{m['id'][:4]}{n:04d}", "scope_id": P3} for n, m in enumerate(sorted((m for m in data["memories"] if m["scope"] == "project"), key=lambda m: m["content"]))]
+    for n, m in enumerate(moved):
+        s.ids[m["id"]] = f"<imported{n}>"
+    s.call("取り込み", "POST", "/import", headers=ADMIN, json={"memories": moved})
+    s.call("取り込み（もう一度。同じ id は置き換え）", "POST", "/import", headers=ADMIN, json={"memories": moved[:2]})
+    s.call("取り込み（省略した項目は既定の値）", "POST", "/import", headers=ADMIN, json={"memories": [{"content": f"最小の取り込み {run}", "scope_id": P3}, {"content": "タグは文字列でも", "scope_id": P3, "tags": "[\"a\", \"b\"]"}]})
+    s.call("取り込み（空）", "POST", "/import", headers=ADMIN, json={})
+    s.call("取り込み（本文が配列）", "POST", "/import", headers=ADMIN, json=[1])
+    s.call("取り込んだ記憶の書き出し", "GET", f"/export/{P3}", headers=ADMIN,
+           view=lambda b: sorted(({k: v for k, v in m.items() if k != "id" or m["id"] in s.ids} for m in b["memories"] if m["scope"] == "project"), key=lambda m: m["content"]))
+    s.call("取り込んだ記憶が検索に当たる", "GET", "/search", headers=ADMIN, params={"query": f"最小の取り込み {run}", "scope_id": P3, "fallback": "false"},
+           view=lambda b: [(m["content"], m["type"], m["importance"], m["tokens"], m["revision"], m["expires_at"] is not None) for m in b["memories"]])
+    s.call("取り込んだ記憶の統計", "GET", f"/stats/{P3}", headers=ADMIN, params={"include_deprecated": "true"}, view=stats)
+
+    # 期限切れの掃除
+    old = s.call("store 期限切れ", "POST", "/store", "expired", headers=A, json=e("期限の切れた記憶", type="work", expires_at="2020-01-01T00:00:00"))["id"]
+    s.call("掃除", "POST", "/cleanup", headers=ADMIN, view=lambda b: (sorted(b), b["deleted"] >= 1))
+    s.call("掃除の後（消えている）", "GET", f"/memory/{old}", headers=ADMIN)
+    s.call("掃除の後（期限内は残る）", "GET", f"/memory/{m1}", headers=ADMIN)
+
+
+def test_admin_and_listing_operations_match() -> None:
+    """管理・一覧・統計・書き出しと取り込み・自動整理の監査の応答が、一連の操作を通して同じ"""
+    run = uuid.uuid4().hex[:8]
+    project = f"parity-adm-{run}"
+    py, ts = Scenario(PY_URL, project), Scenario(TS_URL, project)
+    admin_scenario(py, run)
+    admin_scenario(ts, run)
+    a, b = py.result(), ts.result()
+    assert len(a) == len(b) > 120
+    for (label, status_a, body_a), (_, status_b, body_b) in zip(a, b):
+        if status_a == 422 and isinstance(body_a, dict) and isinstance(body_a.get("detail"), list):
+            strip = lambda errors: [{k: e.get(k) for k in ("type", "loc", "msg")} for e in errors]
+            assert (status_a, strip(body_a["detail"])) == (status_b, strip(body_b["detail"])), label
+            continue
+        assert (status_a, body_a) == (status_b, body_b), label
+

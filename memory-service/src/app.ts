@@ -4,7 +4,10 @@ import { cors } from "hono/cors";
 import { type AppEnv, configOf, dbOf } from "./context";
 import { HttpError } from "./core/errors";
 import { candidatePressure, uptimeSeconds } from "./core/state";
+import { cleanupExpired, createTeam, createUser, exportMemories, getAuditLogs, importMemories, listTeams, listUsers, regenerateApiKey } from "./routes/admin";
+import { auditAutoChange, auditStats, autoChanges, autoChangesSample, autoChangesSummary } from "./routes/auto_changes";
 import { getContext, postContext } from "./routes/context";
+import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, suggestProject } from "./routes/projects";
 import { batchOperations } from "./routes/batch";
 import { getMemory } from "./routes/memory";
 import { deleteMemory, deprecateMemory, getMemoryRevisions, memoryFeedback, updateMemory } from "./routes/update";
@@ -53,6 +56,28 @@ export function createApp(): Hono<AppEnv> {
   app.get("/search", searchMemories);
   app.get("/context/:project_id", getContext);
   app.post("/context/:project_id", postContext);
+  app.get("/auto-changes/summary", autoChangesSummary);
+  app.get("/auto-changes", autoChanges);
+  app.get("/auto-changes/sample", autoChangesSample);
+  app.post("/auto-changes/audit", auditAutoChange);
+  app.get("/auto-changes/audit-stats", auditStats);
+  app.post("/admin/teams", createTeam);
+  app.get("/admin/teams", listTeams);
+  app.post("/admin/users", createUser);
+  app.get("/admin/users", listUsers);
+  app.post("/admin/users/:user_id/regenerate-key", regenerateApiKey);
+  app.get("/admin/audit-logs", getAuditLogs);
+  app.post("/projects/:project_id/members", addProjectMember);
+  app.get("/projects/:project_id/members", listProjectMembers);
+  app.get("/categories", listCategories);
+  app.get("/tags/:scope_id", listTags);
+  app.get("/my/todos", getMyTodos);
+  app.get("/projects", listProjects);
+  app.get("/projects/suggest", suggestProject);
+  app.get("/stats/:project_id", getStats);
+  app.post("/cleanup", cleanupExpired);
+  app.get("/export/:project_id", exportMemories);
+  app.post("/import", importMemories);
 
   // 登録してある経路に、違うメソッドで来たら 405、末尾に / を付けて来たら 307（FastAPI と同じ）。Hono はどちらも「無い経路」として扱う
   const registered = app.routes.filter((r) => r.method !== "ALL").map((r) => ({

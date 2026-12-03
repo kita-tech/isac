@@ -28,6 +28,11 @@ export class CurrentUser {
     return [...(await this.roles()).keys()].sort();
   }
 
+  /** このプロジェクトでの役割（メンバーでなければ null） */
+  async projectRole(projectId: string): Promise<string | null> {
+    return (await this.roles()).get(projectId) ?? null;
+  }
+
   async canAccessProject(projectId: string): Promise<boolean> {
     return this.isAdmin || (await this.roles()).has(projectId);
   }
@@ -84,6 +89,16 @@ export function readableScopeFilter(user: CurrentUser): { sql: string; params: u
   clauses.push("(scope = 'project' AND scope_id IN (SELECT project_id FROM project_members WHERE user_id = ?))");
   params.push(user.userId);
   return { sql: ` AND (${clauses.join(" OR ")})`, params };
+}
+
+/** 管理者（認証なしの既定を含む）でなければ 403 */
+export function requireAdmin(user: CurrentUser): void {
+  if (!user.isAdmin) throw new HttpError(403, "Admin access required");
+}
+
+/** プロジェクトのメンバー（管理者を含む）でなければ 403 */
+export async function requireProjectAccess(user: CurrentUser, projectId: string): Promise<void> {
+  if (!(await user.canAccessProject(projectId))) throw new HttpError(403, "No access to this project");
 }
 
 /** この利用者がこの記憶を読めるか（条件は readableScopeFilter と同じ） */

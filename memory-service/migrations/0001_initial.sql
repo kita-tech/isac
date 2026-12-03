@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS teams (
 
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
-    team_id TEXT REFERENCES teams(id),
+    team_id TEXT,
     api_key_hash TEXT UNIQUE,
     role TEXT DEFAULT 'member',
     created_at TEXT NOT NULL,
@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS project_members (
     project_id TEXT NOT NULL,
-    user_id TEXT REFERENCES users(id),
+    user_id TEXT,
     role TEXT DEFAULT 'member',
     created_at TEXT NOT NULL,
     PRIMARY KEY (project_id, user_id)

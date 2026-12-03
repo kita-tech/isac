@@ -1,0 +1,216 @@
+// 管理: チーム・利用者・監査ログ・期限切れの掃除・書き出しと取り込み（main.py の同名の処理の移植）。
+import { type Ctx, currentUser, readBody, readQuery } from "../context";
+import { requireAdmin, requireProjectAccess } from "../core/auth";
+import { hashApiKey } from "../core/auth-hash";
+import { MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES } from "../core/constants";
+import { HttpError } from "../core/errors";
+import { type MemoryRow, derivedColumns, generateId } from "../core/memory";
+import { nowIso } from "../core/time";
+import type { Model } from "../core/validate";
+import { DbError, type Statement } from "../db/types";
+import { auditStatement, defaultExpiresAt } from "./store";
+
+const USER_ROLES = ["admin", "member", "viewer"] as const;
+const requiredStr = { field: { kind: "str" }, required: true } as const;
+const optionalStr = { field: { kind: "str" }, nullable: true } as const;
+
+const TeamCreateModel: Model = { id: requiredStr, name: requiredStr };
+const UserCreateModel: Model = { id: requiredStr, team_id: optionalStr, role: { field: { kind: "enum", values: USER_ROLES }, default: () => "member" } };
+const AuditLogsQueryModel: Model = { limit: { field: { kind: "int", le: 1000 }, default: () => 100 }, user_id: optionalStr, action: optionalStr };
+
+/** API キーを作る（isac_ + 32 バイトの乱数の URL 用 Base64。Python 版の secrets.token_urlsafe(32) と同じ形） */
+function generateApiKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return `isac_${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+}
+
+/** 書き込みと監査ログを 1 つの batch で行う。同じ id が既にあれば 409 */
+async function insertOr409(c: Ctx, insert: Statement, audit: Statement | null, conflict: string): Promise<void> {
+  try {
+    await c.get("db").batch(audit ? [insert, audit] : [insert]);
+  } catch (e) {
+    if (e instanceof DbError && e.kind === "unique") throw new HttpError(409, conflict);
+    throw e;
+  }
+}
+
+/** POST /admin/teams */
+export async function createTeam(c: Ctx): Promise<Response> {
+  const { value: team } = await readBody<{ id: string; name: string }>(c, TeamCreateModel);
+  const user = await currentUser(c);
+  requireAdmin(user);
+  await insertOr409(c, { sql: "INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?)", params: [team.id, team.name, nowIso()] },
+    auditStatement(user.userId, "create_team", "team", team.id, null, null), "Team already exists");
+  return c.json({ message: "Team created", team_id: team.id });
+}
+
+/** GET /admin/teams */
+export async function listTeams(c: Ctx): Promise<Response> {
+  requireAdmin(await currentUser(c));
+  return c.json({ teams: await c.get("db").all("SELECT id, name, created_at FROM teams ORDER BY created_at DESC") });
+}
+
+/** POST /admin/users（API キーは、この応答でだけ返す。DB にはハッシュだけを置く） */
+export async function createUser(c: Ctx): Promise<Response> {
+  const { value: body } = await readBody<{ id: string; team_id: string | null; role: string }>(c, UserCreateModel);
+  const user = await currentUser(c);
+  requireAdmin(user);
+  const apiKey = generateApiKey();
+  await insertOr409(c, {
+    sql: "INSERT INTO users (id, team_id, api_key_hash, role, created_at) VALUES (?, ?, ?, ?, ?)",
+    params: [body.id, body.team_id, await hashApiKey(apiKey), body.role, nowIso()],
+  }, auditStatement(user.userId, "create_user", "user", body.id, null, null), "User already exists");
+  return c.json({ message: "User created", user_id: body.id, api_key: apiKey, warning: "Save this API key - it cannot be retrieved later" });
+}
+
+/** GET /admin/users */
+export async function listUsers(c: Ctx): Promise<Response> {
+  requireAdmin(await currentUser(c));
+  return c.json({ users: await c.get("db").all("SELECT id, team_id, role, created_at, last_accessed_at FROM users ORDER BY created_at DESC") });
+}
+
+/** POST /admin/users/{user_id}/regenerate-key */
+export async function regenerateApiKey(c: Ctx): Promise<Response> {
+  const user = await currentUser(c);
+  requireAdmin(user);
+  const userId = c.req.param("user_id")!;
+  const apiKey = generateApiKey();
+  const db = c.get("db");
+  const { changes } = await db.run("UPDATE users SET api_key_hash = ? WHERE id = ?", [await hashApiKey(apiKey), userId]);
+  if (changes === 0) throw new HttpError(404, "User not found");
+  await db.batch([auditStatement(user.userId, "regenerate_api_key", "user", userId, null, null)]);
+  return c.json({ message: "API key regenerated", user_id: userId, api_key: apiKey, warning: "Save this API key - it cannot be retrieved later" });
+}
+
+/** GET /admin/audit-logs */
+export async function getAuditLogs(c: Ctx): Promise<Response> {
+  requireAdmin(await currentUser(c));
+  const q = readQuery<{ limit: number; user_id: string | null; action: string | null }>(c, AuditLogsQueryModel);
+  let sql = "SELECT id, user_id, action, resource_type, resource_id, details, ip_address, created_at FROM audit_logs WHERE 1=1";
+  const params: unknown[] = [];
+  if (q.user_id) {
+    sql += " AND user_id = ?";
+    params.push(q.user_id);
+  }
+  if (q.action) {
+    sql += " AND action = ?";
+    params.push(q.action);
+  }
+  const rows = await c.get("db").all<Record<string, unknown>>(`${sql} ORDER BY created_at DESC LIMIT ?`, [...params, q.limit]);
+  const logs = rows.map((r) => (r.details ? { ...r, details: JSON.parse(r.details as string) } : r));
+  return c.json({ logs, count: logs.length });
+}
+
+/** POST /cleanup（期限切れの記憶を消す。全プロジェクトの記憶を消すので管理者だけ） */
+export async function cleanupExpired(c: Ctx): Promise<Response> {
+  const user = await currentUser(c);
+  requireAdmin(user);
+  const db = c.get("db");
+  const { changes } = await db.run("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at < ?", [nowIso()]);
+  await db.batch([auditStatement(user.userId, "cleanup_expired", null, null, { deleted_count: changes }, null)]);
+  return c.json({ deleted: changes });
+}
+
+/** GET /export/{project_id}（このプロジェクトの記憶と、全体共有の記憶） */
+export async function exportMemories(c: Ctx): Promise<Response> {
+  const user = await currentUser(c);
+  const projectId = c.req.param("project_id")!;
+  await requireProjectAccess(user, projectId);
+  const rows = await c.get("db").all<MemoryRow>(
+    `SELECT id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at
+     FROM memories WHERE scope_id = ? OR scope = 'global'`, [projectId]);
+  const memories = rows.map((row) => ({
+    id: row.id,
+    scope: row.scope,
+    scope_id: row.scope_id,
+    type: row.type,
+    content: row.content,
+    summary: row.summary,
+    importance: row.importance,
+    metadata: JSON.parse(row.metadata || "{}"),
+    category: row.category,
+    tags: JSON.parse(row.tags || "[]"),
+    created_by: row.created_by,
+    created_at: row.created_at,
+  }));
+  return c.json({ project_id: projectId, memories, count: memories.length });
+}
+
+/** 1 回の batch に入れる取り込みの件数（D1 は 1 回の batch の大きさに限りがある） */
+const IMPORT_CHUNK = 50;
+const isStringOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
+const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * 取り込む 1 件を、書き込む文にする。形の合わない項目は null を返して飛ばす（Python 版は、型の合わない値もそのまま
+ * 書き込んでいた。読むときに 500 になる記憶ができるので、ここで断る。§13）。
+ */
+function importStatement(m: unknown, userId: string): Statement | null {
+  if (!isPlainObject(m)) return null;
+  const get = (key: string, fallback: unknown) => (Object.prototype.hasOwnProperty.call(m, key) ? m[key] : fallback);
+  const id = get("id", generateId());
+  const scope = get("scope", "project");
+  const scopeId = get("scope_id", null);
+  const type = get("type", "work");
+  const content = get("content", "");
+  const summary = get("summary", null);
+  const importance = get("importance", 0.5);
+  const metadata = get("metadata", {});
+  const category = get("category", null);
+  const createdBy = get("created_by", userId);
+  const createdAt = get("created_at", nowIso());
+  let tags = get("tags", []);
+  if (typeof tags === "string") {
+    try {
+      tags = JSON.parse(tags);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof id !== "string" || id === "" || typeof content !== "string" || typeof createdAt !== "string") return null;
+  if (!MEMORY_SCOPES.includes(scope as never) || !MEMORY_TYPES.includes(type as never)) return null;
+  if (!isStringOrNull(scopeId) || !isStringOrNull(summary) || !isStringOrNull(createdBy)) return null;
+  if (category !== null && !MEMORY_CATEGORIES.includes(category as never)) return null;
+  if (typeof importance !== "number" || !Number.isFinite(importance)) return null;
+  if (!isPlainObject(metadata)) return null;
+  if (!Array.isArray(tags) || !tags.every((t) => typeof t === "string")) return null;
+  const derived = derivedColumns(content, tags as string[]);
+  return {
+    sql: `INSERT OR REPLACE INTO memories
+          (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at, tokens, content_norm, tags_norm)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [id, scope, scopeId, type, content, summary, importance, JSON.stringify(metadata), category, JSON.stringify(tags), createdBy, createdAt,
+      defaultExpiresAt(type as string, metadata), derived.tokens, derived.content_norm, derived.tags_norm],
+  };
+}
+
+/**
+ * POST /import（管理者だけ。id・作成者・スコープを指定して書き込め、既存の記憶を上書きできるため）。
+ * 同じ id の記憶は置き換える（版・廃止の印・key は初めの値に戻る。Python 版と同じ）。
+ */
+export async function importMemories(c: Ctx): Promise<Response> {
+  const { raw } = await readBody<Record<string, unknown>>(c, {}).catch((e) => {
+    // 本文は「辞書」として受ける（項目を持つモデルではない）ので、辞書でない本文の誤りの種類が違う
+    if (e instanceof HttpError && e.status === 422 && Array.isArray(e.detail) && e.detail[0]?.type === "model_attributes_type") {
+      throw new HttpError(422, [{ ...e.detail[0], type: "dict_type", msg: "Input should be a valid dictionary" }]);
+    }
+    throw e;
+  });
+  const user = await currentUser(c);
+  requireAdmin(user);
+  const data = raw as Record<string, unknown>;
+  const memories = Object.prototype.hasOwnProperty.call(data, "memories") ? data.memories : [];
+  if (!Array.isArray(memories)) throw new HttpError(422, "memories は配列で指定してください");
+  const statements = memories.map((m) => importStatement(m, user.userId)).filter((s): s is Statement => s !== null);
+  const db = c.get("db");
+  let imported = 0;
+  for (let i = 0; i < statements.length; i += IMPORT_CHUNK) {
+    const chunk = statements.slice(i, i + IMPORT_CHUNK);
+    await db.batch(chunk);
+    imported += chunk.length;
+  }
+  await db.batch([auditStatement(user.userId, "import_memories", null, null, { imported_count: imported }, null)]);
+  return c.json({ imported });
+}

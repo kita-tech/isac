@@ -7,7 +7,9 @@ export class SqliteDb implements Db {
 
   constructor(path: string) {
     this.raw = new DatabaseSync(path);
-    this.raw.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+    // 外部キーは確かめない（Python 版と同じ。node:sqlite の既定は「確かめる」で、Python 版が作った DB には
+    // users.team_id・project_members.user_id の REFERENCES が残っている）
+    this.raw.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = OFF;");
   }
 
   private exec(sql: string, params?: unknown[]): StatementResult {
