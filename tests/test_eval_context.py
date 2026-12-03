@@ -7,13 +7,14 @@ scripts/eval-context.py（記憶の注入の評価）のテスト
 
 import importlib.util
 import json
+import os
 import uuid
 from pathlib import Path
 
 import pytest
 import requests
 
-BASE_URL = "http://localhost:8200"
+BASE_URL = os.environ.get("ISAC_TEST_URL", "http://localhost:8200")
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "eval-context.py"
 
 
@@ -88,7 +89,7 @@ def seeded(E):
     try:
         requests.get(f"{BASE_URL}/health", timeout=2)
     except requests.RequestException:
-        pytest.skip("テスト用の Memory Service（8200）が動いていない")
+        pytest.skip(f"テスト用の Memory Service（{BASE_URL}）が動いていない")
     project = f"eval-{uuid.uuid4().hex[:8]}"
     word = f"zqx{uuid.uuid4().hex[:6]}"
 
