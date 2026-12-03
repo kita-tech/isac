@@ -20,10 +20,12 @@ pip install -r tests/requirements.txt
 > **注意**: テスト用 Memory Service はポート **8200** で起動します。
 > 通常運用（ポート 8100）とは分離されているため、テスト中も通常サービスに影響しません。
 > 認証あり（`REQUIRE_AUTH=true`）のサービスもポート **8201** で起動します（権限テストが使う）。
+> Cloudflare 版のテスト（下の「Cloudflare 版のテスト」）は、ポート **8210**（認証なし）と **8211**（認証あり）を使います。
 
 > **別の URL のサービスに向ける**: pytest のテストは、環境変数 `ISAC_TEST_URL` で向き先を変えられます
 > （例: `ISAC_TEST_URL=http://localhost:8787 pytest tests/test_memory_service.py`）。シェルのテストは `MEMORY_SERVICE_URL` です。
-> Cloudflare のローカル環境（`wrangler dev`）など、別の環境で動かした Memory Service に同じテストを当てるために使います。
+> Cloudflare のローカル環境（`wrangler dev`）など、別の環境で動かした Memory Service に同じテストを当てるために使います
+> （Cloudflare のローカル環境に向けて流すところまでは、`tests/test_service_worker.sh` が自動で行います）。
 
 > **手動起動時の注意**: `docker-compose.test.yml` のサービス名は `memory-test`（本番は `memory`）です。
 > 手動でテスト用コンテナを起動する場合は、必ず `-p` フラグでプロジェクト名を指定してください。
@@ -72,6 +74,9 @@ pytest tests/test_memory_service.py -v
 
 # Memory Service の単体テストのみ（型検査を含む。Docker の中で流すので node は不要）
 bash tests/test_service_unit.sh
+
+# Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要。node は不要）
+bash tests/test_service_worker.sh
 ```
 
 ## テスト内容
@@ -169,11 +174,32 @@ bash tests/test_service_unit.sh
 | `tokens.test.ts` | トークン数の計算（区切りの無い長い本文も、実用的な時間で正しく数えられる） |
 | `write.test.ts` | 書き込みの操作。同時の PATCH・`/batch` と `/store` の競合で版と履歴が欠けない、`/batch` は失敗したら何も書かない、同じ `/batch` の中で前の操作の結果を後の操作が使う、他人の記憶への操作の拒否、本文・タグを変えたときの検索用の列 |
 | `review.test.ts` | テストケースのレビュー（設計書 §21）で足したもの。監査ログの絞り込み、`/import` のタグの文字列と辞書でない本文、`/batch` の自動の変更の一覧と回数制限、メンバーの重複、マイグレーションの失敗の取り消し、時刻の繰り上がりと週の形式、真偽値・小数の変換 |
+| `gaps.test.ts` | テストの残りの穴（設計書 §21.2 の 10〜13）。`/context` が候補を読んだ直後に記憶が消されたときの 4 つの道（DB の差し込み口を包んで、その瞬間に消す。応答が、初めから無いときと同じになる）。記憶が数千件あっても、DB に送る文の数と本文まで読む行の数が増えないこと（候補の上限も）。Cloudflare の差し込み口（`db/d1.ts`）を D1 と同じ形の偽物で（真偽値の変換、`undefined` を断る、空の batch、失敗の種類、取り消し）。Cloudflare 版の入口（`entry-worker.ts`。認証の強制、`ALLOW_NO_AUTH`、呼び出し元の IP、回数制限を数えない）。Docker 版の入口（`entry-node.ts`）を別のプロセスで起動して、マイグレーション・`REBUILD_DERIVED_COLUMNS`・止める合図（SIGTERM・SIGINT）で DB を閉じて 0 で終わること・受け付けられないリクエストで落ちないこと |
 | `admin.test.ts` | 管理と取り込み。API キーは DB にハッシュだけを置く・再発行で古いキーが使えなくなる、外部キーを確かめない、形の合わない取り込みを飛ばす・取り込んだ記憶が検索に当たる、自動の変更の無作為の抜き取りと監査、期限切れの掃除 |
 
 正解データ（`memory-service/test/fixtures/golden.json`）は、Memory Service が Python で書かれていた頃の実装の出力を書き出したもの。
 TypeScript への書き直し（[設計](../docs/DESIGN_memory_service_ts.md)）で挙動が変わっていないことを確かめるのに使った。今は、後からの変更で
 挙動が変わらないことの確認に使う。**意図して挙動を変えるときは、変える項目の期待値を手で直す**（作り直す道具は、Python 版と一緒に消した）。
+
+### Cloudflare 版のテスト (`test_service_worker.sh`)
+
+`run_all_tests.sh` の「1d」（API テストと一緒に流れる。これだけ流すなら `--worker-only`）。Cloudflare 版（Workers + D1）を、
+Cloudflare のローカル実行環境（workerd。`wrangler dev`）で起動して、HTTP ごしのテストを向ける。Cloudflare の差し込み口（`src/db/d1.ts`）と
+入口（`src/entry-worker.ts`）を、本物の workerd と D1 の上で確かめる。Cloudflare のアカウントは要らず、wrangler は Docker の中
+（単体テストと同じビルドの段のイメージ）で動かすので、ホストに node も要らない。D1 のスキーマは、本番と同じく
+`wrangler d1 migrations apply` で作る（起動のたびに空から）。
+
+| 起動するもの | 設定 | 流すテスト |
+|------|------|------|
+| 認証なし（ポート 8210） | `ALLOW_NO_AUTH=true`（手元の検証用） | API テスト（`test_memory_service.py`） |
+| 認証あり（ポート 8211） | `REQUIRE_AUTH=false`・`ALLOW_NO_AUTH=1`・`RATE_LIMIT_REQUESTS=1` を渡す（どれも効かないことを見る） | 権限テスト（`test_permission.py`）と、Cloudflare 版に固有の動き（認証を外す設定を渡しても 401、回数制限を数えない、利用者が送った `x-isac-client-ip` を呼び出し元の IP として記録しない） |
+
+`--full` を付けると、Memory Service を使うほかのテスト（自動要約・評価・付け直しの pytest、フック・統合・Todo のシェル）も、
+認証なしの方に向けて流す（`run_all_tests.sh` からは付けない。時間がかかるため）。ポートは `ISAC_WORKER_TEST_PORT`・
+`ISAC_WORKER_TEST_AUTH_PORT` で変えられる。docker・pytest・jq のどれかが無いときは、流さずに終了コード 77 で終わる（`run_all_tests.sh` は SKIPPED と表示する）。
+
+確かめていないもの: 本番の Cloudflare（デプロイした Worker と、リモートの D1）。ローカルの workerd と D1 は本番と同じ実行環境の実装だが、
+CPU 時間の上限・D1 の 1 回の batch の文の数の上限などは本番でしか分からない。
 
 ### カバレッジ (`--coverage` → `test_service_coverage.sh`)
 
@@ -187,8 +213,12 @@ HTTP ごしのテスト（API・権限・フック・統合・Todo・CLI）と�
    `c8` でソースマップをたどって `src/` の行に戻し、ファイルごとの表を出す。ボリュームは最後に消す
 
 表の読み方: `% Lines` は行の割合、`% Branch` は分岐の割合。1 行に収まる分岐（`if (...) return` など）の通っていない側は、
-行の割合には出ず、分岐の割合と右端の `Uncovered Line #s` に出る。どのテストも読み込まないファイル（Cloudflare 版の入口
-`entry-worker.ts`）は表に出ない。`--unit-only --coverage` は、単体テストだけを Node 標準のカバレッジで測る（サービスを起動しない）。
+行の割合には出ず、分岐の割合と右端の `Uncovered Line #s` に出る。どのテストも読み込まないファイルは表に出ない。
+Cloudflare 版の差し込み口と入口（`db/d1.ts`・`entry-worker.ts`）の割合は、単体テスト（D1 の偽物を渡す `gaps.test.ts`）が通った分で、
+workerd の中で動いた分（`test_service_worker.sh`）は入らない。Docker 版の入口（`entry-node.ts`）は、テスト用のサービスの分が入る。
+**`--unit-only --coverage` の表（Node 標準のカバレッジ）は、通った行も「通っていない」と出すことがある**（✅ 同じ単体テストの生データを c8 で集計すると
+100% になる `routes/context.ts`・`db/d1.ts`・`entry-worker.ts` が、80.65%・88.89%・66.67% と出た。import・コメントの行まで未通過に数える）。
+行の単位で確かめるときは、合算の方（`--coverage`）を見ること。`--unit-only --coverage` は、単体テストだけを Node 標準のカバレッジで測る（サービスを起動しない）。
 
 ### 自動要約のワーカーのテスト (`test_auto_summary_worker.py`)
 
@@ -257,6 +287,7 @@ bash tests/run_all_tests.sh --help
 --integration  # 統合テストのみ
 --todo-only    # Todoテストのみ
 --unit-only    # Memory Service の単体テストのみ（Docker 必要）
+--worker-only  # Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要）
 --workflows-only  # Workflowスタブ実走テストのみ（node必要。無ければ SKIPPED と表示。Docker は起動しない）
 --coverage     # Memory Service のカバレッジを出す（HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ）
 ```

@@ -1694,6 +1694,50 @@ fi
 echo ""
 
 # ========================================
+# テスト19.9: Cloudflare 版のテスト（tests/test_service_worker.sh）の入口
+# ========================================
+echo -e "${BLUE}テスト19.9: Cloudflare 版のテストの入口${NC}"
+echo "----------------------------------------"
+
+# テストそのものは Docker と pytest が要るので、bash tests/run_all_tests.sh（--worker-only）で確かめる。ここでは入口だけを見る
+WORKER_SCRIPT="$SCRIPT_DIR/tests/test_service_worker.sh"
+WORKER_STATUS=0
+WORKER_OUT=$(bash "$WORKER_SCRIPT" --no-such-option 2>&1) || WORKER_STATUS=$?
+if [ "$WORKER_STATUS" -eq 1 ] && echo "$WORKER_OUT" | grep -q "使い方"; then
+    test_pass "知らない引数は、使い方を示して 1 で終わる（何も起動しない）"
+else
+    test_fail "知らない引数" "status=$WORKER_STATUS output=$WORKER_OUT"
+fi
+# docker が無いときは、流さずに 77 で終わる（0 で終わると、流していないのに成功に見える）
+WORKER_EMPTY_PATH=$(mktemp -d)
+for _tool in bash dirname; do ln -s "$(command -v "$_tool")" "$WORKER_EMPTY_PATH/$_tool"; done
+WORKER_STATUS=0
+WORKER_OUT=$(PATH="$WORKER_EMPTY_PATH" bash "$WORKER_SCRIPT" 2>&1) || WORKER_STATUS=$?
+rm -rf "$WORKER_EMPTY_PATH"
+if [ "$WORKER_STATUS" -eq 77 ] && echo "$WORKER_OUT" | grep -q "SKIPPED: docker が無い"; then
+    test_pass "docker が無ければ、流さずに 77 で終わる"
+else
+    test_fail "docker が無いとき" "status=$WORKER_STATUS output=$WORKER_OUT"
+fi
+# 認証なしで起動する（キーなしの呼び出しがすべて管理者になる）ので、このマシン自身からだけ受け付ける
+# （pytest の -p no:cacheprovider は対象にしない。ポートの指定は数字か変数で始まる）
+if grep -vE '^[[:space:]]*#' "$WORKER_SCRIPT" | grep -E -- '(^|[[:space:]])(-p|--publish)[[:space:]=]+"?[0-9$]' | grep -vq '127\.0\.0\.1:'; then
+    test_fail "Cloudflare 版のテストのポート" "127.0.0.1 以外で公開している"
+elif grep -vE '^[[:space:]]*#' "$WORKER_SCRIPT" | grep -qE -- '-p "127\.0\.0\.1:'; then
+    test_pass "Cloudflare 版のテスト用のサービスは、このマシン自身からだけ受け付ける"
+else
+    test_fail "Cloudflare 版のテストのポート" "ポートの公開（-p \"127.0.0.1:...）が見つからない"
+fi
+# 認証ありの方には、認証を外す設定を渡している（渡しても認証が有効なことを見るため。外すと、その確認が無くなる）
+if grep -q -- '--var ALLOW_NO_AUTH:1 --var REQUIRE_AUTH:false' "$WORKER_SCRIPT" && grep -q -- '--var RATE_LIMIT_REQUESTS:1' "$WORKER_SCRIPT"; then
+    test_pass "認証ありの方に、認証を外す設定と回数制限を渡している（効かないことを見る）"
+else
+    test_fail "Cloudflare 版のテストの設定" "認証ありの方の --var（ALLOW_NO_AUTH:1・REQUIRE_AUTH:false・RATE_LIMIT_REQUESTS:1）が無い"
+fi
+
+echo ""
+
+# ========================================
 # テスト19.7: Memory Service のヘルスチェックはイメージにあるコマンドで行う
 # ========================================
 echo -e "${BLUE}テスト19.7: Memory Service のヘルスチェック${NC}"

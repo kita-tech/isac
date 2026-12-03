@@ -453,6 +453,9 @@ bash tests/run_all_tests.sh
 
 # Memory Service の単体テストのみ（Docker の中で流す。ホストに node は要らない）
 bash tests/run_all_tests.sh --unit-only
+
+# Cloudflare 版（ローカルの workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要。アカウントは要らない）
+bash tests/run_all_tests.sh --worker-only
 ```
 
 ## ライセンス

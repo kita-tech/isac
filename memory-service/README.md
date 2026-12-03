@@ -429,6 +429,10 @@ v3.0.0 で Python（FastAPI）から書き直した。HTTP API は変えてい�
 bash tests/test_service_unit.sh
 bash tests/run_all_tests.sh --unit-only     # 同じものを、テスト全体の入口から
 
+# Cloudflare 版のテスト（Docker の中で wrangler dev を起動し、ローカルの workerd + D1 に API テストと権限テストを向ける。アカウントは要らない）
+bash tests/test_service_worker.sh
+bash tests/run_all_tests.sh --worker-only   # 同じものを、テスト全体の入口から
+
 # カバレッジ（HTTP ごしのテストと単体テストの合算。テスト全体を流し、最後にファイルごとの割合を出す。HTML レポートは無い）
 bash tests/run_all_tests.sh --coverage
 
