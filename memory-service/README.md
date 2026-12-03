@@ -405,7 +405,7 @@ docker compose -p isac-memory-test -f docker-compose.test.yml down -v
 ## ソースの構成と開発
 
 Memory Service は TypeScript（Hono）で書いてあり、Docker 版は Node 24 と Node 標準の SQLite（`node:sqlite`）で動く。
-同じソースを Cloudflare Workers + D1 でも動かせる（手順は別途まとめる）。
+同じソースを Cloudflare Workers + D1 でも動かせる（手順は [docs/TEAM_SHARING.md](../docs/TEAM_SHARING.md)「6. Cloudflare で動かす」）。
 v3.0.0 で Python（FastAPI）から書き直した。HTTP API は変えていない。設計と経緯は [docs/DESIGN_memory_service_ts.md](../docs/DESIGN_memory_service_ts.md)。
 
 | 場所 | 中身 |
@@ -438,4 +438,4 @@ bash tests/run_all_tests.sh --unit-only --coverage
 **SQL の書き方**: `src/routes/` は DB の差し込み口（`src/db/types.ts` の `Db`）だけを使う。Cloudflare D1 に無い機能（読んだ値を見て次の文を決める対話的な
 トランザクションなど）は使えない。「読む → 条件付きでまとめて書く → ぶつかったらやり直す」の形で書く（`src/routes/store.ts` の `writeWithRetry`）。
 
-Cloudflare 版は、認証を必ず有効にして動く（`ADMIN_API_KEY` は `wrangler secret put` で入れる）。デプロイの手順は別途まとめる。
+Cloudflare 版は、認証を必ず有効にして動く（`ADMIN_API_KEY` は `wrangler secret put` で入れる）。デプロイ・データの移行・バックアップの手順は [docs/TEAM_SHARING.md](../docs/TEAM_SHARING.md)「6. Cloudflare で動かす」。

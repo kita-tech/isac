@@ -152,7 +152,7 @@ Memory Serviceは、ISACシステムの中核を担う**長期記憶管理サー
 | `src/entry-node.ts` / `src/entry-worker.ts` | Docker 版・Cloudflare Workers 版の入口 |
 | `migrations/*.sql` | スキーマ（起動時に番号順に当てる） |
 
-同じソースを Cloudflare Workers + D1 でも動かせる（`src/entry-worker.ts`・`wrangler.toml`）。その手順は別途まとめる。
+同じソースを Cloudflare Workers + D1 でも動かせる（`src/entry-worker.ts`・`wrangler.toml`）。手順は [TEAM_SHARING.md](TEAM_SHARING.md)「6. Cloudflare で動かす」。
 
 **佐藤（DevOpsエンジニア）のコメント**:
 > 「SQLiteを選んだのは意図的。PostgreSQLやRedisは運用コストが高い。
@@ -1337,7 +1337,7 @@ Python 版だった頃（v2 まで）のボリュームの `memory.db` も、そ
 記憶が多いと、初回だけ起動に時間がかかる）。コンテナのログに `[migration] ...` と出る。
 `project_id` 列の頃（v1）の形式の DB は、そのままでは開けない（起動時にエラーで止まる。「[トラブルシューティング](#トラブルシューティング)」の 8）。
 
-**Cloudflare Workers + D1**: 同じソースを Cloudflare Workers + D1 でも動かせる（`src/entry-worker.ts`・`wrangler.toml`）。手順は別途まとめる。
+**Cloudflare Workers + D1**: 同じソースを Cloudflare Workers + D1 でも動かせる（`src/entry-worker.ts`・`wrangler.toml`）。デプロイ・データの移行・バックアップの手順は [TEAM_SHARING.md](TEAM_SHARING.md)「6. Cloudflare で動かす」。
 
 ### 本番環境へのデプロイ
 
