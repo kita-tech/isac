@@ -123,6 +123,9 @@ test("権限: チームの記憶は自分のチームにだけ書け、ほかの
   const context = (key: string) => call("GET", `/context/p1?query=${encodeURIComponent("デプロイ")}`, { key });
   assert.equal((await context(a)).body.team_knowledge.length, 1);
   assert.equal((await context(b)).body.team_knowledge.length, 0);
+  // 検索でも同じ（チームに属する利用者は、読める範囲の条件に bind が 2 つ入る）
+  const found = async (key: string) => (await call("GET", `/search?query=${encodeURIComponent("デプロイ")}&fallback=false`, { key })).body.memories.map((m: any) => m.id);
+  assert.deepEqual([await found(a), await found(b), await found(loner)], [[stored.body.id], [], []]);
 });
 
 test("権限: 同じ key の記憶は、作成者（と管理者）だけが上書きできる。他人の記憶は supersedes で廃止できない", async () => {
