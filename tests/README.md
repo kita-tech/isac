@@ -197,6 +197,12 @@ TypeScript への書き直し（[設計](../docs/DESIGN_memory_service_ts.md)）
 - `TestFilterFailClosedEndToEnd`: 機密情報のフィルタが無いと、要約を保存せず処理位置も進めない
 - `test_hooks.sh` テスト1d2: 誤った API キー（401）でもフックは 0 で終わる
 
+### D1 向けの書き出しのテスト (`test_export_for_d1.py`)
+
+`scripts/export-for-d1.py`（Docker 版のデータベースから、Cloudflare D1 に入れる SQL を作る）を確かめる（Memory Service は不要。`--api-only` でも一緒に流れる）。
+特殊文字・改行・NULL を含む行が入れ直しても同じ値になる、列の並びが違う古い DB でも正しい列に入る、検索用の列が埋まっていない DB と
+v3.0.0 より前の DB は断る、文の大きさの上限の境界、引数の誤り。
+
 ### 注入の評価の道具のテスト (`test_eval_context.py`)
 
 `scripts/eval-context.py` を確かめる（`--api-only` でも一緒に流れる）。単体: 注入された記憶の並べ方・率の計算（古い・暫定の

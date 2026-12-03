@@ -117,69 +117,83 @@ Docker のサーバーを用意する代わりに、同じソースを Cloudflar
 
 > **確かめた範囲**: この節の手順は、Cloudflare のローカル環境（`wrangler dev` と `--local` の D1）で実行して確かめた（✅ の印）。
 > **本番の Cloudflare へのデプロイ（`--remote`・`wrangler deploy`）は、この手順どおりには実行していない**（⚠️ の印）。
-> 初めて本番に出すときは、手順 6.2 の後に 6.5 の確認を必ず行うこと。
+
+**順序**: 6.2（デプロイ）→ 6.3（Docker 版のデータを移す。移すなら）→ 6.5（確認）→ メンバーの切り替え。
+データを移すなら、**6.5 の確認より先に移す**（確認で利用者や記憶を作ると、D1 が空でなくなり、取り込みが ID の重なりで失敗する）。
 
 ### 6.1 先に知っておくこと
 
 - **有料プラン（Workers Paid。月 5 ドル）が前提**。無料プランは CPU が 1 リクエスト 10 ms までで、保存（トークン数の計算）がこれを超えて時々失敗する。
 - **認証は必ず有効**になる（インターネットに公開されるため、`REQUIRE_AUTH` の設定に関わらず有効にする）。
   キーを送らない呼び出しは 401（✅）。メンバーの追加（3 章）と各自の設定（4 章）は Docker のサーバーと同じ。
-- **回数制限（`RATE_LIMIT_*`）は無い**（Cloudflare 版ではアプリが数えない。Workers はリクエストをまたいでメモリの中身が残る保証が無いため）。必要なら Cloudflare 側の Rate Limiting ルールで絞る。
+  **本番では `ALLOW_NO_AUTH` を設定しないこと**（手元の `wrangler dev` 用。`true` にすると、キーなしの呼び出しがすべて管理者になる）。
+- **回数制限（`RATE_LIMIT_*`）は無い**（Cloudflare 版ではアプリが数えない。Workers はリクエストをまたいでメモリの中身が残る保証が無いため）。
+  誤ったキーでの試行も数を制限しないので、`ADMIN_API_KEY` は十分に長いランダムな値にし、必要なら Cloudflare 側の Rate Limiting ルールで絞る。
   `/health` は認証なしで誰でも呼べるので、URL は公開しない。
 - **`isac backup` は使えない**（手元のコンテナが対象）。バックアップは 6.4 の書き出しで取る。
 - データは Cloudflare のアカウントに置かれる。会社の決まりで置けるかを先に確かめること。
 
 ### 6.2 デプロイ（管理者が 1 回）
 
-Node（20 以上）が要る。手元に無ければ、`node:24-bookworm` のコンテナの中で実行する。
+**Node 22.12 以上**が要る（wrangler が求める。それより古いと `npx wrangler` が起動時に止まる）。
+
+設定は、git で管理しない写し（`wrangler.prod.toml`。`.gitignore` 済み）に書く。リポジトリの `wrangler.toml` を書き換えると、
+更新（`git pull`）のときにぶつかり、誤ってコミットもしやすい。以下、wrangler のコマンドにはすべて `-c wrangler.prod.toml` を付け、
+データベースは binding の名前（`DB`）で指す（✅ `--local` で確認。データベースを作り直して名前が変わっても、同じコマンドが使える）。
 
 ```bash
 cd memory-service
 npm ci
-npx wrangler login                       # ブラウザで Cloudflare にログインする（API トークンをファイルに置かない）
-npx wrangler d1 create isac-memory       # 出力の database_id を wrangler.toml の database_id に書く
-npx wrangler d1 migrations apply isac-memory --remote    # スキーマを作る（✅ --local で確認。⚠️ --remote は未確認）
-npx wrangler secret put ADMIN_API_KEY    # 管理者キーを入力する（十分に長いランダムな値。wrangler.toml には書かない）
-npx wrangler deploy                      # 出力に URL（https://isac-memory.<アカウント>.workers.dev）が出る（⚠️ 未確認）
+cp wrangler.toml wrangler.prod.toml
+npx wrangler login                       # ブラウザで Cloudflare にログインする（下の注）
+npx wrangler d1 create isac-memory       # 出力の database_id を wrangler.prod.toml の database_id に書く
+npx wrangler -c wrangler.prod.toml d1 migrations apply DB --remote    # スキーマを作る（✅ --local で確認。⚠️ --remote は未確認）
+npx wrangler -c wrangler.prod.toml secret put ADMIN_API_KEY           # 管理者キーを入力する（十分に長いランダムな値。ファイルには書かない）
+npx wrangler -c wrangler.prod.toml deploy                             # 出力に URL（https://isac-memory.<アカウント>.workers.dev）が出る（⚠️ 未確認）
 ```
 
-`wrangler.toml` の `database_id` は秘密ではないが、自分のアカウントの値なので、共有のリポジトリにはコミットしない（手元だけの変更にする）。
-
-ISAC を更新（`git pull`）したら、`npx wrangler d1 migrations apply isac-memory --remote`（増えたスキーマの変更を当てる）→ `npx wrangler deploy` の順に実行する。
+- `wrangler login` は OAuth でログインし、その認証情報を自分のホームディレクトリの設定ファイルに保存する（共用のマシンでは使わない。
+  終わったら `npx wrangler logout` で消せる）。長く有効な API トークンを自分で作ってファイルに置くことはしない。
+- コンテナや SSH の先で実行するときは、ブラウザから `localhost:8976` に戻れないので `npx wrangler login --device` を使う
+  （✅ オプションがあることは確認。⚠️ ログインそのものは未確認）。
+- ISAC を更新（`git pull`）したら、`wrangler.toml` の変更（`compatibility_date` など）を `wrangler.prod.toml` に写し、
+  `npx wrangler -c wrangler.prod.toml d1 migrations apply DB --remote`（増えたスキーマの変更を当てる）→ `npx wrangler -c wrangler.prod.toml deploy` の順に実行する。
 
 ### 6.3 Docker 版のデータを移す（任意）
 
 `/export` → `/import`（5 章）は、廃止の状態・`key`・版の履歴・出どころを運ばない。丸ごと移すときは、SQLite のデータを D1 に入れる。
+**入れる先は、6.2 でマイグレーションを当てたままの空の D1**（利用者や記憶が 1 件でもあると、ID の重なりで失敗する）。
 
-1. **Docker 版を v3.0.0 以降で 1 回起動しておく**（Python 版だった頃のデータベースは、起動時に検索用の列が埋まる。
-   `curl -s http://localhost:8100/health` の `underived_memories` が 0 であること）。
-2. バックアップを取り、データだけ（`INSERT` 文）を書き出す。スキーマは 6.2 のマイグレーションで作ってあるので、入れない。
+1. **Docker 版を v3.0.0 以降で起動しておく**（Python 版だった頃のデータベースは、起動時に検索用の列が埋まる。D1 では起動時の埋め直しが無い）。
+2. メンバーに書き込みを止めてもらい、**Docker 版が動いている間に**バックアップを取る（止めた後だと `isac backup` は「skip」と出して何も取らず、
+   古いバックアップを移すことになる）。出力が `ok: memory-....db.gz` であることを確かめ、**そのファイル**からデータだけの SQL を作る。
 
    ```bash
-   isac backup
-   gunzip -c "$(ls -t ~/.isac/backups/memory-*.db.gz | head -1)" > /tmp/isac-move.db
-   python3 - <<'PY'
-   import sqlite3
-   skip = ('INSERT INTO "schema_migrations"', 'INSERT INTO "sqlite_sequence"')   # D1 は当てたマイグレーションを別の表で持つ
-   rows = [s for s in sqlite3.connect("/tmp/isac-move.db").iterdump() if s.startswith("INSERT INTO") and not s.startswith(skip)]
-   open("/tmp/isac-move.sql", "w", encoding="utf-8").write("\n".join(rows) + "\n")
-   print(len(rows), "文")
-   PY
+   umask 077                                   # 記憶と API キーのハッシュが入るので、本人だけが読めるように作る
+   WORK=$(mktemp -d)
+   isac backup                                 # → "ok: memory-YYYYmmdd-HHMMSS.db.gz（記憶 N 件 …）" と出ること
+   gunzip -c ~/.isac/backups/memory-YYYYmmdd-HHMMSS.db.gz > "$WORK/move.db"     # 上で出たファイル名
+   python3 scripts/export-for-d1.py "$WORK/move.db" "$WORK/move.sql"            # → "ok: N 文を … に書き出した"
    ```
 
-3. 空の D1（6.2 でマイグレーションを当てた直後）に入れる。
+   `scripts/export-for-d1.py` は、列名つきの `INSERT` 文だけを書き出す（スキーマは 6.2 で作ってある）。次のときは書き出さずに理由を出す。
+   - 検索用の列が埋まっていない記憶がある（手順 1 をやり直す）
+   - D1 の SQL 文 1 つの大きさの上限（100 KB）を超える文がある（本文がとても長い記憶。日本語でおよそ 1.6 万字を超えるもの。
+     先に Docker 版で短くするか、廃止・削除する）。⚠️ 上限の値は Cloudflare の公開の資料によるもので、実際に当てて確かめてはいない
+
+3. D1 に入れ、成功したら作業用のファイルを消す。
 
    ```bash
-   cd memory-service && npx wrangler d1 execute isac-memory --remote --file /tmp/isac-move.sql
-   rm /tmp/isac-move.db /tmp/isac-move.sql      # 記憶と API キーのハッシュが入っているので、残さない
+   (cd memory-service && npx wrangler -c wrangler.prod.toml d1 execute DB --remote --file "$WORK/move.sql") && rm -r "$WORK"
    ```
 
    ✅ `--local` の D1 で確認: 記憶 34 件（`key` の上書き・置き換え・廃止・書き換えの履歴・要確認の印を含む）と利用者・チーム・メンバー・監査ログを移し、
-   検索・書き出し・統計・履歴など 38 個の問い合わせの応答が、元の Docker 版と一致した。利用者の API キーも、そのまま使える（ハッシュごと移る）。
-   ⚠️ `--remote` では未確認。⚠️ 件数の多いデータベース（数千件以上）では試していない（D1 の 1 回の取り込みの大きさの上限に当たる可能性がある）。
+   検索・書き出し・統計・履歴など 38 個の問い合わせのうち 37 個の応答が元の Docker 版と一致した（残りの 1 個は利用者の「最後に使った時刻」で、
+   確認の呼び出しそのもので変わる値）。利用者の API キーも、そのまま使える（ハッシュごと移る）。空でない D1 に入れると失敗することも確認した。
+   ⚠️ `--remote` では未確認。⚠️ 件数の多いデータベース（数千件以上）では試していない（1 回の取り込みの大きさの上限に当たる可能性がある）。
 
-4. 移した後、各メンバーの `memory_service_url` を Cloudflare の URL に変える（4 章）。Docker 版に書き込みが続くと、移した後の分は運ばれない。
-   先に Docker 版を止めるか、全員の切り替えを同時に行う。
+4. 6.5 の確認の後、各メンバーの `memory_service_url` を Cloudflare の URL に変える（4 章）。切り替えが済むまで Docker 版への書き込みは止めたままにする
+   （バックアップの後に Docker 版に書かれた分は、運ばれない）。
 
 ### 6.4 バックアップと戻し方
 
@@ -187,19 +201,21 @@ D1 には Time Travel（過去の時点に戻す機能）があるが、Cloudfla
 
 ```bash
 cd memory-service
-npx wrangler d1 export isac-memory --remote --output ~/isac-d1-$(date +%Y%m%d).sql    # スキーマとデータの両方が入る
-chmod 600 ~/isac-d1-*.sql
+(umask 077 && npx wrangler -c wrangler.prod.toml d1 export DB --remote --output ~/isac-d1-$(date +%Y%m%d).sql)    # スキーマとデータの両方が入る
 ```
 
-戻すときは、**新しい空の D1**（`wrangler d1 create` したままで、マイグレーションを当てていないもの）に入れる。
+戻すときは、**新しい空の D1**（作ったままで、マイグレーションを当てていないもの）に入れる。
 
 ```bash
-npx wrangler d1 execute <新しい DB の名前> --remote --file ~/isac-d1-YYYYmmdd.sql
-# wrangler.toml の database_name と database_id を新しい DB に変えて、npx wrangler deploy
+npx wrangler d1 create isac-memory-restored      # 名前は、今あるものと重ならなければ何でもよい
+# wrangler.prod.toml の database_name と database_id を、新しいデータベースのものに書き換える
+npx wrangler -c wrangler.prod.toml d1 execute DB --remote --file ~/isac-d1-YYYYmmdd.sql
+npx wrangler -c wrangler.prod.toml deploy
 ```
 
-✅ `--local` で確認: 書き出したファイルを空の D1 に入れると、38 個の問い合わせの応答が元と一致し、その後の保存もできた
-（当てたマイグレーションの記録も一緒に戻るので、`migrations apply` は「当てるものが無い」になる）。⚠️ `--remote` では未確認。
+✅ `--local` で確認: 書き出したファイルを、名前と ID を変えた空の D1 に入れると、38 個の問い合わせのうち 37 個の応答が元と一致し
+（残りは上と同じ「最後に使った時刻」）、当てたマイグレーションの記録も一緒に戻る（`migrations apply` は「当てるものが無い」になる）。
+コマンドはデータベースを binding（`DB`）で指しているので、戻した後も 6.2・6.4 のコマンドはそのまま使える。⚠️ `--remote` では未確認。
 
 ### 6.5 デプロイした後の確認
 
@@ -209,7 +225,8 @@ curl -s "$URL/health"                                         # "auth_required":
 curl -s -o /dev/null -w '%{http_code}\n' "$URL/search?query=x"   # 401（キーなしでは読めない）
 ```
 
-続けて、3 章の手順（`http://<サーバー>:8100` を `$URL` に読み替える）で利用者を作り、そのキーで保存と検索ができることを確かめる。
+続けて、データを移したなら、移した利用者のキーで検索ができることを確かめる。移していないなら、3 章の手順（`http://<サーバー>:8100` を `$URL` に読み替える）で
+利用者を作り、そのキーで保存と検索ができることを確かめる。
 保存が時々失敗する（CPU の上限を超えた、というエラーになる）なら、無料プランのまま動いていないかを確かめる。
 
 ### 6.6 Docker のサーバーとの違い

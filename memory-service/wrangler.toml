@@ -1,4 +1,5 @@
-# Cloudflare 版の設定。database_id は、自分のアカウントで `wrangler d1 create isac-memory` を実行して出た値に置き換える。
+# Cloudflare 版の設定。このファイルは書き換えず、写し（wrangler.prod.toml。git で管理しない）の database_id を、
+# 自分のアカウントで `wrangler d1 create isac-memory` を実行して出た値に置き換えて使う（docs/TEAM_SHARING.md の 6 章）。
 name = "isac-memory"
 main = "src/entry-worker.ts"
 compatibility_date = "2026-11-01"
