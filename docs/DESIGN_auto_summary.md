@@ -189,6 +189,9 @@ SessionStart（次の開始時）─┘   ← 前回動かなかったセッシ�
   （確定のためだけの上書きで版を増やさない）。
 - 登録: `isac init` が settings.json の hooks を非破壊でマージする（足りない ISAC のフックだけを追記し、廃止した on-stop.sh を外す）。
 - 有効化: `~/.isac/config.yaml` の `auto_summary_enabled: true`（既定は無効）。
+  有効かどうかは、ステータスラインに `[Summary:ON]` / `[Summary:OFF]` と出る（`statusline/statusline-command.sh`。フックと同じ規則で
+  環境変数 `ISAC_AUTO_SUMMARY` → 設定の順に読む。設定が有効かを示すだけで、要約が保存できているかは示さない。
+  ヘッドレスのセッションや python3 が無い環境のように、フックが何もしない条件も表示には入らない）。
 - 実測（✅ 合成した 5 発言の会話で、実際の `claude -p`）: 症状・原因・はまった点・解決・教訓に整理された記憶が 1 件保存され、会話に
   出た人名は書かれなかった。1 回あたり入力約 1.2 万トークン（大半は Claude Code 自体の前置き）、出力約 500 トークン。
 

@@ -1681,26 +1681,224 @@ done
 echo ""
 
 # ========================================
-# テスト20: 実 HOME の隔離確認
+# テスト20: ステータスライン（自動要約の状態と Git のブランチ）
 # ========================================
-echo -e "${BLUE}テスト20: 実 HOME の隔離確認${NC}"
+echo -e "${BLUE}テスト20: ステータスライン（自動要約の状態と Git のブランチ）${NC}"
 echo "----------------------------------------"
 
-# 20-1. テストは一時 HOME で動いていた
+STATUSLINE_CMD="$SCRIPT_DIR/statusline/statusline-command.sh"
+SL_DIR=$(mktemp -d)
+SL_GLOBAL="$SL_DIR/global"
+SL_PLAIN="$SL_DIR/plain dir"      # Git の外（空白入りのパス）
+SL_REPO="$SL_DIR/repo"
+mkdir -p "$SL_GLOBAL" "$SL_PLAIN" "$SL_REPO/sub/deep"
+
+# ステータスラインを 1 回動かす。$1 = cwd、残り = 追加の環境変数（NAME=VALUE）
+# Memory Service は繋がらない宛先にする（手元のサービスに左右されないように）。
+# ISAC_AUTO_SUMMARY は呼び出し元の値を引き継がない（各ケースが明示する）。
+# 一時ディレクトリが Git リポジトリの中にあっても外側のリポジトリを拾わないよう、git の探索を $SL_DIR で止める
+run_statusline() {
+    local cwd="$1"; shift
+    jq -n --arg cwd "$cwd" '{cwd: $cwd, model: {display_name: "TestModel"}}' \
+        | env -u ISAC_AUTO_SUMMARY -u GIT_DIR -u GIT_WORK_TREE GIT_CEILING_DIRECTORIES="$SL_DIR" \
+            ISAC_GLOBAL_DIR="$SL_GLOBAL" MEMORY_SERVICE_URL="http://127.0.0.1:9" "$@" \
+            sh "$STATUSLINE_CMD" 2>&1
+}
+
+# 自動要約の表示を確かめる。$1 = config.yaml の中身（"-" ならファイルなし）、$2 = 期待（ON/OFF）、$3 = 説明、残り = 環境変数
+check_summary() {
+    local config="$1" expected="$2" label="$3"; shift 3
+    rm -f "$SL_GLOBAL/config.yaml"
+    [ "$config" = "-" ] || printf '%s\n' "$config" > "$SL_GLOBAL/config.yaml"
+    local out
+    out=$(run_statusline "$SL_PLAIN" "$@")
+    if printf '%s\n' "$out" | grep -qF "[Summary:$expected]"; then
+        test_pass "自動要約の表示: $label → $expected"
+    else
+        test_fail "自動要約の表示: $label" "期待 [Summary:$expected]、実際: $out"
+    fi
+}
+
+# 20-1. 有効と読む値
+check_summary 'auto_summary_enabled: true' ON "true"
+check_summary 'auto_summary_enabled: yes' ON "yes"
+check_summary 'auto_summary_enabled: 1' ON "1"
+check_summary 'auto_summary_enabled: "true"   # コメント' ON "引用符と行末のコメント付き"
+check_summary "auto_summary_enabled: 'true'" ON "一重引用符"
+check_summary 'auto_summary_enabled:true' ON "コロンの後ろに空白なし"
+
+# 20-2. 無効と読む値（正常系と同数以上）
+check_summary '-' OFF "config.yaml が無い"
+check_summary '' OFF "config.yaml が空"
+check_summary 'version: 1' OFF "設定の行が無い"
+check_summary 'auto_summary_enabled: false' OFF "false"
+check_summary 'auto_summary_enabled: 0' OFF "0"
+check_summary 'auto_summary_enabled:' OFF "値が空"
+check_summary 'auto_summary_enabled: truex' OFF "true で始まる別の値"
+check_summary 'auto_summary_enabled: TRUE' OFF "大文字（フックと同じく有効と読まない）"
+check_summary '# auto_summary_enabled: true' OFF "コメントにした行"
+check_summary '  auto_summary_enabled: true' OFF "字下げした行（入れ子）"
+check_summary 'auto_summary_enabled_x: true' OFF "名前が前方一致するだけの別のキー"
+check_summary 'auto_summary_enabled: $(touch '"$SL_DIR"'/pwned); `id`' OFF "コマンド置換の形の値"
+if [ ! -e "$SL_DIR/pwned" ]; then
+    test_pass "設定の値はコマンドとして実行されない"
+else
+    test_fail "設定の値の実行" "$SL_DIR/pwned が作られた"
+fi
+
+# 20-3. 先に書いた行が勝つ（フックの config_value と同じ）
+check_summary "$(printf 'auto_summary_enabled: false\nauto_summary_enabled: true')" OFF "2 行あるときは先頭の行"
+
+# 20-4. 環境変数 ISAC_AUTO_SUMMARY が設定より優先される
+check_summary 'auto_summary_enabled: true' OFF "環境変数 0 が設定 true より優先" ISAC_AUTO_SUMMARY=0
+check_summary 'auto_summary_enabled: false' ON "環境変数 1 が設定 false より優先" ISAC_AUTO_SUMMARY=1
+check_summary '-' ON "設定なしで環境変数 true" ISAC_AUTO_SUMMARY=true
+check_summary 'auto_summary_enabled: true' ON "環境変数が空なら設定を読む" ISAC_AUTO_SUMMARY=
+
+# 20-5. フック（on-auto-summary.sh）と同じ判定になる: 同じ設定で、フックがワーカーを起動するかと表示を比べる
+#       ワーカーの代わりに、呼ばれたらファイル記述子 3 に書く python3 を PATH の先頭に置く。
+#       フックはワーカーを裏で起動してすぐ戻るが、記述子 3 のパイプはワーカーが終わるまで閉じないので、
+#       待ち時間に頼らずに「起動したか」を読める
+SL_FAKEBIN="$SL_DIR/fakebin"
+mkdir -p "$SL_FAKEBIN"
+cat > "$SL_FAKEBIN/python3" <<'FAKE'
+#!/bin/sh
+echo started >&3
+FAKE
+chmod +x "$SL_FAKEBIN/python3"
+hook_starts_worker() {
+    local started
+    started=$( { printf '%s\n' '{"session_id":"sl-test","transcript_path":"","cwd":"/tmp"}' \
+        | env -u ISAC_AUTO_SUMMARY -u ISAC_AUTO_SUMMARY_WORKER -u CLAUDE_CODE_ENTRYPOINT \
+            ISAC_GLOBAL_DIR="$SL_GLOBAL" PATH="$SL_FAKEBIN:$PATH" "$@" \
+            bash "$SCRIPT_DIR/.claude/hooks/on-auto-summary.sh" session-end > /dev/null 2>&1; } 3>&1 )
+    if [ "$started" = "started" ]; then echo ON; else echo OFF; fi
+}
+SL_MISMATCH=""
+SL_HOOK_ON=0
+while IFS= read -r line; do
+    printf '%s\n' "$line" > "$SL_GLOBAL/config.yaml"
+    hook_result=$(hook_starts_worker)
+    [ "$hook_result" = "ON" ] && SL_HOOK_ON=$((SL_HOOK_ON + 1))
+    if ! run_statusline "$SL_PLAIN" | grep -qF "[Summary:$hook_result]"; then
+        SL_MISMATCH="$SL_MISMATCH [$line → フック $hook_result]"
+    fi
+done <<'CASES'
+auto_summary_enabled: true
+auto_summary_enabled: "yes"  # c
+auto_summary_enabled: 1
+auto_summary_enabled: false
+auto_summary_enabled: TRUE
+auto_summary_enabled: truex
+# auto_summary_enabled: true
+version: 1
+CASES
+if [ -z "$SL_MISMATCH" ] && [ "$SL_HOOK_ON" -eq 3 ]; then
+    test_pass "自動要約の表示はフックの判定と一致する（8 通り。フックが起動したのは 3 通り）"
+else
+    test_fail "フックの判定との一致" "食い違い:$SL_MISMATCH / フックが起動した数: $SL_HOOK_ON（期待 3）"
+fi
+rm -f "$SL_GLOBAL/config.yaml"
+
+# 20-6. Git のブランチ
+check_line() {   # $1 = 説明、$2 = cwd、$3 = 期待する行の全体
+    local out
+    out=$(run_statusline "$2")
+    if [ "$out" = "$3" ]; then
+        test_pass "$1"
+    else
+        test_fail "$1" "期待: $3 / 実際: $out"
+    fi
+}
+SL_PREFIX=" [Memory:OFF] [Summary:OFF] [TestModel]"
+
+check_line "Git の外ではブランチを出さない（空白入りのパス）" "$SL_PLAIN" "$SL_PREFIX $SL_PLAIN"
+check_line "存在しないディレクトリでもエラーを出さない" "$SL_DIR/missing" "$SL_PREFIX $SL_DIR/missing"
+
+# ホームと前方一致するだけの別のディレクトリは ~ に縮めない
+check_line "ホーム自身は ~ と出す" "$HOME" "$SL_PREFIX ~"
+check_line "ホームの下は ~/ で出す" "$HOME/.isac" "$SL_PREFIX ~/.isac"
+check_line "ホームと前方一致するだけのディレクトリは縮めない" "${HOME}2/proj" "$SL_PREFIX ${HOME}2/proj"
+
+git init -q -b main "$SL_REPO"
+check_line "コミットが無いリポジトリでもブランチ名を出す" "$SL_REPO" "$SL_PREFIX $SL_REPO (main)"
+
+git -C "$SL_REPO" commit -q --allow-empty -m "first"
+check_line "ブランチ名を出す" "$SL_REPO" "$SL_PREFIX $SL_REPO (main)"
+check_line "サブディレクトリでもブランチ名を出す" "$SL_REPO/sub/deep" "$SL_PREFIX $SL_REPO/sub/deep (main)"
+
+SL_BRANCH='feat/日本語-a_b.c#1+x'
+git -C "$SL_REPO" checkout -q -b "$SL_BRANCH"
+check_line "スラッシュ・日本語・記号入りのブランチ名をそのまま出す" "$SL_REPO" "$SL_PREFIX $SL_REPO ($SL_BRANCH)"
+
+git -C "$SL_REPO" checkout -q --detach
+SL_SHA=$(git -C "$SL_REPO" rev-parse --short HEAD)
+check_line "detached HEAD ではコミットの短いハッシュを出す" "$SL_REPO" "$SL_PREFIX $SL_REPO ($SL_SHA)"
+
+# cwd が無い・相対パスの入力でも止まらずに終わる（.isac.yaml を探すループが終わらない不具合の再発防止）。
+# Git リポジトリの中（.isac.yaml は無い）から動かして、プロセス自身のディレクトリのブランチを出さないことも確かめる
+for sl_input in '{}' '{"cwd":null}' '{"cwd":""}' '{"cwd":"relative/dir"}'; do
+    out=$(cd "$SL_REPO" && printf '%s\n' "$sl_input" \
+        | env -u ISAC_AUTO_SUMMARY ISAC_GLOBAL_DIR="$SL_GLOBAL" MEMORY_SERVICE_URL="http://127.0.0.1:9" \
+            timeout 10 sh "$STATUSLINE_CMD" 2>&1)
+    rc=$?
+    if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '('; then
+        test_pass "cwd が使えない入力（$sl_input）でも終わり、ブランチを出さない"
+    else
+        test_fail "cwd が使えない入力（$sl_input）" "終了コード $rc、出力: $out"
+    fi
+done
+
+# 20-7. プロジェクト ID・自動要約・ブランチが 1 行に並ぶ（順番も確かめる）
+git -C "$SL_REPO" checkout -q main
+printf 'project_id: sl-proj\n' > "$SL_REPO/.isac.yaml"
+printf 'auto_summary_enabled: true\n' > "$SL_GLOBAL/config.yaml"
+check_line "全部の区画が決まった順に並ぶ" "$SL_REPO/sub" "[sl-proj] [Memory:OFF] [Summary:ON] [TestModel] $SL_REPO/sub (main)"
+
+# 20-8. git が無い環境ではブランチを出さず、他の区画はそのまま出る
+SL_NOGIT="$SL_DIR/nogit-bin"
+mkdir -p "$SL_NOGIT"
+for tool in sh jq grep sed tr head cat date dirname curl env; do
+    tool_path=$(command -v "$tool" 2>/dev/null) && ln -s "$tool_path" "$SL_NOGIT/$tool"
+done
+out=$(run_statusline "$SL_REPO" PATH="$SL_NOGIT")
+if [ "$out" = "[sl-proj] [Memory:OFF] [Summary:ON] [TestModel] $SL_REPO" ]; then
+    test_pass "git が無い環境ではブランチを出さない"
+else
+    test_fail "git が無い環境" "実際: $out"
+fi
+
+# 20-9. sh の構文として正しい（配布先では sh で動く）
+if sh -n "$STATUSLINE_CMD" 2>/dev/null; then
+    test_pass "statusline-command.sh は sh の構文として正しい"
+else
+    test_fail "statusline-command.sh の構文" "$(sh -n "$STATUSLINE_CMD" 2>&1)"
+fi
+
+rm -rf "$SL_DIR"
+echo ""
+
+# ========================================
+# テスト21: 実 HOME の隔離確認
+# ========================================
+echo -e "${BLUE}テスト21: 実 HOME の隔離確認${NC}"
+echo "----------------------------------------"
+
+# 21-1. テストは一時 HOME で動いていた
 if [ "$HOME" = "$TEST_HOME" ] && [ "$HOME" != "$REAL_HOME" ] && [ -d "$TEST_HOME/.isac/skills" ]; then
     test_pass "CLI テストは一時 HOME で実行され、そこに ISAC がインストールされた"
 else
     test_fail "一時 HOME" "HOME=$HOME"
 fi
 
-# 20-1b. isac install はソースの場所を ~/.isac/.source_dir に書き残す（セッション開始フックの更新の確認が使う）
+# 21-1b. isac install はソースの場所を ~/.isac/.source_dir に書き残す（セッション開始フックの更新の確認が使う）
 if [ "$(head -1 "$TEST_HOME/.isac/.source_dir" 2>/dev/null)" = "$SCRIPT_DIR" ]; then
     test_pass "isac install が ~/.isac/.source_dir に ISAC のソースの場所を書く"
 else
     test_fail "~/.isac/.source_dir" "$(cat "$TEST_HOME/.isac/.source_dir" 2>&1)"
 fi
 
-# 20-2. 実 HOME の ISAC 配布物がテスト中に変更されていない
+# 21-2. 実 HOME の ISAC 配布物がテスト中に変更されていない
 #       （ログ・バージョンキャッシュなど、実行中のセッションが書きうるものは対象外）
 CHANGED=""
 for p in "$REAL_HOME/.isac/skills" "$REAL_HOME/.isac/workflows" "$REAL_HOME/.isac/hooks" "$REAL_HOME/.isac/agents" \

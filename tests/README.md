@@ -90,7 +90,9 @@ bash tests/test_service_unit.sh
 
 `isac install` / `update` / `init` は `~/.isac` や `~/.claude`（CLAUDE.md・settings.json・statusline）、`~/.claude.json`（MCP 登録）に書き込む。
 そのため **CLI テストは全体を一時 HOME で実行する**（冒頭で `HOME` を `mktemp -d` に差し替え、そこに `isac install` してから各テストを流す）。
-テストしているブランチの内容が自分の環境に配られることはない。最後のテスト20で、実 HOME の配布物が変更されていないことを確かめる。
+テストしているブランチの内容が自分の環境に配られることはない。最後のテスト21で、実 HOME の配布物が変更されていないことを確かめる。
+
+テスト20は、ステータスライン（`statusline/statusline-command.sh`）を直接動かして、自動要約の表示（`[Summary:ON|OFF]`。フック `on-auto-summary.sh` と同じ判定になること）と Git のブランチの表示を確かめる。
 
 - テストに `$HOME` を使う処理を足すときは、一時 HOME を前提に書くこと（実 HOME が必要なら `REAL_HOME` を使い、書き込まない）
 - 一時 HOME には `~/.gitconfig` が無いため、git の作者情報は `GIT_AUTHOR_*` / `GIT_COMMITTER_*` で与えている
