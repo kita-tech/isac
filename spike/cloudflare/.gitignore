@@ -1,0 +1,13 @@
+node_modules/
+.wrangler/
+.venv/
+python_modules/
+dist/
+bench/data.json
+.npm/
+.cache/
+*.log
+uv.lock
+package-lock.json
+pylock.toml
+.env

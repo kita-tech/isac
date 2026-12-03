@@ -1,0 +1,7 @@
+{
+  "name": "isac-memory-spike-ts",
+  "private": true,
+  "type": "module",
+  "dependencies": { "js-tiktoken": "^1.0.0" },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}
