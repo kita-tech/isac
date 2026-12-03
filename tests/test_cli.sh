@@ -492,6 +492,83 @@ else
     test_fail "素の curl のコマンドが残っている" "$RAW"
 fi
 
+# スキル・定義ファイルの保存（POST /store）のコード例は、category と tags をトップレベルで送る
+# （省略すると Memory Service が本文に出てくる語から推定し、主題とずれた分類が付くため）
+# コードブロック（``` で囲んだ範囲）の中の保存ごとに見る。保存は「/store の URL があり、同じ行か直前の行に POST がある」行から、
+# 次の保存かブロックの終わりまで。その範囲に、キーの形（category: / "category":）の category と tags が無ければ挙げる。
+# コメントの行と metadata の中（metadata: { ... }）は数えない（metadata.category は分類として使われない）
+store_examples_without_classification() {
+    awk '
+        function check() {
+            if (has_store && !(has_category && has_tags)) printf "%s:%d: %s が無い\n", store_file, store_line, (has_category ? "tags" : (has_tags ? "category" : "category と tags"))
+            has_store = 0; has_category = 0; has_tags = 0
+        }
+        FNR == 1 { check(); in_block = 0; in_meta = 0; prev_post = 0 }
+        /^[[:space:]]*```/ { check(); in_block = !in_block; in_meta = 0; prev_post = 0; next }
+        !in_block { next }
+        {
+            line = $0
+            is_post = (line ~ /POST/)
+            if (line ~ /\/store([^a-zA-Z_-]|$)/ && (is_post || prev_post)) { check(); has_store = 1; store_file = FILENAME; store_line = FNR }
+            prev_post = (is_post && line ~ /\\[[:space:]]*$/)
+            if (line ~ /^[[:space:]]*#/) next
+            # metadata の中は数えない: 1 行で閉じるものは取り除き、複数行のものは閉じる行まで飛ばす
+            if (in_meta) { if (line ~ /^[[:space:]]*\}/) in_meta = 0; next }
+            gsub(/"?metadata"?[[:space:]]*:[[:space:]]*\{[^}]*\}/, "", line)
+            if (line ~ /"?metadata"?[[:space:]]*:[[:space:]]*\{/) { in_meta = 1; sub(/"?metadata"?[[:space:]]*:.*/, "", line) }
+            if (line ~ /(^|[^.a-zA-Z_$])"?category"?[[:space:]]*:/) has_category = 1
+            if (line ~ /(^|[^.a-zA-Z_$])"?tags"?[[:space:]]*:/) has_tags = 1
+        }
+        END { check() }
+    ' "$@"
+}
+UNCLASSIFIED=$(store_examples_without_classification "$SCRIPT_DIR"/.claude/skills/*/SKILL.md "$SCRIPT_DIR"/.claude/agents/*.md)
+STORE_EXAMPLES=$(grep -l -E 'POST.*/store([^a-zA-Z_-]|$)' "$SCRIPT_DIR"/.claude/skills/*/SKILL.md "$SCRIPT_DIR"/.claude/agents/*.md | wc -l | tr -d ' ')
+if [ -z "$UNCLASSIFIED" ] && [ "$STORE_EXAMPLES" -ge 5 ]; then
+    test_pass "スキル・定義ファイルの保存（POST /store）の例が category と tags を送る（${STORE_EXAMPLES} ファイル）"
+else
+    test_fail "category か tags の無い保存の例がある（または保存の例が見つからない: ${STORE_EXAMPLES} ファイル）" "$UNCLASSIFIED"
+fi
+# 検査そのものの確認
+SE_DIR=$(mktemp -d)
+se_file() { local name="$1"; shift; printf '%s\n' "$@" > "$SE_DIR/$name"; }
+SE_POST='isac-curl -s -X POST "$MEMORY_URL/store"'
+se_file 01-no-category.md '```bash' "$SE_POST -d \"\$(jq -n '{content: \$c, tags: \$tags}')\"" '```'
+se_file 02-no-tags.md '```bash' "$SE_POST -d \"\$(jq -n '{content: \$c, category: \$category}')\"" '```'
+se_file 03-outside-block.md 'category: と tags: は本文に書いてある' '```bash' "$SE_POST -d \"{}\"" '```'
+# コメントと metadata の中（1 行・複数行）にしか無い
+se_file 04-comment-and-metadata.md '```bash' '# category: と tags: は metadata に入れる' \
+    "$SE_POST -d '{\"content\": \"x\", \"metadata\": {\"category\": \"x\", \"tags\": []}}'" '```'
+se_file 05-multiline-metadata.md '```bash' "$SE_POST -d \"\$(jq -n '{" '  content: $c,' '  metadata: {' '    category: "x",' '    tags: ["y"]' '  }' "}')\"" '```'
+# POST の次の行に URL がある
+se_file 06-url-on-next-line.md '```bash' 'isac-curl -s -X POST \' '  "$MEMORY_URL/store" -d "{}"' '```'
+# 1 つのブロックに保存が 2 つあり、後ろだけ分類が無い
+se_file 07-second-store.md '```bash' "$SE_POST -d '{\"category\": \"api\", \"tags\": [\"x\"]}'" "$SE_POST -d @body.json" '```'
+# 閉じていないブロック（次のファイルの名前で報告しない）
+se_file 08-unclosed.md '```bash' "$SE_POST -d \"{}\""
+# 挙げないもの: 両方ある（jq の形・JSON の形・metadata の後ろ・複数行）、/store 以外、POST でない /store、--arg の名前だけの category
+se_file 09-ok.md '```bash' "$SE_POST -d \"\$(jq -n --arg category x '{category: \$category, tags: \$tags}')\"" '```' \
+    '```bash' "$SE_POST \\" "  -d '{\"metadata\": {\"owner\": \"a\"}, \"category\": \"api\", \"tags\": [\"x\"]}'" '```' \
+    '```bash' "$SE_POST -d \"\$(jq -n '{" '  metadata: {' '    owner: $owner' '  },' '  category: $category,' '  tags: $tags' "}')\"" '```' \
+    '```bash' 'isac-curl -s -X POST "$MEMORY_URL/storefront" -d "{}"' 'isac-curl -s "$MEMORY_URL/store"' '```'
+se_file 10-arg-name-only.md '```bash' "$SE_POST -d \"\$(jq -n --arg category x --argjson tags '[]' '{content: \$c}')\"" '```'
+SE_OUT=$(store_examples_without_classification "$SE_DIR"/*.md)
+SE_EXPECTED="01-no-category.md:2: category が無い
+02-no-tags.md:2: tags が無い
+03-outside-block.md:3: category と tags が無い
+04-comment-and-metadata.md:3: category と tags が無い
+05-multiline-metadata.md:2: category と tags が無い
+06-url-on-next-line.md:3: category と tags が無い
+07-second-store.md:3: category と tags が無い
+08-unclosed.md:2: category と tags が無い
+10-arg-name-only.md:2: category と tags が無い"
+if [ "$(printf '%s\n' "$SE_OUT" | sed "s|^$SE_DIR/||")" = "$SE_EXPECTED" ]; then
+    test_pass "保存の例の検査が、分類の無い例（コメント・metadata の中だけ、次の行の URL、2 つめの保存、閉じていないブロック）を見つけ、両方ある例は挙げない"
+else
+    test_fail "保存の例の検査" "$(printf '%s\n' "$SE_OUT" | sed "s|^$SE_DIR/||")"
+fi
+rm -rf "$SE_DIR"
+
 # PR レビューの「実施側の問題点の保存」の節は、/isac-pr-review と /isac-pr-review-v2 で同じ文（片方だけ直して食い違わないように）
 self_issues_block() { sed -n '/<!-- self-issues:begin/,/<!-- self-issues:end -->/p' "$1"; }
 SI_V1=$(self_issues_block "$SCRIPT_DIR/.claude/skills/isac-pr-review/SKILL.md")

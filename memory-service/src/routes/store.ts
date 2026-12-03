@@ -5,7 +5,7 @@ import { actorOf, autoDetectCategory, contentNotEmpty, createSummary, mergeTags,
 import { MAX_CONTENT_LENGTH } from "../core/constants";
 import { HttpError } from "../core/errors";
 import { type MemoryRow, derivedColumns, generateId } from "../core/memory";
-import { pyFalsy, pyLen } from "../core/py";
+import { pyFalsy, pyLen, pyStrip } from "../core/py";
 import { checkRateLimit } from "../core/state";
 import { daysFromNow, isIsoDatetime, nowIso } from "../core/time";
 import { type MemoryEntry, MemoryEntryModel } from "../core/validate";
@@ -42,6 +42,33 @@ function enforceTypeMetadata(entry: MemoryEntry, user: CurrentUser): string[] {
   if (pyFalsy(md.owner) && !ownerWarned) warnings.push("type=todo に metadata.owner が未指定です。");
   if (!TODO_STATUSES.includes(md.status as string)) {
     throw new HttpError(422, `metadata.status は ['pending', 'done'] のいずれかである必要があります（指定値: ${String(md.status)}）`);
+  }
+  return warnings;
+}
+
+/**
+ * 分類（category・tags）を書き手が指定しなかったときの警告。
+ * 本文の語からの推定は「出てくる語」と「主題」を区別できないので、推定で決めたことを書き手に知らせる。
+ * metadata.category / metadata.tags は分類として使われないので、それも知らせる。
+ */
+export function classificationWarnings(entry: MemoryEntry, category: string | null, tags: string[]): string[] {
+  const warnings: string[] = [];
+  if (entry.category === null || entry.category === undefined) {
+    warnings.push((category
+      ? `category が未指定のため、本文の語やファイルパスから推定しました（${category}）。`
+      : "category が未指定で、本文からも決まりませんでした（空のまま）。") +
+      "本文に出てくる語と主題は違うことがあるので、主題に合う category を指定することを推奨します。");
+  }
+  if (!entry.tags.some((tag) => pyStrip(tag))) {
+    warnings.push((tags.length
+      ? `tags が未指定のため、本文の語やファイル名から拾いました（${tags.join(", ")}）。`
+      : "tags が未指定で、本文からも拾えませんでした（空のまま）。") +
+      "主題を表す語を tags に指定することを推奨します。");
+  }
+  const misplaced = ["category", "tags"].filter((key) => !pyFalsy(entry.metadata[key]));
+  if (misplaced.length) {
+    warnings.push(`${misplaced.map((key) => `metadata.${key}`).join(", ")} は分類として使われません` +
+      "（検索の絞り込みやタグの一致に使われるのは、トップレベルの category と tags）。");
   }
   return warnings;
 }
@@ -225,6 +252,7 @@ export async function planStore(view: MemoryView, entry: MemoryEntry, user: Curr
   const category = entry.category ?? autoDetectCategory(entry.content, filePath);
   const tags = mergeTags(entry.tags, entry.content, filePath);
   const derived = derivedColumns(entry.content, tags);
+  warnings.push(...classificationWarnings(entry, category, tags));
 
   const statements = view.statements;
 

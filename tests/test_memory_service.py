@@ -3165,6 +3165,9 @@ class TestTodoMetadata:
             "type": "todo",
             "scope": "project",
             "scope_id": "todo-meta-test",
+            # 分類を指定する（省くと分類の警告が出る。ここでは owner / status の警告だけを見る）
+            "category": "process",
+            "tags": ["todo-meta-test"],
             "metadata": metadata,
         }
         if client_or_none is None:
@@ -3180,6 +3183,8 @@ class TestTodoMetadata:
             "type": "todo",
             "scope": "project",
             "scope_id": project_with_user_a,  # user_a がメンバーのプロジェクト
+            "category": "process",
+            "tags": ["todo-meta-test"],
             "metadata": {},
         }
         response = user_a_client.post("/store", json=payload)
@@ -3242,9 +3247,108 @@ class TestTodoMetadata:
             "type": "work",
             "scope": "project",
             "scope_id": "todo-meta-test",
+            "category": "process",
+            "tags": ["todo-meta-test"],
         })
         assert response.status_code == 200
         assert response.json().get("warnings", []) == []
+
+
+class TestClassificationWarnings:
+    """category・tags を指定しない保存への警告（本文からの推定で決めたことを書き手に知らせる）"""
+
+    def _store(self, content, **extra):
+        response = requests.post(f"{BASE_URL}/store", json={
+            "content": content,
+            "type": "work",
+            "scope": "project",
+            "scope_id": "classification-warning-test",
+            **extra,
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def test_both_given_no_warning(self):
+        """category と tags を指定すれば警告は無く、指定のまま保存される"""
+        data = self._store(f"設計書の API を docker で確かめる {uuid.uuid4()}", category="test", tags=["coverage"])
+        assert data["warnings"] == []
+        assert (data["category"], data["tags"]) == ("test", ["coverage"])
+
+    def test_both_omitted_warns_with_inferred_values(self):
+        """両方を省くと、本文の語から推定した値を入れた警告が 1 件ずつ返る（保存はされる）"""
+        data = self._store("設計書の API を docker で確かめる")
+        assert (data["category"], data["tags"]) == ("api", ["api", "docker"])
+        assert len(data["warnings"]) == 2
+        assert data["warnings"][0].startswith("category が未指定のため、本文の語やファイルパスから推定しました（api）。")
+        assert data["warnings"][1].startswith("tags が未指定のため、本文の語やファイル名から拾いました（api, docker）。")
+        saved = requests.get(f"{BASE_URL}/memory/{data['id']}").json()
+        assert (saved["category"], saved["tags"]) == ("api", ["api", "docker"])
+
+    def test_nothing_inferred_warns_empty(self):
+        """推定でも決まらなければ、空のままであることを知らせる"""
+        data = self._store("買い物に行く")
+        assert (data["category"], data["tags"]) == (None, [])
+        assert len(data["warnings"]) == 2
+        assert "本文からも決まりませんでした" in data["warnings"][0]
+        assert "本文からも拾えませんでした" in data["warnings"][1]
+
+    @pytest.mark.parametrize("extra, expected_prefix", [
+        ({"category": "other"}, "tags が未指定"),
+        ({"category": "other", "tags": []}, "tags が未指定"),
+        ({"category": "other", "tags": ["", "  "]}, "tags が未指定"),
+        ({"tags": ["shopping"]}, "category が未指定"),
+        ({"category": None, "tags": ["shopping"]}, "category が未指定"),
+    ])
+    def test_one_omitted_warns_only_that(self, extra, expected_prefix):
+        """片方だけ省けば（空・null・空白だけも同じ）、省いた方だけ警告する"""
+        data = self._store("買い物に行く", **extra)
+        assert len(data["warnings"]) == 1, data["warnings"]
+        assert data["warnings"][0].startswith(expected_prefix)
+
+    def test_special_characters_in_inferred_tags_and_content(self):
+        """特殊文字を含む本文でも、警告は壊れず保存できる"""
+        data = self._store("docker の `$(rm -rf)` と \"引用\" と <tag> と 絵文字🎉\n2 行目 'api'")
+        assert data["tags"] == ["api", "docker"]
+        assert "（api, docker）" in data["warnings"][1]
+
+    def test_metadata_category_is_not_classification(self):
+        """metadata.category / metadata.tags は分類として使われないことを知らせる（metadata 自体は保存される）"""
+        data = self._store("ドキュメントを全文読む", metadata={"category": "development-flow"})
+        assert data["category"] is None
+        assert len(data["warnings"]) == 3
+        assert data["warnings"][2].startswith("metadata.category は分類として使われません")
+        both = self._store("ドキュメントを全文読む", category="process", tags=["docs"],
+                           metadata={"category": "x", "tags": ["y"]})
+        assert len(both["warnings"]) == 1
+        assert both["warnings"][0].startswith("metadata.category, metadata.tags は分類として使われません")
+        saved = requests.get(f"{BASE_URL}/memory/{both['id']}").json()
+        assert saved["metadata"] == {"category": "x", "tags": ["y"]}
+        assert (saved["category"], saved["tags"]) == ("process", ["docs"])
+
+    def test_empty_metadata_classification_no_warning(self):
+        """空の metadata.category / metadata.tags や、ほかの metadata では警告しない"""
+        data = self._store("ドキュメントを全文読む", category="process", tags=["docs"],
+                           metadata={"category": "", "tags": [], "note": "x"})
+        assert data["warnings"] == []
+
+    def test_unknown_category_still_rejected(self):
+        """一覧に無い category は、警告ではなく 422 のまま"""
+        response = requests.post(f"{BASE_URL}/store", json={
+            "content": "一覧に無い分類", "type": "work", "scope": "project",
+            "scope_id": "classification-warning-test", "category": "development-flow", "tags": ["x"],
+        })
+        assert response.status_code == 422
+
+    def test_batch_returns_warnings_per_operation(self):
+        """/batch でも、操作ごとに分類の警告を返す"""
+        response = requests.post(f"{BASE_URL}/batch", json={"operations": [
+            {"op": "store", "entry": {"content": "買い物に行く", "type": "work", "scope": "project",
+                                      "scope_id": "classification-warning-test"}},
+            {"op": "store", "entry": {"content": "買い物に行く", "type": "work", "scope": "project",
+                                      "scope_id": "classification-warning-test", "category": "other", "tags": ["shopping"]}},
+        ]})
+        assert response.status_code == 200, response.text
+        assert [len(r["warnings"]) for r in response.json()["results"]] == [2, 0]
 
 
 class TestControlCharSanitization:

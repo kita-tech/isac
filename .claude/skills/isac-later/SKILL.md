@@ -25,8 +25,10 @@ effort: low
 3. 機密情報が含まれる場合:
    - **ユーザーが「マスキングして保存」を選択**: `filtered` フィールドのマスキング済みテキストで保存
    - **ユーザーが「保存を中止」を選択**: 保存せずに終了
-4. Memory Service に `type: todo` として保存
-5. 保存結果を確認（成功/失敗を表示）
+4. タスクの主題から `category` と `tags` を決める（`/isac-todo` の「分類（category・tags）を必ず付ける」と同一。
+   省略すると Memory Service が本文に出てくる語から推定し、主題とずれた分類が付く）
+5. Memory Service に `type: todo` として保存（`category` と `tags` を付ける）
+6. 保存結果を確認（成功/失敗を表示。応答に `warnings` があれば表示）
 
 ## 実行例
 
@@ -54,6 +56,9 @@ PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//'
 USER_EMAIL=$(git config user.email || echo "${USER:-unknown}")
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 TASK_CONTENT="$1"  # 引数からタスク内容を取得
+# 分類: 例の値のまま使わず、このタスクの主題で必ず置き換える（/isac-todo の「分類（category・tags）を必ず付ける」の一覧から 1 つ）
+CATEGORY="<主題に合う category>"   # 例: test
+TAGS='["<主題を表す語>"]'          # JSON の配列で 1〜5 つ。例: '["skills", "coverage"]'
 
 # Memory Service 接続確認（/isac-todo「共通: Memory Service 接続確認」と同一）
 if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
@@ -84,6 +89,12 @@ if [ "$IS_SENSITIVE" = "true" ]; then
     # → 2 の場合: echo "保存を中止しました。" && exit 0
 fi
 
+# TAGS が JSON の配列（1 つ以上）になっているかを確かめる（崩れていると jq が失敗し、空の本文を送ってしまう）
+if ! printf '%s\n' "$TAGS" | jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' > /dev/null 2>&1; then
+    echo "❌ TAGS が JSON の文字列の配列ではありません: $TAGS"
+    exit 1
+fi
+
 # Memory Service に保存
 RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
@@ -92,12 +103,16 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
     --arg scope_id "$PROJECT_ID" \
     --arg owner "$USER_EMAIL" \
     --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg category "$CATEGORY" \
+    --argjson tags "$TAGS" \
     '{
       content: $content,
       type: "todo",
       scope: "project",
       scope_id: $scope_id,
       importance: 0.5,
+      category: $category,
+      tags: $tags,
       metadata: {
         owner: $owner,
         status: "pending",
@@ -112,6 +127,8 @@ if printf '%s\n' "$RESPONSE" | jq -e '.id' > /dev/null 2>&1; then
     echo "「$TASK_CONTENT」"
     echo ""
     echo "/isac-todo list で一覧を確認できます。"
+    # 警告（分類の付け忘れ・owner の補完など）があれば表示する
+    printf '%s\n' "$RESPONSE" | jq -r '.warnings // [] | .[] | "⚠️ \(.)"'
 else
     echo "❌ タスクの保存に失敗しました"
     echo "$RESPONSE"

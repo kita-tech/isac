@@ -52,7 +52,8 @@ fi
 3. 機密情報が含まれる場合:
    - **ユーザーが「マスキングして保存」を選択**: `filtered` フィールドのマスキング済みテキストで保存
    - **ユーザーが「保存を中止」を選択**: 保存せずに終了
-4. Memory Service に保存
+4. タスクの主題から `category` と `tags` を決める（下の「分類（category・tags）を必ず付ける」）
+5. Memory Service に保存
 
 **sensitive-filter チェック:**
 
@@ -75,6 +76,17 @@ if [ "$IS_SENSITIVE" = "true" ]; then
 fi
 ```
 
+**分類（category・tags）を必ず付ける:**
+
+タスクの**主題**（何についてのタスクか）で、トップレベルの `category` と `tags` を決めて送る。省略すると、Memory Service が本文に出てくる語から
+推定する（例: 「設計書」と書いてあるだけで `architecture`、「D1」で `database`）ので、主題とずれた分類が付く（応答の `warnings` に出る）。
+
+- `category`: `backend` / `frontend` / `infra` / `security` / `database` / `api` / `ui` / `test` / `docs` / `architecture` / `github` /
+  `tooling` / `process` / `operations` / `other` から 1 つ（各値の説明は `/isac-decide` の SKILL.md の表。一覧に無い値は 422 で断られる。
+  決められなければ `other`）。例: 「〜のテストを足す」は `test`、「PR を確認してマージする」は `process`、「本番にデプロイする」は `infra`
+- `tags`: 主題を表す語を 1〜5 つ（英小文字・数字・ハイフン。例: `coverage`, `cloudflare`）。本文に出てくるだけの語は付けない
+- `metadata.category` には入れない（検索の絞り込みに使われるのはトップレベルの欄だけ）
+
 **保存するデータ:**
 
 ```json
@@ -84,6 +96,8 @@ fi
   "scope": "project",
   "scope_id": "<現在のプロジェクトID>",
   "importance": 0.5,
+  "category": "<主題に合う category>",
+  "tags": ["<主題を表す語>"],
   "metadata": {
     "owner": "<git config user.email>",
     "status": "pending",
@@ -100,6 +114,9 @@ PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//'
 USER_EMAIL=$(git config user.email || echo "${USER:-unknown}")
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 TASK_CONTENT="タスク内容"
+# 分類: 例の値のまま使わず、このタスクの主題で必ず置き換える（上の「分類（category・tags）を必ず付ける」）
+CATEGORY="<主題に合う category>"   # 例: test
+TAGS='["<主題を表す語>"]'          # JSON の配列で 1〜5 つ。例: '["skills", "coverage"]'
 
 # Memory Service 接続確認（共通処理を実行 — 「共通: Memory Service 接続確認」セクション参照）
 
@@ -120,6 +137,12 @@ if [ "$IS_SENSITIVE" = "true" ]; then
     # → 2 の場合: echo "保存を中止しました。" && exit 0
 fi
 
+# TAGS が JSON の配列（1 つ以上）になっているかを確かめる（崩れていると jq が失敗し、空の本文を送ってしまう）
+if ! printf '%s\n' "$TAGS" | jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' > /dev/null 2>&1; then
+    echo "❌ TAGS が JSON の文字列の配列ではありません: $TAGS"
+    exit 1
+fi
+
 # Memory Service に保存
 RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
@@ -128,12 +151,16 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
     --arg scope_id "$PROJECT_ID" \
     --arg owner "$USER_EMAIL" \
     --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg category "$CATEGORY" \
+    --argjson tags "$TAGS" \
     '{
       content: $content,
       type: "todo",
       scope: "project",
       scope_id: $scope_id,
       importance: 0.5,
+      category: $category,
+      tags: $tags,
       metadata: {
         owner: $owner,
         status: "pending",
@@ -144,6 +171,8 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
 # 保存結果の確認
 if printf '%s\n' "$RESPONSE" | jq -e '.id' > /dev/null 2>&1; then
     echo "✅ タスクを追加しました"
+    # 警告（分類の付け忘れ・owner の補完など）があれば表示する
+    printf '%s\n' "$RESPONSE" | jq -r '.warnings // [] | .[] | "⚠️ \(.)"'
 else
     echo "❌ タスクの保存に失敗しました"
     echo "$RESPONSE"
