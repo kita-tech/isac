@@ -689,7 +689,7 @@ Python 版で動かしている間に本文を PATCH した記憶は、検索用
 | 権限テスト（認証あり） | ✅ 11 件 |
 | Memory Service の単体テスト（型検査を含む） | ✅ 80 件（行のカバレッジは約 65%。HTTP ごしのテストが通った行は入らない） |
 | フック・統合・todo・CLI | ✅ すべて通過 |
-| Workflow | ⚠️ 手元に node が無く SKIPPED（この段階では変えていない） |
+| Workflow | ✅ 通過（nvm の Node を PATH に入れて `--workflows-only` で実行。全体の実行のときは Node を読み込んでおらず SKIPPED と出ていた） |
 
 ### 19.5 残っていること
 
