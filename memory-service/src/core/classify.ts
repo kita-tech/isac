@@ -1,4 +1,4 @@
-// 本文からの推定と整形（main.py の auto_detect_category / auto_extract_tags / merge_tags / create_summary / sanitize_* の移植）。
+// 本文からの推定と整形（Python 版だった頃の main.py の auto_detect_category / auto_extract_tags / merge_tags / create_summary / sanitize_* の移植）。
 import { MAX_TAGS } from "./constants";
 import { compareCodePoints, pyLen, pyPrefix, pyStrip } from "./py";
 

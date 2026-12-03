@@ -14,9 +14,8 @@ services:
       - DATABASE_PATH=/data/memory.db
     restart: unless-stopped
     healthcheck:
-      # イメージ（python:3.11-slim）に curl は無いので、python で確かめる（docker-compose.test.yml と同じ）。
-      # urlopen は 4xx/5xx で例外を投げて終了コード 1 になるので、curl -f と同じく失敗を検知できる
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      # イメージ（node）に curl は無いので、node で確かめる。200 番台でなければ終了コード 1
+      test: ["CMD", "node", "-e", "fetch(process.argv[1]).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))", "http://localhost:8000/health"]
       interval: 30s
       timeout: 10s
       retries: 3

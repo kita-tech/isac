@@ -13,7 +13,9 @@ const port = Number(process.env.PORT ?? 8000);
 const db = new SqliteDb(databasePath);
 for (const name of applyMigrations(db, migrationsDir)) console.log(`[migration] ${name} を当てた`);
 // 検索用の列を埋め終えてから受け付ける（空のままだと、その記憶は検索に黙って当たらない）
-const filled = backfillDerivedColumns(db);
+// REBUILD_DERIVED_COLUMNS=true で起動すると、すべての記憶の検索用の列を作り直す（Python 版に戻してから、また切り替えたとき用。
+// Python 版で本文を書き換えた記憶は、検索用の列が古いままになる。作り直したら、この環境変数は外す）
+const filled = backfillDerivedColumns(db, { all: (process.env.REBUILD_DERIVED_COLUMNS ?? "").toLowerCase() === "true" });
 if (filled) console.log(`[migration] 記憶 ${filled} 件の検索用の列を埋めた`);
 
 const env: Bindings = {

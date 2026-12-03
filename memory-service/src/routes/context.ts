@@ -1,4 +1,4 @@
-// GET / POST /context/{project_id}（main.py の build_context の移植）。
+// GET / POST /context/{project_id}（Python 版だった頃の main.py の build_context の移植）。
 //
 // 層ごとの候補は、id・トークン数・カテゴリ・「語ごとの一致の印」だけを DB から受け取る（本文は読まない）。
 // 順位と予算内の選択をアプリの中で行い、選ばれた記憶と、短くするために中身が要る記憶だけ本文を読む（§5）。
@@ -51,7 +51,7 @@ const AGED_CHECK_KEY = "aged_check_at";
 let lastAgedCheckMs = 0;
 
 /**
- * 1 年たった有効な決定・知見に「要確認」の印を付ける（main.py が /context のついでに 1 時間に 1 回行っている処理）。
+ * 1 年たった有効な決定・知見に「要確認」の印を付ける（Python 版だった頃の main.py が /context のついでに 1 時間に 1 回行っている処理）。
  * まずメモリ上の時刻で間引き、次に service_state の時刻で確かめる（実行環境がいくつあっても、DB への書き込みは 1 時間に 1 回）。
  */
 export async function flagAgedMemories(db: Db, nowMs: number = Date.now()): Promise<void> {

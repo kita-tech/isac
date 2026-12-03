@@ -1665,23 +1665,16 @@ rm -f "$_LOAD_SECRETS_FUNC_FILE" 2>/dev/null
 echo -e "${BLUE}テスト19.7: Memory Service のヘルスチェック${NC}"
 echo "----------------------------------------"
 
-# イメージ（python:3.11-slim）に curl は無い。curl でヘルスチェックすると、
+# イメージ（node:24-bookworm-slim）に curl は無い。curl でヘルスチェックすると、
 # サービスが動いていても docker では常に unhealthy になっていた
 for compose_file in "$SCRIPT_DIR"/memory-service/docker-compose*.yml; do
     name=$(basename "$compose_file")
-    if grep -qE '"CMD",[[:space:]]*"(curl|wget)"' "$compose_file"; then
-        test_fail "$name のヘルスチェック" "イメージに無い curl/wget を呼んでいる: $(grep -nE '"CMD",[[:space:]]*"(curl|wget)"' "$compose_file")"
-    elif grep -q 'Dockerfile.ts' "$compose_file"; then
-        # TypeScript 版のイメージ（node:24）にあるのは node
-        if grep -qE '"CMD",[[:space:]]*"node"' "$compose_file"; then
-            test_pass "$name のヘルスチェックはイメージにある node で行う"
-        else
-            test_fail "$name のヘルスチェック" "node のヘルスチェックが見つからない"
-        fi
-    elif grep -qE '"CMD",[[:space:]]*"python"' "$compose_file"; then
-        test_pass "$name のヘルスチェックはイメージにある python で行う"
+    if grep -qE '"CMD",[[:space:]]*"(curl|wget|python)"' "$compose_file"; then
+        test_fail "$name のヘルスチェック" "イメージに無い curl/wget/python を呼んでいる: $(grep -nE '"CMD",[[:space:]]*"(curl|wget|python)"' "$compose_file")"
+    elif grep -qE '"CMD",[[:space:]]*"node"' "$compose_file"; then
+        test_pass "$name のヘルスチェックはイメージにある node で行う"
     else
-        test_fail "$name のヘルスチェック" "python のヘルスチェックが見つからない"
+        test_fail "$name のヘルスチェック" "node のヘルスチェックが見つからない"
     fi
 done
 

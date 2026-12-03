@@ -1,5 +1,5 @@
 // 書き込みの操作（PATCH・削除・廃止と復元・/batch・フィードバック）を、メモリ上の SQLite で確かめる。
-// Python 版との応答の一致は tests/test_ts_parity.py が見る。ここでは、突き合わせでは見られないもの
+// Python 版との応答の一致は、書き直しの間に突き合わせのテストで確かめた（docs/DESIGN_memory_service_ts.md §17・§18）。ここでは、突き合わせでは見られなかったもの
 // （同時の書き込み、権限、取り消し、検索用の列の書き直し）を見る。
 import assert from "node:assert/strict";
 import { test } from "node:test";

@@ -1,4 +1,4 @@
-// 管理: チーム・利用者・監査ログ・期限切れの掃除・書き出しと取り込み（main.py の同名の処理の移植）。
+// 管理: チーム・利用者・監査ログ・期限切れの掃除・書き出しと取り込み（Python 版だった頃の main.py の同名の処理の移植）。
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
 import { requireAdmin, requireProjectAccess } from "../core/auth";
 import { hashApiKey } from "../core/auth-hash";

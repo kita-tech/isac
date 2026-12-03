@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cloudflare にデプロイした Memory Service（TypeScript 版）の CPU 時間を測る（docs/DESIGN_memory_service_ts.md §12 の関門）。
+"""Cloudflare にデプロイした Memory Service の CPU 時間を測る（docs/DESIGN_memory_service_ts.md §12 の関門）。
 
 Cloudflare は Worker の CPU 時間を応答に載せないので、`wrangler tail --format json` の記録から読む。手順:
 

@@ -1,4 +1,4 @@
-// text_match.py の移植（挙動を変えない。test/golden.test.ts が、Python 版から作った正解データと順位・スコアを突き合わせる）。
+// Python 版だった頃の text_match.py の移植（挙動を変えない。test/golden.test.ts が、Python 版から作った正解データと順位・スコアを突き合わせる）。
 
 export const MAX_TERMS = 40;
 export const SUBTERM_WEIGHT = 0.5;

@@ -645,3 +645,54 @@ R1 の「再現できない組み合わせは 422 で断る」は、使わずに
 
 - ⚠️ 本番の Cloudflare では、段階 2・3 のエンドポイントを動かしていない（ローカルの workerd + D1 だけ）。`/batch` の文の数（§17.4）と合わせて、切り替えの前に測る（デプロイが要る）。
 - `/auto-changes` は、期間の中の監査ログをすべて読んでから絞る（Python 版と同じ）。監査ログが多いと遅くなる。
+
+## 19. 段階 4 の結果（切り替え。2026-12-03）
+
+Python 版を消し、Memory Service を TypeScript 版に切り替えた。コンテナ名・ポート・ボリューム・DB のパス・環境変数・起動コマンドは変えていない
+（`docker compose up -d --build` で作り直すと、既存の `memory.db` をそのまま開く）。
+
+### 19.1 変えたもの
+
+| 所 | 変更 |
+|---|---|
+| `memory-service/` | `main.py`・`text_match.py`・`migrations.py`・`requirements.txt` を消し、`Dockerfile` を Node 用にした（`Dockerfile.ts` を改名）。`docker-compose.test-ts.yml` を消し、`docker-compose.test.yml`（8200・8201）が TypeScript 版を起動する |
+| ヘルスチェック（compose 2 本） | `node -e "fetch(...)"` |
+| バックアップ（`.claude/hooks/memory-backup.py`） | コンテナの中の `node`（`node:sqlite` の `backup()`）で写しを作る。✅ Node 24 のイメージで実行して確認（整合性の確認が ok、無い DB では終了コードが 1）。作り直していない古い（Python の）コンテナには node が無いので、失敗したら `python3` で作る（フックだけ先に更新された場合のため） |
+| テスト | `tests/test_text_match.py`（23 件）・`tests/test_migrations.py`（9 件）は `memory-service/test/text_match.test.ts` に移した。`tests/test_ts_parity.py`・`tests/test_golden_fixtures.py`・`scripts/make-golden-fixtures.py` は、比べる相手（Python 版）が無くなったので消した。`tests/test_ts_service.sh` は単体テストだけの `tests/test_service_unit.sh` にした（既存の API・権限・フック・統合・todo のテストは、既定で TypeScript 版に向く） |
+| `run_all_tests.sh` | `--ts-only` を `--unit-only` に。`--coverage` は Node 標準のカバレッジ（✅ ソースのファイル単位で出ることを実行して確認。HTML レポートは無い）。`.coveragerc` と `pytest-cov` を消した |
+| 起動時の作り直し | `REBUILD_DERIVED_COLUMNS=true` で起動すると、すべての記憶の検索用の列を作り直す（§6.3 の「埋め直すコマンド」） |
+
+`/context` の `max_tokens` の範囲（1〜100,000）と、想定外の失敗（500）を JSON で返すこと（§13 の 5・6）は、段階 1〜3 で入れ忘れていたので、
+この段階で入れた（単体テストと、正解データの該当する 1 項目（`max_tokens: -5` を断る）を直した）。
+
+### 19.2 終わりの条件
+
+| 条件 | 結果 |
+|---|---|
+| 全テストが通る | 下の「19.4」 |
+| 手元の実データのコピーで、切り替えの前後の `/context`・`/search` の応答が一致する | ✅ `isac backup` で取った写しを Python 版と TypeScript 版でそれぞれ開き、`/search`・`/context`（予算 2 種・debug つき）・`/stats`・`/tags`・`/export`・`/projects`・`/memory/{id}`・履歴の 95 個の問い合わせがすべて一致。⚠️ 実データは記憶 4 件と小さい（件数の多い DB での一致は、合成データの突き合わせ（段階 1〜3）で見ている） |
+| Python 版に戻せる（§6.3） | ✅ TypeScript 版が開いて書き込んだ DB を、Python 版のイメージでそのまま開けて、検索・保存ができた。その後 TypeScript 版で開き直すと、Python 版が書いた行の検索用の列を起動時に埋めた（`underived_memories` が 0） |
+
+### 19.3 戻し方
+
+切り替えの後に問題が出たら、この段階のコミットを `git revert` して `docker compose up -d --build` で作り直す（DB はそのまま開ける）。
+Python 版で動かしている間に本文を PATCH した記憶は、検索用の列が古いままになるので、TypeScript 版に戻すときに 1 回だけ
+`REBUILD_DERIVED_COLUMNS=true` を付けて起動する（新しく保存した記憶は、付けなくても起動時に埋まる）。
+
+### 19.4 テスト
+
+`bash tests/run_all_tests.sh --coverage`（2026-12-03。テスト用のサービス 8200・8201 は TypeScript 版）:
+
+| 項目 | 結果 |
+|---|---|
+| API テスト（pytest。HTTP ごし・自動要約・バックアップ・評価・付け直し） | ✅ 554 件 |
+| 権限テスト（認証あり） | ✅ 11 件 |
+| Memory Service の単体テスト（型検査を含む） | ✅ 79 件（行のカバレッジ 64.8%。HTTP ごしのテストが通った行は入らない） |
+| フック・統合・todo・CLI | ✅ すべて通過 |
+| Workflow | ⚠️ 手元に node が無く SKIPPED（この段階では変えていない） |
+
+### 19.5 残っていること
+
+- ⚠️ 本番の Cloudflare では、段階 2 以降のエンドポイントをまだ動かしていない（§17.4・§18.4 と同じ）。
+- ⚠️ ドキュメントの「バックアップからの戻し方」（古い WAL のファイルを消してから写しを置く手順）は、実行して確かめていない。
+- ⚠️ 動いているサービス（8100）の作り直しは、この PR のマージ後に各自が `docker compose up -d --build` で行う（この段階では触っていない）。

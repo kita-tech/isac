@@ -9,7 +9,7 @@
 - [セットアップ](#セットアップ)
 - [API リファレンス](#api-リファレンス)
 - [テスト](#テスト)
-- [TypeScript 版（書き直し中）](#typescript-版書き直し中)
+- [ソースの構成と開発](#ソースの構成と開発)
 
 ---
 
@@ -150,6 +150,10 @@ A: いいえ。記憶を廃止できるのは、その記憶を作成した本�
 
 A: 自己参照は自動的にスキップされます。エラーにはなりません。
 
+**Q: supersedes にはいくつまで指定できる？**
+
+A: 1 回の保存で 50 件までです。超えると 422 エラーになります。
+
 ---
 
 ## バックアップと戻し方
@@ -159,7 +163,9 @@ A: 自己参照は自動的にスキップされます。エラーにはなり�
 - **自動**: セッション開始時に、最後のバックアップから24時間たっていれば裏で取る（`~/.isac/config.yaml` の `memory_backup_enabled: false` で止める）
 - **手動**: `isac backup`（一覧は `isac backup --list`）
 - **置き場所**: `~/.isac/backups/memory-YYYYmmdd-HHMMSS.db.gz`（ディレクトリは本人だけが読める 700、ファイルは 600）。既定で新しい14世代を残す（`memory_backup_keep`）
-- **取り方**: コンテナの中で SQLite のバックアップ機能を使って整合した写しを作り、取り出して `PRAGMA integrity_check` が ok のものだけを残す
+- **取り方**: コンテナの中の `node`（`node:sqlite` の `backup()`）で SQLite のバックアップ機能を使って整合した写しを作り、取り出して `PRAGMA integrity_check` が ok のものだけを残す
+  （作り直していない古い Python 版のコンテナなら、`python3` で同じことをする）。SQLite は WAL モードで開いているので、動いている間に `memory.db` だけを
+  `docker cp` などでコピーしても整合した写しにならない。必ず `isac backup` を使う
 - **ログ**: `~/.isac/logs/memory-backup.log`
 
 **戻し方**（今のデータは上書きされる。先に `isac backup` で今の状態も残しておくこと）:
@@ -167,7 +173,9 @@ A: 自己参照は自動的にスキップされます。エラーにはなり�
 ```bash
 gunzip -c ~/.isac/backups/memory-YYYYmmdd-HHMMSS.db.gz > /tmp/restore.db
 docker compose -f memory-service/docker-compose.yml stop
-docker run --rm -v isac-memory-data:/data -v /tmp:/in python:3.11-slim cp /in/restore.db /data/memory.db
+# 前の WAL のファイルが残っていれば消してから置く（ファイルをコピーするだけなので、イメージは何でもよい）
+docker run --rm -v isac-memory-data:/data -v /tmp:/in node:24-bookworm-slim \
+  sh -c 'rm -f /data/memory.db-wal /data/memory.db-shm && cp /in/restore.db /data/memory.db'
 docker compose -f memory-service/docker-compose.yml start
 rm /tmp/restore.db
 ```
@@ -181,6 +189,10 @@ cd memory-service
 docker compose up -d --build
 ```
 
+Node 24 のイメージ（`node:24-bookworm-slim`）でビルドして起動する（ホストに node は要らない）。起動のたびに、`migrations/*.sql` のうち
+まだ当てていないものを番号順に当て、検索用の列（`tokens`・`content_norm`・`tags_norm`）が空の記憶を埋めてから受け付ける。
+Python 版だった頃のボリューム（`isac-memory-data` の `memory.db`）も、そのまま開ける（初回の起動時に移行する）。
+
 ### 本番環境（認証有効）
 
 ```bash
@@ -191,6 +203,9 @@ docker compose -f docker-compose.yml up -d --build
 環境変数:
 - `REQUIRE_AUTH=true`: 認証を必須にする
 - `ADMIN_API_KEY`: 管理者用APIキー
+- `REBUILD_DERIVED_COLUMNS=true`: 起動時に全記憶の検索用の列を作り直す（本文やタグを Memory Service を通さずに書き換えた後に 1 回だけ使い、終わったら外す）
+- そのほか（`DATABASE_PATH`・`CORS_ORIGINS`・`RATE_LIMIT_REQUESTS`・`RATE_LIMIT_WINDOW`・`CANDIDATE_WARN_RATIO`・`MIGRATIONS_DIR`・`PORT`）は
+  [docs/MEMORY_SERVICE.md](../docs/MEMORY_SERVICE.md) の「環境変数」
 
 **待ち受けのアドレス**: `docker-compose.yml` は既定で `127.0.0.1:8100`（このマシン自身からだけ）で待ち受ける。認証なし（`REQUIRE_AUTH=false`）では
 API キーを送らない呼び出しがすべて管理者として扱われるため、同じネットワークに公開すると誰でも記憶の読み書き・削除やユーザーの作成ができてしまう。
@@ -212,7 +227,7 @@ POST /store
 | `type` | No | `work`, `decision`, `knowledge`, `todo` のいずれか（デフォルト: `work`） |
 | `scope` | No | `global`, `team`, `project` のいずれか（デフォルト: `project`） |
 | `scope_id` | No | チームID または プロジェクトID（`team`/`project` スコープの場合に使用） |
-| `supersedes` | No | 廃止する記憶IDのリスト |
+| `supersedes` | No | 廃止する記憶IDのリスト（50 件まで） |
 | `category` | No | カテゴリ（省略時は自動推定） |
 | `tags` | No | タグのリスト（指定すればそれだけを使う。省略時は本文から自動抽出） |
 | `importance` | No | 重要度（0.0-1.0、デフォルト0.5） |
@@ -284,6 +299,9 @@ POST /batch
 `{"operations": [{"op": "store", "entry": {...}}, {"op": "deprecate", "id": "..."}]}` の形で、最大50件の操作を
 1つのトランザクションで行う。どれか1件でも失敗したら全部取り消し、`detail.failed_index` に失敗した操作の番号を返す。
 
+`/store`・`/batch`・`PATCH /memory/{id}` は、同じ記憶・同じ key への書き込みが同時に来たら、読み直して 3 回までやり直す。
+それでも重なり続けたら 409 を返す（何も書かれないので、もう一度送る）。
+
 ### 記憶の廃止
 
 ```
@@ -305,7 +323,7 @@ PATCH /memory/{id}
 |-----------|------|------|
 | `content` | No | 新しいコンテンツ |
 | `category` | No | 新しいカテゴリ |
-| `tags` | No | 新しいタグ（上書き） |
+| `tags` | No | 新しいタグ（上書き。重複は除き、入力の順を保つ。10 個まで） |
 | `add_tags` | No | 追加するタグ |
 | `remove_tags` | No | 削除するタグ |
 | `importance` | No | 新しい重要度 |
@@ -365,6 +383,8 @@ docker compose -p isac-memory-test -f docker-compose.test.yml up -d --build
 
 ### テストの実行
 
+HTTP ごしのテスト（pytest。上で起動したテスト用のサービスに向ける）。単体テストは「[ソースの構成と開発](#ソースの構成と開発)」。
+
 ```bash
 # 廃止機能のテスト
 pytest tests/test_memory_service.py::TestDeprecation -v
@@ -382,30 +402,40 @@ docker compose -p isac-memory-test -f docker-compose.test.yml down -v
 
 ---
 
-## TypeScript 版（書き直し中）
+## ソースの構成と開発
 
-Memory Service を TypeScript に書き直し、同じ実装を Docker（Node + SQLite のファイル）と Cloudflare（Workers + D1）で動かす作業の途中
-（[設計](../docs/DESIGN_memory_service_ts.md)）。**いま動いているのは Python 版**（`main.py`。`docker-compose.yml` もそのまま）で、
-TypeScript 版に切り替えるまで、両方のソースがこのディレクトリに並ぶ。
+Memory Service は TypeScript（Hono）で書いてあり、Docker 版は Node 24 と Node 標準の SQLite（`node:sqlite`）で動く。
+同じソースを Cloudflare Workers + D1 でも動かせる（手順は別途まとめる）。
+v3.0.0 で Python（FastAPI）から書き直した。HTTP API は変えていない。設計と経緯は [docs/DESIGN_memory_service_ts.md](../docs/DESIGN_memory_service_ts.md)。
 
 | 場所 | 中身 |
 |------|------|
-| `src/core/` | 環境に依らない処理（検索の照合、トークン数、分類、予算内の選択、入力の検証、認証・権限） |
-| `src/db/` | DB の差し込み口（`sqlite.ts` = Node の `node:sqlite`、`d1.ts` = Cloudflare D1）とマイグレーションの適用 |
-| `src/routes/` | エンドポイント（Python 版にあるものすべて。`store.ts`・`batch.ts`・`update.ts`・`memory.ts`・`search.ts`・`context.ts`、管理と書き出し・取り込みの `admin.ts`、プロジェクト・タグ・統計・todo の `projects.ts`、自動整理の一覧と監査の `auto_changes.ts`。`/health` は `src/app.ts`） |
-| `src/entry-node.ts` / `src/entry-worker.ts` | Docker 版・Cloudflare 版の入口 |
-| `migrations/` | スキーマ（両方の環境で同じ SQL を当てる） |
-| `test/` | 単体テストと、Python 版から作った正解データ（`fixtures/`） |
-| `Dockerfile.ts` / `docker-compose.test-ts.yml` | TypeScript 版のイメージと、テスト用のサービス（8300・8301） |
+| `src/app.ts` | アプリ本体（全エンドポイントの登録、`/health`、404・405 とエラーの応答） |
+| `src/context.ts` | リクエストの処理で共有する型と道具（設定の読み取り、本文・クエリの検証、利用者の特定） |
+| `src/core/` | 実行環境に依らない処理（検索の照合 `text_match.ts`、トークン数 `tokens.ts`、分類 `classify.ts`、予算内の選択 `budget.ts`、入力の検証 `validate.ts`、認証・権限 `auth.ts`、定数 `constants.ts` ほか） |
+| `src/db/` | DB の差し込み口（`sqlite.ts` = Node の `node:sqlite`、`d1.ts` = Cloudflare D1）と、起動時のマイグレーションの適用（`migrate.ts`） |
+| `src/routes/` | エンドポイント（`store.ts`・`batch.ts`・`update.ts`・`memory.ts`・`search.ts`・`context.ts`、管理と書き出し・取り込みの `admin.ts`、プロジェクト・タグ・統計・todo の `projects.ts`、自動整理の一覧と監査の `auto_changes.ts`） |
+| `src/entry-node.ts` / `src/entry-worker.ts` | Docker 版・Cloudflare Workers 版の入口 |
+| `migrations/*.sql` | スキーマ（両方の環境で同じ SQL を当てる。Docker 版は起動時に番号順に当て、`schema_migrations` 表に記録する） |
+| `test/` | 単体テストと、Python 版だった頃の実装から作った正解データ（`fixtures/`） |
+| `Dockerfile` | Node 24（`node:24-bookworm-slim`）の 2 段ビルド。1 段目で `src/` を 1 つのファイル（`node.mjs`）にまとめ、2 段目はそれと `migrations/` だけを持つ |
+| `docker-compose.yml` / `docker-compose.test.yml` | 通常のサービス（`127.0.0.1:8100`）と、テスト用のサービス（8200 = 認証なし、8201 = 認証あり） |
+| `package.json` / `tsconfig.json` | 依存（`hono`・`js-tiktoken`）とビルド・テストのコマンド、型検査の設定 |
 | `wrangler.toml` | Cloudflare 版の設定（`database_id` は自分のアカウントの値に置き換える） |
 
 ```bash
-# テスト（ホストに node は要らない。リポジトリのルートで）
-bash tests/run_all_tests.sh --ts-only
+# 単体テスト（型検査を含む。Docker の中で `npx tsc --noEmit && npm test` を流すので、ホストに node は要らない。リポジトリのルートで）
+bash tests/test_service_unit.sh
+bash tests/run_all_tests.sh --unit-only     # 同じものを、テスト全体の入口から
 
-# 手元で動かす（認証なし。ポート 8300）
-docker compose -p isac-memory-test-ts -f docker-compose.test-ts.yml up -d --build memory-test-ts
-curl http://localhost:8300/health
+# カバレッジ（Node 標準の機能で、単体テストが通った行の割合を出す。HTML レポートは無い）
+bash tests/run_all_tests.sh --unit-only --coverage
 ```
 
-Cloudflare 版は、認証を必ず有効にして動く（`ADMIN_API_KEY` は `wrangler secret put` で入れる）。デプロイの手順は、書き直しの最後に `docs/TEAM_SHARING.md` に書く。
+**スキーマを変えるとき**: `migrations/` に新しい番号のファイル（`NNNN_名前.sql`）を足す。当てた後のファイルは書き換えない（当てた記録は名前で持つので、書き換えても当て直されない）。
+本文・タグを書く処理を足すときは、検索用の列（`tokens`・`content_norm`・`tags_norm`）を必ず一緒に書く（`src/core/memory.ts` の `derivedColumns`）。
+
+**SQL の書き方**: `src/routes/` は DB の差し込み口（`src/db/types.ts` の `Db`）だけを使う。Cloudflare D1 に無い機能（読んだ値を見て次の文を決める対話的な
+トランザクションなど）は使えない。「読む → 条件付きでまとめて書く → ぶつかったらやり直す」の形で書く（`src/routes/store.ts` の `writeWithRetry`）。
+
+Cloudflare 版は、認証を必ず有効にして動く（`ADMIN_API_KEY` は `wrangler secret put` で入れる）。デプロイの手順は別途まとめる。

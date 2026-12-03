@@ -63,8 +63,11 @@
 
    社内ネットワークの外に出さない（必要なら VPN や逆プロキシの TLS の内側に置く）。
 
+   Memory Service は Node 24 のイメージで動く（サーバーに要るのは Docker だけ）。Python 版だった頃（v2 まで）のサーバーを更新するときも
+   同じコマンド（`--build` でイメージを作り直す）で、既存のデータベースはそのまま開く（初回の起動時に自動で移行する。先にバックアップを取っておくこと）。
+
 3. バックアップを取る仕組みを用意する。`isac backup` は手元のコンテナ（`isac-memory`）を対象にするので、
-   サーバーでは同じ `.claude/hooks/memory-backup.py` を cron などで動かす（`memory-service/README.md` の「バックアップと復元」）。
+   サーバーでは同じ `.claude/hooks/memory-backup.py` を cron などで動かす（`memory-service/README.md` の「バックアップと戻し方」）。
 
 ## 3. メンバーを追加する（管理者がメンバーごとに）
 
@@ -104,3 +107,9 @@ ISAC のフック・スキル（`isac-curl`）・自動要約・`isac` コマン
 
 手元の記憶は `anonymous` が書いたものとして記録されている。移すときは、プロジェクトごとに `GET /export/{project_id}` で書き出し、
 中身（社内の固有名詞や個人の作業メモが共有されて困らないか）を確かめてから、サーバーに `POST /import` で入れる。
+`/import` は形の合わない項目（タイプ・スコープ・カテゴリが一覧に無い、など）を飛ばすので、応答の `imported` の数が、書き出したときの `count` と同じか確かめる。
+
+## 6. Cloudflare で動かす（手順は別途）
+
+同じソースを、Docker のサーバーの代わりに Cloudflare Workers + D1 でも動かせる（`memory-service/wrangler.toml`）。
+手順は別途まとめる（設計は [DESIGN_memory_service_ts.md](DESIGN_memory_service_ts.md)）。

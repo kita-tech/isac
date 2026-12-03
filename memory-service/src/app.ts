@@ -14,7 +14,7 @@ import { deleteMemory, deprecateMemory, getMemoryRevisions, memoryFeedback, upda
 import { searchMemories } from "./routes/search";
 import { storeMemory } from "./routes/store";
 
-export const VERSION = "3.0.0-dev";
+export const VERSION = "3.0.0";
 
 export function createApp(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
@@ -100,7 +100,7 @@ export function createApp(): Hono<AppEnv> {
   app.onError((error, c) => {
     if (error instanceof HttpError) return c.json({ detail: error.detail }, error.status as 400);
     console.error(error);
-    return c.text("Internal Server Error", 500);
+    return c.json({ detail: "Internal Server Error" }, 500);
   });
   return app;
 }

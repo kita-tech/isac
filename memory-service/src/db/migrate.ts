@@ -7,7 +7,7 @@ import type { SqliteDb } from "./sqlite";
 
 const INITIAL = "0001_initial.sql";
 
-/** Python 版が、後から ALTER TABLE で memories に足してきた列（main.py の init_db と同じ並び） */
+/** Python 版が、後から ALTER TABLE で memories に足してきた列（Python 版だった頃の main.py の init_db と同じ並び） */
 const LEGACY_COLUMNS: [string, string][] = [
   ["category", "TEXT"], ["tags", "TEXT"], ["deprecated", "BOOLEAN DEFAULT FALSE"], ["superseded_by", "TEXT"],
   ["source", "TEXT"], ["session_id", "TEXT"], ["source_ref", "TEXT"], ["provisional", "INTEGER DEFAULT 0"], ["revision", "INTEGER DEFAULT 1"],
@@ -65,10 +65,12 @@ export function applyMigrations(db: SqliteDb, dir: string): string[] {
 }
 
 /**
- * 検索用の列（tokens / content_norm / tags_norm）がまだ無い記憶を埋める。Python 版が書いた行が対象。
+ * 検索用の列（tokens / content_norm / tags_norm）がまだ無い記憶を埋める。Python 版だった頃に書かれた行が対象。
  * 埋め終えるまでリクエストを受け付けないこと（空のままだと、検索に黙って当たらない）。埋めた件数を返す。
  */
-export function backfillDerivedColumns(db: SqliteDb): number {
+export function backfillDerivedColumns(db: SqliteDb, options: { all?: boolean } = {}): number {
+  // all: すべての行を作り直す。本文やタグを、検索用の列を書かない道具（古い Python 版や、sqlite3 での手作業）で書き換えた後に使う
+  if (options.all) db.execScript("UPDATE memories SET content_norm = NULL");
   const select = db.raw.prepare("SELECT id, content, tags FROM memories WHERE content_norm IS NULL LIMIT 500");
   const update = db.raw.prepare("UPDATE memories SET tokens = ?, content_norm = ?, tags_norm = ? WHERE id = ?");
   let total = 0;

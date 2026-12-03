@@ -1,4 +1,4 @@
-// /context の予算内の選択（main.py の truncate_to_tokens / select_within_budget の移植）。
+// /context の予算内の選択（Python 版だった頃の main.py の truncate_to_tokens / select_within_budget の移植）。
 import { BUDGET_MIN_TRUNCATED_TOKENS, BUDGET_PER_ITEM_RATIO, SUMMARY_MARK, TRUNCATION_MARK } from "./constants";
 import { pyLen, pyPrefix, pyRstrip } from "./py";
 import { countTokens } from "./tokens";

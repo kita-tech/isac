@@ -1,5 +1,5 @@
 // 記憶 1 件への操作: PATCH /memory/{id}・DELETE /memory/{id}・PATCH /memory/{id}/deprecate・
-// GET /memory/{id}/revisions・POST /memory/{id}/feedback（main.py の同名の処理の移植）。
+// GET /memory/{id}/revisions・POST /memory/{id}/feedback（Python 版だった頃の main.py の同名の処理の移植）。
 import { type Ctx, currentUser, readBody } from "../context";
 import type { CurrentUser } from "../core/auth";
 import { actorOf, contentNotEmpty } from "../core/classify";

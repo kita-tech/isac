@@ -1,5 +1,5 @@
 // 管理・取り込み・自動整理の監査を、メモリ上の SQLite で確かめる。
-// Python 版との応答の一致は tests/test_ts_parity.py が見る。ここでは、突き合わせでは見られないもの
+// Python 版との応答の一致は、書き直しの間に突き合わせのテストで確かめた（docs/DESIGN_memory_service_ts.md §17・§18）。ここでは、突き合わせでは見られなかったもの
 // （API キーの保存のしかた、形の合わない取り込み、無作為の抜き取り、外部キーを確かめないこと）を見る。
 import assert from "node:assert/strict";
 import { test } from "node:test";

@@ -4,7 +4,7 @@ ISAC の自動テストスイートです。
 
 ## 前提条件
 
-- Docker が起動していること（テスト用コンテナはポート 8200 と 8201 で自動起動されます。TypeScript 版のテストは 8300 も使います）
+- Docker が起動していること（テスト用コンテナはポート 8200 と 8201 で自動起動されます）
 - `jq` がインストールされていること
 - （APIテストのみ）`pytest` と `requests` がインストールされていること
 
@@ -22,8 +22,8 @@ pip install -r tests/requirements.txt
 > 認証あり（`REQUIRE_AUTH=true`）のサービスもポート **8201** で起動します（権限テストが使う）。
 
 > **別の URL のサービスに向ける**: pytest のテストは、環境変数 `ISAC_TEST_URL` で向き先を変えられます
-> （例: `ISAC_TEST_URL=http://localhost:8300 pytest tests/test_memory_service.py`）。
-> Memory Service の TypeScript 版（[設計](../docs/DESIGN_memory_service_ts.md)）に、同じテストを当てるために使います。
+> （例: `ISAC_TEST_URL=http://localhost:8787 pytest tests/test_memory_service.py`）。シェルのテストは `MEMORY_SERVICE_URL` です。
+> Cloudflare のローカル環境（`wrangler dev`）など、別の環境で動かした Memory Service に同じテストを当てるために使います。
 
 > **手動起動時の注意**: `docker-compose.test.yml` のサービス名は `memory-test`（本番は `memory`）です。
 > 手動でテスト用コンテナを起動する場合は、必ず `-p` フラグでプロジェクト名を指定してください。
@@ -70,8 +70,8 @@ bash tests/test_todo.sh
 # APIテストのみ（pytest必要）
 pytest tests/test_memory_service.py -v
 
-# 検索の照合（text_match.py）の単体テストのみ（Memory Service の起動は不要）
-pytest tests/test_text_match.py -v
+# Memory Service の単体テストのみ（型検査を含む。Docker の中で流すので node は不要）
+bash tests/test_service_unit.sh
 ```
 
 ## テスト内容
@@ -153,32 +153,23 @@ pytest tests/test_text_match.py -v
 認証あり（`REQUIRE_AUTH=true`）のサービス（ポート 8201）に向けて、認証なしの拒否、他人の記憶の廃止・置き換えの拒否、プロジェクトのメンバーでない利用者の拒否などを確かめる。`run_all_tests.sh` が `ISAC_TEST_URL` を 8201 に向けて実行する
 （単独で実行するときは `ISAC_TEST_URL=http://localhost:8201 pytest tests/test_permission.py -v`）。
 
-### 正解データのテスト (`test_golden_fixtures.py`)
+### Memory Service の単体テスト (`test_service_unit.sh` → `memory-service/test/*.test.ts`)
 
-`memory-service/test/fixtures/golden.json`（Python 版の関数の出力を書き出したもの。TypeScript 版が同じ結果を返すことを確かめるのに使う）が、今の Python 版の出力と一致することを確かめる。Python 版の挙動を変えて食い違ったら、テストの冒頭の手順で作り直してコミットする。
-対象: 正規化・検索語の取り出し・順位とスコア・トークン数・カテゴリとタグの推定・要約・制御文字の除去・切り詰め・予算内の選択・入力の検証（通る／断る と、エラーの種類と場所）・Python に固有の挙動（空白の除去、丸め、日時の形式）。
-入力（`inputs.json`）は `scripts/make-golden-fixtures.py inputs` で作ったものを固定して使う。テスト用のコンテナの中で動かす（動いていなければ飛ばす）。
+`run_all_tests.sh` の「1c」（API テストと一緒に流れる。これだけ流すなら `--unit-only`）。Docker の中で型検査（`npx tsc --noEmit`）と
+`npm test` を流すので、ホストに node は要らない。`--coverage` を付けると、通ったソースの行の割合をファイルごとに出す。
 
-### TypeScript 版のテスト (`test_ts_service.sh` → `memory-service/test/*.test.ts`・`test_ts_parity.py`)
-
-Memory Service を TypeScript に書き直している間（[設計](../docs/DESIGN_memory_service_ts.md)）、Python 版のテストと並べて流す。
-`run_all_tests.sh` の「1c」（API テストと一緒に流れる。これだけ流すなら `--ts-only`）。ホストに node は要らない（Docker の中で動かす）。
-
-| 項目 | 内容 |
+| ファイル | 内容 |
 |------|------|
-| 単体テスト（`memory-service/test/golden.test.ts`） | 純粋な関数の出力が、Python 版から作った正解データ（`golden.json`）と一致する |
-| 単体テスト（`memory-service/test/app.test.ts`） | メモリ上の SQLite でアプリを動かす。認証（キーなし・誤ったキー・Bearer）、権限（メンバーでないプロジェクト・viewer・チーム・他人の記憶）、todo の owner の補完、同じ key への同時の保存、やり直しの上限で 409、DB の差し込み口のエラーの種類と取り消し、Python 版の DB へのマイグレーション、回数制限 |
-| 単体テスト（`memory-service/test/tokens.test.ts`） | トークン数の計算（区切りの無い長い本文が Python 版と同じ数で、実用的な時間で数えられる） |
-| 単体テスト（`memory-service/test/admin.test.ts`） | 管理と取り込み。API キーは DB にハッシュだけを置く・再発行で古いキーが使えなくなる、外部キーを確かめない（Python 版と同じ）、形の合わない取り込みを飛ばす・取り込んだ記憶が検索に当たる、自動の変更の無作為の抜き取りと監査、期限切れの掃除 |
-| 単体テスト（`memory-service/test/write.test.ts`） | 書き込みの操作。同時の PATCH・`/batch` と `/store` の競合で版と履歴が欠けない、`/batch` は失敗したら何も書かない、同じ `/batch` の中で前の操作の結果を後の操作が使う、他人の記憶への操作の拒否、本文・タグを変えたときの検索用の列 |
-| 突き合わせ（`test_ts_parity.py`） | Python 版（8200）と TypeScript 版（8300）に同じ記憶を入れ、保存・取得・検索・注入・不正な入力への応答が同じことを確かめる。PATCH・廃止と復元・`/batch`・フィードバック・版の履歴・削除は、一連の操作（約 90 回の要求）を両方に行って応答を比べる。同時の書き込み（TypeScript 版だけ）で版と履歴が欠けないことも見る。管理・一覧・統計・書き出しと取り込み・自動整理の監査・監査ログの中身も、一連の操作（約 130 回の要求）で比べる。id・時刻のように実行ごとに変わる値は比べない。どちらかが動いていなければ飛ばす。別の向き先（Cloudflare のローカル環境など）には `ISAC_PARITY_TS_URL` で向ける |
+| `golden.test.ts` | 純粋な関数の出力が、正解データ（`fixtures/golden.json`）と一致する。正規化・検索語の取り出し・順位とスコア・トークン数・カテゴリとタグの推定・要約・制御文字の除去・切り詰め・予算内の選択・入力の検証（通る／断る と、エラーの種類と場所） |
+| `text_match.test.ts` | 検索の照合（語の取り出しと順位付け）、Python 版が作った DB を初めて開くときのデータの修正（未完了の todo・決定・知見の期限を外す）、1 年たった記憶への印付け、検索用の列の作り直し |
+| `app.test.ts` | メモリ上の SQLite でアプリを動かす。認証（キーなし・誤ったキー・Bearer）、権限（メンバーでないプロジェクト・viewer・チーム・他人の記憶）、todo の owner の補完、同じ key への同時の保存、やり直しの上限で 409、DB の差し込み口のエラーの種類と取り消し、Python 版が作った DB へのマイグレーション、回数制限 |
+| `tokens.test.ts` | トークン数の計算（区切りの無い長い本文も、実用的な時間で正しく数えられる） |
+| `write.test.ts` | 書き込みの操作。同時の PATCH・`/batch` と `/store` の競合で版と履歴が欠けない、`/batch` は失敗したら何も書かない、同じ `/batch` の中で前の操作の結果を後の操作が使う、他人の記憶への操作の拒否、本文・タグを変えたときの検索用の列 |
+| `admin.test.ts` | 管理と取り込み。API キーは DB にハッシュだけを置く・再発行で古いキーが使えなくなる、外部キーを確かめない、形の合わない取り込みを飛ばす・取り込んだ記憶が検索に当たる、自動の変更の無作為の抜き取りと監査、期限切れの掃除 |
 
-TypeScript 版のテスト用サービスは `memory-service/docker-compose.test-ts.yml`（プロジェクト名 `isac-memory-test-ts`。認証なし 8300・認証あり 8301）。
-`tests/test_ts_service.sh` は、Python 版のために書かれた既存のテスト（API・権限・フック・統合・todo）も TypeScript 版に向けて流す（`ISAC_TEST_URL`・`MEMORY_SERVICE_URL` で向き先を替える）。
-
-### 起動時のデータ移行の単体テスト (`test_migrations.py`)
-
-`memory-service/migrations.py` を sqlite3 のメモリ上の DB で確かめる（未完了の todo の期限、決定・知見の期限、1年たった記憶への印付け）（Memory Service の起動は不要。`--api-only` でも一緒に流れる）。
+正解データ（`memory-service/test/fixtures/golden.json`）は、Memory Service が Python で書かれていた頃の実装の出力を書き出したもの。
+TypeScript への書き直し（[設計](../docs/DESIGN_memory_service_ts.md)）で挙動が変わっていないことを確かめるのに使った。今は、後からの変更で
+挙動が変わらないことの確認に使う。**意図して挙動を変えるときは、変える項目の期待値を手で直す**（作り直す道具は、Python 版と一緒に消した）。
 
 ### 自動要約のワーカーのテスト (`test_auto_summary_worker.py`)
 
@@ -194,7 +185,7 @@ TypeScript 版のテスト用サービスは `memory-service/docker-compose.test
 
 `.claude/hooks/memory-backup.py` を、docker をスタブに差し替えて確かめる（Memory Service は不要。`--api-only` でも一緒に流れる）。
 整合した写しの取得と圧縮・権限（700 / 600）・世代の整理・24時間以内なら取らない・コンテナが止まっている／docker が無いときは飛ばす・
-壊れた写しは残さない、を確かめる。
+壊れた写しは残さない・作り直していない古い（Python の）コンテナでは python3 で写しを作る、を確かめる。
 
 ### 2026-12 のテストケースのレビュー（[運用11]、`/isac-review --team`）で足したもの
 
@@ -211,10 +202,6 @@ TypeScript 版のテスト用サービスは `memory-service/docker-compose.test
 `scripts/eval-context.py` を確かめる（`--api-only` でも一緒に流れる）。単体: 注入された記憶の並べ方・率の計算（古い・暫定の
 ケースを外す）・前回との比較・表の出力。結合: テスト用の Memory Service に記憶を入れ、注入・見落とし・古い・暫定を正しく数えるか、
 セッションの目で測ると自分の暫定の記憶が入るか、結果の保存（サービスに繋がらなければ飛ばす）。
-
-### 検索の照合の単体テスト (`test_text_match.py`)
-
-`memory-service/text_match.py` を直接読み込んで、検索語の取り出しと順位付けを確かめる（`--api-only` でも一緒に流れる）。
 
 ### Workflowテスト (`test_workflows.sh` → `workflow_*.test.mjs`)
 
@@ -244,9 +231,9 @@ bash tests/run_all_tests.sh --help
 --hooks-only   # Hookテストのみ
 --integration  # 統合テストのみ
 --todo-only    # Todoテストのみ
---ts-only      # Memory Service（TypeScript 版）のテストのみ（Docker 必要。突き合わせは pytest 必要）
+--unit-only    # Memory Service の単体テストのみ（Docker 必要）
 --workflows-only  # Workflowスタブ実走テストのみ（node必要。無ければ SKIPPED と表示。Docker は起動しない）
---coverage     # カバレッジ計測（HTMLレポート生成）
+--coverage     # Memory Service の単体テストのカバレッジを出す
 ```
 
 ## トラブルシューティング

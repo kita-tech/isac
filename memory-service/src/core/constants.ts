@@ -1,4 +1,5 @@
-// Python 版（main.py）と同じ値。test/golden.test.ts が、正解データの constants と一致することを確かめる。
+// Python 版だった頃と同じ値。test/golden.test.ts が、正解データ（Python 版から作った test/fixtures/golden.json）の constants と一致することを確かめる。
+// MEMORY_CATEGORIES は、自動要約のワーカー（.claude/hooks/auto-summary-worker.py の CATEGORIES）と同じ並び（tests/test_auto_summary_worker.py が確かめる）。
 
 export const MEMORY_TYPES = ["decision", "work", "knowledge", "todo"] as const;
 export const MEMORY_SCOPES = ["global", "team", "project"] as const;

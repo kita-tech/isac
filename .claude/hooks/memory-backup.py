@@ -83,13 +83,22 @@ def docker(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
 
 
+# コンテナの中で整合した写しを作るコード（SQLite のオンラインバックアップ。書き込み中でも壊れない）
+NODE_BACKUP = ('const {DatabaseSync,backup}=require("node:sqlite");const s=new DatabaseSync(process.argv[1],{readOnly:true});'
+               'backup(s,process.argv[2]).then(()=>s.close()).catch(e=>{console.error(e.message);process.exit(1)})')
+PYTHON_BACKUP = "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()"
+
+
 def snapshot(container: str, dest: Path) -> None:
     """コンテナの中で整合した写しを作り、dest に取り出す。失敗は例外"""
     tmp_in = f"/tmp/isac-backup-{os.getpid()}.db"
-    code = ("import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()")
-    r = docker("exec", container, "python3", "-c", code, DB_PATH_IN_CONTAINER, tmp_in)
+    r = docker("exec", container, "node", "--no-warnings", "-e", NODE_BACKUP, DB_PATH_IN_CONTAINER, tmp_in)
     if r.returncode != 0:
-        raise RuntimeError(f"コンテナの中での写しの作成に失敗: {r.stderr.strip()[:300]}")
+        # Memory Service を作り直していない（Python 版のイメージのままの）コンテナには node が無いので、python3 で作る
+        first_error = r.stderr.strip()[:300]
+        r = docker("exec", container, "python3", "-c", PYTHON_BACKUP, DB_PATH_IN_CONTAINER, tmp_in)
+        if r.returncode != 0:
+            raise RuntimeError(f"コンテナの中での写しの作成に失敗: {first_error} / {r.stderr.strip()[:300]}")
     try:
         r = docker("cp", f"{container}:{tmp_in}", str(dest))
         if r.returncode != 0:

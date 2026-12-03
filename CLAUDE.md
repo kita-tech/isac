@@ -10,9 +10,9 @@ Claude Code CLI + Memory Service による軽量開発支援システム
 
 ## 技術スタック
 
-- **言語**: Python 3.11+, Bash
-- **フレームワーク**: FastAPI
-- **データベース**: SQLite
+- **言語**: TypeScript（Memory Service）, Python 3.11+（フックの一部・スクリプト・テスト）, Bash
+- **フレームワーク**: Hono（Memory Service。Node 24 + Node 標準の `node:sqlite`）
+- **データベース**: SQLite（Cloudflare で動かす場合は D1）
 - **コンテナ**: Docker
 
 ### MCP サーバー
@@ -124,7 +124,7 @@ isac/
 │   ├── skills/            # Skill 定義
 │   ├── agents/            # サブエージェント定義
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-review-issues.js）
-├── memory-service/        # Memory Service (Docker)。いま動いているのは Python 版（main.py）。TypeScript への書き直しの途中で、src/・migrations/・test/・Dockerfile.ts が並ぶ（docs/DESIGN_memory_service_ts.md）
+├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
 ├── templates/             # プロジェクトテンプレート
 ├── tests/                 # テストスイート
 └── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、TypeScript 版と突き合わせる正解データの生成（make-golden-fixtures.py。docs/DESIGN_memory_service_ts.md）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
@@ -195,6 +195,15 @@ export ISAC_NO_CACHE=1
 - PEP 8 準拠
 - Type hints 使用
 - Docstring 必須（公開関数）
+
+### TypeScript（Memory Service）
+
+- `strict` で型検査を通す（`npx tsc --noEmit`。`bash tests/test_service_unit.sh` が流す）
+- 公開する関数には、何をするかのコメントを付ける
+- アプリ本体（`src/app.ts`・`src/routes/`・`src/core/`）は、DB の差し込み口（`src/db/types.ts` の `Db`）だけを使う。Node にしか無い機能（`node:` のモジュール）は `src/entry-node.ts`・`src/db/sqlite.ts`・`src/db/migrate.ts` に閉じる（同じソースを Cloudflare Workers でも動かすため）
+- 複数の文にまたがる書き込みは、対話的なトランザクションではなく「読む → 条件付きでまとめて書く（`db.batch`）→ ぶつかったらやり直す」（`writeWithRetry`）で書く
+- 本文・タグを書く所は、検索用の列（`derivedColumns`）も必ず一緒に書く
+- スキーマの変更は、`memory-service/migrations/` に新しい番号のファイルを足す（当てた後のファイルは書き換えない）
 
 ### Bash
 
@@ -507,7 +516,7 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 | 設計決定 | CLAUDE.md（技術的決定事項） |
 | Memory Service アーキテクチャ | [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) |
 | 認証・チームでの共有の手順 | [docs/TEAM_SHARING.md](docs/TEAM_SHARING.md) |
-| 検索・注入の仕組み（text_match.py・/context の層と予算） | [docs/EVAL_context.md](docs/EVAL_context.md) で前後を測る |
+| 検索・注入の仕組み（`memory-service/src/core/text_match.ts`・/context の層と予算） | [docs/EVAL_context.md](docs/EVAL_context.md) で前後を測る |
 | テスト設計 | [docs/TEST_DESIGN_GUIDE.md](docs/TEST_DESIGN_GUIDE.md) |
 
 ### 3. PR作成前チェックリスト
@@ -535,8 +544,8 @@ bash tests/run_all_tests.sh --quick
 # フルテスト
 bash tests/run_all_tests.sh
 
-# Memory Service の TypeScript 版のテストのみ（Docker の中で動かすので node は不要。Python 版との突き合わせは pytest 必要）
-bash tests/run_all_tests.sh --ts-only
+# Memory Service の単体テストのみ（型検査を含む。Docker の中で動かすので node は不要）
+bash tests/run_all_tests.sh --unit-only
 
 # Workflow スクリプトのスタブ実走テストのみ（node 必要・LLM も Docker も不要）
 bash tests/run_all_tests.sh --workflows-only
@@ -547,17 +556,15 @@ bash tests/run_all_tests.sh --coverage
 
 ### カバレッジ計測
 
-`--coverage` オプションでカバレッジ計測を有効化できる。
+`--coverage` オプションで、Memory Service の単体テスト（`memory-service/test/`）が通ったソースの行の割合を、ファイルごとに出す
+（Node 標準のカバレッジ。HTML レポートは無い）。
 
 ```bash
-# カバレッジ計測付きでAPIテストを実行
-bash tests/run_all_tests.sh --api-only --coverage
-
-# HTMLレポートは htmlcov/index.html に生成される
-open htmlcov/index.html
+bash tests/run_all_tests.sh --unit-only --coverage
 ```
 
-**設定ファイル**: `.coveragerc` でカバレッジ計測の設定を管理。
+測るのは単体テストだけで、HTTP ごしのテスト（`tests/test_memory_service.py` など。コンテナの中のサービスを呼ぶ）が通った行は入らない。
+エンドポイント（`src/routes/`）の割合が低く出るのはそのため。
 
 ### テスト設計の必須事項
 
@@ -579,7 +586,7 @@ open htmlcov/index.html
 - `isac init` はプロジェクトの `.claude/settings.json` に **ISAC スキル用のコマンド許可（`permissions.allow`）** を配布する（他プロジェクトで `curl`/`jq`/`git`/`gh` 等の実行確認が多発する問題への対策）。許可は `bin/isac` の `isac_permissions_json()` が単一定義。`git push --force` 等とルート全削除（`rm -rf /`・`rm -rf / *`）は `deny` で保護（Bash ルールの `*` は任意の文字列に当たるため、`rm -rf /*` と書くと絶対パス指定の削除がすべて拒否される。この旧ルールは再 init で取り除く。deny はセキュリティ境界ではない）。`defaultMode` は `acceptEdits`。既存の `settings.json` には**非破壊マージ**（`allow`/`deny` は既存の並び順を保ったまま、足りない ISAC の項目だけを末尾に追加。`defaultMode` は未設定時のみ付与、ユーザー独自キーは保持。追加が無ければファイルを書き換えない。冪等）するため、**既存プロジェクトは `isac init` を再実行すれば治癒**する。`.claude/settings.json` が git で管理されている（チームで共有）リポジトリでは、本人だけに効く `.claude/settings.local.json` に書き、`settings.local.json` と `.isac.secrets.yaml` は `.git/info/exclude` で git から外す（共有のファイルを変えない。ISAC のフックは本人の `~/.isac` へのリンクを呼ぶので、共有の settings.json にコミットすると ISAC の無いメンバーでエラーになる）。
 
 - 記憶には出どころ（`source` / `session_id` / `source_ref`）と暫定フラグ（`provisional`）を持たせ、上書き（`PATCH`）の前の版を `memory_revisions` に残す。暫定の記憶は、書いたセッション以外の `/context` に入れない。`key` を指定した保存は、同じスコープで key が同じ有効な記憶を上書きする（upsert）。複数の保存と廃止は `POST /batch` で1つのトランザクションにまとめる。`/context` は予算を超える記憶で層を打ち切らず、書き手の要約に置き換えるか先頭から切り詰める。自動要約の受け皿としての設計は [docs/DESIGN_memory_api_v2.md](docs/DESIGN_memory_api_v2.md)
-- 記憶のタグは、書き手が `tags` を指定したらそれだけを使う（Memory Service は本文から拾ったタグを足さない。省略時だけ自動抽出）。カテゴリも、主題が分かっている書き手（スキル・自動要約）が指定する。自動要約は一覧から必ず 1 つを送る（決められなければ `other`）。本文の語からの自動推定は「出てくる語」と「主題」を区別できず、環境の説明に出てくるだけの語でカテゴリ・タグがずれて、検索で関係の薄い記憶が上に来ていたため。カテゴリの一覧は `memory-service/main.py` の `MemoryCategory` が元で、自動要約のワーカー（`CATEGORIES`）と一致することをテストが確かめる。既存の記憶は `scripts/retag-memories.py` で付け直す（案を作る plan と反映する apply の 2 段階。人が書いた記憶は 1 件ずつ指定し、案を人が確かめてから反映する）。一覧を変えるときは `/isac-save-memory`・`/isac-decide`・`memory-classifier`・`memory-searcher`・[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) の表も合わせる
+- 記憶のタグは、書き手が `tags` を指定したらそれだけを使う（Memory Service は本文から拾ったタグを足さない。省略時だけ自動抽出）。カテゴリも、主題が分かっている書き手（スキル・自動要約）が指定する。自動要約は一覧から必ず 1 つを送る（決められなければ `other`）。本文の語からの自動推定は「出てくる語」と「主題」を区別できず、環境の説明に出てくるだけの語でカテゴリ・タグがずれて、検索で関係の薄い記憶が上に来ていたため。カテゴリの一覧は `memory-service/src/core/constants.ts` の `MEMORY_CATEGORIES` が元で、自動要約のワーカー（`CATEGORIES`）と一致することをテストが確かめる。既存の記憶は `scripts/retag-memories.py` で付け直す（案を作る plan と反映する apply の 2 段階。人が書いた記憶は 1 件ずつ指定し、案を人が確かめてから反映する）。一覧を変えるときは `/isac-save-memory`・`/isac-decide`・`memory-classifier`・`memory-searcher`・[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) の表も合わせる
 - todo は未完了の間は有効期限を付けない（完了にしてから30日）。以前は保存から30日で、未完了の todo が一覧から黙って消えていた
 - 決定（decision）と知見（knowledge）は有効期限で消さない。保存から1年で「要確認」の印を付け、使われるときに人が確かめる（以前は365日で期限切れになり、`/cleanup` で削除されていた）。作業中に古い・誤りと気づいた記憶は `POST /memory/{id}/feedback` で報告する
 

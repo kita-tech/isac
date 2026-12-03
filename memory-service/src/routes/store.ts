@@ -1,4 +1,4 @@
-// POST /store（main.py の prepare_entry / store_entry_tx / store_memory の移植）。
+// POST /store（Python 版だった頃の main.py の prepare_entry / store_entry_tx / store_memory の移植）。
 import { type Ctx, clientIp, currentUser, readBody } from "../context";
 import type { CurrentUser } from "../core/auth";
 import { actorOf, autoDetectCategory, contentNotEmpty, createSummary, mergeTags, sanitizeControlChars, sanitizeMetadata } from "../core/classify";

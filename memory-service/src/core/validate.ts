@@ -178,7 +178,7 @@ export function validate<T>(model: Model, input: unknown): Validated<T> {
   return { ok: true, value: result.value as T, fieldsSet: result.fieldsSet };
 }
 
-// ---- モデル（main.py の pydantic のモデルと同じ項目・同じ順） ----
+// ---- モデル（Python 版だった頃の main.py の pydantic のモデルと同じ項目・同じ順） ----
 
 const optStr = (max?: number, extra: Partial<{ min: number; pattern: string }> = {}): FieldSpec =>
   ({ field: { kind: "str", max, ...extra }, nullable: true });
@@ -240,7 +240,7 @@ export const MemoryUpdateModel: Model = {
 
 export const ContextRequestModel: Model = {
   query: { field: { kind: "str", min: 1, max: CONTEXT_MAX_QUERY_LENGTH }, required: true },
-  max_tokens: { field: { kind: "int" }, default: () => 2000 },
+  max_tokens: { field: { kind: "int", ge: 1, le: 100000 }, default: () => 2000 },
   category: optCategory,
   include_deprecated: flag,
   session_id: optStr(128),
@@ -292,7 +292,7 @@ export const DeprecateRequestModel: Model = {
 
 export const ContextQueryModel: Model = {
   query: { field: { kind: "str" }, required: true },
-  max_tokens: { field: { kind: "int" }, default: () => 2000 },
+  max_tokens: { field: { kind: "int", ge: 1, le: 100000 }, default: () => 2000 },
   category: optCategory,
   include_deprecated: flag,
   session_id: optStr(),

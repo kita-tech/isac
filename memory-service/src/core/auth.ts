@@ -1,4 +1,4 @@
-// 認証と権限（main.py の CurrentUser / get_current_user / readable_scope_filter などの移植）。
+// 認証と権限（Python 版だった頃の main.py の CurrentUser / get_current_user / readable_scope_filter などの移植）。
 import type { Db } from "../db/types";
 import { hashApiKey } from "./auth-hash";
 import { HttpError } from "./errors";

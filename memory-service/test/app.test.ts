@@ -236,7 +236,7 @@ test("入口の形: 無い経路は 404、想定外の失敗は 500（中身を�
   assert.deepEqual(await call("GET", "/no-such"), { status: 404, body: { detail: "Not Found" } });
   db.execScript("DROP TABLE audit_logs");
   const failed = await call("POST", "/store", { json: entry("p", "監査ログが書けない") });
-  assert.deepEqual(failed, { status: 500, body: "Internal Server Error" });
+  assert.deepEqual(failed, { status: 500, body: { detail: "Internal Server Error" } }, "JSON を期待するクライアントが壊れないよう、JSON で返す");
   assert.equal((db.raw.prepare("SELECT COUNT(*) AS n FROM memories").get() as { n: number }).n, 0, "監査ログが書けなければ、記憶も書かれない");
 });
 
@@ -359,3 +359,16 @@ test("保存から 1 年たった決定・知見に「要確認」の印を付�
   await flagAgedMemories(db, Date.now() + 3601 * 1000);
   assert.equal(flags().dec, "needs_review");
 });
+
+test("/context の max_tokens は 1〜100,000（境界の内側は通り、外側は 422。GET と POST の両方）", async () => {
+  const call = client(newDb(), { REQUIRE_AUTH: "false" });
+  for (const [value, status] of [[1, 200], [100000, 200], [0, 422], [-1, 422], [100001, 422]] as const) {
+    const got = await call("GET", `/context/p?query=test&max_tokens=${value}`);
+    assert.equal(got.status, status, `GET max_tokens=${value}`);
+    const posted = await call("POST", "/context/p", { json: { query: "test", max_tokens: value } });
+    assert.equal(posted.status, status, `POST max_tokens=${value}`);
+    if (status === 422) assert.deepEqual(got.body.detail[0].loc, ["query", "max_tokens"]);
+  }
+  assert.equal((await call("GET", "/context/p?query=test&max_tokens=abc")).status, 422);
+});
+

@@ -1,4 +1,4 @@
-// AI が自動で行った変更の一覧と、抜き取りの監査（main.py の auto_changes 系の移植）。
+// AI が自動で行った変更の一覧と、抜き取りの監査（Python 版だった頃の main.py の auto_changes 系の移植）。
 // 監査ログ（audit_logs）のうち、X-ISAC-Actor つきで行われた操作を、変更 1 件ずつに分けて見せる。
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
 import { type CurrentUser, canReadMemory, readableScopeFilter } from "../core/auth";

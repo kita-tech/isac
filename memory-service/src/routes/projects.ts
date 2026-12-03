@@ -1,4 +1,4 @@
-// プロジェクト・タグ・統計・todo の一覧（main.py の同名の処理の移植）。
+// プロジェクト・タグ・統計・todo の一覧（Python 版だった頃の main.py の同名の処理の移植）。
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
 import { readableScopeFilter, requireProjectAccess } from "../core/auth";
 import { MEMORY_CATEGORIES } from "../core/constants";

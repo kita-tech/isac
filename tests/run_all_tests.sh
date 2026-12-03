@@ -12,8 +12,8 @@
 #   --hooks-only    Hookテストのみ実行
 #   --integration   統合テストのみ実行
 #   --quick         Hookテストと統合テストのみ（pytest不要）
-#   --ts-only       Memory Service（TypeScript 版）のテストのみ（Docker 必要）
-#   --coverage      カバレッジ計測を有効化（HTMLレポート生成）
+#   --unit-only     Memory Service の単体テストのみ（Docker 必要）
+#   --coverage      Memory Service の単体テストのカバレッジを出す
 
 set -e
 
@@ -35,7 +35,7 @@ RUN_TODO=true
 RUN_CLI=true
 RUN_WORKFLOWS=true
 RUN_COVERAGE=false
-RUN_TS=false
+RUN_UNIT=false
 
 for arg in "$@"; do
     case $arg in
@@ -84,10 +84,10 @@ for arg in "$@"; do
         --quick)
             RUN_API=false
             ;;
-        --ts-only)
-            # TypeScript 版のテストだけ（Python 版のテスト用サービスは、突き合わせの相手として起動する）
+        --unit-only)
+            # Memory Service の単体テストだけ（テスト用のサービスは起動するが、使わない）
             RUN_API=false
-            RUN_TS=true
+            RUN_UNIT=true
             RUN_HOOKS=false
             RUN_INTEGRATION=false
             RUN_TODO=false
@@ -107,9 +107,9 @@ for arg in "$@"; do
             echo "  --todo-only     Todoテストのみ実行"
             echo "  --cli-only      CLIテストのみ実行"
             echo "  --workflows-only Workflowテストのみ実行 (node必要。無ければスキップ)"
-            echo "  --ts-only       Memory Service（TypeScript 版）のテストのみ (Docker 必要。突き合わせは pytest 必要)"
+            echo "  --unit-only     Memory Service の単体テストのみ (Docker 必要)"
             echo "  --quick         Hookテストと統合テストとTodoテストとCLIテストとWorkflowテストのみ (pytest不要)"
-            echo "  --coverage      カバレッジ計測を有効化 (HTMLレポート生成)"
+            echo "  --coverage      Memory Service の単体テストのカバレッジを出す"
             echo ""
             exit 0
             ;;
@@ -255,7 +255,7 @@ if [ "$RUN_API" = true ]; then
         echo "  APIテストをスキップします"
         RUN_API=false
         API_SKIPPED=true
-        RUN_TS=true  # TypeScript 版の単体テストは pytest が無くても流せる
+        RUN_UNIT=true  # Memory Service の単体テストは pytest が無くても流せる
     else
         echo -e "${GREEN}✓ pytest: OK${NC}"
     fi
@@ -283,19 +283,8 @@ if [ "$RUN_API" = true ]; then
 
     cd "$PROJECT_DIR"
 
-    # カバレッジオプションの構築
-    PYTEST_OPTS="-v --tb=short"
-    if [ "$RUN_COVERAGE" = true ]; then
-        PYTEST_OPTS="$PYTEST_OPTS --cov=memory-service --cov-report=term-missing --cov-report=html"
-        echo -e "${YELLOW}カバレッジ計測を有効化${NC}"
-    fi
-
-    if pytest tests/test_memory_service.py tests/test_text_match.py tests/test_migrations.py tests/test_auto_summary_worker.py tests/test_memory_backup.py tests/test_eval_context.py tests/test_retag_memories.py tests/test_golden_fixtures.py $PYTEST_OPTS; then
+    if pytest tests/test_memory_service.py tests/test_auto_summary_worker.py tests/test_memory_backup.py tests/test_eval_context.py tests/test_retag_memories.py -v --tb=short; then
         RESULTS+=("API Tests: ${GREEN}PASSED${NC}")
-        if [ "$RUN_COVERAGE" = true ]; then
-            echo ""
-            echo -e "${GREEN}カバレッジレポート生成完了: htmlcov/index.html${NC}"
-        fi
     else
         RESULTS+=("API Tests: ${RED}FAILED${NC}")
         EXIT_CODE=1
@@ -323,23 +312,24 @@ if [ "$RUN_API" = true ]; then
 fi
 
 # ========================================
-# TypeScript 版（書き直しの間、Python 版と並べて確かめる。docs/DESIGN_memory_service_ts.md）
+# Memory Service の単体テスト（Docker の中で流す。型検査を含む）
 # ========================================
-if [ "$RUN_API" = true ] || [ "$RUN_TS" = true ]; then
+if [ "$RUN_API" = true ] || [ "$RUN_UNIT" = true ]; then
     echo "========================================"
-    echo -e "${BLUE}1c. Memory Service（TypeScript 版）${NC}"
+    echo -e "${BLUE}1c. Memory Service 単体テスト${NC}"
     echo "========================================"
     echo ""
 
-    TS_STATUS=0
-    bash "$SCRIPT_DIR/test_ts_service.sh" || TS_STATUS=$?
-    if [ "$TS_STATUS" -eq 0 ]; then
-        RESULTS+=("TypeScript Service Tests: ${GREEN}PASSED${NC}")
-    elif [ "$TS_STATUS" -eq 77 ]; then
-        # 単体テストは通ったが、突き合わせを流せなかった（pytest が無い等）。PASSED と表示しない
-        RESULTS+=("TypeScript Service Tests: ${YELLOW}SKIPPED (一部。上の出力を参照)${NC}")
+    UNIT_STATUS=0
+    UNIT_ARGS=()
+    [ "$RUN_COVERAGE" = true ] && UNIT_ARGS+=("--coverage")
+    bash "$SCRIPT_DIR/test_service_unit.sh" "${UNIT_ARGS[@]}" || UNIT_STATUS=$?
+    if [ "$UNIT_STATUS" -eq 0 ]; then
+        RESULTS+=("Service Unit Tests: ${GREEN}PASSED${NC}")
+    elif [ "$UNIT_STATUS" -eq 77 ]; then
+        RESULTS+=("Service Unit Tests: ${YELLOW}SKIPPED (docker が無い)${NC}")
     else
-        RESULTS+=("TypeScript Service Tests: ${RED}FAILED${NC}")
+        RESULTS+=("Service Unit Tests: ${RED}FAILED${NC}")
         EXIT_CODE=1
     fi
     echo ""

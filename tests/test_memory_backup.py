@@ -46,6 +46,17 @@ if os.path.exists({str(tmp_path / "stopped")!r}) and args[0] == "inspect":
     print("false"); sys.exit(0)
 if args[0] == "inspect":
     print("true"); sys.exit(0)
+if args[0] == "exec" and args[2] == "node":
+    # コンテナの中の node の代わり。古い（Python の）コンテナを真似るときは「node が無い」で失敗させる
+    if os.path.exists({str(tmp_path / "python-container")!r}):
+        sys.stderr.write("exec: node: not found\\n"); sys.exit(127)
+    assert args[3:5] == ["--no-warnings", "-e"] and "backup(" in args[5], args
+    src, dst = ROOT + args[6], ROOT + args[7]
+    import sqlite3
+    if not os.path.exists(src):
+        sys.stderr.write("unable to open database file\\n"); sys.exit(1)
+    s = sqlite3.connect(src); d = sqlite3.connect(dst); s.backup(d); d.close(); s.close()
+    sys.exit(0)
 if args[0] == "exec" and args[2] == "python3":
     code, src, dst = args[4], ROOT + args[5], ROOT + args[6]
     sys.exit(subprocess.run([sys.executable, "-c", code, src, dst]).returncode)
@@ -159,3 +170,23 @@ def test_keep_from_config_with_comment(env):
         (B.BACKUP_DIR / f"memory-2026010{i}-000000.db.gz").write_bytes(b"x")
     assert B.main(["--quiet"]) == 0
     assert len(B.backups()) == 2
+
+
+def test_old_python_container_falls_back_to_python(env):
+    """Memory Service を作り直していない（Python 版のイメージのままの）コンテナには node が無い。python3 で写しを作る"""
+    B = env["B"]
+    (env["tmp"] / "python-container").write_text("")
+    assert B.main([]) == 0
+    calls = (env["tmp"] / "calls.txt").read_text()
+    assert " node " in calls and " python3 " in calls
+    assert len(B.backups()) == 1
+
+
+def test_backup_failure_reports_both_errors(env):
+    """node でも python3 でも写しを作れなければ失敗（バックアップは残さない）"""
+    B = env["B"]
+    (env["tmp"] / "python-container").write_text("")
+    (env["root"] / "data" / "memory.db").unlink()
+    assert B.main([]) != 0
+    assert B.backups() == []
+
