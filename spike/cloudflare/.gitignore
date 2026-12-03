@@ -10,3 +10,4 @@ bench/data.json
 uv.lock
 package-lock.json
 pylock.toml
+.env
