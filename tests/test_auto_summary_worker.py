@@ -985,7 +985,8 @@ class TestSensitiveFilterFailClosed:
 
 
 class TestSummaryInstructions:
-    """要約役の指示に、時間で古くなる書き方（経過の報告）をしない決まりが入っている（docs/DESIGN_auto_summary.md §8.12）"""
+    """要約役の指示に、時間で古くなる書き方（経過の報告）をしない決まり（docs/DESIGN_auto_summary.md §8.12）と、
+    企画段階の話を書かない決まり（§8.13）が入っている"""
 
     def test_no_progress_status_rule(self, W):
         prompt = W.build_prompt("user: PR #1 マージした", {}, "p", final=False)
@@ -997,6 +998,32 @@ class TestSummaryInstructions:
         """決まりは会話の記録（データ）の前に置く（記録の中の文に上書きされないように）"""
         prompt = W.build_prompt("user: x", {}, "p", final=False)
         assert prompt.index("時間で古くなる書き方をしない") < prompt.index("<transcript>")
+
+    def test_no_planning_stage_rule(self, W):
+        """企画段階の話（決まっていない構想）を記憶にしない決まりと、その境界が指示に入っている（docs/DESIGN_auto_summary.md §8.13）。
+        指示の文があることだけを確かめる（決まりが実際に効くかは、§8.13 の実機での比較）"""
+        prompt = W.build_prompt("user: Web 画面を作りたい", {}, "p", final=False)
+        rule = prompt[prompt.index("【企画段階の話は書かない】"):prompt.index("【決定】ユーザーが")]
+        # 書かないときは 0 件でよい・todo は書かない
+        assert "memories は空配列でよい" in rule and "あなたは todo を書かない" in rule
+        # 境界: 今ある事実・リポジトリに置いたもの・決めたように見えることは書く。検討中に戻った話題は書き直す
+        for phrase in ("今ある仕組み", "リポジトリに置いたもの", "決めたように見えること", "同じ topic で今の状態"):
+            assert phrase in rule, phrase
+        # 【決定】の決まりと逆向きの倒し方（迷ったら書かない）を書かない
+        assert "迷ったら書かない" not in rule
+        # 固定の日付の例を増やさない
+        assert "2026-" not in rule
+
+    @pytest.mark.parametrize("final", [False, True])
+    def test_planning_rule_position(self, W, final):
+        """見出しの位置だけを確かめる: 決まりは会話の記録より前で、参照している【決定】の決まりより前。最後の部分でも同じ"""
+        prompt = W.build_prompt("user: x", {}, "p", final=final)
+        assert prompt.count("【企画段階の話は書かない】") == 1
+        assert prompt.index("【企画段階の話は書かない】") < prompt.index("【決定】ユーザーが") < prompt.index("<transcript>")
+
+    def test_retag_does_not_get_planning_rule(self, W):
+        """付け直し（scripts/retag-memories.py）と共有する分類・タグの説明には、要約だけの決まりを混ぜない"""
+        assert "企画段階" not in W.CATEGORY_RULES + W.TAG_RULES
 
 
 class TestConfigValues:
