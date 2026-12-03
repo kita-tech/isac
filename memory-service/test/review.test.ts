@@ -52,7 +52,11 @@ test("監査ログ: user_id で絞れる（該当なしは空）。limit の境�
   assert.deepEqual((await call("GET", "/admin/audit-logs?limit=0")).body.logs, []);
   assert.equal((await call("GET", "/admin/audit-logs?limit=1000")).status, 200);
   // 負の値は断る（SQLite の LIMIT -1 は「上限なし」で、上限の 1000 をすり抜けて全件を返していた）
-  for (const v of ["-1", "1001", "abc"]) assert.equal((await call("GET", `/admin/audit-logs?limit=${v}`)).status, 422, v);
+  for (const v of ["-1", "1001", "abc"]) {
+    const bad = await call("GET", `/admin/audit-logs?limit=${v}`);
+    assert.equal(bad.status, 422, v);
+    assert.deepEqual(bad.body.detail[0].loc, ["query", "limit"], v);
+  }
 });
 
 test("/search の limit: 0〜100。負の値は断る（LIMIT -1 で上限をすり抜けない）", async () => {
@@ -61,7 +65,8 @@ test("/search の limit: 0〜100。負の値は断る（LIMIT -1 で上限をす
   const q = encodeURIComponent("リミット");
   assert.equal((await call("GET", `/search?query=${q}&limit=2`)).body.memories.length, 2);
   assert.equal((await call("GET", `/search?query=${q}&limit=0`)).body.memories.length, 0);
-  assert.equal((await call("GET", `/search?query=${q}&limit=100`)).status, 200);
+  assert.equal((await call("GET", `/search?query=${q}&limit=1`)).body.memories.length, 1);
+  assert.equal((await call("GET", `/search?query=${q}&limit=100`)).body.memories.length, 3, "上限ちょうどは通り、ある分だけ返す");
   for (const v of ["-1", "101", "1.5"]) {
     const bad = await call("GET", `/search?query=${q}&limit=${v}`);
     assert.equal(bad.status, 422, v);
@@ -193,11 +198,22 @@ test("入力の検証: 真偽値と小数は、文字列・数からも読む（
 test("PATCH の remove_tags: 大文字・前後の空白を揃えて外す。無いタグは無視。add_tags と一緒なら足してから外す", async () => {
   const call = client(newDb());
   const id = (await call("POST", "/store", entry("タグを外す確認", { tags: ["alpha", "beta", "gamma"] }))).body.id;
+  const hits = async (word: string) => (await call("GET", `/search?query=${word}&fallback=false`)).body.memories.length;
+  assert.equal(await hits("beta"), 1, "外す前は、タグの語で検索に当たる");
   assert.deepEqual((await call("PATCH", `/memory/${id}`, { remove_tags: [" BETA ", "no-such"] })).body.tags, ["alpha", "gamma"]);
+  assert.equal(await hits("beta"), 0, "外したタグの語では当たらなくなる（検索用の列も一緒に書き直す）");
+  assert.equal(await hits("gamma"), 1, "残したタグの語では当たる");
   assert.deepEqual((await call("PATCH", `/memory/${id}`, { add_tags: ["delta", "alpha"], remove_tags: ["alpha"] })).body.tags, ["gamma", "delta"]);
   assert.deepEqual((await call("PATCH", `/memory/${id}`, { remove_tags: ["gamma", "delta"] })).body.tags, [], "全部外すと空になる");
   assert.deepEqual((await call("PATCH", `/memory/${id}`, { remove_tags: ["gamma"] })).body.tags, [], "空から外しても空のまま");
-  assert.equal((await call("PATCH", `/memory/${id}`, { remove_tags: "alpha" })).status, 422, "配列でなければ断る");
+  const nothing = await call("PATCH", `/memory/${id}`, { remove_tags: [] });
+  assert.equal(nothing.status, 400, "空の配列だけなら、更新するものが無い");
+  assert.equal(nothing.body.detail, "No updates provided");
+  assert.deepEqual((await call("PATCH", `/memory/${id}`, { tags: ["x", "y"], remove_tags: ["x"] })).body.tags, ["x", "y"], "tags（置き換え）と一緒なら、remove_tags は使わない");
+  const bad = await call("PATCH", `/memory/${id}`, { remove_tags: "alpha" });
+  assert.equal(bad.status, 422, "配列でなければ断る");
+  assert.deepEqual(bad.body.detail[0].loc, ["body", "remove_tags"]);
+  assert.deepEqual((await call("GET", `/memory/${id}`)).body.tags, ["x", "y"], "断ったときは変わらない");
 });
 
 test("廃止した記憶の復元: 同じ key の有効な記憶が後からできていたら 409（復元されない）", async () => {
@@ -208,19 +224,34 @@ test("廃止した記憶の復元: 同じ key の有効な記憶が後からで�
   assert.notEqual(second, first);
   const restore = await call("PATCH", `/memory/${first}/deprecate`, { deprecated: false });
   assert.equal(restore.status, 409, JSON.stringify(restore.body));
+  assert.match(restore.body.detail, /同じ key の有効な記憶がある/);
   assert.equal((await call("GET", `/memory/${first}`)).body.deprecated, true);
+  assert.equal((await call("GET", `/memory/${second}`)).body.deprecated, false, "有効な方はそのまま");
+  const restored = (await call("GET", "/admin/audit-logs?action=restore_memory")).body.logs;
+  assert.deepEqual(restored, [], "断った復元は、監査ログにも残らない");
   assert.equal((await call("PATCH", `/memory/${second}/deprecate`, { deprecated: true })).status, 200);
   assert.equal((await call("PATCH", `/memory/${first}/deprecate`, { deprecated: false })).status, 200, "有効な方を廃止すれば復元できる");
+  const logged = (await call("GET", "/admin/audit-logs?action=restore_memory")).body.logs;
+  assert.deepEqual(logged.map((l: any) => l.resource_id), [first], "成功した復元は 1 件だけ残る（上の「残らない」が、絞り込みの誤りで通っていないことも分かる）");
 });
 
-test("本文なしの POST は 422（Field required）。空の JSON・空白だけの本文も同じ", async () => {
+test("本文なしの POST は 422。空の本文は Field required、空白だけは JSON の誤り、空の JSON（{}）は足りない項目を示す", async () => {
   const app = createApp();
   const bindings: Bindings = { db: newDb(), REQUIRE_AUTH: "false", RATE_LIMIT_REQUESTS: "0" };
-  for (const body of [undefined, "", "   "]) {
+  const cases: [string | undefined, string, unknown[]][] = [
+    [undefined, "missing", ["body"]],
+    ["", "missing", ["body"]],
+    ["   ", "json_invalid", ["body"]],   // 誤りの位置（loc の 2 つ目）は見ない。V8 の文面に位置が無いと 0 になり、Python 版（3）と違う
+    ["{}", "missing", ["body", "content"]],
+    ["null", "model_attributes_type", ["body"]],
+  ];
+  for (const [body, type, loc] of cases) {
     const r = await app.fetch(new Request("http://test/store", { method: "POST", headers: { "Content-Type": "application/json" }, body }), bindings);
     assert.equal(r.status, 422, JSON.stringify(body));
     const detail = ((await r.json()) as any).detail;
-    assert.ok(["missing", "json_invalid"].includes(detail[0].type), JSON.stringify(detail));
+    assert.equal(detail[0].type, type, JSON.stringify(body));
+    assert.deepEqual(type === "json_invalid" ? detail[0].loc.slice(0, 1) : detail[0].loc, loc, JSON.stringify(body));
+    if (type === "missing") assert.equal(detail[0].msg, "Field required", JSON.stringify(body));
   }
 });
 
@@ -241,8 +272,13 @@ test("権限: プロジェクトにメンバーを足せるのは、管理者と
   for (const who of ["pmember", "pviewer", "outsider"]) {
     const refused = await call("POST", "/projects/p/members", keys[who], { user_id: "newcomer", role: "member" });
     assert.equal(refused.status, 403, who);
+    assert.equal(refused.body.detail, "Project admin access required", who);
   }
-  assert.equal((await call("POST", "/projects/p/members", null, { user_id: "newcomer", role: "member" })).status, 401);
+  const noKey = await call("POST", "/projects/p/members", null, { user_id: "newcomer", role: "member" });
+  assert.equal(noKey.status, 401);
+  assert.equal(noKey.body.detail, "API key required");
+  assert.equal((await call("POST", "/projects/p/members", "no-such-key", { user_id: "newcomer", role: "member" })).status, 401, "無いキー");
+  assert.equal((await call("POST", "/projects/p/members", keys.padmin, { user_id: "newcomer", role: "owner" })).status, 422, "一覧に無い役割");
   assert.equal((await call("POST", "/projects/other/members", keys.padmin, { user_id: "newcomer", role: "member" })).status, 403, "別のプロジェクトの admin ではない");
   assert.equal((await call("POST", "/projects/p/members", keys.padmin, { user_id: "newcomer", role: "member" })).status, 200);
   const members = (await call("GET", "/projects/p/members", keys.padmin)).body.members.map((m: any) => m.user_id).sort();
