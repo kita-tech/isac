@@ -27,6 +27,7 @@ Phase 4: 4ペルソナレビュー（別エージェント）
   → 不合格（90点未満 or 🔴指摘あり）: Phase 2 に戻る（最大2回ループ、worktree は維持）
   → ループ時も Phase 2→3→4 の順で再実行
 Phase 5: Draft PR作成 + Worktree クリーンアップ（実装エージェント）
+  → PR 作成前に組み込みの /code-review を実施（指摘を直したら Phase 3 のテストを再実行）
   → Phase 4 のレビュー結果を gh pr comment で投稿
 ```
 
@@ -255,7 +256,8 @@ worktree 作成に失敗した場合（ディレクトリ既存、ブランチ�
 
 1. コードを実装（Edit/Write tool使用）
 2. 必要に応じてテストコードも作成
-3. 出力: 変更ファイル一覧
+3. 関連ドキュメント（CLAUDE.md「2. ドキュメントの更新」の表の更新対象と、変更するコードを説明しているドキュメント）を**全文読み**、食い違う箇所があれば更新する
+4. 出力: 変更ファイル一覧
 
 ### Phase 3: テスト実行（自動）
 
@@ -473,15 +475,18 @@ Iteration 3: XX/100（最終）
 PR作成は実装エージェント（オーケストレーター）自身が行う。
 
 1. **ブランチは Phase 1.5 で作成済み**（フォールバック時はここで作成: `git checkout -b "autopilot/..."`）
-2. コミット作成（Co-Authored-By 付き）
-3. **PR に入るコミットを確認**: `git fetch origin && git log --oneline origin/main..HEAD`
+2. **組み込みの `/code-review` を実施**（`/isac-code-review` ではない。Phase 4 のペルソナレビューとは別に、正しさのバグを探す）
+   - 正しいと確かめた指摘は修正し、Phase 3 のテストを再実行してから先へ進む
+   - 対応しなかった指摘は、理由とともに PR 本文に書く
+3. コミット作成（Co-Authored-By 付き）
+4. **PR に入るコミットを確認**: `git fetch origin && git log --oneline origin/main..HEAD`
    - 今回の作業で作ったコミット以外が含まれていたら、push・PR作成をせず人間に報告する
      （無関係な変更がレビューの目に入らないまま main に入るのを防ぐ。CLAUDE.md「PR作成前チェックリスト」）
-4. リモートに push: `git push -u origin "$(git branch --show-current)"`
-5. Draft PR作成: `gh pr create --draft`
-6. **PR本文に設計ドキュメントとテスト結果を含める**（Phase 1の設計内容を記載）
-7. **Phase 4 のレビュー結果を `gh pr comment` で投稿**
-8. **Worktree クリーンアップ**（worktree 使用時のみ）:
+5. リモートに push: `git push -u origin "$(git branch --show-current)"`
+6. Draft PR作成: `gh pr create --draft`
+7. **PR本文に設計ドキュメントとテスト結果を含める**（Phase 1の設計内容を記載）
+8. **Phase 4 のレビュー結果を `gh pr comment` で投稿**
+9. **Worktree クリーンアップ**（worktree 使用時のみ）:
    ```bash
    cd "$ORIGINAL_DIR"
    git worktree remove "$WORKTREE_DIR" --force
