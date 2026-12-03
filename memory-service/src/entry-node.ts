@@ -57,8 +57,9 @@ const server = createServer(async (req, res) => {
     res.end(Buffer.from(await response.arrayBuffer()));
   } catch (e) {
     console.error(e);
-    if (!res.headersSent) res.writeHead(500, { "content-type": "text/plain" });
-    res.end("Internal Server Error");
+    if (res.headersSent) { res.end(); return; }
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end(JSON.stringify({ detail: "Internal Server Error" }));
   }
 });
 server.listen(port, "0.0.0.0", () => console.log(`ISAC Memory Service ready on :${port}`));

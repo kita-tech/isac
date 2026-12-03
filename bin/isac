@@ -289,7 +289,7 @@ EOF
     echo "     echo 'export PATH=\"${ISAC_SOURCE_DIR}/bin:\$PATH\"' >> ~/.zshrc"
     echo ""
     echo "  2. Start Memory Service:"
-    echo "     cd ${ISAC_SOURCE_DIR}/memory-service && docker compose up -d"
+    echo "     cd ${ISAC_SOURCE_DIR}/memory-service && docker compose up -d --build"
     echo ""
     echo "  3. Initialize a project:"
     echo "     cd /path/to/your/project && isac init"
@@ -572,7 +572,7 @@ SECRETS_EOF
         fi
     else
         echo -e "Memory Service: ${YELLOW}Not connected${NC}"
-        echo "  Start with: cd ${ISAC_SOURCE_DIR}/memory-service && docker compose up -d"
+        echo "  Start with: cd ${ISAC_SOURCE_DIR}/memory-service && docker compose up -d --build"
     fi
 
     # secrets ファイルの案内

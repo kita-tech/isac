@@ -1,5 +1,5 @@
 // 移植した関数が、Python 版から作った正解データ（fixtures/golden.json）と同じ結果を返すことを確かめる。
-// 正解データの作り方と、Python 版との一致の確認は tests/test_golden_fixtures.py。
+// 正解データは Python 版だった頃の出力。意図して挙動を変えるときは、変える項目の期待値を手で直す（tests/README.md）。
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

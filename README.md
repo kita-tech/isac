@@ -54,6 +54,7 @@ docker compose up -d
 ```
 
 > **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない）。ISAC を更新（`git pull`）した後は、
+> **先に `isac update`**（フックを新しくする。古いフックのままだと、新しいコンテナで自動バックアップが取れない）、次に
 > `docker compose up -d --build` でイメージを作り直す。データ（Docker ボリューム `isac-memory-data`）はそのまま引き継がれ、
 > Python 版だった頃のデータベースも、初回の起動時に自動で移行して開く。
 
@@ -439,7 +440,7 @@ isac/
 | `MEMORY_SERVICE_URL` | http://localhost:8100 | Memory Service URL |
 | `ISAC_GLOBAL_DIR` | ~/.isac | グローバル設定ディレクトリ |
 | `ISAC_MEMORY_API_KEY` | （なし） | Memory Service の API キー（`~/.isac/config.yaml` の `memory_api_key` より優先） |
-| `MEMORY_MAX_TOKENS` | 2000 | コンテキスト取得時の最大トークン数 |
+| `MEMORY_MAX_TOKENS` | 2000 | コンテキスト取得時の最大トークン数（1〜100000。範囲の外は、フックが範囲に丸める） |
 
 ## テスト
 

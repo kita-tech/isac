@@ -36,6 +36,7 @@ RUN_CLI=true
 RUN_WORKFLOWS=true
 RUN_COVERAGE=false
 RUN_UNIT=false
+UNIT_ONLY=false
 
 for arg in "$@"; do
     case $arg in
@@ -85,7 +86,8 @@ for arg in "$@"; do
             RUN_API=false
             ;;
         --unit-only)
-            # Memory Service の単体テストだけ（テスト用のサービスは起動するが、使わない）
+            # Memory Service の単体テストだけ（テスト用のサービスも jq も要らないので、引数を読み終えたら流して終わる）
+            UNIT_ONLY=true
             RUN_API=false
             RUN_UNIT=true
             RUN_HOOKS=false
@@ -115,6 +117,15 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+if [ "$UNIT_ONLY" = true ]; then
+    UNIT_ARGS=()
+    [ "$RUN_COVERAGE" = true ] && UNIT_ARGS+=("--coverage")
+    UNIT_STATUS=0
+    bash "$SCRIPT_DIR/test_service_unit.sh" "${UNIT_ARGS[@]}" || UNIT_STATUS=$?
+    # 77 = docker が無くて流せなかった（成功として扱わない）
+    exit "$UNIT_STATUS"
+fi
 
 # Workflow テストを1回走らせて結果を RESULTS に積む（node が無ければ SKIPPED。PASSED と表示しない）
 run_workflow_tests() {

@@ -59,6 +59,8 @@ if args[0] == "exec" and args[2] == "node":
     sys.exit(0)
 if args[0] == "exec" and args[2] == "python3":
     code, src, dst = args[4], ROOT + args[5], ROOT + args[6]
+    if not os.path.exists(src):   # 本物の sqlite3.connect は空の DB を作ってしまうので、ここで失敗にする
+        sys.stderr.write("python: unable to open database file\\n"); sys.exit(1)
     sys.exit(subprocess.run([sys.executable, "-c", code, src, dst]).returncode)
 if args[0] == "exec" and args[2] == "rm":
     p = ROOT + args[-1]
@@ -188,5 +190,7 @@ def test_backup_failure_reports_both_errors(env):
     (env["tmp"] / "python-container").write_text("")
     (env["root"] / "data" / "memory.db").unlink()
     assert B.main([]) != 0
+    log = B.LOG_FILE.read_text()
+    assert "node: not found" in log and "python: unable to open database file" in log   # 両方の理由が残る
     assert B.backups() == []
 

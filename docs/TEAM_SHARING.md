@@ -57,6 +57,7 @@
 2. 認証が有効になったことを確かめてから、待ち受けを開く（`ports` を `"127.0.0.1:8100:8000"` から `"8100:8000"` などに変える）。
 
    ```bash
+   isac update   # 既存のサーバーを更新するときは先に（バックアップのフックを新しくする）
    cd memory-service && docker compose up -d --build
    curl -s http://<サーバー>:8100/health    # "auth_required": true になっていること
    ```

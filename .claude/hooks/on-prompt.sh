@@ -18,6 +18,12 @@ QUERY=$(echo "$INPUT" | jq -r '.prompt // ""' 2>/dev/null || echo "")
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 MAX_TOKENS="${MEMORY_MAX_TOKENS:-2000}"
+# Memory Service は max_tokens を 1〜100000 で受ける（範囲の外は 422 で、何も注入されない）。範囲に丸める
+case "$MAX_TOKENS" in
+    ''|*[!0-9]*) MAX_TOKENS=2000 ;;
+esac
+if [ "${#MAX_TOKENS}" -gt 6 ] || [ "$MAX_TOKENS" -gt 100000 ]; then MAX_TOKENS=100000; fi
+if [ "$MAX_TOKENS" -lt 1 ]; then MAX_TOKENS=1; fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）。プロジェクトに _memory.sh のリンクがまだ無い
 # （isac update のあと isac init をまだ流していない）ときは ~/.isac/hooks から読み、それも無ければ素の curl で動く
