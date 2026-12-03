@@ -17,7 +17,7 @@ import pytest
 import re
 import requests
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 BASE_URL = os.environ.get("ISAC_TEST_URL", "http://localhost:8200")
 
@@ -4102,9 +4102,21 @@ class TestReviewFlag:
         assert (d["id"], d["review_flag"], d["review_reason"]) == (mid, "needs_review", "古い可能性: r")
 
 
+def _since():
+    """/auto-changes 系の since に渡す「テストの開始より前」の時刻（5 秒前）。
+
+    今の時刻をそのまま渡すと、直後の操作を取りこぼすことがある: Memory Service の時刻はミリ秒で切り捨てて下 3 桁を連番にするので
+    （core/time.ts の nowIso。例 ...01.890001）、同じミリ秒の中で届いた操作は、マイクロ秒まで持つ手元の時刻（...01.890184）より
+    前と判定される。5 秒の余裕は、テストを流す側と Memory Service の側の時計の小さなずれも吸収する。
+    前にずらしても他のテストの操作が入らないのは、actor がテストごとに別だから
+    （不正な actor を使うテストは、その actor では何も記録されないことを前提にしている）。
+    """
+    return (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=5)).isoformat()
+
+
 class TestAutoChangesSummary:
     def test_counts_only_the_actor(self):
-        since = datetime.utcnow().isoformat()
+        since = _since()
         pid = f"autochg-{uuid.uuid4().hex[:8]}"
         H = {"X-ISAC-Actor": f"auto-summary-test-{uuid.uuid4().hex[:6]}"}
         actor = H["X-ISAC-Actor"]
@@ -4126,7 +4138,7 @@ class TestAutoChangesSummary:
         assert requests.get(f"{BASE_URL}/auto-changes/summary", params={"since": "yesterday"}).status_code in (400, 422)
 
     def test_invalid_actor_header_is_ignored(self):
-        since = datetime.utcnow().isoformat()
+        since = _since()
         requests.post(f"{BASE_URL}/store", json=_entry(f"autochg-{uuid.uuid4().hex[:8]}", "X"), headers={"X-ISAC-Actor": "Bad Actor!"})
         r = requests.get(f"{BASE_URL}/auto-changes/summary", params={"since": since, "actor": "Bad Actor!"}).json()
         assert r["counts"]["stored"] == 0
@@ -4151,7 +4163,7 @@ class TestAutoChangesAudit:
         """専用の actor で、保存・置き換え・印付けを 1 つずつ行う"""
         actor = f"audit-test-{uuid.uuid4().hex[:6]}"
         H = {"X-ISAC-Actor": actor}
-        since = datetime.utcnow().isoformat()
+        since = _since()
         pid = f"audit-{uuid.uuid4().hex[:8]}"
         old = requests.post(f"{BASE_URL}/store", json=_entry(pid, "古い知見")).json()["id"]
         new = requests.post(f"{BASE_URL}/store", json=_entry(pid, "新しい知見", supersedes=[old]), headers=H).json()["id"]
@@ -4203,7 +4215,7 @@ class TestAutoChangesAudit:
         """全体共有（global）への自動の保存・上書きは global_stored として抜き取りの対象になり、集計も分かれる"""
         actor = f"audit-test-{uuid.uuid4().hex[:6]}"
         H = {"X-ISAC-Actor": actor}
-        since = datetime.utcnow().isoformat()
+        since = _since()
         g = requests.post(f"{BASE_URL}/store", json={"content": "全体共有のツールの知見", "type": "knowledge", "scope": "global", "key": f"k-{actor}"}, headers=H).json()["id"]
         requests.post(f"{BASE_URL}/store", json={"content": "全体共有のツールの知見（上書き）", "type": "knowledge", "scope": "global", "key": f"k-{actor}"}, headers=H)
         p = requests.post(f"{BASE_URL}/store", json=_entry(f"audit-{uuid.uuid4().hex[:8]}", "プロジェクトの知見"), headers=H).json()["id"]
