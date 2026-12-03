@@ -314,6 +314,15 @@ export default {
         if (!error) await env.DB.prepare(`DELETE FROM memories WHERE id = ?`).bind(marker).run();
         return json({ error, ...after.results[0] });
       }
+      if (path === "/time-test") {
+        // 検証用: 1 つのリクエストの中で、CPU を使っている間に時計が進むか（Workers は進まない。Node は進む）
+        const t0 = Date.now();
+        const p0 = performance.now();
+        let x = 0;
+        for (let i = 0; i < 3e7; i++) x += Math.sqrt(i);
+        const stamps = [new Date().toISOString(), new Date().toISOString()];
+        return json({ date_now_advanced_ms: Date.now() - t0, performance_now_advanced_ms: performance.now() - p0, stamps, x: x > 0 });
+      }
       if (path === "/count") {
         const r = await env.DB.prepare("SELECT scope, scope_id, type, COUNT(*) AS n FROM memories GROUP BY 1, 2, 3").all();
         return json(r.results);
