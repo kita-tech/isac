@@ -1,0 +1,30 @@
+# カバレッジを測るときだけ重ねる設定（tests/run_all_tests.sh --coverage が docker-compose.test.yml の上に重ねる）。
+# テスト用のサービスを、ソースマップつきのバンドルで起動し、V8 のカバレッジの生データをボリュームに書かせる。
+#   - ビルドの段（依存とソース入り）で動かす。実行用の段はバンドルを /app/node.mjs に移すので、ソースマップの相対パスがソースに届かない
+#   - 生データは、プロセスが終わるときに書かれる（docker compose stop の SIGTERM で終わること。kill では残らない）
+#   - 2 つのサービスは別のディレクトリに書く（どちらもコンテナの中の PID が同じで、ファイル名が重なりうる）
+#   - NODE_V8_COVERAGE は、サービスのプロセスだけに渡す（コンテナの環境変数にすると、ヘルスチェックの node や起動時の npm も
+#     生データを書き、「サービスの生データがあるか」を件数で確かめられなくなる）
+
+services:
+  memory-test:
+    build:
+      context: .
+      target: build
+    command: ["sh", "-c", "npm run -s build:coverage && exec env NODE_V8_COVERAGE=/coverage/http node --no-warnings dist/node.mjs"]
+    volumes:
+      - ./migrations:/app/migrations:ro
+      - memory-test-coverage:/coverage
+
+  memory-test-auth:
+    build:
+      context: .
+      target: build
+    command: ["sh", "-c", "npm run -s build:coverage && exec env NODE_V8_COVERAGE=/coverage/http-auth node --no-warnings dist/node.mjs"]
+    volumes:
+      - ./migrations:/app/migrations:ro
+      - memory-test-coverage:/coverage
+
+volumes:
+  memory-test-coverage:
+    name: isac-memory-test-coverage

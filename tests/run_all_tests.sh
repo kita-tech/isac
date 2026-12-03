@@ -13,7 +13,7 @@
 #   --integration   統合テストのみ実行
 #   --quick         Hookテストと統合テストのみ（pytest不要）
 #   --unit-only     Memory Service の単体テストのみ（Docker 必要）
-#   --coverage      Memory Service の単体テストのカバレッジを出す
+#   --coverage      Memory Service のカバレッジを出す（HTTP ごしのテストと単体テストの合算。--unit-only と一緒なら単体テストだけ）
 
 set -e
 
@@ -111,7 +111,7 @@ for arg in "$@"; do
             echo "  --workflows-only Workflowテストのみ実行 (node必要。無ければスキップ)"
             echo "  --unit-only     Memory Service の単体テストのみ (Docker 必要)"
             echo "  --quick         Hookテストと統合テストとTodoテストとCLIテストとWorkflowテストのみ (pytest不要)"
-            echo "  --coverage      Memory Service の単体テストのカバレッジを出す"
+            echo "  --coverage      Memory Service のカバレッジを出す (HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ)"
             echo ""
             exit 0
             ;;
@@ -176,10 +176,31 @@ export ISAC_TEST_URL="$MEMORY_URL"
 TEST_AUTH_PORT=8201
 MEMORY_AUTH_URL="http://localhost:${TEST_AUTH_PORT}"
 
+# --coverage で API テストも流すときは、テスト用のサービスをカバレッジの生データを書く設定で起動する
+# （memory-service/docker-compose.coverage.yml を重ねる。集計は最後に tests/test_service_coverage.sh が行う）
+COVERAGE_VOLUME="isac-memory-test-coverage"
+COMPOSE=(docker compose -p "$TEST_PROJECT_NAME" -f "$PROJECT_DIR/memory-service/docker-compose.test.yml")
+COVERAGE_HTTP=false
+if [ "$RUN_COVERAGE" = true ] && [ "$RUN_API" = true ]; then
+    COVERAGE_HTTP=true
+    COMPOSE+=(-f "$PROJECT_DIR/memory-service/docker-compose.coverage.yml")
+fi
+
 # 前回のテストコンテナが残っている場合はクリーンアップ
-if docker compose -p "$TEST_PROJECT_NAME" -f "$PROJECT_DIR/memory-service/docker-compose.test.yml" ps -q 2>/dev/null | grep -q .; then
+if "${COMPOSE[@]}" ps -q 2>/dev/null | grep -q .; then
     echo -e "${YELLOW}前回のテスト用コンテナを削除中...${NC}"
-    docker compose -p "$TEST_PROJECT_NAME" -f "$PROJECT_DIR/memory-service/docker-compose.test.yml" down -v 2>/dev/null
+    "${COMPOSE[@]}" down -v 2>/dev/null
+fi
+# 前回の生データが残っていると今回の分に混ざるので、ボリュームごと消す。止まったコンテナ（上の ps -q には出ない）が
+# ボリュームを使っていると消せないので、先に必ず down する。それでも残っていたら、混ざった数を出さないように止める
+if [ "$COVERAGE_HTTP" = true ]; then
+    "${COMPOSE[@]}" down -v > /dev/null 2>&1 || true
+    docker volume rm -f "$COVERAGE_VOLUME" > /dev/null 2>&1 || true
+    if docker volume inspect "$COVERAGE_VOLUME" > /dev/null 2>&1; then
+        echo -e "${RED}ERROR: 前回のカバレッジの生データ（ボリューム ${COVERAGE_VOLUME}）を消せませんでした${NC}"
+        echo "  使っているコンテナを確認してください: docker ps -a --filter volume=${COVERAGE_VOLUME}"
+        exit 1
+    fi
 fi
 
 # テスト用コンテナの起動（-p でプロジェクト名を分離し、通常運用コンテナに影響しない）
@@ -202,7 +223,7 @@ if [ "$RUN_API" = true ]; then
     TEST_SERVICES="memory-test memory-test-auth"
 fi
 # shellcheck disable=SC2086  # サービス名を単語に分けて渡す
-docker compose -p "$TEST_PROJECT_NAME" -f "$PROJECT_DIR/memory-service/docker-compose.test.yml" up -d --build $TEST_SERVICES 2>&1 | while read -r line; do
+"${COMPOSE[@]}" up -d --build $TEST_SERVICES 2>&1 | while read -r line; do
     echo "  $line"
 done
 
@@ -210,7 +231,7 @@ done
 cleanup_containers() {
     echo ""
     echo -e "${YELLOW}テスト用コンテナを停止・削除中...${NC}"
-    docker compose -p "$TEST_PROJECT_NAME" -f "$PROJECT_DIR/memory-service/docker-compose.test.yml" down -v 2>/dev/null
+    "${COMPOSE[@]}" down -v 2>/dev/null
     echo -e "${GREEN}✓ クリーンアップ完了${NC}"
 }
 trap cleanup_containers EXIT
@@ -224,7 +245,7 @@ while ! curl -s --connect-timeout 2 "$MEMORY_URL/health" > /dev/null 2>&1; do
         echo -e "${RED}ERROR: Memory Service が ${MAX_WAIT}秒以内に起動しませんでした${NC}"
         echo ""
         echo "ログを確認してください:"
-        echo "  docker compose -p $TEST_PROJECT_NAME -f $PROJECT_DIR/memory-service/docker-compose.test.yml logs"
+        echo "  ${COMPOSE[*]} logs"
         echo ""
         exit 1
     fi
@@ -240,7 +261,7 @@ if [ "$RUN_API" = true ]; then
             echo -e "${RED}ERROR: 認証ありの Memory Service が ${MAX_WAIT}秒以内に起動しませんでした（ポート ${TEST_AUTH_PORT} を他のプロセスが使っていないか確認）${NC}"
             echo ""
             echo "ログを確認してください:"
-            echo "  docker compose -p $TEST_PROJECT_NAME -f $PROJECT_DIR/memory-service/docker-compose.test.yml logs memory-test-auth"
+            echo "  ${COMPOSE[*]} logs memory-test-auth"
             echo ""
             exit 1
         fi
@@ -333,8 +354,13 @@ if [ "$RUN_API" = true ] || [ "$RUN_UNIT" = true ]; then
 
     UNIT_STATUS=0
     UNIT_ARGS=()
-    [ "$RUN_COVERAGE" = true ] && UNIT_ARGS+=("--coverage")
-    bash "$SCRIPT_DIR/test_service_unit.sh" "${UNIT_ARGS[@]}" || UNIT_STATUS=$?
+    if [ "$COVERAGE_HTTP" = true ]; then
+        # 合算するときは、割合を出す代わりに生データをボリュームに書かせる（集計は最後にまとめて行う）
+        ISAC_COVERAGE_VOLUME="$COVERAGE_VOLUME" bash "$SCRIPT_DIR/test_service_unit.sh" || UNIT_STATUS=$?
+    else
+        [ "$RUN_COVERAGE" = true ] && UNIT_ARGS+=("--coverage")
+        bash "$SCRIPT_DIR/test_service_unit.sh" "${UNIT_ARGS[@]}" || UNIT_STATUS=$?
+    fi
     if [ "$UNIT_STATUS" -eq 0 ]; then
         RESULTS+=("Service Unit Tests: ${GREEN}PASSED${NC}")
     elif [ "$UNIT_STATUS" -eq 77 ]; then
@@ -423,6 +449,31 @@ fi
 # ========================================
 if [ "$RUN_WORKFLOWS" = true ]; then
     run_workflow_tests
+fi
+
+# ========================================
+# カバレッジの集計（HTTP ごしのテスト + 単体テスト）
+# ========================================
+if [ "$COVERAGE_HTTP" = true ]; then
+    echo "========================================"
+    echo -e "${BLUE}7. Memory Service のカバレッジ${NC}"
+    echo "========================================"
+    echo ""
+
+    # 生データは、サービスのプロセスが終わるときに書かれる。ここまでのテストがすべてサービスを呼び終えているので、止めてから集計する
+    "${COMPOSE[@]}" stop > /dev/null 2>&1 || true
+    COVERAGE_STATUS=0
+    bash "$SCRIPT_DIR/test_service_coverage.sh" "$COVERAGE_VOLUME" || COVERAGE_STATUS=$?
+    if [ "$COVERAGE_STATUS" -eq 0 ] && [ "${API_SKIPPED:-false}" = true ]; then
+        # API テストと権限テストを流していないので、表の割合はその分だけ低い（合算として読まないこと）
+        RESULTS+=("Coverage Report: ${YELLOW}PARTIAL (pytest が無く、API テストと権限テストの分が入っていない)${NC}")
+    elif [ "$COVERAGE_STATUS" -eq 0 ]; then
+        RESULTS+=("Coverage Report: ${GREEN}PASSED${NC}")
+    else
+        RESULTS+=("Coverage Report: ${RED}FAILED${NC}")
+        EXIT_CODE=1
+    fi
+    echo ""
 fi
 
 # ========================================

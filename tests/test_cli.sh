@@ -1660,6 +1660,40 @@ echo ""
 rm -f "$_LOAD_SECRETS_FUNC_FILE" 2>/dev/null
 
 # ========================================
+# テスト19.8: カバレッジの集計（tests/test_service_coverage.sh）の入口
+# ========================================
+echo -e "${BLUE}テスト19.8: カバレッジの集計の入口${NC}"
+echo "----------------------------------------"
+
+# 集計そのものは Docker とテスト全体の実行が要るので、bash tests/run_all_tests.sh --coverage で確かめる。ここでは入口だけを見る
+COVERAGE_SCRIPT="$SCRIPT_DIR/tests/test_service_coverage.sh"
+COVERAGE_STATUS=0
+COVERAGE_OUT=$(bash "$COVERAGE_SCRIPT" 2>&1) || COVERAGE_STATUS=$?
+if [ "$COVERAGE_STATUS" -eq 1 ] && echo "$COVERAGE_OUT" | grep -q "使い方"; then
+    test_pass "ボリュームの名前が無ければ、使い方を示して 1 で終わる"
+else
+    test_fail "引数なしの集計" "status=$COVERAGE_STATUS output=$COVERAGE_OUT"
+fi
+# c8 に --include を渡すと、全ファイルが 100% と表示される（除外の判定に URL が渡り、すべての範囲が捨てられる）
+# スクリプトのコメント以外の行（--include と、短い形の -n）と、c8 の設定の置き場（package.json の c8 キー・.c8rc）を見る
+if grep -vE '^[[:space:]]*#' "$COVERAGE_SCRIPT" | grep -qE -- '--include|[[:space:]]-n[[:space:]]' \
+    || jq -e 'has("c8")' "$SCRIPT_DIR/memory-service/package.json" > /dev/null \
+    || ls "$SCRIPT_DIR"/memory-service/.c8rc* "$SCRIPT_DIR"/memory-service/.nycrc* > /dev/null 2>&1; then
+    test_fail "c8 の引数" "--include を渡している、または c8 の設定ファイルがある（--exclude-after-remap と一緒に使うと全ファイルが 100% になる）"
+else
+    test_pass "c8 に --include を渡していない（渡すと全ファイルが 100% と表示される）"
+fi
+# カバレッジ用の重ね設定は、2 つのサービスの生データを別のディレクトリに書く（同じだとファイル名が重なりうる）
+COVERAGE_DIRS=$(grep -oE 'NODE_V8_COVERAGE=[^[:space:]"]+' "$SCRIPT_DIR/memory-service/docker-compose.coverage.yml" | sort -u | wc -l | tr -d ' ')
+if [ "$COVERAGE_DIRS" = "2" ]; then
+    test_pass "カバレッジの生データの置き場は、サービスごとに別"
+else
+    test_fail "カバレッジの生データの置き場" "NODE_V8_COVERAGE の値が $COVERAGE_DIRS 種類（2 のはず）"
+fi
+
+echo ""
+
+# ========================================
 # テスト19.7: Memory Service のヘルスチェックはイメージにあるコマンドで行う
 # ========================================
 echo -e "${BLUE}テスト19.7: Memory Service のヘルスチェック${NC}"
@@ -1673,6 +1707,9 @@ for compose_file in "$SCRIPT_DIR"/memory-service/docker-compose*.yml; do
         test_fail "$name のヘルスチェック" "イメージに無い curl/wget/python を呼んでいる: $(grep -nE '"CMD",[[:space:]]*"(curl|wget|python)"' "$compose_file")"
     elif grep -qE '"CMD",[[:space:]]*"node"' "$compose_file"; then
         test_pass "$name のヘルスチェックはイメージにある node で行う"
+    elif [ "$name" = "docker-compose.coverage.yml" ] && ! grep -q "healthcheck:" "$compose_file"; then
+        # docker-compose.test.yml の上に重ねる設定で、ヘルスチェックは元の設定のものを使う
+        test_pass "$name はヘルスチェックを持たない（重ねる元の docker-compose.test.yml のものを使う）"
     else
         test_fail "$name のヘルスチェック" "node のヘルスチェックが見つからない"
     fi

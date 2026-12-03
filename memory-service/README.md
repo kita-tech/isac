@@ -420,7 +420,8 @@ v3.0.0 で Python（FastAPI）から書き直した。HTTP API は変えてい�
 | `test/` | 単体テストと、Python 版だった頃の実装から作った正解データ（`fixtures/`） |
 | `Dockerfile` | Node 24（`node:24-bookworm-slim`）の 2 段ビルド。1 段目で `src/` を 1 つのファイル（`node.mjs`）にまとめ、2 段目はそれと `migrations/` だけを持つ |
 | `docker-compose.yml` / `docker-compose.test.yml` | 通常のサービス（`127.0.0.1:8100`）と、テスト用のサービス（8200 = 認証なし、8201 = 認証あり） |
-| `package.json` / `tsconfig.json` | 依存（`hono`・`js-tiktoken`）とビルド・テストのコマンド、型検査の設定 |
+| `docker-compose.coverage.yml` | カバレッジを測るときだけ `docker-compose.test.yml` に重ねる設定（ソースマップつきのバンドルで起動し、V8 のカバレッジの生データをボリュームに書く） |
+| `package.json` / `tsconfig.json` | 依存（`hono`・`js-tiktoken`。開発用に `esbuild`・`typescript`・`wrangler`・カバレッジの集計の `c8`）とビルド・テストのコマンド、型検査の設定 |
 | `wrangler.toml` | Cloudflare 版の設定（`database_id` は自分のアカウントの値に置き換える） |
 
 ```bash
@@ -428,9 +429,16 @@ v3.0.0 で Python（FastAPI）から書き直した。HTTP API は変えてい�
 bash tests/test_service_unit.sh
 bash tests/run_all_tests.sh --unit-only     # 同じものを、テスト全体の入口から
 
-# カバレッジ（Node 標準の機能で、単体テストが通った行の割合を出す。HTML レポートは無い）
+# カバレッジ（HTTP ごしのテストと単体テストの合算。テスト全体を流し、最後にファイルごとの割合を出す。HTML レポートは無い）
+bash tests/run_all_tests.sh --coverage
+
+# 単体テストだけのカバレッジ（Node 標準の機能。速いが、エンドポイントの割合は低く出る）
 bash tests/run_all_tests.sh --unit-only --coverage
 ```
+
+合算は、テスト用のサービスと単体テストに V8 のカバレッジの生データを書かせ、`c8` でソースマップをたどって `src/` の行に戻す
+（`tests/test_service_coverage.sh`）。**`c8 report` に `--include` を付けないこと**: `--exclude-after-remap` と一緒に使うと、
+除外の判定にファイルの URL が渡ってすべての範囲が捨てられ、全ファイルが 100% と表示される（c8 12.0.0 で確認）。
 
 **スキーマを変えるとき**: `migrations/` に新しい番号のファイル（`NNNN_名前.sql`）を足す。当てた後のファイルは書き換えない（当てた記録は名前で持つので、書き換えても当て直されない）。
 本文・タグを書く処理を足すときは、検索用の列（`tokens`・`content_norm`・`tags_norm`）を必ず一緒に書く（`src/core/memory.ts` の `derivedColumns`）。

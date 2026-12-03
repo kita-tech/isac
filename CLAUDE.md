@@ -556,15 +556,20 @@ bash tests/run_all_tests.sh --coverage
 
 ### カバレッジ計測
 
-`--coverage` オプションで、Memory Service の単体テスト（`memory-service/test/`）が通ったソースの行の割合を、ファイルごとに出す
-（Node 標準のカバレッジ。HTML レポートは無い）。
+`--coverage` オプションで、Memory Service のソース（`memory-service/src/`）のうちテストが通った割合を、ファイルごとに出す
+（HTML レポートは無い）。
 
 ```bash
+# HTTP ごしのテスト（API・権限・フック・統合・Todo・CLI）と単体テストの合算
+bash tests/run_all_tests.sh --coverage
+
+# 単体テストだけ（Node 標準のカバレッジ。サービスを起動しない）
 bash tests/run_all_tests.sh --unit-only --coverage
 ```
 
-測るのは単体テストだけで、HTTP ごしのテスト（`tests/test_memory_service.py` など。コンテナの中のサービスを呼ぶ）が通った行は入らない。
-エンドポイント（`src/routes/`）の割合が低く出るのはそのため。
+合算は、テスト用のサービスをカバレッジの生データを書く設定（`memory-service/docker-compose.coverage.yml`）で起動し、
+最後に `tests/test_service_coverage.sh` が `c8` で集計する（仕組みと表の読み方は [tests/README.md](tests/README.md) の「カバレッジ」）。
+単体テストだけの方は、HTTP ごしのテストが通った行が入らないので、エンドポイント（`src/routes/`）の割合が低く出る。
 
 ### テスト設計の必須事項
 

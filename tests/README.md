@@ -158,7 +158,8 @@ bash tests/test_service_unit.sh
 ### Memory Service の単体テスト (`test_service_unit.sh` → `memory-service/test/*.test.ts`)
 
 `run_all_tests.sh` の「1c」（API テストと一緒に流れる。これだけ流すなら `--unit-only`）。Docker の中で型検査（`npx tsc --noEmit`）と
-`npm test` を流すので、ホストに node は要らない。`--coverage` を付けると、通ったソースの行の割合をファイルごとに出す。
+`npm test` を流すので、ホストに node は要らない。`--coverage` を付けると、通ったソースの行の割合をファイルごとに出す
+（下の「カバレッジ」）。
 
 | ファイル | 内容 |
 |------|------|
@@ -173,6 +174,21 @@ bash tests/test_service_unit.sh
 正解データ（`memory-service/test/fixtures/golden.json`）は、Memory Service が Python で書かれていた頃の実装の出力を書き出したもの。
 TypeScript への書き直し（[設計](../docs/DESIGN_memory_service_ts.md)）で挙動が変わっていないことを確かめるのに使った。今は、後からの変更で
 挙動が変わらないことの確認に使う。**意図して挙動を変えるときは、変える項目の期待値を手で直す**（作り直す道具は、Python 版と一緒に消した）。
+
+### カバレッジ (`--coverage` → `test_service_coverage.sh`)
+
+`bash tests/run_all_tests.sh --coverage` は、Memory Service のソース（`memory-service/src/`）のうちテストが通った割合を、
+HTTP ごしのテスト（API・権限・フック・統合・Todo・CLI）と単体テストの合算で出す。
+
+1. テスト用のサービス（8200・8201）を、`memory-service/docker-compose.coverage.yml` を重ねて起動する
+   （ソースマップつきのバンドル。V8 のカバレッジの生データを、Docker のボリューム `isac-memory-test-coverage` に書く）
+2. 単体テストも、同じボリュームに生データを書く
+3. すべてのテストの後でサービスを止め（生データは、プロセスが終わるときに書かれる）、`test_service_coverage.sh` が
+   `c8` でソースマップをたどって `src/` の行に戻し、ファイルごとの表を出す。ボリュームは最後に消す
+
+表の読み方: `% Lines` は行の割合、`% Branch` は分岐の割合。1 行に収まる分岐（`if (...) return` など）の通っていない側は、
+行の割合には出ず、分岐の割合と右端の `Uncovered Line #s` に出る。どのテストも読み込まないファイル（Cloudflare 版の入口
+`entry-worker.ts`）は表に出ない。`--unit-only --coverage` は、単体テストだけを Node 標準のカバレッジで測る（サービスを起動しない）。
 
 ### 自動要約のワーカーのテスト (`test_auto_summary_worker.py`)
 
@@ -242,7 +258,7 @@ bash tests/run_all_tests.sh --help
 --todo-only    # Todoテストのみ
 --unit-only    # Memory Service の単体テストのみ（Docker 必要）
 --workflows-only  # Workflowスタブ実走テストのみ（node必要。無ければ SKIPPED と表示。Docker は起動しない）
---coverage     # Memory Service の単体テストのカバレッジを出す
+--coverage     # Memory Service のカバレッジを出す（HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ）
 ```
 
 ## トラブルシューティング
