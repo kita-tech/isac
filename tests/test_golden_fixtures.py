@@ -28,7 +28,12 @@ SCRIPT = ROOT / "scripts" / "make-golden-fixtures.py"
 CONTAINER = "isac-memory-test"
 
 
+SCORE_TOLERANCE = 1e-9  # スコアは対数の和で、最後の桁が CPU の種類や実行環境で変わりうる（順位と一致した語は厳密に比べる）
+NO_ENCODER_EXIT = 3     # scripts/make-golden-fixtures.py と同じ値
+
+
 def docker(*args: str, **kwargs) -> subprocess.CompletedProcess:
+    """docker コマンドを実行して結果を返す。"""
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=300, **kwargs)
 
 
@@ -47,6 +52,8 @@ def current() -> dict:
     # DATABASE_PATH を変えて、動いているサービスの DB に触らないようにする（main.py は import した時点で DB を初期化する）
     result = docker("exec", "-e", "DATABASE_PATH=/tmp/golden.db", CONTAINER,
                     "python", "/tmp/make-golden-fixtures.py", "golden", "/tmp/golden-inputs.json", "/app")
+    if result.returncode == NO_ENCODER_EXIT:
+        pytest.skip("コンテナの中で tiktoken のエンコーダが読めない（ネットワークが無い）")
     assert result.returncode == 0, result.stderr[-2000:]
     return json.loads(result.stdout)
 
@@ -65,9 +72,25 @@ def test_same_keys(current: dict, committed: dict) -> None:
     assert list(current) == list(committed)
 
 
+def version_note(current: dict, committed: dict) -> str:
+    """ライブラリの版が正解データを作ったときと違えば、その旨（食い違いの原因の手がかり）"""
+    if current["versions"] == committed["versions"]:
+        return ""
+    return f"。ライブラリの版が違う（正解データ: {committed['versions']}、今: {current['versions']}）。挙動が変わっていれば正解データを作り直す"
+
+
+def test_rank_matches_python(current: dict, committed: dict) -> None:
+    """順位・一致した語は同じ、スコアは許容誤差の中で同じ"""
+    assert len(current["rank"]) == len(committed["rank"])
+    for n, (a, b) in enumerate(zip(current["rank"], committed["rank"])):
+        assert [(i, m) for i, _, m in a] == [(i, m) for i, _, m in b], f"rank {n} 番目: 順位か一致した語が違う"
+        worst = max((abs(x[1] - y[1]) for x, y in zip(a, b)), default=0.0)
+        assert worst <= SCORE_TOLERANCE, f"rank {n} 番目: スコアの差 {worst}"
+
+
 @pytest.mark.parametrize("key", [
-    "normalize", "extract_terms", "rank", "count_tokens", "category", "tags", "summary", "sanitize", "sanitize_metadata",
-    "content_not_empty", "expires_at_valid", "actor", "strip", "length", "round", "truncate", "budget", "validate",
+    "normalize", "extract_terms", "count_tokens", "category", "tags", "summary", "sanitize", "sanitize_metadata",
+    "content_not_empty", "expires_at_valid", "actor", "strip", "hash_api_key", "length", "round", "truncate", "budget", "validate",
     "categories", "constants",
 ])
 def test_golden_matches_python(current: dict, committed: dict, key: str) -> None:
@@ -76,14 +99,14 @@ def test_golden_matches_python(current: dict, committed: dict, key: str) -> None
     if isinstance(committed[key], list):
         assert len(current[key]) == len(committed[key])
         differ = [i for i, (a, b) in enumerate(zip(current[key], committed[key])) if a != b]
-        assert not differ, f"{key}: {len(differ)} 件が違う（最初は {differ[0]} 番目）"
+        assert not differ, f"{key}: {len(differ)} 件が違う（最初は {differ[0]} 番目）" + version_note(current, committed)
     else:
-        assert current[key] == committed[key]
+        assert current[key] == committed[key], key + version_note(current, committed)
 
 
 def test_parametrized_keys_cover_golden(committed: dict) -> None:
     """正解データに項目を足したら、上の一覧にも足す（足し忘れると、その項目は確かめられない）"""
-    listed = set(test_golden_matches_python.pytestmark[0].args[1])
+    listed = set(test_golden_matches_python.pytestmark[0].args[1]) | {"rank", "versions"}  # rank は許容誤差つきで別に比べる。versions は比べない
     assert set(committed) == listed
 
 

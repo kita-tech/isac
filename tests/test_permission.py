@@ -3,15 +3,27 @@ ISAC Memory Service 権限テスト
 
 認証有効環境（REQUIRE_AUTH=true）で実行する権限関連のテスト
 
-実行方法:
+実行方法（認証ありのテスト用サービスはポート 8201。8200 は認証なし）:
     cd memory-service
     docker compose -p isac-memory-test -f docker-compose.test.yml up -d --build
     cd ..
-    pytest tests/test_permission.py -v
+    ISAC_TEST_URL=http://localhost:8201 pytest tests/test_permission.py -v
 """
 
 import pytest
-from conftest import APIClient, UserInfo
+import requests
+from conftest import BASE_URL, APIClient, UserInfo
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _require_auth_enabled():
+    """向き先が認証なしのサービスなら飛ばす（認証なしでは全員が管理者扱いになり、拒否を確かめるテストがすべて失敗する）"""
+    try:
+        health = requests.get(f"{BASE_URL}/health", timeout=5).json()
+    except (requests.RequestException, ValueError):
+        pytest.skip(f"Memory Service（{BASE_URL}）に繋がらない")
+    if not health.get("auth_required"):
+        pytest.skip(f"{BASE_URL} は認証なし。ISAC_TEST_URL=http://localhost:8201 を指定して実行する")
 
 
 class TestAuthRequired:

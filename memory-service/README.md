@@ -354,7 +354,7 @@ DELETE /memory/{id}
 
 ### テスト環境の起動
 
-> **注意**: テスト用 `docker-compose.test.yml` のサービス名は `memory-test`（本番は `memory`）です。
+> **注意**: テスト用 `docker-compose.test.yml` のサービス名は `memory-test`（認証なし・ポート 8200）と `memory-test-auth`（認証あり・ポート 8201）です（本番は `memory`）。
 > 手動起動時は `-p` フラグでプロジェクト名を分離し、本番コンテナとの干渉を防いでください。
 
 ```bash
@@ -368,8 +368,8 @@ docker compose -p isac-memory-test -f docker-compose.test.yml up -d --build
 # 廃止機能のテスト
 pytest tests/test_memory_service.py::TestDeprecation -v
 
-# 権限テスト（認証環境必須）
-pytest tests/test_permission.py -v
+# 権限テスト（認証ありのテスト用サービスはポート 8201。向き先が認証なしなら飛ばされる）
+ISAC_TEST_URL=http://localhost:8201 pytest tests/test_permission.py -v
 ```
 
 ### テスト環境の停止

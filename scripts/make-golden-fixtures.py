@@ -15,6 +15,7 @@ Memory Service を TypeScript に書き直す（docs/DESIGN_memory_service_ts.md
 """
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import random
 import re
@@ -22,11 +23,15 @@ import sys
 from pathlib import Path
 
 
+NO_ENCODER_EXIT = 3  # tiktoken のエンコーダが読めない（ネットワークが無いなど）。テストはこの終了コードなら飛ばす
+
+
 # ============================================================
 # 入力を作る
 # ============================================================
 
 def build_inputs() -> dict:
+    """正解データの入力（本文・クエリ・境界の値・検証のケース）を作る。乱数の種は固定で、同じリポジトリの状態なら同じ結果になる。"""
     root = Path(__file__).resolve().parents[1]
     rng = random.Random(20261203)
 
@@ -111,11 +116,13 @@ def build_inputs() -> dict:
 
     actor_cases = [None, "", "auto-summary", " auto-summary ", "hook:post-edit", "A", "a b", "a" * 64, "a" * 65, "あ", "a\n", "\x1ca\x1c", "a_b-c:d"]
 
-    strip_cases = ["", " a ", "\ta\n", "\x1ca\x1f", "\x0ba\x0c", "　全角空白　", " nbsp ", "​zero​", "﻿bom﻿",
-                   " ls ", "\x85nel\x85", "\x00nul\x00", "\x1bEsc\x1b"]
+    strip_cases = ["", " a ", "\ta\n", "\x1ca\x1f", "\x0ba\x0c", "\u3000全角空白\u3000", "\xa0nbsp\xa0", "\u200bzero\u200b", "\ufeffbom\ufeff",
+                   "\u2028ls\u2029", "\x85nel\x85", "\x00nul\x00", "\x1bEsc\x1b"]
 
     round_cases = [[0.5, 0], [1.5, 0], [2.5, 0], [0.125, 2], [0.135, 2], [2.675, 2], [1.00005, 4], [0.00005, 4], [0.00015, 4], [3.14159265, 4],
                    [7.569100638448491, 4], [0.045, 2], [0.055, 2], [1e-9, 4], [123456.78945, 4], [0.3333333333333333, 3], [0.6665, 3], [0.6675, 3], [-0.5, 0], [-2.5, 0]]
+
+    api_key_cases = ["isac_test_admin_key_12345", "", "isac_" + "a" * 43, "日本語のキー", "key with space", "🎉"]
 
     long_text = "\n".join(paras[70:90])
     truncate_texts = [paras[0], long_text, "あ" * 4000, "word " * 2000, "🎉" * 800, "短い"]
@@ -193,7 +200,7 @@ def build_inputs() -> dict:
     return {
         "texts": texts, "queries": queries, "item_sets": item_sets, "rank_sets": rank_sets, "category_cases": category_cases, "tags_cases": tags_cases,
         "summary_cases": summary_cases, "metadata_cases": metadata_cases, "expires_at_cases": expires_at_cases, "actor_cases": actor_cases,
-        "strip_cases": strip_cases, "round_cases": round_cases, "truncate_texts": truncate_texts, "truncate_cases": truncate_cases, "budget_pools": budget_pools, "budget_cases": budget_cases,
+        "strip_cases": strip_cases, "api_key_cases": api_key_cases, "round_cases": round_cases, "truncate_texts": truncate_texts, "truncate_cases": truncate_cases, "budget_pools": budget_pools, "budget_cases": budget_cases,
         "validate_cases": validate_cases,
     }
 
@@ -203,6 +210,11 @@ def build_inputs() -> dict:
 # ============================================================
 
 def build_golden(inputs: dict, service_dir: str) -> dict:
+    """入力を Python 版（service_dir の main.py・text_match.py）の関数に通して、出力をまとめる。
+
+    main.py は import した時点で DATABASE_PATH の DB を初期化するので、呼び出し側が一時ファイルを指定すること。
+    tiktoken のエンコーダが読めていなければ、終了コード NO_ENCODER_EXIT で終わる（代用の数え方で正解データを作らないため）。
+    """
     sys.path.insert(0, service_dir)
     import main  # noqa: E402  （import した時点で DATABASE_PATH の DB を初期化する。呼び出し側が一時ファイルを指定する）
     import text_match  # noqa: E402
@@ -210,7 +222,8 @@ def build_golden(inputs: dict, service_dir: str) -> dict:
     from pydantic import ValidationError
 
     if main.ENCODER is None:
-        raise SystemExit("tiktoken のエンコーダが読み込めていない（トークン数が文字数 / 4 の代用になる）。ネットワークを確認して作り直すこと")
+        sys.stderr.write("tiktoken のエンコーダが読み込めていない（トークン数が文字数 / 4 の代用になる）。ネットワークを確認して作り直すこと\n")
+        raise SystemExit(NO_ENCODER_EXIT)
 
     def http_ok(fn, *args) -> bool:
         try:
@@ -229,7 +242,8 @@ def build_golden(inputs: dict, service_dir: str) -> dict:
         try:
             return {"ok": True, "value": model.model_validate(value).model_dump(mode="json")}
         except ValidationError as e:
-            return {"ok": False, "errors": [{"type": err["type"], "loc": list(err["loc"])} for err in e.errors()]}
+            # msg は pydantic の版で文面が変わりうる。TypeScript 版は type と loc を合わせ、msg は参考にする
+            return {"ok": False, "errors": [{"type": err["type"], "loc": list(err["loc"]), "msg": err["msg"]} for err in e.errors()]}
 
     models = {name: getattr(main, name) for name in inputs["validate_cases"]}
 
@@ -251,6 +265,7 @@ def build_golden(inputs: dict, service_dir: str) -> dict:
         "expires_at_valid": [http_ok(main.validate_expires_at, t) for t in inputs["expires_at_cases"]],
         "actor": [main.actor_of(a) for a in inputs["actor_cases"]],
         "strip": [t.strip() for t in inputs["strip_cases"]],
+        "hash_api_key": [main.hash_api_key(k) for k in inputs["api_key_cases"]],
         "length": [len(t) for t in inputs["texts"]],
         "round": [round(v, n) for v, n in inputs["round_cases"]],
         "truncate": [main.truncate_to_tokens(inputs["truncate_texts"][c["text"]], c["max_tokens"], c["id"]) for c in inputs["truncate_cases"]],
@@ -259,6 +274,8 @@ def build_golden(inputs: dict, service_dir: str) -> dict:
             for c in inputs["budget_cases"]
         ],
         "validate": {name: [validate(models[name], v) for v in cases] for name, cases in inputs["validate_cases"].items()},
+        # 正解データを作ったライブラリの版。検証エラーの種類（pydantic）とトークン数（tiktoken）は版で変わりうるので、食い違ったときの手がかりにする
+        "versions": {name: importlib.metadata.version(name) for name in ("pydantic", "tiktoken", "fastapi")},
         "categories": [c.value for c in main.MemoryCategory],
         "constants": {
             "MAX_CONTENT_LENGTH": main.MAX_CONTENT_LENGTH, "MAX_TAGS": main.MAX_TAGS, "BATCH_MAX_OPERATIONS": main.BATCH_MAX_OPERATIONS,
@@ -273,6 +290,7 @@ def build_golden(inputs: dict, service_dir: str) -> dict:
 
 
 def dump(data: dict) -> None:
+    """JSON を標準出力に書く。"""
     # 1 行に 1 つの最上位キー（差分を読めるように）。日本語はそのまま書く
     out = ["{"]
     keys = list(data)
@@ -283,6 +301,7 @@ def dump(data: dict) -> None:
 
 
 def main_cli(argv: list[str]) -> int:
+    """コマンドライン（inputs / golden）を処理して、終了コードを返す。"""
     if len(argv) >= 2 and argv[1] == "inputs":
         dump(build_inputs())
         return 0

@@ -172,7 +172,13 @@ grep -E '^FROM ' "$PROJECT_DIR/memory-service/Dockerfile" | awk '{print $2}' | w
     docker pull "$base_image" >/dev/null 2>&1 || echo -e "${YELLOW}  (事前 pull 失敗/スキップ。ビルド時に取得を試みます)${NC}"
 done
 
-docker compose -p "$TEST_PROJECT_NAME" -f "$PROJECT_DIR/memory-service/docker-compose.test.yml" up -d --build 2>&1 | while read -r line; do
+# 認証ありのサービス（8201）は権限テストだけが使うので、API テストを流すときだけ起動する
+TEST_SERVICES="memory-test"
+if [ "$RUN_API" = true ]; then
+    TEST_SERVICES="memory-test memory-test-auth"
+fi
+# shellcheck disable=SC2086  # サービス名を単語に分けて渡す
+docker compose -p "$TEST_PROJECT_NAME" -f "$PROJECT_DIR/memory-service/docker-compose.test.yml" up -d --build $TEST_SERVICES 2>&1 | while read -r line; do
     echo "  $line"
 done
 
@@ -202,16 +208,23 @@ while ! curl -s --connect-timeout 2 "$MEMORY_URL/health" > /dev/null 2>&1; do
     WAITED=$((WAITED + 1))
 done
 echo -e "${GREEN}✓ Memory Service: OK (ポート: ${TEST_PORT})${NC}"
-WAITED=0
-while ! curl -s --connect-timeout 2 "$MEMORY_AUTH_URL/health" > /dev/null 2>&1; do
-    if [ $WAITED -ge $MAX_WAIT ]; then
-        echo -e "${RED}ERROR: 認証ありの Memory Service が ${MAX_WAIT}秒以内に起動しませんでした${NC}"
-        exit 1
-    fi
-    sleep 1
-    WAITED=$((WAITED + 1))
-done
-echo -e "${GREEN}✓ Memory Service（認証あり）: OK (ポート: ${TEST_AUTH_PORT})${NC}"
+if [ "$RUN_API" = true ]; then
+    # 応答の中身（auth_required が true）まで見る。8201 で別のプロセスが応答していても、起動したと見なさないため
+    WAITED=0
+    while ! curl -sf --connect-timeout 2 "$MEMORY_AUTH_URL/health" 2>/dev/null | grep -q '"auth_required":[[:space:]]*true'; do
+        if [ $WAITED -ge $MAX_WAIT ]; then
+            echo -e "${RED}ERROR: 認証ありの Memory Service が ${MAX_WAIT}秒以内に起動しませんでした（ポート ${TEST_AUTH_PORT} を他のプロセスが使っていないか確認）${NC}"
+            echo ""
+            echo "ログを確認してください:"
+            echo "  docker compose -p $TEST_PROJECT_NAME -f $PROJECT_DIR/memory-service/docker-compose.test.yml logs memory-test-auth"
+            echo ""
+            exit 1
+        fi
+        sleep 1
+        WAITED=$((WAITED + 1))
+    done
+    echo -e "${GREEN}✓ Memory Service（認証あり）: OK (ポート: ${TEST_AUTH_PORT})${NC}"
+fi
 
 # jqの確認
 if ! command -v jq &> /dev/null; then
