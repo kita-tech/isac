@@ -213,7 +213,7 @@ POST /store
 | `scope_id` | No | チームID または プロジェクトID（`team`/`project` スコープの場合に使用） |
 | `supersedes` | No | 廃止する記憶IDのリスト |
 | `category` | No | カテゴリ（省略時は自動推定） |
-| `tags` | No | タグのリスト（自動抽出タグとマージ） |
+| `tags` | No | タグのリスト（指定すればそれだけを使う。省略時は本文から自動抽出） |
 | `importance` | No | 重要度（0.0-1.0、デフォルト0.5） |
 | `summary` | No | 要約（省略時は自動生成） |
 | `metadata` | No | メタデータ（JSON形式） |

@@ -142,6 +142,42 @@ class TestClaudeIO:
         mems = W.parse_memories(text)
         assert [(m["topic"], m["type"]) for m in mems] == [("jwt-expiry", "knowledge"), ("decision-like", "knowledge")]
 
+    def test_parse_memories_category_and_tags(self, W):
+        """分類は一覧の中の値だけを通す（一覧に無い値・空・型違いは other）。タグは小文字にして重複と空を除く"""
+        def one(**kw):
+            item = {"topic": "t", "type": "knowledge", "content": "本文", **kw}
+            return W.parse_memories('```json\n' + json.dumps({"memories": [item]}, ensure_ascii=False) + '\n```')[0]
+        assert one(category="tooling")["category"] == "tooling"
+        assert one(category=" Operations ")["category"] == "operations"   # 前後の空白と大文字は直す
+        for bad in ("authentication", "", None, 3, ["test"], "ツール"):
+            assert one(category=bad)["category"] == "other", bad
+        assert one()["category"] == "other"                                # 分類が無い
+        assert one(tags=["Auth", " auth ", "", "JWT", None, {"x": 1}, True])["tags"] == ["auth", "jwt"]
+        assert one(tags="auth")["tags"] == []                              # 配列でない
+        assert one(tags=["a" * 60])["tags"] == ["a" * 40]                  # 長すぎるタグは 40 文字に切る
+
+    def test_tags_limit_keeps_decision_candidate(self, W):
+        """主題のタグは 5 個まで。decision-candidate は数に入れず、後ろにあっても落とさない"""
+        assert W.clean_tags(["a", "b", "c", "d", "e", "f"]) == ["a", "b", "c", "d", "e"]
+        assert W.clean_tags(["a", "b", "c", "d", "e"]) == ["a", "b", "c", "d", "e"]          # 境界: ちょうど 5 個
+        assert W.clean_tags(["a", "b", "c", "d", "e", "f", "decision-candidate"]) == ["a", "b", "c", "d", "e", "decision-candidate"]
+        assert W.clean_tags(["Decision-Candidate", "a"]) == ["a", "decision-candidate"]
+        assert W.clean_tags([]) == [] and W.clean_tags(None) == []
+
+    def test_categories_match_memory_service(self, W):
+        """ワーカーの分類の一覧が Memory Service の MemoryCategory と同じ（ずれると、送った分類が 422 で断られる）"""
+        import re
+        src = (HOOKS.parent.parent / "memory-service" / "main.py").read_text(encoding="utf-8")
+        body = src.split("class MemoryCategory(str, Enum):", 1)[1].split("\n\n\n", 1)[0]
+        server = re.findall(r'^\s+[A-Z_]+ = "([a-z]+)"', body, flags=re.M)
+        assert len(server) >= 15 and sorted(server) == sorted(W.CATEGORIES)
+
+    def test_prompt_explains_category_and_tags(self, W):
+        p = W.build_prompt("会話", {}, "proj", final=False)
+        for c in W.CATEGORIES:
+            assert f"{c}:" in p, c                                         # どの分類にも説明がある
+        assert '"category"' in p and "本文に出てくるだけの語" in p
+
     def test_parse_memories_errors(self, W):
         with pytest.raises(ValueError):
             W.parse_memories("JSON なし")
@@ -154,6 +190,11 @@ class TestClaudeIO:
         assert ops[0]["op"] == "store"
         assert (e["key"], e["source"], e["session_id"], e["provisional"], e["scope_id"], e["summary"]) == \
             ("auto-summary:sess-1:t1", "auto-summary", "sess-1", True, "proj", "要")
+        # 分類は必ず送る（送らないと Memory Service が本文の語から推定する）。分類の無い案（古い状態から来たもの）は other
+        assert e["category"] == "other" and e["tags"] == ["a"]
+        e2 = W.build_operations([{"topic": "t2", "type": "knowledge", "content": "本文", "summary": None, "tags": [], "category": "tooling"}],
+                                "sess-1", "proj", "r", provisional=True)[0]["entry"]
+        assert e2["category"] == "tooling"
 
     def test_sensitive_text_is_masked(self, W):
         ops = W.build_operations([{"topic": "t", "type": "knowledge", "content": "api_key=sk-abcdefghijklmnopqrstuvwxyz123456", "summary": None, "tags": []}],

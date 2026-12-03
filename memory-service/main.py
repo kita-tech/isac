@@ -15,7 +15,7 @@ import time
 from collections import defaultdict
 from datetime import datetime, timedelta
 from enum import Enum
-from functools import wraps
+from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Optional
 from contextlib import contextmanager
@@ -176,6 +176,9 @@ class MemoryCategory(str, Enum):
     DOCS = "docs"              # ドキュメント
     ARCHITECTURE = "architecture"  # アーキテクチャ
     GITHUB = "github"          # GitHub運用（Issue、PR、ラベル等）
+    TOOLING = "tooling"        # 開発の道具（Claude Code・シェル・git・エディタ・ISAC の使い方）
+    PROCESS = "process"        # 開発の進め方（レビューの手順・チームのルール・作業の流れ）
+    OPERATIONS = "operations"  # 本番の運用（監視・アラーム・障害・キャパシティ）
     OTHER = "other"            # その他
 
 
@@ -460,10 +463,38 @@ def create_summary(content: str, max_length: int = 100) -> str:
     return first_line[:max_length-3] + "..."
 
 
+_ASCII_KEYWORD_RE = re.compile(r"[a-z0-9][a-z0-9 ./+-]*")
+
+
+@lru_cache(maxsize=512)
+def _keyword_pattern(keyword: str) -> "re.Pattern[str]":
+    return re.compile(r"(?<![a-z0-9])" + re.escape(keyword) + r"s?(?![a-z0-9])")
+
+
+def has_keyword(text_lower: str, keyword: str) -> bool:
+    """小文字にした本文に keyword が語として出てくるか。
+
+    英数字の keyword は、前後が英数字でないときだけ当たりとする（複数形の s は許す）。以前は部分文字列で見ていたため、
+    "build" の中の "ui"、"mysqldb" の中の "db" のような別の語の一部に当たっていた。
+    日本語の隣は語の切れ目として扱う（「DBの設計」の "db" は当たり。正規表現の \b は日本語の文字を語の一部と見るので使わない）。
+    日本語の keyword は部分文字列で見る（語の切れ目が無いため）。
+    """
+    if _ASCII_KEYWORD_RE.fullmatch(keyword):
+        return _keyword_pattern(keyword).search(text_lower) is not None
+    return keyword in text_lower
+
+
 def auto_detect_category(content: str, file_path: Optional[str] = None) -> Optional[str]:
-    """コンテンツやファイルパスからカテゴリを自動推定"""
+    """コンテンツやファイルパスからカテゴリを推定する（category を指定しない保存のための、おおまかな既定値）。
+
+    本文に出てくる語から決めるので、主題とずれることがある（例: テスト環境の説明に出てくる "mysql" で database になる）。
+    呼び出し側が主題を分かっているなら category を指定すること（自動要約は必ず指定する）。
+    """
     content_lower = content.lower()
     path_lower = (file_path or "").lower()
+
+    def has(*keywords: str) -> bool:
+        return any(has_keyword(content_lower, k) for k in keywords)
 
     # ファイルパスからの推定
     if file_path:
@@ -488,45 +519,48 @@ def auto_detect_category(content: str, file_path: Optional[str] = None) -> Optio
 
     # コンテンツからの推定
     # セキュリティ
-    if any(x in content_lower for x in ['セキュリティ', 'security', '認証', 'authentication', 'auth', '暗号', 'encrypt', 'jwt', 'oauth']):
+    if has('セキュリティ', 'security', '認証', 'authentication', 'auth', '暗号', 'encrypt', 'encryption', 'jwt', 'oauth'):
         return "security"
     # データベース
-    if any(x in content_lower for x in ['データベース', 'database', 'db', 'sql', 'postgres', 'mysql', 'mongodb', 'redis', 'マイグレーション']):
+    if has('データベース', 'database', 'db', 'sql', 'postgres', 'postgresql', 'mysql', 'mongodb', 'redis', 'sqlite', 'マイグレーション'):
         return "database"
     # API
-    if any(x in content_lower for x in ['api', 'エンドポイント', 'endpoint', 'rest', 'graphql', 'grpc']):
+    if has('api', 'エンドポイント', 'endpoint', 'rest', 'graphql', 'grpc'):
         return "api"
     # アーキテクチャ
-    if any(x in content_lower for x in ['アーキテクチャ', 'architecture', '設計', 'design', 'パターン', 'pattern']):
+    if has('アーキテクチャ', 'architecture', '設計', 'design', 'パターン', 'pattern'):
         return "architecture"
     # UI
-    if any(x in content_lower for x in ['ui', 'ux', 'デザイン', 'レイアウト', 'スタイル', 'css']):
+    if has('ui', 'ux', 'デザイン', 'レイアウト', 'スタイル', 'css'):
         return "ui"
     # テスト
-    if any(x in content_lower for x in ['テスト', 'test', 'testing', 'pytest', 'jest', 'unittest']):
+    if has('テスト', 'test', 'testing', 'pytest', 'jest', 'unittest'):
         return "test"
     # インフラ
-    if any(x in content_lower for x in ['インフラ', 'infrastructure', 'deploy', 'デプロイ', 'ci/cd', 'pipeline']):
+    if has('インフラ', 'infrastructure', 'deploy', 'デプロイ', 'ci/cd', 'pipeline'):
         return "infra"
     # フロントエンド
-    if any(x in content_lower for x in ['フロントエンド', 'frontend', 'react', 'vue', 'angular', 'next.js', 'コンポーネント']):
+    if has('フロントエンド', 'frontend', 'react', 'vue', 'angular', 'next.js', 'コンポーネント'):
         return "frontend"
     # バックエンド
-    if any(x in content_lower for x in ['バックエンド', 'backend', 'サーバー', 'server', 'fastapi', 'django', 'flask']):
+    if has('バックエンド', 'backend', 'サーバー', 'server', 'fastapi', 'django', 'flask'):
         return "backend"
 
     return None
 
 
 def auto_extract_tags(content: str, file_path: Optional[str] = None) -> list[str]:
-    """コンテンツやファイルパスからタグを自動抽出"""
+    """コンテンツやファイルパスからタグを自動抽出する（tags を指定しない保存のための既定値）。
+
+    本文に出てくる語を拾うだけなので、主題でない語（環境の説明に出てくるだけの製品名など）もタグになる。
+    そのため、呼び出し側が tags を指定したときは使わない（store_entry_tx を参照）。
+    """
     tags = set()
     content_lower = content.lower()
 
     # ファイル名をタグに
     if file_path:
         # ファイル名（拡張子なし）
-        import re
         filename = file_path.split('/')[-1]
         name_without_ext = filename.rsplit('.', 1)[0] if '.' in filename else filename
         # スネークケースやケバブケースを分割
@@ -535,7 +569,7 @@ def auto_extract_tags(content: str, file_path: Optional[str] = None) -> list[str
             if len(part) >= 3 and part not in ['the', 'and', 'for', 'test', 'spec']:
                 tags.add(part)
 
-    # キーワードマッチング
+    # キーワードマッチング（「エラー」「error」は外した。ほとんどの記憶に出てきて、主題を表さないため）
     keyword_patterns = [
         # 技術スタック
         ('python', 'python'), ('javascript', 'javascript'), ('typescript', 'typescript'),
@@ -551,16 +585,38 @@ def auto_extract_tags(content: str, file_path: Optional[str] = None) -> list[str
         ('認証', 'auth'), ('authentication', 'auth'), ('authorization', 'auth'),
         ('キャッシュ', 'cache'), ('cache', 'cache'),
         ('ログ', 'logging'), ('logging', 'logging'),
-        ('エラー', 'error'), ('error', 'error'),
         ('パフォーマンス', 'performance'), ('performance', 'performance'),
     ]
 
     for pattern, tag in keyword_patterns:
-        if pattern in content_lower:
+        if has_keyword(content_lower, pattern):
             tags.add(tag)
 
     # 最大10個まで
-    return sorted(list(tags))[:10]
+    return sorted(tags)[:MAX_TAGS]
+
+
+MAX_TAGS = 10
+
+
+def merge_tags(explicit: list[str], content: str, file_path: Optional[str] = None) -> list[str]:
+    """保存するタグを決める（最大 MAX_TAGS 個）。
+
+    - tags の指定があれば、それだけを使う（指定の順のまま。重複と空は除く）。本文から拾ったタグは足さない。
+      書き手（人・AI）が主題として選んだタグに、本文に出てくるだけの語を混ぜると、検索で関係の薄い記憶が上に来るため。
+    - 指定が無ければ、本文とファイル名から拾う（auto_extract_tags）。
+    以前は「指定 + 自動」を set にまとめてから先頭 10 個を取っていたので、10 個を超えると指定したタグが落ちることがあった。
+    """
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for tag in explicit:
+        t = tag.strip()
+        if t and t not in seen:
+            seen.add(t)
+            cleaned.append(t)
+    if cleaned:
+        return cleaned[:MAX_TAGS]
+    return auto_extract_tags(content, file_path)
 
 
 # 1 件の記憶が層の予算に占めてよい割合（長い記憶 1 件で層が埋まり、ほかの関連する記憶が入らなくなるのを防ぐ）
@@ -1233,10 +1289,10 @@ def store_entry_tx(conn: sqlite3.Connection, entry: "MemoryEntry", current_user:
     summary = entry.summary or create_summary(entry.content)
     # 要約を書き手が書いたか（writer）、1 行目から機械的に作ったか（auto）。/context の予算を超えたとき、writer の要約だけを代わりに使う
     summary_source = "writer" if entry.summary else "auto"
-    # カテゴリ・タグ: 指定がなければ自動推定。タグは指定 + 自動抽出（最大10個）
+    # カテゴリ・タグ: 指定がなければ自動推定。タグは指定があればそれだけを使う（merge_tags）
     file_path = entry.metadata.get("file")
     category = entry.category.value if entry.category else auto_detect_category(entry.content, file_path)
-    all_tags = list(set(entry.tags + auto_extract_tags(entry.content, file_path)))[:10]
+    all_tags = merge_tags(entry.tags, entry.content, file_path)
 
     # supersedes で指定された記憶を廃止する（重複・自分自身は除く）。key の一意制約にぶつからないよう、保存より先に行う
     superseded_ids: list[str] = []
@@ -2739,7 +2795,22 @@ async def get_stats(
                 "avg_importance": round(row["avg_importance"], 2) if row["avg_importance"] else 0
             }
 
-        return {"project_id": project_id, "stats": stats}
+        # 合計と種類ごとの件数（stats と同じ範囲 = このプロジェクトの記憶 + 全体共有の記憶）。
+        # stats のキー（"scope/type"）を呼び出し側が足し合わせなくて済むようにする
+        by_type: dict[str, int] = {}
+        by_scope: dict[str, int] = {}
+        for key, value in stats.items():
+            scope_name, type_name = key.split("/", 1)
+            by_type[type_name] = by_type.get(type_name, 0) + value["count"]
+            by_scope[scope_name] = by_scope.get(scope_name, 0) + value["count"]
+
+        return {
+            "project_id": project_id,
+            "stats": stats,
+            "total_memories": sum(by_type.values()),
+            "by_type": by_type,
+            "by_scope": by_scope,
+        }
 
 
 @app.get("/admin/audit-logs")

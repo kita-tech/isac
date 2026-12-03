@@ -160,7 +160,7 @@ if printf '%s\n' "$RESULT" | jq -e '.total_memories' > /dev/null 2>&1; then
     TOTAL=$(printf '%s\n' "$RESULT" | jq -r '.total_memories')
     echo "## 📊 記憶統計（${PROJECT_ID}）"
     echo ""
-    echo "合計: ${TOTAL}件"
+    echo "合計: ${TOTAL}件（$(printf '%s\n' "$RESULT" | jq -r '.by_scope | to_entries | map("\(.key): \(.value)件") | join("・")')）"
     echo ""
     echo "### タイプ別"
     printf '%s\n' "$RESULT" | jq -r '.by_type | to_entries | .[] | "  \(.key): \(.value)件"'
@@ -289,7 +289,7 @@ isac-curl -s "$MEMORY_URL/auto-changes/audit-stats" | jq -r '"監査済み \(.au
 ```
 ## 📊 記憶統計（isac）
 
-合計: 83件
+合計: 83件（global: 20件・project: 63件）
 
 ### タイプ別
   decision: 15件

@@ -1200,7 +1200,12 @@ cmd_status() {
             stats=$(isac_curl -s "${memory_url}/stats/${project_id}" 2>/dev/null || echo "{}")
 
             local memory_count decision_count
-            memory_count=$(echo "${stats}" | grep -o '"count":[0-9]*' | head -1 | sed 's/"count"://' || echo "0")
+            # 合計は total_memories（プロジェクトの記憶 + 全体共有の記憶）。以前は最初の "count"（＝1 つの区分の件数）を表示していた
+            memory_count=$(echo "${stats}" | grep -o '"total_memories":[0-9]*' | head -1 | sed 's/"total_memories"://' || true)
+            if [ -z "${memory_count}" ]; then
+                # total_memories を返さない古い Memory Service: 区分ごとの件数を足す
+                memory_count=$(echo "${stats}" | grep -o '"count":[0-9]*' | sed 's/"count"://' | awk '{s+=$1} END {print s+0}' || echo "0")
+            fi
             decision_count=$(echo "${stats}" | grep -o '"project/decision":{[^}]*"count":[0-9]*' | grep -o '"count":[0-9]*' | sed 's/"count"://' || echo "0")
 
             echo ""
