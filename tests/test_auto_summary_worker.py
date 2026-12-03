@@ -1021,6 +1021,15 @@ class TestSummaryInstructions:
         assert prompt.count("【企画段階の話は書かない】") == 1
         assert prompt.index("【企画段階の話は書かない】") < prompt.index("【決定】ユーザーが") < prompt.index("<transcript>")
 
+    def test_no_fixed_date_in_instructions(self, W):
+        """指示の例に固定の日付を書かない（要約役が例の日付をそのまま写すと、事実と違う日付の記憶になる）。
+        日付の形（YYYY-MM-DD）と「今日の日付」で示す"""
+        import re
+        assert re.findall(r"\d{4}-\d{1,2}-\d{1,2}|\d{4}年|\d{4}/\d|\d{1,2}月\d{1,2}日|\d{1,2}/\d{1,2}", W.INSTRUCTIONS) == []
+        assert "（YYYY-MM-DD 時点）" in W.INSTRUCTIONS and "今日の日付を添えて" in W.INSTRUCTIONS
+        # 会話の記録の中の日付はそのまま渡る（指示だけを見ている）
+        assert "2026-12-01" in W.build_prompt("user: 2026-12-01 に決めた", {}, "p", final=False)
+
     def test_retag_does_not_get_planning_rule(self, W):
         """付け直し（scripts/retag-memories.py）と共有する分類・タグの説明には、要約だけの決まりを混ぜない"""
         assert "企画段階" not in W.CATEGORY_RULES + W.TAG_RULES
