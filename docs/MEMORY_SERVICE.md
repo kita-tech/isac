@@ -541,7 +541,7 @@ ANSI エスケープシーケンスや CLI のページトークン等が保存�
 | docs | ドキュメント | README, .mdファイル |
 | architecture | アーキテクチャ設計 | 設計, パターン, アーキテクチャ |
 | github | GitHub運用 | Issue, PR, ラベル（自動検出はしない） |
-| tooling | 開発の道具の使い方・はまり方（Claude Code・シェル・git・エディタ・ISAC） | 自動検出はしない |
+| tooling | 作業に使う道具の使い方・はまり方（Claude Code・シェル・git・エディタ・ISAC）。そのプロジェクトが作っているもの自体の仕組みは中身で選ぶ（architecture・backend 等） | 自動検出はしない |
 | process | 開発の進め方（レビューの手順・チームのルール・作業の流れ） | 自動検出はしない |
 | operations | 本番の運用（監視・アラーム・障害・負荷の実測）。構成・CI/CD・デプロイは infra | 自動検出はしない |
 | other | その他 | 上記に該当しない |
@@ -556,6 +556,28 @@ ANSI エスケープシーケンスや CLI のページトークン等が保存�
   （環境の説明に出てくる製品名など）がタグになり、検索で関係の薄い記憶が上に来ていた。
 - 自動の推定は、英数字の語を**語として**見る（前後が英数字でないときだけ当たり。複数形の s は許す。日本語の隣は切れ目）。
   "build" の中の "ui" や "mysqldb" の中の "db" には当たらない。「エラー」「error」はタグにしない。
+
+#### 既存の記憶の付け直し（`scripts/retag-memories.py`）
+
+保存の経路を直しても、すでに保存された記憶には、本文の語から機械的に付けたカテゴリ・タグが残る。既存のタグは
+「書き手が付けたもの」と「本文から拾ったもの」を区別できないので、自動要約と同じ分類の説明で別の Claude に付け直させる。
+
+```bash
+isac backup                                             # まとめて変える前にバックアップ
+python3 scripts/retag-memories.py plan                  # 自動要約の記憶すべての案を作る（記憶は変えない）
+python3 scripts/retag-memories.py apply <案のファイル>   # 案を反映する（カテゴリとタグだけを PATCH で変える）
+python3 scripts/eval-context.py --save --compare        # 注入の評価で前後を比べる
+```
+
+- **2 段階**: 付け直しの案は実行のたびに変わりうるので、`plan` が案をファイル（`~/.isac/retag/`。実データなので本人だけが読める）に
+  書き、`apply` は人が見たその案をそのまま反映する。
+- **対象**: 既定は自動要約の記憶（`source=auto-summary`）。廃止済み・暫定・todo は飛ばす。`plan` の後で変わった記憶
+  （版の番号が違う）は `apply` が飛ばす。
+- **人が書いた記憶**（決定など）は、`--ids` で 1 件ずつ指定し、`--include-human` を `plan` と `apply` の両方に付けたときだけ
+  対象にする（原則 9: 人が書いたものを AI が黙って変えない）。`metadata.category` に分類が入っている記憶は、その語を必ずタグの先頭に入れる
+  （`PATCH` では `metadata.category` は消せないので残る）。
+- 変えるのはカテゴリとタグだけ。前の版は `GET /memory/{id}/revisions` に残る。操作者は `X-ISAC-Actor: retag-memories`
+  （自動要約の変更の集計には入らない）。印のタグ `decision-candidate` は残す。
 
 #### カテゴリ・タグの付け方
 

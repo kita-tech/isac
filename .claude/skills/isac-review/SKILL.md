@@ -113,21 +113,30 @@ if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
     exit 1
 fi
 
+# 本文の改行は、文字列の中に実際の改行を書く（"...\n..." と書くと、jq --arg は改行にせず \n という 2 文字のまま保存する）
+CONTENT="【決定】[決定内容]
+【理由】[主な理由]
+【検討過程】4人のペルソナでレビュー実施。[簡潔な経緯]"
+
+# 分類はトップレベルの category・tags に入れる（metadata に入れた分類は検索に使われない）。
+# category は /isac-decide の一覧から主題で 1 つ（一覧に無い値は 422）。tags は主題を表す語を 5 つまで
 RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
-    --arg content "【決定】[決定内容]\n【理由】[主な理由]\n【検討過程】4人のペルソナでレビュー実施。[簡潔な経緯]" \
+    --arg content "$CONTENT" \
     --argjson importance 0.8 \
     --arg scope_id "$PROJECT_ID" \
-    --arg category "[カテゴリ]" \
+    --arg category "[カテゴリ（例: architecture）]" \
+    --argjson tags '["[タグ1]", "[タグ2]"]' \
     '{
       content: $content,
       type: "decision",
       importance: $importance,
       scope: "project",
       scope_id: $scope_id,
+      category: $category,
+      tags: $tags,
       metadata: {
-        category: $category,
         review_type: "persona_review",
         participants: 4
       }

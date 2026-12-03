@@ -244,7 +244,7 @@ if [ "$RUN_API" = true ]; then
         echo -e "${YELLOW}カバレッジ計測を有効化${NC}"
     fi
 
-    if pytest tests/test_memory_service.py tests/test_text_match.py tests/test_migrations.py tests/test_auto_summary_worker.py tests/test_memory_backup.py tests/test_eval_context.py $PYTEST_OPTS; then
+    if pytest tests/test_memory_service.py tests/test_text_match.py tests/test_migrations.py tests/test_auto_summary_worker.py tests/test_memory_backup.py tests/test_eval_context.py tests/test_retag_memories.py $PYTEST_OPTS; then
         RESULTS+=("API Tests: ${GREEN}PASSED${NC}")
         if [ "$RUN_COVERAGE" = true ]; then
             echo ""

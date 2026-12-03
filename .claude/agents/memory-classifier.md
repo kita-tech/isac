@@ -57,7 +57,7 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 | docs | ドキュメント、README |
 | architecture | 全体設計、パターン、構造決定 |
 | github | GitHub の設定、ワークフロー、PR・Issue・ラベルの運用 |
-| tooling | 開発の道具の使い方・はまり方（Claude Code、シェル、git、エディタ、ISAC） |
+| tooling | 作業に使う道具の使い方・はまり方（Claude Code、シェル、git、エディタ、ISAC）。そのプロジェクトが作っているもの自体の仕組みは中身で選ぶ（architecture・backend 等） |
 | process | 開発の進め方（レビューの手順、チームのルール、作業の流れ） |
 | operations | 本番の運用（監視、アラーム、障害、負荷の実測） |
 | other | 上記に当てはまらないもの |
