@@ -70,6 +70,29 @@ Memory Service（Python + FastAPI + SQLite、Docker）を Cloudflare に載せ�
 - ⚠️ 計測は各 12 回で、時間帯も 1 回だけ。失敗の率の細かい差（1/12 など）は当てにならない。
 - ⚠️ 予算内の選択は簡略版（切り詰め・要約への置き換えなし）。本物の選択を載せたときの CPU は測っていない。
 
+## 同じ実装を Docker（Node + SQLite ファイル）でも動かす（3 回目の検証）
+
+Cloudflare 向けと同じアプリ本体（`ts/src/index.ts`）を、D1 と同じ呼び方に合わせた薄い層（`ts/src/db-node.ts`。Node 標準の `node:sqlite`）と
+Docker 向けの入口（`ts/src/entry-node.ts`）を足して、SQLite のファイルで動かした。設計は [docs/DESIGN_memory_service_ts.md](../../docs/DESIGN_memory_service_ts.md)。
+
+- ✅ Node + SQLite でも、照合は Python 版と 15/15 一致。3 方式の突き合わせも Cloudflare のローカル環境と同じ（`mask` 32/32、`sql` 29/32）。
+- ✅ Cloudflare のローカル環境と Node + SQLite の応答が 84 通りすべて一致（プロジェクト 4 種 × クエリ 7 種 × 3 方式。各層の上位 50 件の順位、
+  選ばれた記憶の id・トークン数・本文。`bench/compare_runtimes.py`）。スコアは 1e-9 以内で一致し、うち 48 通りは最後の 1 桁が違った
+  （`Math.log` の最後の桁が実行環境で違う）。
+- ✅ Node + SQLite の `/context` の時間（候補 1,200 件・長いクエリ）: `app` 27 ms、`mask` 25 ms、`sql` 66 ms。候補 3,000 件: 87 / 77 / 182 ms。
+- ✅ 「まとめて実行（batch）の途中で条件を確かめ、満たさなければ全体を取り消す」書き方（`_guard` 表への CHECK 違反の INSERT）が、
+  両方の環境で動く（`POST /guard-test`。条件を満たすと全部が反映され、満たさないと同じ batch の他の書き込みも取り消される）。
+- ✅ `node:sqlite` は `boolean` の bind を受け取らない（1 / 0 に直す）。二重引用符の文字列リテラルをエラーにする。
+- ✅ Node 22 標準の機能だけで SQLite のバックアップが取れる（`backup()`・`VACUUM INTO`。取ったファイルの `integrity_check` が ok）。
+
+起動（Docker 向け）:
+
+```bash
+docker run --rm -e DATABASE_PATH=/tmp/memory.db -e SCHEMA_PATH=/work/schema.sql -e PORT=8000 -v "$PWD":/work -w /work/ts -p 127.0.0.1:8789:8000 \
+  node:22-bookworm sh -c 'npx esbuild src/entry-node.ts --bundle --platform=node --format=esm --outfile=dist/node.mjs && node dist/node.mjs'
+python3 bench/compare_runtimes.py http://localhost:8787 http://localhost:8789
+```
+
 ## ローカルで測った結果
 
 候補は `/context` が読む記憶の数（全体共有 200 件 + プロジェクトの決定・作業・知見）。時間はローカルの Workers 実行環境（workerd）で

@@ -290,6 +290,30 @@ export default {
         const body = (await request.json()) as { texts: string[] };
         return json(body.texts.map(countTokens));
       }
+      if (path === "/guard-test" && request.method === "POST") {
+        // 検証用: batch の中の「条件を確かめる文」が失敗したら、同じ batch の他の書き込みも取り消されるか。
+        // body: {id, expect_revision}。id の記憶の access_count が expect_revision と同じときだけ、+1 して印の記憶を足す
+        const body = (await request.json()) as Row;
+        const marker = `guard-${crypto.randomUUID().slice(0, 8)}`;
+        let error: string | null = null;
+        try {
+          await env.DB.batch([
+            env.DB.prepare(`INSERT INTO memories (id, scope, type, content, created_at) VALUES (?, 'global', 'work', 'guard test', ?)`)
+              .bind(marker, new Date().toISOString()),
+            env.DB.prepare(`INSERT INTO _guard (ok) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM memories WHERE id = ? AND access_count = ?)`)
+              .bind(body.id, body.expect_revision),
+            env.DB.prepare(`UPDATE memories SET access_count = access_count + 1 WHERE id = ?`).bind(body.id),
+            env.DB.prepare(`DELETE FROM _guard`),
+          ]);
+        } catch (e: any) {
+          error = String(e?.message ?? e).slice(0, 200);
+        }
+        const after = await env.DB.prepare(
+          `SELECT (SELECT access_count FROM memories WHERE id = ?) AS access_count, (SELECT COUNT(*) FROM memories WHERE id = ?) AS marker_rows`,
+        ).bind(body.id, marker).all();
+        if (!error) await env.DB.prepare(`DELETE FROM memories WHERE id = ?`).bind(marker).run();
+        return json({ error, ...after.results[0] });
+      }
       if (path === "/count") {
         const r = await env.DB.prepare("SELECT scope, scope_id, type, COUNT(*) AS n FROM memories GROUP BY 1, 2, 3").all();
         return json(r.results);
