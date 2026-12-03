@@ -163,6 +163,15 @@ link_commands_to_local_bin() {
     echo -e "  Linked isac and isac-curl into ${dir}"
 }
 
+# ISAC のソースの場所を ~/.isac/.source_dir に書き残す。
+# フックは ~/.isac/hooks/ にコピーされ、プロジェクトの .claude/hooks（リンク）から呼ばれるので、
+# 自分の場所からはソースの場所が分からない（セッション開始時の更新の確認が、プロジェクト自身の git と
+# ISAC のバージョンを比べてしまっていた）。フックはこのファイルからソースの場所を読む
+record_source_dir() {
+    mkdir -p "${ISAC_GLOBAL_DIR}"
+    printf '%s\n' "${ISAC_SOURCE_DIR}" > "${ISAC_GLOBAL_DIR}/.source_dir"
+}
+
 cmd_install() {
     echo -e "${BLUE}=== ISAC Global Install ===${NC}"
     echo ""
@@ -249,6 +258,7 @@ CLAUDEMD_EOF
     echo -e "${GREEN}[6/7] Setting up statusline...${NC}"
     setup_statusline
     link_commands_to_local_bin
+    record_source_dir
 
     # 設定ファイル作成
     echo -e "${GREEN}[7/7] Creating config.yaml...${NC}"
@@ -350,6 +360,7 @@ cmd_update() {
     echo -e "${GREEN}[5/5] Updating statusline...${NC}"
     setup_statusline
     link_commands_to_local_bin
+    record_source_dir
 
     echo ""
     echo -e "${GREEN}Update complete!${NC}"

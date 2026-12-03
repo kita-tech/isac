@@ -712,6 +712,37 @@ echo "0000000" > "$UPD_HOME/.version_cache"
 OUTPUT=$(cd "$TEST_DIR" && env -u ISAC_SKIP_UPDATE_CHECK ISAC_GLOBAL_DIR="$UPD_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "Update available" "手元の履歴に無い最新版がキャッシュにあれば更新を通知する"
 
+# テスト1d5: ふつうのプロジェクト（git 管理）の .claude/hooks（~/.isac/hooks へのリンク）から動くとき、
+#   プロジェクト自身の git と ISAC のバージョンを比べない（どのプロジェクトでも常に「Update available」と出ていた）
+SRC_HOME="$TEST_DIR/src-isac"
+SRC_PROJ="$TEST_DIR/src-proj"
+mkdir -p "$SRC_HOME/hooks" "$SRC_PROJ/.claude"
+cp "$HOOKS_DIR"/*.sh "$SRC_HOME/hooks/"
+printf 'memory_service_url: %s\n' "$MEMORY_SERVICE_URL" > "$SRC_HOME/config.yaml"
+git -C "$SRC_PROJ" init -q && git -C "$SRC_PROJ" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init
+ln -s "$SRC_HOME/hooks" "$SRC_PROJ/.claude/hooks"
+printf 'project_id: src-proj\n' > "$SRC_PROJ/.isac.yaml"
+git -C "$SCRIPT_DIR" rev-parse --short=7 HEAD > "$SRC_HOME/.version_cache"
+run_src_hook() {
+    (cd "$SRC_PROJ" && env -u ISAC_SKIP_UPDATE_CHECK ISAC_GLOBAL_DIR="$SRC_HOME" CLAUDE_PROJECT_DIR="$SRC_PROJ" \
+        bash "$SRC_PROJ/.claude/hooks/on-session-start.sh" < /dev/null 2>/dev/null)
+}
+# .source_dir が無い（古いインストール）: ソースの場所が分からないので確認しない（unknown）
+OUTPUT=$(run_src_hook)
+assert_not_contains "$OUTPUT" "Update available" ".source_dir が無ければプロジェクトの git と比べて更新ありとしない"
+assert_contains "$OUTPUT" "project: src-proj" "更新の通知でサマリーが隠れない"
+# .source_dir がある: ISAC のソースの git と比べる
+printf '%s\n' "$SCRIPT_DIR" > "$SRC_HOME/.source_dir"
+OUTPUT=$(run_src_hook)
+assert_contains "$OUTPUT" "up to date" ".source_dir の ISAC のソースが最新なら up to date"
+echo "0000000" > "$SRC_HOME/.version_cache"
+OUTPUT=$(run_src_hook)
+assert_contains "$OUTPUT" "Update available" ".source_dir の ISAC のソースより新しい版がリモートにあれば通知する"
+# .source_dir が ISAC ではない場所を指す: 使わない
+printf '%s\n' "$SRC_PROJ" > "$SRC_HOME/.source_dir"
+OUTPUT=$(run_src_hook)
+assert_not_contains "$OUTPUT" "Update available" ".source_dir が ISAC のソースでなければ使わない"
+
 # テスト1e: _memory.sh が無いプロジェクト（isac init 前）でも、~/.isac/hooks から読むか素の curl で動く
 OUTPUT=$(cd "$TEST_DIR" && echo '{"prompt":"テスト"}' | ISAC_GLOBAL_DIR=/nonexistent bash -c 'D=$(mktemp -d); cp "'"$HOOKS_DIR"'/on-prompt.sh" "'"$HOOKS_DIR"'/_log.sh" "'"$HOOKS_DIR"'/resolve-project.sh" "$D/"; bash "$D/on-prompt.sh"; echo "rc=$?"; rm -rf "$D"' 2>/dev/null | tail -1)
 assert_equals "rc=0" "$OUTPUT" "_memory.sh が無くてもフックは止まらない"

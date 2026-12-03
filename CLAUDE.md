@@ -136,6 +136,7 @@ isac/
 
 ~/.isac/                   # グローバル設定（isac install で作成）
 ├── config.yaml
+├── .source_dir            # ISAC のソースの場所（isac install / update が書く。セッション開始フックの更新の確認が使う）
 ├── hooks/
 ├── logs/                  # Hooks実行ログ（ISAC開発時のみ記録）
 ├── skills/
