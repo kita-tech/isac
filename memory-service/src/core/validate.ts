@@ -314,7 +314,8 @@ export const SearchQueryModel: Model = {
   provisional: { field: { kind: "bool" }, nullable: true },
   fallback: { field: { kind: "bool" }, default: () => true },
   review_flag: optStr(undefined, { pattern: "^needs_review$" }),
-  limit: { field: { kind: "int", le: 100 }, default: () => 10 },
+  // 負の値は断る（SQLite の LIMIT -1 は「上限なし」で、le の上限をすり抜ける）
+  limit: { field: { kind: "int", ge: 0, le: 100 }, default: () => 10 },
   offset: { field: { kind: "int", ge: 0 }, default: () => 0 },
 };
 

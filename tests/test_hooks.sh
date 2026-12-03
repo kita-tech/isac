@@ -499,6 +499,30 @@ else
     PASSED=$((PASSED + 1))
 fi
 
+# テスト1a: MEMORY_MAX_TOKENS は 1〜100000 に丸めて送る（範囲の外は Memory Service が 422 で断り、何も注入されなくなるため）
+# curl を、渡された引数を記録するだけのスタブに差し替えて、送られる max_tokens を見る
+STUB_BIN="$TEST_DIR/stub-bin"
+mkdir -p "$STUB_BIN"
+cat > "$STUB_BIN/curl" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$@" >> "$CURL_ARGS_FILE"
+echo '{}'
+STUB
+chmod +x "$STUB_BIN/curl"
+for case in "150000:100000" "100000:100000" "100001:100000" "99999999999999999999:100000" "0:1" "1:1" "500:500" "0500:500" "0000500:500" "0000000:1" "00000100001:100000" "abc:2000" "-5:2000" "1.5:2000" ":2000"; do
+    given="${case%%:*}"; expected="${case##*:}"
+    CURL_ARGS_FILE="$TEST_DIR/curl-args.txt"; : > "$CURL_ARGS_FILE"
+    echo '{"prompt":"丸めの確認"}' | PATH="$STUB_BIN:$PATH" CURL_ARGS_FILE="$CURL_ARGS_FILE" MEMORY_MAX_TOKENS="$given" \
+        ISAC_GLOBAL_DIR="$TEST_DIR/no-global" bash "$HOOKS_DIR/on-prompt.sh" > /dev/null 2>&1 || true
+    if grep -Eq "\"max_tokens\": *${expected}([,}[:space:]]|$)" "$CURL_ARGS_FILE"; then
+        echo -e "${GREEN}✓ PASS${NC}: MEMORY_MAX_TOKENS='${given}' は max_tokens=${expected} で送る"
+        PASSED=$((PASSED + 1))
+    else
+        echo -e "${RED}✗ FAIL${NC}: MEMORY_MAX_TOKENS='${given}' は max_tokens=${expected} で送る（実際: $(grep -o '"max_tokens":[^,}]*' "$CURL_ARGS_FILE" | head -1)）"
+        FAILED=$((FAILED + 1))
+    fi
+done
+
 # テスト1b: 自分の未完了の todo のうち、プロンプトに関係するものを出す（POST /context の owner）
 echo "project_id: test-on-prompt-todo" > "$TEST_DIR/.isac.yaml"
 printf '[user]\n\temail = hook-tester@example.com\n' > "$TEST_DIR/gitconfig"

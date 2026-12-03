@@ -16,7 +16,7 @@ const optionalStr = { field: { kind: "str" }, nullable: true } as const;
 
 const TeamCreateModel: Model = { id: requiredStr, name: requiredStr };
 const UserCreateModel: Model = { id: requiredStr, team_id: optionalStr, role: { field: { kind: "enum", values: USER_ROLES }, default: () => "member" } };
-const AuditLogsQueryModel: Model = { limit: { field: { kind: "int", le: 1000 }, default: () => 100 }, user_id: optionalStr, action: optionalStr };
+const AuditLogsQueryModel: Model = { limit: { field: { kind: "int", ge: 0, le: 1000 }, default: () => 100 }, user_id: optionalStr, action: optionalStr };
 
 /** API キーを作る（isac_ + 32 バイトの乱数の URL 用 Base64。Python 版の secrets.token_urlsafe(32) と同じ形） */
 function generateApiKey(): string {
