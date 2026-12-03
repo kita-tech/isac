@@ -26,13 +26,22 @@ function generateApiKey(): string {
   return `isac_${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
 }
 
-/** 書き込みと監査ログを 1 つの batch で行う。同じ id が既にあれば 409 */
-async function insertOr409(c: Ctx, insert: Statement, audit: Statement | null, conflict: string): Promise<void> {
-  try {
-    await c.get("db").batch(audit ? [insert, audit] : [insert]);
-  } catch (e) {
-    if (e instanceof DbError && e.kind === "unique") throw new HttpError(409, conflict);
-    throw e;
+/**
+ * 書き込みと監査ログを 1 つの batch で行う。同じ id が既にあれば 409。
+ * 一意の違反は、監査ログの id（乱数の 8 桁）が重なったときにも起きるので、対象の行が実在するかを確かめてから 409 にする
+ * （無ければ、監査ログの id を作り直してやり直す）。
+ */
+async function insertOr409(c: Ctx, insert: Statement, audit: () => Statement, exists: Statement, conflict: string): Promise<void> {
+  const db = c.get("db");
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await db.batch([insert, audit()]);
+      return;
+    } catch (e) {
+      if (!(e instanceof DbError) || e.kind !== "unique") throw e;
+      if ((await db.all(exists.sql, exists.params)).length) throw new HttpError(409, conflict);
+      if (attempt >= 3) throw e;
+    }
   }
 }
 
@@ -42,7 +51,8 @@ export async function createTeam(c: Ctx): Promise<Response> {
   const user = await currentUser(c);
   requireAdmin(user);
   await insertOr409(c, { sql: "INSERT INTO teams (id, name, created_at) VALUES (?, ?, ?)", params: [team.id, team.name, nowIso()] },
-    auditStatement(user.userId, "create_team", "team", team.id, null, null), "Team already exists");
+    () => auditStatement(user.userId, "create_team", "team", team.id, null, null),
+    { sql: "SELECT 1 AS ok FROM teams WHERE id = ?", params: [team.id] }, "Team already exists");
   return c.json({ message: "Team created", team_id: team.id });
 }
 
@@ -61,7 +71,8 @@ export async function createUser(c: Ctx): Promise<Response> {
   await insertOr409(c, {
     sql: "INSERT INTO users (id, team_id, api_key_hash, role, created_at) VALUES (?, ?, ?, ?, ?)",
     params: [body.id, body.team_id, await hashApiKey(apiKey), body.role, nowIso()],
-  }, auditStatement(user.userId, "create_user", "user", body.id, null, null), "User already exists");
+  }, () => auditStatement(user.userId, "create_user", "user", body.id, null, null),
+  { sql: "SELECT 1 AS ok FROM users WHERE id = ?", params: [body.id] }, "User already exists");
   return c.json({ message: "User created", user_id: body.id, api_key: apiKey, warning: "Save this API key - it cannot be retrieved later" });
 }
 
@@ -77,17 +88,23 @@ export async function regenerateApiKey(c: Ctx): Promise<Response> {
   requireAdmin(user);
   const userId = c.req.param("user_id")!;
   const apiKey = generateApiKey();
-  const db = c.get("db");
-  const { changes } = await db.run("UPDATE users SET api_key_hash = ? WHERE id = ?", [await hashApiKey(apiKey), userId]);
-  if (changes === 0) throw new HttpError(404, "User not found");
-  await db.batch([auditStatement(user.userId, "regenerate_api_key", "user", userId, null, null)]);
+  // 鍵の書き換えと監査ログを 1 つの batch で行う（鍵だけ替わって、新しい鍵を返せずに終わることが無いように）。
+  // 利用者が無ければ、UPDATE は 0 行で、監査ログも入らない
+  const audit = auditStatement(user.userId, "regenerate_api_key", "user", userId, null, null);
+  const [updated] = await c.get("db").batch([
+    { sql: "UPDATE users SET api_key_hash = ? WHERE id = ?", params: [await hashApiKey(apiKey), userId] },
+    { sql: audit.sql.replace(/VALUES \((.*)\)$/, "SELECT $1 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)"), params: [...(audit.params ?? []), userId] },
+  ]);
+  if (updated.changes === 0) throw new HttpError(404, "User not found");
   return c.json({ message: "API key regenerated", user_id: userId, api_key: apiKey, warning: "Save this API key - it cannot be retrieved later" });
 }
 
 /** GET /admin/audit-logs */
 export async function getAuditLogs(c: Ctx): Promise<Response> {
-  requireAdmin(await currentUser(c));
+  const user = await currentUser(c);
+  // クエリの検証（422）は、管理者かどうかの確認（403）より先（Python 版と同じ順）
   const q = readQuery<{ limit: number; user_id: string | null; action: string | null }>(c, AuditLogsQueryModel);
+  requireAdmin(user);
   let sql = "SELECT id, user_id, action, resource_type, resource_id, details, ip_address, created_at FROM audit_logs WHERE 1=1";
   const params: unknown[] = [];
   if (q.user_id) {
@@ -109,7 +126,12 @@ export async function cleanupExpired(c: Ctx): Promise<Response> {
   requireAdmin(user);
   const db = c.get("db");
   const { changes } = await db.run("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at < ?", [nowIso()]);
-  await db.batch([auditStatement(user.userId, "cleanup_expired", null, null, { deleted_count: changes }, null)]);
+  // 削除は済んでいるので、監査ログが書けなくても結果は返す（失敗はログに出す）
+  try {
+    await db.batch([auditStatement(user.userId, "cleanup_expired", null, null, { deleted_count: changes }, null)]);
+  } catch (e) {
+    console.error("cleanup_expired の監査ログを書けなかった", e);
+  }
   return c.json({ deleted: changes });
 }
 

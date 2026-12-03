@@ -80,8 +80,17 @@ run_against_ts() {
     shift
     local log
     log="$(mktemp)"
+    local passed
     if "$@" > "${log}" 2>&1; then
-        echo "${label}: $(sed 's/\x1b\[[0-9;]*m//g' "${log}" | grep -E "[0-9]+ passed|^PASSED: [0-9]+" | tail -1)"
+        # 終了コードが 0 でも、全部が飛ばされていることがある（向き先が認証なしのときの権限テストなど）。通った数が 1 以上あることを確かめる
+        passed="$(sed 's/\x1b\[[0-9;]*m//g' "${log}" | grep -E "[1-9][0-9]* passed|^PASSED: [1-9][0-9]*" | tail -1)"
+        if [ -z "${passed}" ]; then
+            sed 's/\x1b\[[0-9;]*m//g' "${log}" | tail -20
+            rm -f "${log}"
+            echo "FAILED: ${label}（1 件も実行されなかった）"
+            exit 1
+        fi
+        echo "${label}: ${passed}"
         rm -f "${log}"
     else
         sed 's/\x1b\[[0-9;]*m//g' "${log}" | tail -40

@@ -708,6 +708,7 @@ def admin_scenario(s: Scenario, run: str) -> None:
     s.call("監査ログ（bob・廃止だけ）", "GET", "/admin/audit-logs", headers=ADMIN, params={"user_id": bob, "action": "store_memory"}, view=logs)
     s.call("監査ログ limit=1", "GET", "/admin/audit-logs", headers=ADMIN, params={"user_id": alice, "limit": 1}, view=lambda b: b["count"])
     s.call("監査ログ limit の誤り", "GET", "/admin/audit-logs", headers=ADMIN, params={"limit": 1001})
+    s.call("監査ログ limit の誤り（管理者でない。検証が先）", "GET", "/admin/audit-logs", headers=A, params={"limit": "abc"})
 
     # 書き出しと取り込み
     exported = lambda b: {"project_id": b["project_id"], "memories": sorted((m for m in b["memories"] if m["scope"] == "project"), key=lambda m: m["content"]),

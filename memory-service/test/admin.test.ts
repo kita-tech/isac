@@ -62,6 +62,16 @@ test("利用者の作成: API キーは応答でだけ返し、DB にはハッ�
   assert.equal(count(db, "SELECT COUNT(*) AS n FROM audit_logs"), 2);
   assert.equal((await call("POST", "/admin/users/nobody/regenerate-key", { key: ADMIN_KEY })).status, 404);
   assert.equal(count(db, "SELECT COUNT(*) AS n FROM audit_logs"), 2);
+
+  // 監査ログの id が既存と重なっても、「既にある」とは答えない（id を作り直して入れる）
+  const realUuid = crypto.randomUUID.bind(crypto);
+  const taken = (db.raw.prepare("SELECT id FROM audit_logs LIMIT 1").get() as { id: string }).id;
+  let calls = 0;
+  crypto.randomUUID = () => (calls++ === 0 ? `${taken}-0000-4000-8000-000000000000` : realUuid()) as ReturnType<typeof realUuid>;
+  const team = await call("POST", "/admin/teams", { key: ADMIN_KEY, json: { id: "t1", name: "チーム" } });
+  crypto.randomUUID = realUuid;
+  assert.deepEqual([team.status, calls >= 2, count(db, "SELECT COUNT(*) AS n FROM teams"), count(db, "SELECT COUNT(*) AS n FROM audit_logs")], [200, true, 1, 3]);
+  assert.equal((await call("POST", "/admin/teams", { key: ADMIN_KEY, json: { id: "t1", name: "x" } })).status, 409);
 });
 
 test("外部キーは確かめない（Python 版と同じ）: 無いチームの利用者も、無い利用者のメンバーも作れる。Python 版が作った DB（REFERENCES つき）でも同じ", async () => {
