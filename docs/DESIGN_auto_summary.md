@@ -104,6 +104,8 @@ SessionStart（次の開始時）─┘   ← 前回動かなかったセッシ�
 | `key` | `auto-summary:<session_id>:<話題の短い名前>`（同じ話題の続きは同じ記憶を育てる） |
 | `provisional` | セッションの途中は `true`。SessionEnd の仕上げで `false` にする |
 | `summary` | 200 文字以内（書き手の要約。`/context` で入りきらないときに本文の代わりに使われる） |
+| `category` | 要約役が一覧（`MemoryCategory`）から主題で 1 つ選ぶ。ワーカーが確かめ、一覧に無い値・空は `other` にして**必ず送る**（送らないと Memory Service が本文の語から推定し、主題とずれる。一覧に無い値は 422 でその記憶が保存されない） |
+| `tags` | 主題を表す語を 5 つまで（小文字。`decision-candidate` は数に入れず必ず残す）。指定したタグだけが保存される（Memory Service は本文からのタグを足さない） |
 
 - **決定（decision）は作らない**（原則 9）。ユーザーが会話の中で決めたように見えるものは `knowledge` にし、タグ `decision-candidate` を付ける。
   人が `/isac-decide` で確定する。

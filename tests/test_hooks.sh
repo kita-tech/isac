@@ -650,16 +650,18 @@ echo "project_id: test-post-edit" > "$TEST_DIR/.isac.yaml"
 
 # テスト1d: API キーを付けて書く（ISAC_MEMORY_API_KEY）。記憶の作成者がそのユーザーになる（以前は全員 anonymous）
 KEY_USER="hook-key-user-$$"
+# 実行ごとに別のプロジェクトにする（テスト用のボリュームに残った以前の実行の記憶が、検索の先頭に来ないように）
+KEY_PROJECT="test-post-edit-apikey-$$"
 API_KEY=$(curl -s -X POST "$MEMORY_SERVICE_URL/admin/users" -H "Content-Type: application/json" -H "X-API-Key: ${ISAC_TEST_ADMIN_KEY:-isac_test_admin_key_12345}" \
     -d "{\"id\":\"${KEY_USER}\"}" | jq -r '.api_key // empty')
 if [ -n "$API_KEY" ]; then
     # 一般のユーザーは、メンバーとして登録されたプロジェクトにしか書けない（チームで共有するときの手順と同じ）
-    curl -s -X POST "$MEMORY_SERVICE_URL/projects/test-post-edit-apikey/members" -H "Content-Type: application/json" \
+    curl -s -X POST "$MEMORY_SERVICE_URL/projects/${KEY_PROJECT}/members" -H "Content-Type: application/json" \
         -H "X-API-Key: ${ISAC_TEST_ADMIN_KEY:-isac_test_admin_key_12345}" -d "{\"user_id\":\"${KEY_USER}\",\"role\":\"member\"}" > /dev/null
-    echo "project_id: test-post-edit-apikey" > "$TEST_DIR/.isac.yaml"
+    echo "project_id: ${KEY_PROJECT}" > "$TEST_DIR/.isac.yaml"
     echo '{"tool_input":{"file_path":"/path/to/apikey_check.py"}}' | ISAC_MEMORY_API_KEY="$API_KEY" bash "$HOOKS_DIR/post-edit.sh" 2>/dev/null
     sleep 1
-    BY=$(curl -s "$MEMORY_SERVICE_URL/search?query=apikey_check.py&scope_id=test-post-edit-apikey&fallback=false" | jq -r '.memories[0].created_by // ""')
+    BY=$(curl -s "$MEMORY_SERVICE_URL/search?query=apikey_check.py&scope_id=${KEY_PROJECT}&fallback=false" | jq -r '.memories[0].created_by // ""')
     if [ "$BY" = "$KEY_USER" ]; then
         echo -e "${GREEN}✓ PASS${NC}: API キーを付けて書くと、作成者がそのユーザーになる"
         PASSED=$((PASSED + 1))
@@ -670,7 +672,7 @@ if [ -n "$API_KEY" ]; then
     # 誤ったキーでは書けない（キーが本当に送られている）
     echo '{"tool_input":{"file_path":"/path/to/badkey_check.py"}}' | ISAC_MEMORY_API_KEY="wrong-key" bash "$HOOKS_DIR/post-edit.sh" 2>/dev/null
     sleep 1
-    FOUND=$(curl -s "$MEMORY_SERVICE_URL/search?query=badkey_check.py&scope_id=test-post-edit-apikey&fallback=false" | jq -r '[.memories[] | select(.content | contains("badkey_check.py"))] | length')
+    FOUND=$(curl -s "$MEMORY_SERVICE_URL/search?query=badkey_check.py&scope_id=${KEY_PROJECT}&fallback=false" | jq -r '[.memories[] | select(.content | contains("badkey_check.py"))] | length')
     assert_equals "0" "$FOUND" "誤った API キーでは書けない（キーが送られている）"
     echo "project_id: test-post-edit" > "$TEST_DIR/.isac.yaml"
 else

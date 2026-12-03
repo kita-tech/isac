@@ -613,6 +613,23 @@ class TestStats:
         assert "project_id" in data
         assert "stats" in data
 
+    def test_stats_totals(self):
+        """total_memories・by_type・by_scope は stats（scope/type ごとの件数）の合計と合う"""
+        pid = f"stats-total-{uuid.uuid4().hex[:8]}"
+        empty = requests.get(f"{BASE_URL}/stats/{pid}").json()
+        assert empty["by_scope"].get("project", 0) == 0                       # 記憶の無いプロジェクト（全体共有の分だけ）
+        assert empty["total_memories"] == sum(empty["by_type"].values()) == empty["by_scope"].get("global", 0)
+        for type_, n in (("work", 2), ("knowledge", 1)):
+            for i in range(n):
+                requests.post(f"{BASE_URL}/store", json={"content": f"{type_} {i} {uuid.uuid4()}", "type": type_, "scope": "project", "scope_id": pid})
+        data = requests.get(f"{BASE_URL}/stats/{pid}").json()
+        assert data["by_scope"]["project"] == 3
+        assert data["total_memories"] == empty["total_memories"] + 3
+        assert data["total_memories"] == sum(v["count"] for v in data["stats"].values()) == sum(data["by_type"].values()) == sum(data["by_scope"].values())
+        assert data["by_type"]["work"] - empty["by_type"].get("work", 0) == 2
+        assert data["by_type"]["knowledge"] - empty["by_type"].get("knowledge", 0) == 1
+        assert data["stats"]["project/work"]["count"] == 2                    # 以前からの形はそのまま
+
     def test_stats_excludes_deprecated_by_default(self):
         """statsがデフォルトでdeprecated記憶を除外してカウントする"""
         project_id = f"stats-deprecated-test-{uuid.uuid4().hex[:8]}"
@@ -1555,54 +1572,94 @@ class TestStoreParameters:
             assert any("低重要度" in c for c in contents)
 
     def test_store_auto_categorization(self):
-        """categoryを省略時の自動分類"""
-        unique_project = f"auto-category-{uuid.uuid4().hex[:8]}"
+        """category を省略すると、本文の語から推定する"""
+        pid = f"auto-category-{uuid.uuid4().hex[:8]}"
 
-        # category を省略して保存
-        response = requests.post(f"{BASE_URL}/store", json={
-            "content": "自動分類テスト: FastAPI でバックエンドAPIを実装する",
-            "type": "work",
-            "scope": "project",
-            "scope_id": unique_project,
-            "importance": 0.95
-        })
-        assert response.status_code == 200
-        data = response.json()
-        memory_id = data["id"]
+        def category_of(content, **extra):
+            r = requests.post(f"{BASE_URL}/store", json={"content": content, "type": "work", "scope": "project", "scope_id": pid, **extra})
+            assert r.status_code == 200, r.text
+            assert requests.get(f"{BASE_URL}/memory/{r.json()['id']}").json()["category"] == r.json()["category"]
+            return r.json()["category"]
 
-        # 保存した記憶を取得して確認
-        get_response = requests.get(f"{BASE_URL}/memory/{memory_id}")
-        assert get_response.status_code == 200
-        memory = get_response.json()
+        assert category_of("FastAPI でサーバーを実装する") == "backend"
+        assert category_of("今日は晴れ") is None                                   # 当たる語が無い
+        # 別の語の一部には当たらない（以前は部分文字列で見ていて、build の "ui"・mysqldb の "db"・interest の "rest" に当たった）
+        assert category_of("build_image_tag を出力する") is None
+        assert category_of("mysqldb という名前の変数") is None
+        assert category_of("interest を計算する") is None
+        # 語として出てくれば当たる。日本語の隣・記号の隣・複数形・大文字も
+        assert category_of("DBの構成を見直す") == "database"
+        assert category_of("UIを直す") == "ui"
+        assert category_of("(SQL) を書く") == "database"
+        assert category_of("Endpoints を足す") == "api"
+        # 指定があれば推定しない
+        assert category_of("DBの構成を見直す", category="operations") == "operations"
 
-        # カテゴリが自動設定されていることを確認（または null/other）
-        # 自動分類の実装によって値は異なる可能性がある
-        assert "category" in memory
+    def test_store_new_categories(self):
+        """tooling / process / operations を保存でき、/categories に出て、検索で絞り込める"""
+        pid = f"new-category-{uuid.uuid4().hex[:8]}"
+        listed = requests.get(f"{BASE_URL}/categories").json()["categories"]
+        for cat in ("tooling", "process", "operations"):
+            assert cat in listed
+            r = requests.post(f"{BASE_URL}/store", json={"content": f"分類 {cat} の記憶", "type": "knowledge", "scope": "project",
+                                                         "scope_id": pid, "category": cat})
+            assert r.status_code == 200 and r.json()["category"] == cat
+            found = requests.get(f"{BASE_URL}/search", params={"query": "分類", "scope_id": pid, "category": cat}).json()["memories"]
+            assert [m["id"] for m in found] == [r.json()["id"]]
+        # 一覧に無い分類は 422
+        r = requests.post(f"{BASE_URL}/store", json={"content": "x", "type": "work", "scope": "project", "scope_id": pid, "category": "tools"})
+        assert r.status_code == 422
 
     def test_store_auto_tagging(self):
-        """tagsを省略時の自動タグ付け"""
-        unique_project = f"auto-tagging-{uuid.uuid4().hex[:8]}"
+        """tags を省略すると、本文の語から拾う。「エラー」は拾わない（どの記憶にも出てきて主題を表さない）"""
+        pid = f"auto-tagging-{uuid.uuid4().hex[:8]}"
 
-        # tags を省略して保存
-        response = requests.post(f"{BASE_URL}/store", json={
-            "content": "自動タグ付けテスト: Python と Docker を使用する",
-            "type": "work",
-            "scope": "project",
-            "scope_id": unique_project,
-            "importance": 0.95
-        })
-        assert response.status_code == 200
-        data = response.json()
-        memory_id = data["id"]
+        def tags_of(content, **extra):
+            r = requests.post(f"{BASE_URL}/store", json={"content": content, "type": "work", "scope": "project", "scope_id": pid, **extra})
+            assert r.status_code == 200, r.text
+            assert requests.get(f"{BASE_URL}/memory/{r.json()['id']}").json()["tags"] == r.json()["tags"]
+            return r.json()["tags"]
 
-        # 保存した記憶を取得して確認
-        get_response = requests.get(f"{BASE_URL}/memory/{memory_id}")
-        assert get_response.status_code == 200
-        memory = get_response.json()
+        assert tags_of("Python と Docker を使用する") == ["docker", "python"]
+        assert tags_of("エラーが出た。error を直す") == []
+        assert tags_of("認証のキャッシュ") == ["auth", "cache"]                    # 日本語の語は部分文字列で拾う
+        assert tags_of("restore した。awsome な capital") == []                    # 別の語の一部（rest・aws・api）には当たらない
+        assert tags_of("今日は晴れ", tags=[]) == []                                # 空の指定は、指定なしと同じ
 
-        # tags フィールドが存在することを確認
-        # 自動タグ付けの実装によって値は異なる可能性がある
-        assert "tags" in memory
+    def test_store_explicit_tags_are_not_mixed_with_auto_tags(self):
+        """tags を指定したら、本文から拾ったタグを足さない（以前は足していて、環境の説明に出てくる語がタグになった）"""
+        pid = f"explicit-tags-{uuid.uuid4().hex[:8]}"
+
+        def tags_of(tags, content="使い捨ての MySQL と Redis を Docker で用意して Python のテストを回す"):
+            r = requests.post(f"{BASE_URL}/store", json={"content": content, "type": "knowledge", "scope": "project", "scope_id": pid, "tags": tags})
+            assert r.status_code == 200, r.text
+            return r.json()["tags"]
+
+        assert tags_of(["test-env"]) == ["test-env"]
+        assert tags_of(["b", "a", "b", " ", "a "]) == ["b", "a"]                   # 指定の順のまま。重複・空は除く
+        assert tags_of(["   "]) == ["docker", "mysql", "python", "redis"]          # 空白だけなら、指定なしと同じ
+        # 10 個を超える指定は、前から 10 個（境界: 10 個はそのまま、11 個目から落ちる）
+        ten = [f"t{i}" for i in range(10)]
+        assert tags_of(ten) == ten
+        assert tags_of(ten + ["decision-candidate"]) == ten
+        assert tags_of(["decision-candidate"] + ten) == ["decision-candidate"] + ten[:9]
+        # ファイル名からのタグも、指定があれば足さない
+        r = requests.post(f"{BASE_URL}/store", json={"content": "main.py を編集", "type": "work", "scope": "project", "scope_id": pid,
+                                                     "tags": ["python"], "metadata": {"file": "src/user_service.py"}})
+        assert r.json()["tags"] == ["python"]
+        r = requests.post(f"{BASE_URL}/store", json={"content": "main.py を編集", "type": "work", "scope": "project", "scope_id": pid,
+                                                     "metadata": {"file": "src/user_service.py"}})
+        assert r.json()["tags"] == ["service", "user"]                            # 指定が無ければファイル名から拾う
+
+    def test_store_by_key_replaces_tags_and_category(self):
+        """key での上書きは、タグと分類も送られた内容に置き換える（前の版のタグを引き継がない）"""
+        pid = f"key-tags-{uuid.uuid4().hex[:8]}"
+        body = {"type": "knowledge", "scope": "project", "scope_id": pid, "key": "k1"}
+        first = requests.post(f"{BASE_URL}/store", json={**body, "content": "一回目", "tags": ["old"], "category": "database"}).json()
+        second = requests.post(f"{BASE_URL}/store", json={**body, "content": "二回目 redis", "tags": ["new"], "category": "tooling"}).json()
+        assert second["id"] == first["id"] and second["created"] is False
+        m = requests.get(f"{BASE_URL}/memory/{first['id']}").json()
+        assert (m["tags"], m["category"]) == (["new"], "tooling")
 
     def test_store_with_invalid_expires_at(self):
         """不正な expires_at 形式は422で拒否される"""

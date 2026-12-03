@@ -31,7 +31,7 @@ isac-curl -s "http://localhost:8100/search?query={検索キーワード}&scope=p
 ```bash
 isac-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&category={category}"
 ```
-カテゴリ: backend, frontend, infra, security, database, api, ui, test, docs, architecture, other
+カテゴリ: backend, frontend, infra, security, database, api, ui, test, docs, architecture, github, tooling, process, operations, other
 
 ### 3. タグフィルタ検索
 ```bash

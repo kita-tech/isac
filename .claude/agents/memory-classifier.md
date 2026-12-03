@@ -48,7 +48,7 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 |---------|------|
 | backend | サーバーサイド、API実装、データ処理 |
 | frontend | UI/UX、クライアントサイド、Webアプリ |
-| infra | インフラ、CI/CD、Docker、デプロイ |
+| infra | インフラの構成、CI/CD、Docker、デプロイ（本番の監視・障害は operations） |
 | security | 認証、認可、セキュリティ対策 |
 | database | DB設計、マイグレーション、クエリ最適化 |
 | api | API設計、エンドポイント、OpenAPI |
@@ -56,9 +56,16 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 | test | テスト、品質保証 |
 | docs | ドキュメント、README |
 | architecture | 全体設計、パターン、構造決定 |
+| github | GitHub の設定、ワークフロー、PR・Issue・ラベルの運用 |
+| tooling | 開発の道具の使い方・はまり方（Claude Code、シェル、git、エディタ、ISAC） |
+| process | 開発の進め方（レビューの手順、チームのルール、作業の流れ） |
+| operations | 本番の運用（監視、アラーム、障害、負荷の実測） |
 | other | 上記に当てはまらないもの |
 
 ### tags（タグ）
+
+記憶の主題を表す語だけを付ける（本文に出てくるだけの語は付けない）。tags を指定すると、Memory Service は本文からのタグを足さない。
+
 - 使用した技術: python, react, fastapi, docker, postgresql
 - 作業種別: bugfix, refactor, feature, optimization, cleanup
 - ドメイン: auth, payment, user, api, config

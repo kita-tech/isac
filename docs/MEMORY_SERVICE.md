@@ -540,8 +540,22 @@ ANSI エスケープシーケンスや CLI のページトークン等が保存�
 | test | テスト | pytest, Jest, テストファイル |
 | docs | ドキュメント | README, .mdファイル |
 | architecture | アーキテクチャ設計 | 設計, パターン, アーキテクチャ |
-| github | GitHub運用 | Issue, PR, ラベル |
+| github | GitHub運用 | Issue, PR, ラベル（自動検出はしない） |
+| tooling | 開発の道具の使い方・はまり方（Claude Code・シェル・git・エディタ・ISAC） | 自動検出はしない |
+| process | 開発の進め方（レビューの手順・チームのルール・作業の流れ） | 自動検出はしない |
+| operations | 本番の運用（監視・アラーム・障害・負荷の実測）。構成・CI/CD・デプロイは infra | 自動検出はしない |
 | other | その他 | 上記に該当しない |
+
+#### 指定と自動の関係
+
+- **カテゴリ**: `category` を指定すればそれを使う。省略すると、ファイルのパスと本文の語から推定する（当たる語が無ければ `null`）。
+  本文に出てくる語で決めるので、主題とずれることがある（テスト環境の説明に出てくる "mysql" で `database` になる等）。
+  主題が分かっている書き手（スキル・自動要約）は必ず指定する。自動要約は一覧の中から必ず 1 つを送る（決められなければ `other`）。
+- **タグ**: `tags` を指定すれば**それだけ**を使う（指定の順のまま、重複と空を除いて 10 個まで）。本文から拾ったタグは足さない。
+  省略（または空）のときだけ、本文とファイル名から拾う。以前は「指定 + 自動」を合わせていて、主題でない語
+  （環境の説明に出てくる製品名など）がタグになり、検索で関係の薄い記憶が上に来ていた。
+- 自動の推定は、英数字の語を**語として**見る（前後が英数字でないときだけ当たり。複数形の s は許す。日本語の隣は切れ目）。
+  "build" の中の "ui" や "mysqldb" の中の "db" には当たらない。「エラー」「error」はタグにしない。
 
 #### カテゴリ・タグの付け方
 
@@ -939,7 +953,7 @@ Claudeが今回の作業を分析して出力:
   "summary": "短い要約",    // 省略時は自動生成
   "metadata": {},          // 任意のメタデータ
   "category": "backend",   // カテゴリ（任意、省略時は自動推定）
-  "tags": ["jwt", "auth"], // タグ（任意、自動抽出タグとマージ）
+  "tags": ["jwt", "auth"], // タグ（任意。指定すればそれだけを使う。省略時は本文から自動抽出）
   "source": "auto-summary",       // 何が書いたか（任意。英小文字・数字と :_- で64文字まで。後から変更不可）
   "session_id": "<セッションID>",  // 書いた Claude Code のセッション（任意。後から変更不可）
   "source_ref": "transcript.jsonl#L10-L42", // 根拠の場所（任意。500文字まで）
@@ -1430,8 +1444,11 @@ curl http://localhost:8100/health
 #### メトリクス収集（推奨）
 
 ```bash
-# プロジェクト統計
+# プロジェクト統計（このプロジェクトの記憶 + 全体共有の記憶。廃止済みは include_deprecated=true で含める）
 curl http://localhost:8100/stats/my-project
+# → {"project_id": "my-project",
+#    "stats": {"project/work": {"count": 12, "avg_importance": 0.4}, "global/knowledge": {...}},  // scope/type ごと
+#    "total_memories": 30, "by_type": {"work": 12, "knowledge": 18}, "by_scope": {"project": 12, "global": 18}}
 
 # 全プロジェクト一覧
 curl http://localhost:8100/projects
