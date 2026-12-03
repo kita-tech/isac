@@ -547,6 +547,9 @@ bash tests/run_all_tests.sh
 # Memory Service の単体テストのみ（型検査を含む。Docker の中で動かすので node は不要）
 bash tests/run_all_tests.sh --unit-only
 
+# Cloudflare 版（Cloudflare のローカル実行環境 workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要。アカウントは不要）
+bash tests/run_all_tests.sh --worker-only
+
 # Workflow スクリプトのスタブ実走テストのみ（node 必要・LLM も Docker も不要）
 bash tests/run_all_tests.sh --workflows-only
 
@@ -570,6 +573,7 @@ bash tests/run_all_tests.sh --unit-only --coverage
 合算は、テスト用のサービスをカバレッジの生データを書く設定（`memory-service/docker-compose.coverage.yml`）で起動し、
 最後に `tests/test_service_coverage.sh` が `c8` で集計する（仕組みと表の読み方は [tests/README.md](tests/README.md) の「カバレッジ」）。
 単体テストだけの方は、HTTP ごしのテストが通った行が入らないので、エンドポイント（`src/routes/`）の割合が低く出る。
+また、通った行を「通っていない」と出すことがある（Node 標準のカバレッジの集計による）ので、行の単位で確かめるときは合算の方を見る。
 
 ### テスト設計の必須事項
 

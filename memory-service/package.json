@@ -4,10 +4,10 @@
   "type": "module",
   "scripts": {
     "build": "esbuild src/entry-node.ts --bundle --platform=node --format=esm --outfile=dist/node.mjs --log-level=warning",
-    "test": "esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --out-extension:.js=.mjs --log-level=warning && node --test --test-reporter=tap \"dist-test/*.test.mjs\"",
-    "test:coverage": "esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --out-extension:.js=.mjs --log-level=warning --sourcemap && node --test --experimental-test-coverage --enable-source-maps --test-coverage-exclude=\"test/**\" --test-coverage-exclude=\"node_modules/**\" --test-reporter=tap \"dist-test/*.test.mjs\"",
+    "test": "npm run -s build && esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --out-extension:.js=.mjs --log-level=warning && node --test --test-reporter=tap \"dist-test/*.test.mjs\"",
+    "test:coverage": "npm run -s build && esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --out-extension:.js=.mjs --log-level=warning --sourcemap && node --test --experimental-test-coverage --enable-source-maps --test-coverage-exclude=\"test/**\" --test-coverage-exclude=\"node_modules/**\" --test-reporter=tap \"dist-test/*.test.mjs\"",
     "build:coverage": "esbuild src/entry-node.ts --bundle --platform=node --format=esm --outfile=dist/node.mjs --sourcemap --log-level=warning",
-    "test:v8-coverage": "esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --out-extension:.js=.mjs --log-level=warning --sourcemap && node --test --test-reporter=tap \"dist-test/*.test.mjs\""
+    "test:v8-coverage": "npm run -s build && esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --out-extension:.js=.mjs --log-level=warning --sourcemap && node --test --test-reporter=tap \"dist-test/*.test.mjs\""
   },
   "dependencies": {
     "hono": "4.13.23",
