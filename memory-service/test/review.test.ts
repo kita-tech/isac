@@ -160,3 +160,62 @@ test("入力の検証: 真偽値と小数は、文字列・数からも読む（
   }
   for (const v of [0, 1, "0", "1.0", "1e0"]) assert.equal((await call("POST", "/store", entry("重要度の境界", { importance: v }))).status, 200, JSON.stringify(v));
 });
+
+test("PATCH の remove_tags: 大文字・前後の空白を揃えて外す。無いタグは無視。add_tags と一緒なら足してから外す", async () => {
+  const call = client(newDb());
+  const id = (await call("POST", "/store", entry("タグを外す確認", { tags: ["alpha", "beta", "gamma"] }))).body.id;
+  assert.deepEqual((await call("PATCH", `/memory/${id}`, { remove_tags: [" BETA ", "no-such"] })).body.tags, ["alpha", "gamma"]);
+  assert.deepEqual((await call("PATCH", `/memory/${id}`, { add_tags: ["delta", "alpha"], remove_tags: ["alpha"] })).body.tags, ["gamma", "delta"]);
+  assert.deepEqual((await call("PATCH", `/memory/${id}`, { remove_tags: ["gamma", "delta"] })).body.tags, [], "全部外すと空になる");
+  assert.deepEqual((await call("PATCH", `/memory/${id}`, { remove_tags: ["gamma"] })).body.tags, [], "空から外しても空のまま");
+  assert.equal((await call("PATCH", `/memory/${id}`, { remove_tags: "alpha" })).status, 422, "配列でなければ断る");
+});
+
+test("廃止した記憶の復元: 同じ key の有効な記憶が後からできていたら 409（復元されない）", async () => {
+  const call = client(newDb());
+  const first = (await call("POST", "/store", entry("キーつきの最初の記憶", { key: "k1" }))).body.id;
+  assert.equal((await call("PATCH", `/memory/${first}/deprecate`, { deprecated: true })).status, 200);
+  const second = (await call("POST", "/store", entry("同じキーの新しい記憶", { key: "k1" }))).body.id;
+  assert.notEqual(second, first);
+  const restore = await call("PATCH", `/memory/${first}/deprecate`, { deprecated: false });
+  assert.equal(restore.status, 409, JSON.stringify(restore.body));
+  assert.equal((await call("GET", `/memory/${first}`)).body.deprecated, true);
+  assert.equal((await call("PATCH", `/memory/${second}/deprecate`, { deprecated: true })).status, 200);
+  assert.equal((await call("PATCH", `/memory/${first}/deprecate`, { deprecated: false })).status, 200, "有効な方を廃止すれば復元できる");
+});
+
+test("本文なしの POST は 422（Field required）。空の JSON・空白だけの本文も同じ", async () => {
+  const app = createApp();
+  const bindings: Bindings = { db: newDb(), REQUIRE_AUTH: "false", RATE_LIMIT_REQUESTS: "0" };
+  for (const body of [undefined, "", "   "]) {
+    const r = await app.fetch(new Request("http://test/store", { method: "POST", headers: { "Content-Type": "application/json" }, body }), bindings);
+    assert.equal(r.status, 422, JSON.stringify(body));
+    const detail = ((await r.json()) as any).detail;
+    assert.ok(["missing", "json_invalid"].includes(detail[0].type), JSON.stringify(detail));
+  }
+});
+
+test("権限: プロジェクトにメンバーを足せるのは、管理者とそのプロジェクトの admin だけ（member・viewer・部外者は 403）", async () => {
+  const app = createApp();
+  const bindings: Bindings = { db: newDb(), REQUIRE_AUTH: "true", ADMIN_API_KEY: "admin-key-for-test", RATE_LIMIT_REQUESTS: "0" };
+  const call = async (method: string, path: string, key: string | null, json?: unknown) => {
+    const headers: Record<string, string> = json === undefined ? {} : { "Content-Type": "application/json" };
+    if (key) headers["X-API-Key"] = key;
+    const r = await app.fetch(new Request(`http://test${path}`, { method, headers, body: json === undefined ? undefined : JSON.stringify(json) }), bindings);
+    return { status: r.status, body: (await r.json()) as any };
+  };
+  const keys: Record<string, string> = {};
+  for (const id of ["padmin", "pmember", "pviewer", "outsider", "newcomer"]) keys[id] = (await call("POST", "/admin/users", "admin-key-for-test", { id })).body.api_key;
+  for (const [id, role] of [["padmin", "admin"], ["pmember", "member"], ["pviewer", "viewer"]]) {
+    assert.equal((await call("POST", "/projects/p/members", "admin-key-for-test", { user_id: id, role })).status, 200);
+  }
+  for (const who of ["pmember", "pviewer", "outsider"]) {
+    const refused = await call("POST", "/projects/p/members", keys[who], { user_id: "newcomer", role: "member" });
+    assert.equal(refused.status, 403, who);
+  }
+  assert.equal((await call("POST", "/projects/p/members", null, { user_id: "newcomer", role: "member" })).status, 401);
+  assert.equal((await call("POST", "/projects/other/members", keys.padmin, { user_id: "newcomer", role: "member" })).status, 403, "別のプロジェクトの admin ではない");
+  assert.equal((await call("POST", "/projects/p/members", keys.padmin, { user_id: "newcomer", role: "member" })).status, 200);
+  const members = (await call("GET", "/projects/p/members", keys.padmin)).body.members.map((m: any) => m.user_id).sort();
+  assert.deepEqual(members, ["newcomer", "padmin", "pmember", "pviewer"]);
+});
