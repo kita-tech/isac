@@ -124,10 +124,10 @@ isac/
 │   ├── skills/            # Skill 定義
 │   ├── agents/            # サブエージェント定義
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-review-issues.js）
-├── memory-service/        # Memory Service (Docker)
+├── memory-service/        # Memory Service (Docker)。いま動いているのは Python 版（main.py）。TypeScript への書き直しの途中で、src/・migrations/・test/・Dockerfile.ts が並ぶ（docs/DESIGN_memory_service_ts.md）
 ├── templates/             # プロジェクトテンプレート
 ├── tests/                 # テストスイート
-└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、TypeScript 版と突き合わせる正解データの生成（make-golden-fixtures.py。docs/DESIGN_memory_service_ts.md）
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、TypeScript 版と突き合わせる正解データの生成（make-golden-fixtures.py。docs/DESIGN_memory_service_ts.md）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定
@@ -534,6 +534,9 @@ bash tests/run_all_tests.sh --quick
 
 # フルテスト
 bash tests/run_all_tests.sh
+
+# Memory Service の TypeScript 版のテストのみ（Docker の中で動かすので node は不要。Python 版との突き合わせは pytest 必要）
+bash tests/run_all_tests.sh --ts-only
 
 # Workflow スクリプトのスタブ実走テストのみ（node 必要・LLM も Docker も不要）
 bash tests/run_all_tests.sh --workflows-only

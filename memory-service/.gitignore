@@ -4,3 +4,4 @@ dist-test/
 .wrangler/
 .npm/
 .cache/
+wrangler.gate.toml

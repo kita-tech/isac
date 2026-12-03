@@ -4,7 +4,7 @@ ISAC の自動テストスイートです。
 
 ## 前提条件
 
-- Docker が起動していること（テスト用コンテナはポート 8200 と 8201 で自動起動されます）
+- Docker が起動していること（テスト用コンテナはポート 8200 と 8201 で自動起動されます。TypeScript 版のテストは 8300 も使います）
 - `jq` がインストールされていること
 - （APIテストのみ）`pytest` と `requests` がインストールされていること
 
@@ -159,6 +159,20 @@ pytest tests/test_text_match.py -v
 対象: 正規化・検索語の取り出し・順位とスコア・トークン数・カテゴリとタグの推定・要約・制御文字の除去・切り詰め・予算内の選択・入力の検証（通る／断る と、エラーの種類と場所）・Python に固有の挙動（空白の除去、丸め、日時の形式）。
 入力（`inputs.json`）は `scripts/make-golden-fixtures.py inputs` で作ったものを固定して使う。テスト用のコンテナの中で動かす（動いていなければ飛ばす）。
 
+### TypeScript 版のテスト (`test_ts_service.sh` → `memory-service/test/*.test.ts`・`test_ts_parity.py`)
+
+Memory Service を TypeScript に書き直している間（[設計](../docs/DESIGN_memory_service_ts.md)）、Python 版のテストと並べて流す。
+`run_all_tests.sh` の「1c」（API テストと一緒に流れる。これだけ流すなら `--ts-only`）。ホストに node は要らない（Docker の中で動かす）。
+
+| 項目 | 内容 |
+|------|------|
+| 単体テスト（`memory-service/test/golden.test.ts`） | 純粋な関数の出力が、Python 版から作った正解データ（`golden.json`）と一致する |
+| 単体テスト（`memory-service/test/app.test.ts`） | メモリ上の SQLite でアプリを動かす。認証（キーなし・誤ったキー・Bearer）、権限（メンバーでないプロジェクト・viewer・チーム・他人の記憶）、todo の owner の補完、同じ key への同時の保存、やり直しの上限で 409、DB の差し込み口のエラーの種類と取り消し、Python 版の DB へのマイグレーション、回数制限 |
+| 突き合わせ（`test_ts_parity.py`） | Python 版（8200）と TypeScript 版（8300）に同じ記憶を入れ、保存・取得・検索・注入・不正な入力への応答が同じことを確かめる。id・時刻のように実行ごとに変わる値は比べない。どちらかが動いていなければ飛ばす。別の向き先（Cloudflare のローカル環境など）には `ISAC_PARITY_TS_URL` で向ける |
+
+TypeScript 版のテスト用サービスは `memory-service/docker-compose.test-ts.yml`（プロジェクト名 `isac-memory-test-ts`。認証なし 8300・認証あり 8301）。
+まだ無いエンドポイント（段階 2・3 で足す）を使う既存の API テストは、TypeScript 版に向けると 404 で落ちる。
+
 ### 起動時のデータ移行の単体テスト (`test_migrations.py`)
 
 `memory-service/migrations.py` を sqlite3 のメモリ上の DB で確かめる（未完了の todo の期限、決定・知見の期限、1年たった記憶への印付け）（Memory Service の起動は不要。`--api-only` でも一緒に流れる）。
@@ -227,6 +241,7 @@ bash tests/run_all_tests.sh --help
 --hooks-only   # Hookテストのみ
 --integration  # 統合テストのみ
 --todo-only    # Todoテストのみ
+--ts-only      # Memory Service（TypeScript 版）のテストのみ（Docker 必要。突き合わせは pytest 必要）
 --workflows-only  # Workflowスタブ実走テストのみ（node必要。無ければ SKIPPED と表示。Docker は起動しない）
 --coverage     # カバレッジ計測（HTMLレポート生成）
 ```

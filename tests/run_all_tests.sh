@@ -12,6 +12,7 @@
 #   --hooks-only    Hookテストのみ実行
 #   --integration   統合テストのみ実行
 #   --quick         Hookテストと統合テストのみ（pytest不要）
+#   --ts-only       Memory Service（TypeScript 版）のテストのみ（Docker 必要）
 #   --coverage      カバレッジ計測を有効化（HTMLレポート生成）
 
 set -e
@@ -34,6 +35,7 @@ RUN_TODO=true
 RUN_CLI=true
 RUN_WORKFLOWS=true
 RUN_COVERAGE=false
+RUN_TS=false
 
 for arg in "$@"; do
     case $arg in
@@ -82,6 +84,16 @@ for arg in "$@"; do
         --quick)
             RUN_API=false
             ;;
+        --ts-only)
+            # TypeScript 版のテストだけ（Python 版のテスト用サービスは、突き合わせの相手として起動する）
+            RUN_API=false
+            RUN_TS=true
+            RUN_HOOKS=false
+            RUN_INTEGRATION=false
+            RUN_TODO=false
+            RUN_CLI=false
+            RUN_WORKFLOWS=false
+            ;;
         --coverage)
             RUN_COVERAGE=true
             ;;
@@ -95,6 +107,7 @@ for arg in "$@"; do
             echo "  --todo-only     Todoテストのみ実行"
             echo "  --cli-only      CLIテストのみ実行"
             echo "  --workflows-only Workflowテストのみ実行 (node必要。無ければスキップ)"
+            echo "  --ts-only       Memory Service（TypeScript 版）のテストのみ (Docker 必要。突き合わせは pytest 必要)"
             echo "  --quick         Hookテストと統合テストとTodoテストとCLIテストとWorkflowテストのみ (pytest不要)"
             echo "  --coverage      カバレッジ計測を有効化 (HTMLレポート生成)"
             echo ""
@@ -242,6 +255,7 @@ if [ "$RUN_API" = true ]; then
         echo "  APIテストをスキップします"
         RUN_API=false
         API_SKIPPED=true
+        RUN_TS=true  # TypeScript 版の単体テストは pytest が無くても流せる
     else
         echo -e "${GREEN}✓ pytest: OK${NC}"
     fi
@@ -303,6 +317,29 @@ if [ "$RUN_API" = true ]; then
         RESULTS+=("Permission Tests: ${GREEN}PASSED${NC}")
     else
         RESULTS+=("Permission Tests: ${RED}FAILED${NC}")
+        EXIT_CODE=1
+    fi
+    echo ""
+fi
+
+# ========================================
+# TypeScript 版（書き直しの間、Python 版と並べて確かめる。docs/DESIGN_memory_service_ts.md）
+# ========================================
+if [ "$RUN_API" = true ] || [ "$RUN_TS" = true ]; then
+    echo "========================================"
+    echo -e "${BLUE}1c. Memory Service（TypeScript 版）${NC}"
+    echo "========================================"
+    echo ""
+
+    TS_STATUS=0
+    bash "$SCRIPT_DIR/test_ts_service.sh" || TS_STATUS=$?
+    if [ "$TS_STATUS" -eq 0 ]; then
+        RESULTS+=("TypeScript Service Tests: ${GREEN}PASSED${NC}")
+    elif [ "$TS_STATUS" -eq 77 ]; then
+        # 単体テストは通ったが、突き合わせを流せなかった（pytest が無い等）。PASSED と表示しない
+        RESULTS+=("TypeScript Service Tests: ${YELLOW}SKIPPED (一部。上の出力を参照)${NC}")
+    else
+        RESULTS+=("TypeScript Service Tests: ${RED}FAILED${NC}")
         EXIT_CODE=1
     fi
     echo ""

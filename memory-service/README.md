@@ -9,6 +9,7 @@
 - [セットアップ](#セットアップ)
 - [API リファレンス](#api-リファレンス)
 - [テスト](#テスト)
+- [TypeScript 版（書き直し中）](#typescript-版書き直し中)
 
 ---
 
@@ -378,3 +379,33 @@ ISAC_TEST_URL=http://localhost:8201 pytest tests/test_permission.py -v
 cd memory-service
 docker compose -p isac-memory-test -f docker-compose.test.yml down -v
 ```
+
+---
+
+## TypeScript 版（書き直し中）
+
+Memory Service を TypeScript に書き直し、同じ実装を Docker（Node + SQLite のファイル）と Cloudflare（Workers + D1）で動かす作業の途中
+（[設計](../docs/DESIGN_memory_service_ts.md)）。**いま動いているのは Python 版**（`main.py`。`docker-compose.yml` もそのまま）で、
+TypeScript 版に切り替えるまで、両方のソースがこのディレクトリに並ぶ。
+
+| 場所 | 中身 |
+|------|------|
+| `src/core/` | 環境に依らない処理（検索の照合、トークン数、分類、予算内の選択、入力の検証、認証・権限） |
+| `src/db/` | DB の差し込み口（`sqlite.ts` = Node の `node:sqlite`、`d1.ts` = Cloudflare D1）とマイグレーションの適用 |
+| `src/routes/` | エンドポイント（いまあるのは `/store`・`GET /memory/{id}`・`/search`・`/context`。`/health` は `src/app.ts`） |
+| `src/entry-node.ts` / `src/entry-worker.ts` | Docker 版・Cloudflare 版の入口 |
+| `migrations/` | スキーマ（両方の環境で同じ SQL を当てる） |
+| `test/` | 単体テストと、Python 版から作った正解データ（`fixtures/`） |
+| `Dockerfile.ts` / `docker-compose.test-ts.yml` | TypeScript 版のイメージと、テスト用のサービス（8300・8301） |
+| `wrangler.toml` | Cloudflare 版の設定（`database_id` は自分のアカウントの値に置き換える） |
+
+```bash
+# テスト（ホストに node は要らない。リポジトリのルートで）
+bash tests/run_all_tests.sh --ts-only
+
+# 手元で動かす（認証なし。ポート 8300）
+docker compose -p isac-memory-test-ts -f docker-compose.test-ts.yml up -d --build memory-test-ts
+curl http://localhost:8300/health
+```
+
+Cloudflare 版は、認証を必ず有効にして動く（`ADMIN_API_KEY` は `wrangler secret put` で入れる）。デプロイの手順は、書き直しの最後に `docs/TEAM_SHARING.md` に書く。
