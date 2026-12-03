@@ -392,6 +392,10 @@ curl -X PATCH http://localhost:8100/memory/{id}/deprecate -d '{"deprecated": tru
 - todo の `owner` はサーバ側でも認証principalから自動補完を試み、補完できない場合は
   レスポンスの `warnings` で通知する（[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「type別メタデータスキーマ」）。
   `warnings` が返ったら内容を確認すること。
+- 保存には、記憶の主題に合う `category` と `tags` をトップレベルに必ず付ける（`metadata.category` には入れない）。
+  省略すると本文に出てくる語から推定され、主題とずれた分類が付く。サーバは推定で決めたこと・`metadata.category` が
+  使われないことを `warnings` で通知する（[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「分類を指定しなかったときの警告」）。
+  スキル・サブエージェントの保存（`POST /store`）のコード例が `category` と `tags` を送っていることは `tests/test_cli.sh` が検査する。
 
 ### Skill/Hooks の共有（Git PRフロー）
 
@@ -616,6 +620,8 @@ bash tests/run_all_tests.sh --unit-only --coverage
 POST /store
 {
   "content": "新しいAPI仕様...",
+  "category": "api",
+  "tags": ["api-spec"],
   "supersedes": ["old_memory_id_1", "old_memory_id_2"]
 }
 
@@ -652,6 +658,8 @@ POST /store
   "type": "decision",
   "scope": "global",
   "importance": 0.95,
+  "category": "process",        # 元の記憶の category と tags を引き継ぐ
+  "tags": ["code-review"],
   "supersedes": ["旧記憶のID"]
 }
 # → 旧記憶は deprecated=true, superseded_by=新ID になる

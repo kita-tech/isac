@@ -88,23 +88,40 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -d "$(jq -n \
     --arg content "記録したい内容" \
     --arg scope_id "$PROJECT_ID" \
+    --arg category "backend" \
+    --argjson tags '["auth", "jwt"]' \
     '{
       content: $content,
       type: "work",
       importance: 0.5,
       scope: "project",
-      scope_id: $scope_id
+      scope_id: $scope_id,
+      category: $category,
+      tags: $tags
     }')")
 
 # 保存結果の確認
 if printf '%s\n' "$RESPONSE" | jq -e '.id' > /dev/null 2>&1; then
     MEMORY_ID=$(printf '%s\n' "$RESPONSE" | jq -r '.id')
     echo "✅ 記憶を保存しました (ID: $MEMORY_ID)"
+    # 警告（分類の付け忘れなど）があれば表示する
+    printf '%s\n' "$RESPONSE" | jq -r '.warnings // [] | .[] | "⚠️ \(.)"'
 else
     echo "❌ 記憶の保存に失敗しました"
     echo "$RESPONSE"
 fi
 ```
+
+### 分類（category・tags）は必ず付ける
+
+記憶の**主題**（何についての記憶か）で、トップレベルの `category` と `tags` を決めて送る。省略すると、Memory Service が本文に出てくる語から
+推定し、主題とずれた分類が付く（応答の `warnings` に出る）。`metadata.category` には入れない（検索に使われるのはトップレベルの欄だけ）。
+
+- `category`: `backend` / `frontend` / `infra` / `security` / `database` / `api` / `ui` / `test` / `docs` / `architecture` / `github` /
+  `tooling` / `process` / `operations` / `other` から 1 つ（各値の説明は `/isac-decide` の SKILL.md の表。一覧に無い値は 422 で断られる）
+- `tags`: 主題を表す語を 1〜5 つ（英小文字・数字・ハイフン）。本文に出てくるだけの語は付けない
+
+決定は `/isac-decide`、タスクは `/isac-todo`、それ以外の記憶は `/isac-save-memory` を使うと、分類と必要な metadata が付く。
 
 ### 記憶タイプ
 

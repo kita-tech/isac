@@ -148,13 +148,97 @@ test("todo の owner は、利用者の ID で補う（管理者・認証なし�
   const db = newDb();
   const alice = await addUser(db, "alice", { projects: { p1: "member" } });
   const call = client(db);
-  const mine = await call("POST", "/store", { key: alice, json: entry("p1", "やること", { type: "todo" }) });
+  const classified = { category: "process", tags: ["todo-test"] };
+  const mine = await call("POST", "/store", { key: alice, json: entry("p1", "やること", { type: "todo", ...classified }) });
   assert.deepEqual(mine.body.warnings, []);
   const saved = (await call("GET", `/memory/${mine.body.id}`, { key: alice })).body;
   assert.deepEqual([saved.metadata, saved.expires_at], [{ owner: "alice", status: "pending" }, null]);
-  const byAdmin = await call("POST", "/store", { key: ADMIN_KEY, json: entry("p1", "やること", { type: "todo" }) });
+  const byAdmin = await call("POST", "/store", { key: ADMIN_KEY, json: entry("p1", "やること", { type: "todo", ...classified }) });
   assert.equal(byAdmin.body.warnings.length, 1);
   assert.match(byAdmin.body.warnings[0], /metadata\.owner が未指定/);
+});
+
+test("category・tags を指定しない保存は、本文からの推定で決めたことを警告で知らせる（保存はする）", async () => {
+  const db = newDb();
+  const alice = await addUser(db, "alice", { projects: { p1: "member" } });
+  const call = client(db);
+  const store = async (content: string, extra: Record<string, unknown> = {}) =>
+    (await call("POST", "/store", { key: alice, json: entry("p1", content, extra) })).body;
+
+  // 両方を指定すれば警告は無く、指定のまま保存する（本文に別の分類の語があっても足さない）
+  const both = await store("設計書の API を docker で確かめるテスト", { category: "test", tags: ["coverage"] });
+  assert.deepEqual([both.warnings, both.category, both.tags], [[], "test", ["coverage"]]);
+
+  // 両方を省くと、推定した値を入れた警告が 1 件ずつ出る（本文に出てくるだけの語で決まる）
+  const neither = await store("設計書の API を docker で確かめるテスト");
+  assert.deepEqual([neither.category, neither.tags], ["api", ["api", "docker"]]);
+  assert.equal(neither.warnings.length, 2);
+  assert.match(neither.warnings[0], /^category が未指定のため、本文の語やファイルパスから推定しました（api）。/);
+  assert.match(neither.warnings[1], /^tags が未指定のため、本文の語やファイル名から拾いました（api, docker）。/);
+
+  // 推定でも決まらなければ、空のままであることを知らせる
+  const nothing = await store("買い物に行く");
+  assert.deepEqual([nothing.category, nothing.tags], [null, []]);
+  assert.equal(nothing.warnings.length, 2);
+  assert.match(nothing.warnings[0], /^category が未指定で、本文からも決まりませんでした/);
+  assert.match(nothing.warnings[1], /^tags が未指定で、本文からも拾えませんでした/);
+
+  // 片方だけ省けば、省いた方だけ
+  const noTags = await store("買い物に行く", { category: "other" });
+  assert.equal(noTags.warnings.length, 1);
+  assert.match(noTags.warnings[0], /^tags が未指定/);
+  const noCategory = await store("買い物に行く", { tags: ["shopping"] });
+  assert.equal(noCategory.warnings.length, 1);
+  assert.match(noCategory.warnings[0], /^category が未指定/);
+
+  // 空・空白だけのタグは、指定していないのと同じ（本文から拾うので警告する）。category の null も同じ
+  for (const extra of [{ tags: [] }, { tags: ["", "  "] }]) {
+    const blank = await store("docker の設定", { category: "infra", ...extra });
+    assert.deepEqual(blank.tags, ["docker"]);
+    assert.equal(blank.warnings.length, 1);
+    assert.match(blank.warnings[0], /^tags が未指定のため.*（docker）/);
+  }
+  const nullCategory = await store("買い物に行く", { category: null, tags: ["shopping"] });
+  assert.equal(nullCategory.warnings.length, 1);
+  assert.match(nullCategory.warnings[0], /^category が未指定/);
+
+  // metadata に入れた分類は使われないことを知らせる（トップレベルを指定していても）。保存した metadata はそのまま
+  const misplaced = await store("ドキュメントを全文読む", { metadata: { category: "development-flow" } });
+  assert.equal(misplaced.category, null);
+  assert.equal(misplaced.warnings.length, 3);
+  assert.match(misplaced.warnings[2], /^metadata\.category は分類として使われません/);
+  const misplacedBoth = await store("ドキュメントを全文読む", { category: "process", tags: ["docs"], metadata: { category: "x", tags: ["y"] } });
+  assert.equal(misplacedBoth.warnings.length, 1);
+  assert.match(misplacedBoth.warnings[0], /^metadata\.category, metadata\.tags は分類として使われません/);
+  assert.deepEqual((await call("GET", `/memory/${misplacedBoth.id}`, { key: alice })).body.metadata, { category: "x", tags: ["y"] });
+  // 空の値の metadata.category・ほかの metadata では出ない
+  const emptyMeta = await store("ドキュメントを全文読む", { category: "process", tags: ["docs"], metadata: { category: "", tags: [], file: "a.md" } });
+  assert.deepEqual(emptyMeta.warnings, []);
+
+  // ファイルパスからの推定も、推定として知らせる
+  const byPath = await store("編集した", { metadata: { file: "tests/test_cli.sh" } });
+  assert.deepEqual([byPath.category, byPath.tags], ["test", ["cli"]]);
+  assert.match(byPath.warnings[0], /（test）/);
+  assert.match(byPath.warnings[1], /（cli）/);
+});
+
+test("/batch の保存と key での上書きでも、分類の警告を操作ごとに返す", async () => {
+  const db = newDb();
+  const alice = await addUser(db, "alice", { projects: { p1: "member" } });
+  const call = client(db);
+  const batch = await call("POST", "/batch", { key: alice, json: { operations: [
+    { op: "store", entry: entry("p1", "買い物に行く", { type: "todo" }) },
+    { op: "store", entry: entry("p1", "買い物に行く", { category: "other", tags: ["shopping"] }) },
+  ] } });
+  assert.equal(batch.status, 200);
+  assert.deepEqual(batch.body.results.map((r: { warnings: string[] }) => r.warnings.length), [2, 0]);
+
+  // key での上書きは、上書きのたびに分類を決め直すので、省けばそのたびに警告する
+  const first = await call("POST", "/store", { key: alice, json: entry("p1", "買い物に行く", { key: "k", category: "other", tags: ["shopping"] }) });
+  assert.deepEqual(first.body.warnings, []);
+  const again = await call("POST", "/store", { key: alice, json: entry("p1", "docker の設定", { key: "k" }) });
+  assert.deepEqual([again.body.created, again.body.category, again.body.tags], [false, null, ["docker"]]);
+  assert.equal(again.body.warnings.length, 2);
 });
 
 test("同じ key への同時の保存は、1 件の記憶になり、版と履歴が欠けない", async () => {

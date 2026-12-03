@@ -392,8 +392,9 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
   "content": "テストフレームワークにはpytestを採用する。理由: Pythonのデファクトスタンダードで、fixtureが強力。unittestより記述が簡潔。",
   "type": "decision",
   "importance": 0.8,
+  "category": "test",
+  "tags": ["pytest", "test-framework"],
   "metadata": {
-    "category": "testing",
     "alternatives_considered": ["unittest", "nose2"],
     "decided_by": "tech-lead"
   }
@@ -422,6 +423,8 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
   "content": "src/api/auth.py を編集: JWTトークンの有効期限を1時間から24時間に変更。ユーザーからのセッション切れ報告が多かったため。",
   "type": "work",
   "importance": 0.4,
+  "category": "security",
+  "tags": ["jwt", "session-expiry"],
   "metadata": {
     "file": "src/api/auth.py",
     "action": "edit",
@@ -448,7 +451,9 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
   "content": "組織全体でPython 3.11以上を使用する。3.10以下はセキュリティサポートが終了するため。",
   "type": "knowledge",
   "scope": "global",
-  "importance": 0.9
+  "importance": 0.9,
+  "category": "process",
+  "tags": ["python-version"]
 }
 ```
 
@@ -473,6 +478,8 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
   "scope": "project",
   "scope_id": "my-project",
   "importance": 0.5,
+  "category": "test",
+  "tags": ["skills"],
   "metadata": {
     "owner": "user@example.com",
     "status": "pending"
@@ -512,6 +519,8 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
   ]
 }
 ```
+
+`warnings` には、分類（`category`・`tags`）を指定しなかったときの警告も入る（全タイプ。下の「[カテゴリとタグ](#カテゴリとタグv210)」の「分類を指定しなかったときの警告」）。
 
 ### 制御文字のサニタイズ
 
@@ -593,6 +602,23 @@ ANSI エスケープシーケンスや CLI のページトークン等が保存�
 - 自動の推定は、英数字の語を**語として**見る（前後が英数字でないときだけ当たり。複数形の s は許す。日本語の隣は切れ目）。
   "build" の中の "ui" や "mysqldb" の中の "db" には当たらない。「エラー」「error」はタグにしない。
 
+#### 分類を指定しなかったときの警告
+
+`POST /store`（と `/batch` の保存）は、分類を書き手が決めなかったことを、レスポンスの `warnings` で知らせる（保存はする。
+実装は `memory-service/src/routes/store.ts` の `classificationWarnings`）。
+
+| 条件 | 警告 |
+|------|------|
+| `category` を省略した（`null` も同じ） | `category が未指定のため、本文の語やファイルパスから推定しました（api）。…`。推定でも決まらなければ `category が未指定で、本文からも決まりませんでした（空のまま）。…` |
+| `tags` を省略した（空の配列・空白だけのタグも同じ） | `tags が未指定のため、本文の語やファイル名から拾いました（api, docker）。…`。拾えなければ `tags が未指定で、本文からも拾えませんでした（空のまま）。…` |
+| `metadata.category` / `metadata.tags` に値を入れた | `metadata.category は分類として使われません（検索の絞り込みやタグの一致に使われるのは、トップレベルの category と tags）。`（トップレベルを指定していても出る。metadata はそのまま保存される） |
+
+- 400 / 422 にはしない（分類の無い保存も有効で、既存の書き手を壊さないため。owner の警告と同じ方針）。一覧に無い `category` は従来どおり 422。
+- きっかけ: `/isac-todo` が分類を送っておらず、todo に「設計書」という語だけで `architecture`、「D1」で `database` が付いていた。
+  また、`metadata.category` に分類を入れた決定は、トップレベルの分類が空のままだった（検索の絞り込みに当たらない）。
+- スキル・定義ファイルの保存の例が `category` と `tags` を送っていることは、`tests/test_cli.sh` が検査する。
+- `PATCH /memory/{id}` は警告しない（指定しなかった欄は変わらないだけで、推定はしない）。
+
 #### 既存の記憶の付け直し（`scripts/retag-memories.py`）
 
 保存の経路を直しても、すでに保存された記憶には、本文の語から機械的に付けたカテゴリ・タグが残る。既存のタグは
@@ -633,10 +659,10 @@ python3 scripts/eval-context.py --save --compare        # 注入の評価で前�
             ▼                             ▼
     ┌───────────────┐             ┌───────────────┐
     │ カテゴリ指定  │             │ 自動カテゴリ  │
-    │ (任意)        │             │ 推定          │
+    │ (推奨)        │             │ 推定          │
     │               │             │               │
     │ タグ指定      │             │ 自動タグ      │
-    │ (任意)        │             │ 抽出          │
+    │ (推奨)        │             │ 抽出          │
     └───────────────┘             └───────────────┘
 ```
 
@@ -655,7 +681,7 @@ python3 scripts/eval-context.py --save --compare        # 注入の評価で前�
 }
 ```
 
-**自動付与される結果**:
+**自動付与される結果**（`category` と `tags` を省略したので、レスポンスの `warnings` に推定で決めたことが出る）:
 ```json
 {
   "category": "backend",
@@ -775,7 +801,9 @@ curl -X POST "http://localhost:8100/store" \
     "scope": "project",
     "scope_id": "webapp",
     "importance": 0.9,
-    "metadata": {"category": "framework", "decided_by": "tech-lead"}
+    "category": "frontend",
+    "tags": ["nextjs", "technology-stack"],
+    "metadata": {"decided_by": "tech-lead"}
   }'
 
 # 3. 以降、claudeコマンドで開発を開始
@@ -799,7 +827,9 @@ curl -X POST "http://localhost:8100/store" \
     "type": "knowledge",
     "scope": "team",
     "scope_id": "backend-team",
-    "importance": 0.9
+    "importance": 0.9,
+    "category": "backend",
+    "tags": ["technology-stack", "fastapi"]
   }'
 ```
 
@@ -861,7 +891,9 @@ curl -X POST "http://localhost:8100/store" \
     "content": "すべてのPythonコードはBlackでフォーマット、isortでimportをソート、mypyで型チェックを行うこと。",
     "type": "knowledge",
     "scope": "global",
-    "importance": 0.95
+    "importance": 0.95,
+    "category": "process",
+    "tags": ["coding-style", "python"]
   }'
 ```
 
@@ -1035,8 +1067,8 @@ TypeScript への書き直し（v3.0.0）で、API の形は変えていない�
   "importance": 0.8,       // 0.0〜1.0（デフォルト: 0.5）
   "summary": "短い要約",    // 省略時は自動生成
   "metadata": {},          // 任意のメタデータ
-  "category": "backend",   // カテゴリ（任意、省略時は自動推定）
-  "tags": ["jwt", "auth"], // タグ（任意。指定すればそれだけを使う。省略時は本文から自動抽出）
+  "category": "backend",   // カテゴリ（指定を推奨。省略時は本文から自動推定し、warnings で知らせる）
+  "tags": ["jwt", "auth"], // タグ（指定を推奨。指定すればそれだけを使う。省略時は本文から自動抽出し、warnings で知らせる）
   "source": "auto-summary",       // 何が書いたか（任意。英小文字・数字と :_- で64文字まで。後から変更不可）
   "session_id": "<セッションID>",  // 書いた Claude Code のセッション（任意。後から変更不可）
   "source_ref": "transcript.jsonl#L10-L42", // 根拠の場所（任意。500文字まで）
@@ -1069,6 +1101,7 @@ TypeScript への書き直し（v3.0.0）で、API の形は変えていない�
   "message": "Memory stored (project/decision)",
   "superseded_ids": [],
   "skipped_supersedes": [],
+  "warnings": [],    // owner の無い todo、分類（category・tags）の省略、metadata.category など
   "created": true,   // false なら key が同じ既存の記憶を上書きした
   "revision": 1
 }

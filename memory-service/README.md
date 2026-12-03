@@ -228,11 +228,11 @@ POST /store
 | `scope` | No | `global`, `team`, `project` のいずれか（デフォルト: `project`） |
 | `scope_id` | No | チームID または プロジェクトID（`team`/`project` スコープの場合に使用） |
 | `supersedes` | No | 廃止する記憶IDのリスト（50 件まで） |
-| `category` | No | カテゴリ（省略時は自動推定） |
-| `tags` | No | タグのリスト（指定すればそれだけを使う。省略時は本文から自動抽出） |
+| `category` | No | カテゴリ（主題に合うものを指定することを推奨。省略時は本文の語から自動推定し、応答の `warnings` で知らせる） |
+| `tags` | No | タグのリスト（指定を推奨。指定すればそれだけを使う。省略時は本文から自動抽出し、応答の `warnings` で知らせる） |
 | `importance` | No | 重要度（0.0-1.0、デフォルト0.5） |
 | `summary` | No | 要約（省略時は自動生成） |
-| `metadata` | No | メタデータ（JSON形式） |
+| `metadata` | No | メタデータ（JSON形式）。分類は入れない（`metadata.category` / `metadata.tags` は検索に使われず、`warnings` で知らせる） |
 | `expires_at` | No | 有効期限（ISO 8601形式、省略時は自動TTL計算。work は30日、決定・知見は期限なし、todo は未完了の間は期限なしで完了にしてから30日） |
 | `source` | No | 何が書いたか（`hook:post-edit`、`skill:<スキル名>`、`auto-summary`、`manual`、`import` など。英小文字・数字と `:_-` で64文字まで。後から変更不可） |
 | `session_id` | No | 書いた Claude Code のセッションの ID（後から変更不可） |
