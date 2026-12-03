@@ -509,7 +509,7 @@ printf '%s\n' "$@" >> "$CURL_ARGS_FILE"
 echo '{}'
 STUB
 chmod +x "$STUB_BIN/curl"
-for case in "150000:100000" "100000:100000" "100001:100000" "99999999999999999999:100000" "0:1" "1:1" "500:500" "0500:500" "abc:2000" "-5:2000" "1.5:2000" ":2000"; do
+for case in "150000:100000" "100000:100000" "100001:100000" "99999999999999999999:100000" "0:1" "1:1" "500:500" "0500:500" "0000500:500" "0000000:1" "00000100001:100000" "abc:2000" "-5:2000" "1.5:2000" ":2000"; do
     given="${case%%:*}"; expected="${case##*:}"
     CURL_ARGS_FILE="$TEST_DIR/curl-args.txt"; : > "$CURL_ARGS_FILE"
     echo '{"prompt":"丸めの確認"}' | PATH="$STUB_BIN:$PATH" CURL_ARGS_FILE="$CURL_ARGS_FILE" MEMORY_MAX_TOKENS="$given" \

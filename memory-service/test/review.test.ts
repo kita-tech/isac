@@ -2,7 +2,7 @@
 // HTTP ごしのテストと単体テストのどちらも通っていなかった行（カバレッジの実測）と、
 // Python 版との突き合わせのテストを消したことで見る所が無くなった挙動を確かめる。
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -49,6 +49,24 @@ test("監査ログ: user_id で絞れる（該当なしは空）。limit の境�
   assert.ok(mine.body.logs.every((l: any) => l.user_id === actor));
   assert.deepEqual((await call("GET", "/admin/audit-logs?user_id=nobody%27%20OR%201=1")).body.logs, [], "特殊文字は値として扱う");
   assert.equal((await call("GET", "/admin/audit-logs?limit=1")).body.logs.length, 1);
+  assert.deepEqual((await call("GET", "/admin/audit-logs?limit=0")).body.logs, []);
+  assert.equal((await call("GET", "/admin/audit-logs?limit=1000")).status, 200);
+  // 負の値は断る（SQLite の LIMIT -1 は「上限なし」で、上限の 1000 をすり抜けて全件を返していた）
+  for (const v of ["-1", "1001", "abc"]) assert.equal((await call("GET", `/admin/audit-logs?limit=${v}`)).status, 422, v);
+});
+
+test("/search の limit: 0〜100。負の値は断る（LIMIT -1 で上限をすり抜けない）", async () => {
+  const call = client(newDb());
+  for (let i = 0; i < 3; i++) await call("POST", "/store", entry(`リミットの確認 ${i}`));
+  const q = encodeURIComponent("リミット");
+  assert.equal((await call("GET", `/search?query=${q}&limit=2`)).body.memories.length, 2);
+  assert.equal((await call("GET", `/search?query=${q}&limit=0`)).body.memories.length, 0);
+  assert.equal((await call("GET", `/search?query=${q}&limit=100`)).status, 200);
+  for (const v of ["-1", "101", "1.5"]) {
+    const bad = await call("GET", `/search?query=${q}&limit=${v}`);
+    assert.equal(bad.status, 422, v);
+    assert.deepEqual(bad.body.detail[0].loc, ["query", "limit"]);
+  }
 });
 
 test("/import: タグが JSON の文字列でも読む。読めない文字列・辞書でない本文は断る／飛ばす", async () => {
@@ -113,8 +131,9 @@ test("プロジェクトのメンバー: 同じ利用者を 2 回足すと 409",
   assert.deepEqual(members.map((m: any) => [m.user_id, m.role]), [["alice", "member"]], "2 回目は反映されない");
 });
 
-test("マイグレーション: 途中で失敗したファイルは丸ごと取り消し、ファイル名を示す。直せば続きから当たる", () => {
+test("マイグレーション: 途中で失敗したファイルは丸ごと取り消し、ファイル名を示す。直せば続きから当たる", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "isac-migrations-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "0001_ok.sql"), "CREATE TABLE a (id TEXT);\nINSERT INTO a VALUES ('1');\n");
   writeFileSync(join(dir, "0002_bad.sql"), "CREATE TABLE b (id TEXT);\nINSERT INTO no_such_table VALUES (1);\n");
   const db = new SqliteDb(":memory:");
@@ -126,11 +145,17 @@ test("マイグレーション: 途中で失敗したファイルは丸ごと取
   assert.deepEqual(tables(), ["a", "b"]);
 });
 
-test("時刻: 同じミリ秒の中で 1,000 回を超えて呼んでも、必ず増える", () => {
+test("時刻: 同じミリ秒の中で 1,000 回を超えて呼んでも、必ず増える（時計を止めて、繰り上がりを確実に通す）", (t) => {
+  const frozen = Date.now() + 60_000;   // ほかのテストが進めた時刻より先に置く
+  t.mock.method(Date, "now", () => frozen);
   const seen: string[] = [];
   for (let i = 0; i < 2500; i++) seen.push(nowIso());
   for (let i = 1; i < seen.length; i++) assert.ok(seen[i] > seen[i - 1], `${seen[i - 1]} → ${seen[i]}`);
   assert.match(seen[0], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}$/);
+  // 連番（下 3 桁）が 999 の次は、ミリ秒を 1 つ進めて 000 に戻る
+  const at = seen.findIndex((v) => v.endsWith("999"));
+  assert.ok(at >= 0 && seen[at + 1].endsWith("000"), `${seen[at]} → ${seen[at + 1]}`);
+  assert.equal(Number(seen[at + 1].slice(20, 23)), (Number(seen[at].slice(20, 23)) + 1) % 1000);
 });
 
 test("日時の検証: 週の形式（ISO 8601）の境界。53 週がある年だけ W53 を通す", () => {
@@ -142,9 +167,13 @@ test("日時の検証: 週の形式（ISO 8601）の境界。53 週がある年�
 
 test("入力の検証: 真偽値と小数は、文字列・数からも読む（pydantic と同じ）。読めない値は 422", async () => {
   const call = client(newDb());
-  await call("POST", "/store", entry("真偽値の確認 カタカナ"));
-  for (const v of ["true", "1", "yes", "on", "TRUE", "false", "0", "no", "off"]) {
-    assert.equal((await call("GET", `/search?query=${encodeURIComponent("カタカナ")}&include_deprecated=${v}`)).status, 200, v);
+  // 廃止した記憶は、include_deprecated が真のときだけ結果に入る（真と偽を取り違えていないことまで見る）
+  const gone = (await call("POST", "/store", entry("真偽値の確認 カタカナ"))).body.id;
+  await call("PATCH", `/memory/${gone}/deprecate`, { deprecated: true });
+  for (const [v, expected] of [["true", 1], ["1", 1], ["yes", 1], ["on", 1], ["TRUE", 1], ["false", 0], ["0", 0], ["no", 0], ["off", 0], ["False", 0]] as const) {
+    const got = await call("GET", `/search?query=${encodeURIComponent("カタカナ")}&include_deprecated=${v}`);
+    assert.equal(got.status, 200, v);
+    assert.equal(got.body.memories.length, expected, v);
   }
   for (const v of ["2", "maybe", ""]) {
     const bad = await call("GET", `/search?query=x&include_deprecated=${v}`);
