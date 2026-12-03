@@ -1,0 +1,130 @@
+"""
+scripts/export-for-d1.py（Docker 版のデータベースから、Cloudflare D1 に入れる SQL を作る）のテスト。
+
+Memory Service は不要（sqlite3 の一時ファイルで確かめる）。実行: pytest tests/test_export_for_d1.py
+"""
+
+import importlib.util
+import sqlite3
+import stat
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+MIGRATIONS = ROOT / "memory-service" / "migrations"
+
+
+@pytest.fixture
+def E():
+    spec = importlib.util.spec_from_file_location("export_for_d1", ROOT / "scripts" / "export-for-d1.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def new_db(path: Path) -> sqlite3.Connection:
+    """マイグレーションのファイルから、いまのスキーマの DB を作る"""
+    conn = sqlite3.connect(path)
+    for f in sorted(MIGRATIONS.glob("*.sql")):
+        conn.executescript(f.read_text(encoding="utf-8"))
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT)")
+    conn.execute("INSERT INTO schema_migrations VALUES ('0001_initial.sql', 'x')")
+    return conn
+
+
+def add_memory(conn: sqlite3.Connection, mid: str, content: str, **extra) -> None:
+    cols = {"id": mid, "scope": "project", "scope_id": "p", "type": "work", "content": content, "created_at": "2026-01-01T00:00:00.000000",
+            "content_norm": content.lower(), "tags_norm": "", "tokens": 3, **extra}
+    conn.execute(f"INSERT INTO memories ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", list(cols.values()))
+
+
+def load(sql_file: Path, target: Path) -> sqlite3.Connection:
+    """書き出した SQL を、マイグレーションだけを当てた空の DB（D1 の代わり）に入れる"""
+    conn = sqlite3.connect(target)
+    for f in sorted(MIGRATIONS.glob("*.sql")):
+        conn.executescript(f.read_text(encoding="utf-8"))
+    conn.executescript(sql_file.read_text(encoding="utf-8"))
+    return conn
+
+
+def test_roundtrip_keeps_every_value(E, tmp_path):
+    """特殊文字・改行・NULL・数値を含む行が、入れ直しても同じ値になる。Docker 版のマイグレーションの記録は入れない"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "a", "it's \"quoted\"\n2 行目; INSERT INTO x -- コメント", importance=0.25, memory_key="k1", deprecated=1, metadata='{"n": 1}')
+    add_memory(conn, "b", "", tags="[]")                                # 空文字（境界）
+    add_memory(conn, "c", "絵文字 🎉 と\tタブ")
+    conn.execute("INSERT INTO users (id, api_key_hash, role, created_at) VALUES ('alice', 'hash', 'member', 'x')")
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 0
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    text = out.read_text(encoding="utf-8")
+    assert "schema_migrations" not in text and "CREATE TABLE" not in text
+    restored = load(out, tmp_path / "dst.db")
+    for table in ("memories", "users"):
+        assert restored.execute(f"SELECT * FROM {table} ORDER BY id").fetchall() == conn.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+
+
+def test_column_order_differs_from_target(E, tmp_path):
+    """列の並びが D1 のスキーマと違う古い DB でも、値が正しい列に入る（列名なしの INSERT だと別の列に入る）"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    # 列を作り直して並びを変える: content と created_at を入れ替えた表にする
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(memories)")]
+    i, j = cols.index("content"), cols.index("created_at")
+    cols[i], cols[j] = cols[j], cols[i]
+    conn.execute(f"CREATE TABLE m2 ({', '.join(c + (' TEXT PRIMARY KEY' if c == 'id' else '') for c in cols)})")
+    conn.execute("DROP TABLE memories")
+    conn.execute("ALTER TABLE m2 RENAME TO memories")
+    add_memory(conn, "a", "本文です")
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 0
+    restored = load(out, tmp_path / "dst.db")
+    assert restored.execute("SELECT content, created_at FROM memories").fetchall() == [("本文です", "2026-01-01T00:00:00.000000")]
+
+
+def test_refuses_underived_memories(E, tmp_path, capsys):
+    """検索用の列が埋まっていない記憶があれば、書き出さない（D1 では起動時の埋め直しが無い）"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "a", "まだ", content_norm=None)
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 1
+    assert not out.exists() and "検索用の列" in capsys.readouterr().err
+
+
+def test_refuses_pre_v3_database(E, tmp_path, capsys):
+    """検索用の列そのものが無い（v3.0.0 より前の）DB は断る"""
+    src = tmp_path / "old.db"
+    conn = sqlite3.connect(src)
+    conn.execute("CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT)")
+    conn.execute("INSERT INTO memories VALUES ('a', 'x')")
+    conn.commit()
+    assert E.main([str(src), str(tmp_path / "out.sql")]) == 1
+    assert "すべて" in capsys.readouterr().err
+
+
+def test_statement_size_limit_boundary(E, tmp_path, monkeypatch, capsys):
+    """文の大きさが上限ちょうどなら通り、1 バイト超えたら断って何も書き出さない"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "a", "あ" * 200)
+    conn.commit()
+    size = max(len(s.encode("utf-8")) for s in E.statements(sqlite3.connect(src)))
+    out = tmp_path / "out.sql"
+    monkeypatch.setattr(E, "MAX_STATEMENT_BYTES", size)
+    assert E.main([str(src), str(out)]) == 0
+    out.unlink()
+    monkeypatch.setattr(E, "MAX_STATEMENT_BYTES", size - 1)
+    assert E.main([str(src), str(out)]) == 1
+    assert not out.exists() and "上限" in capsys.readouterr().err
+
+
+def test_bad_arguments_and_missing_file(E, tmp_path, capsys):
+    assert E.main([]) == 1
+    assert E.main([str(tmp_path / "none.db"), str(tmp_path / "out.sql")]) == 1
+    assert "データベースが無い" in capsys.readouterr().err

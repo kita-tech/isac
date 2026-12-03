@@ -51,6 +51,19 @@ const LAST_ACCESS_INTERVAL_MS = 3600 * 1000;
  * リクエストの利用者を決める。API キーは Authorization: Bearer か X-API-Key で受け取る。
  * 認証が不要（requireAuth=false）でキーが無ければ、管理者として扱う（anonymous）。
  */
+/**
+ * 秘密の値の比較。かかる時間が、何文字目まで合っていたかに依らないようにする
+ * （インターネットに出る Cloudflare 版で、応答時間から管理者キーを 1 文字ずつ当てられないように）。
+ * 両方を SHA-256 にしてから、全バイトを見て比べる（長さの違いも時間に出ない）。
+ */
+export async function sameSecret(given: string, expected: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const [a, b] = await Promise.all([given, expected].map(async (v) => new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(v)))));
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
 export async function getCurrentUser(db: Db, config: AuthConfig, headers: { authorization?: string; apiKey?: string }): Promise<CurrentUser> {
   let apiKey: string | null = null;
   const bearer = /^Bearer\s+(.+)$/i.exec(headers.authorization ?? "");
@@ -61,7 +74,7 @@ export async function getCurrentUser(db: Db, config: AuthConfig, headers: { auth
     if (config.requireAuth) throw new HttpError(401, "API key required");
     return new CurrentUser(db, "anonymous", null, "member", true);
   }
-  if (config.adminApiKey && apiKey === config.adminApiKey) return new CurrentUser(db, "admin", null, "admin", true);
+  if (config.adminApiKey && (await sameSecret(apiKey, config.adminApiKey))) return new CurrentUser(db, "admin", null, "admin", true);
 
   const rows = await db.all<{ id: string; team_id: string | null; role: string; last_accessed_at: string | null }>(
     "SELECT id, team_id, role, last_accessed_at FROM users WHERE api_key_hash = ?", [await hashApiKey(apiKey)]);

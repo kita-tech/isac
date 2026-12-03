@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createApp } from "../src/app";
 import type { Bindings } from "../src/context";
+import { sameSecret } from "../src/core/auth";
 import { hashApiKey } from "../src/core/auth-hash";
 import { countTokens } from "../src/core/tokens";
 import { applyMigrations, backfillDerivedColumns } from "../src/db/migrate";
@@ -370,5 +371,11 @@ test("/context の max_tokens は 1〜100,000（境界の内側は通り、外�
     if (status === 422) assert.deepEqual(got.body.detail[0].loc, ["query", "max_tokens"]);
   }
   assert.equal((await call("GET", "/context/p?query=test&max_tokens=abc")).status, 422);
+});
+
+test("秘密の値の比較: 同じなら真。1 文字違い・前方一致・長さ違い・空は偽", async () => {
+  assert.equal(await sameSecret("isac_abc", "isac_abc"), true);
+  for (const given of ["isac_abd", "isac_ab", "isac_abcd", "", "ISAC_ABC", "isac_abc "]) assert.equal(await sameSecret(given, "isac_abc"), false, JSON.stringify(given));
+  assert.equal(await sameSecret("日本語のキー", "日本語のキー"), true);
 });
 
