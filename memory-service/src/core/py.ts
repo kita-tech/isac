@@ -59,6 +59,14 @@ export function compareCodePoints(a: string, b: string): number {
  * Python の round(x, digits)。ちょうど中間の値は偶数の側に丸める（JavaScript の toFixed は大きい側）。
  * 中間かどうかは、値の正確な 10 進展開で判定する（0.135 のように 2 進で正確に表せない値は中間ではない）。
  */
+/** Python の `not x` と同じ判定（None・False・0・空文字列・空の配列・空のオブジェクトが偽） */
+export function pyFalsy(value: unknown): boolean {
+  if (value === null || value === undefined || value === false || value === 0 || value === "") return true;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
 export function pyRound(x: number, digits: number): number {
   if (!Number.isFinite(x)) return x;
   const negative = x < 0 || Object.is(x, -0);

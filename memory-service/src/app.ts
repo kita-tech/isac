@@ -46,7 +46,24 @@ export function createApp(): Hono<AppEnv> {
   app.get("/context/:project_id", getContext);
   app.post("/context/:project_id", postContext);
 
-  app.notFound((c) => c.json({ detail: "Not Found" }, 404));
+  // 登録してある経路に、違うメソッドで来たら 405、末尾に / を付けて来たら 307（FastAPI と同じ）。Hono はどちらも「無い経路」として扱う
+  const registered = app.routes.filter((r) => r.method !== "ALL").map((r) => ({
+    method: r.method,
+    pattern: new RegExp(`^${r.path.replace(/:[^/]+/g, "[^/]+")}$`),
+  }));
+  app.notFound((c) => {
+    const url = new URL(c.req.url);
+    if (url.pathname.length > 1 && url.pathname.endsWith("/")) {
+      const trimmed = url.pathname.slice(0, -1);
+      if (registered.some((r) => r.pattern.test(trimmed))) {
+        url.pathname = trimmed;
+        return c.body(null, 307, { Location: url.toString() });
+      }
+    }
+    const methods = [...new Set(registered.filter((r) => r.pattern.test(url.pathname)).map((r) => r.method))];
+    if (methods.length) return c.json({ detail: "Method Not Allowed" }, 405, { Allow: methods.join(", ") });
+    return c.json({ detail: "Not Found" }, 404);
+  });
   app.onError((error, c) => {
     if (error instanceof HttpError) return c.json({ detail: error.detail }, error.status as 400);
     console.error(error);

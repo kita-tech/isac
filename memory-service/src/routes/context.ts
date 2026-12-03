@@ -10,10 +10,10 @@ import { type MemoryResponse, type MemoryRow, rowToMemory } from "../core/memory
 import { pyRound } from "../core/py";
 import { noteCandidates } from "../core/state";
 import { extractTerms, maskSql, scoreMasks } from "../core/text_match";
-import { nowIso } from "../core/time";
+import { daysFromNow, nowIso } from "../core/time";
 import { countTokens } from "../core/tokens";
 import { ContextQueryModel, type ContextRequest, ContextRequestModel } from "../core/validate";
-import { type Statement, chunks } from "../db/types";
+import { type Db, type Statement, chunks } from "../db/types";
 import { Params, fetchMemories } from "./search";
 
 interface Candidate {
@@ -43,6 +43,39 @@ interface Layer {
 /** 短くする候補を先に読んでおく件数（順位の上から） */
 const PREFETCH_ABRIDGE = 20;
 
+/** 保存からこの日数がたった決定・知見に「要確認」の印を付ける（期限切れで消す代わり。docs/DESIGN_auto_summary.md §5） */
+const REVIEW_AFTER_DAYS = 365;
+const AGED_REVIEW_REASON = "保存から1年が経過した（まだ有効か確認する）";
+const AGED_CHECK_INTERVAL_MS = 3600 * 1000;
+const AGED_CHECK_KEY = "aged_check_at";
+let lastAgedCheckMs = 0;
+
+/**
+ * 1 年たった有効な決定・知見に「要確認」の印を付ける（main.py が /context のついでに 1 時間に 1 回行っている処理）。
+ * まずメモリ上の時刻で間引き、次に service_state の時刻で確かめる（実行環境がいくつあっても、DB への書き込みは 1 時間に 1 回）。
+ */
+export async function flagAgedMemories(db: Db, nowMs: number = Date.now()): Promise<void> {
+  if (nowMs - lastAgedCheckMs < AGED_CHECK_INTERVAL_MS) return;
+  lastAgedCheckMs = nowMs;
+  const rows = await db.all<{ value: string | null }>("SELECT value FROM service_state WHERE key = ?", [AGED_CHECK_KEY]);
+  if (rows[0]?.value && nowMs - Number(rows[0].value) < AGED_CHECK_INTERVAL_MS) return;
+  const cutoff = daysFromNow(-REVIEW_AFTER_DAYS);
+  await db.batch([
+    { sql: "INSERT INTO service_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params: [AGED_CHECK_KEY, String(nowMs)] },
+    {
+      sql: `UPDATE memories SET review_flag = 'needs_review', review_reason = ?, review_flagged_at = ?
+            WHERE type IN ('decision', 'knowledge') AND created_at <= ? AND review_flag IS NULL
+            AND (review_checked_at IS NULL OR review_checked_at <= ?) AND (deprecated IS NULL OR deprecated = FALSE)`,
+      params: [AGED_REVIEW_REASON, nowIso(), cutoff, cutoff],
+    },
+  ]);
+}
+
+/** テスト用: メモリ上の「最後に確かめた時刻」を消す */
+export function resetAgedCheckForTest(): void {
+  lastAgedCheckMs = 0;
+}
+
 /** GET /context/{project_id} */
 export async function getContext(c: Ctx): Promise<Response> {
   const user = await currentUser(c);
@@ -51,14 +84,16 @@ export async function getContext(c: Ctx): Promise<Response> {
 
 /** POST /context/{project_id}（プロンプト全文を URL に載せないための、本文で受け取る版） */
 export async function postContext(c: Ctx): Promise<Response> {
-  const user = await currentUser(c);
-  return buildContext(c, (await readBody<ContextRequest>(c, ContextRequestModel)).value, user);
+  const { value } = await readBody<ContextRequest>(c, ContextRequestModel);
+  return buildContext(c, value, await currentUser(c));
 }
 
 async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnType<typeof currentUser>>): Promise<Response> {
   const db = c.get("db");
   const projectId = c.req.param("project_id")!;
   if (!(await user.canAccessProject(projectId))) throw new HttpError(403, "No access to this project");
+
+  await flagAgedMemories(db);
 
   // トークンの予算を層に分ける（owner があれば、最近の作業の 10% を自分の todo に回す）
   const budget = (ratio: number) => Math.trunc(req.max_tokens * ratio);
@@ -145,6 +180,9 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
     ...ranked[i].filter((r) => r.tokens === null).map((r) => r.id),
     ...ranked[i].filter((r) => r.tokens !== null && r.tokens > perItemLimit(layer.budget)).slice(0, PREFETCH_ABRIDGE).map((r) => r.id),
   ]));
+
+  // 読んでもトークン数が分からない候補（候補を選んだ後に消された記憶）は外す。残すと予算の計算が壊れる
+  for (let i = 0; i < layers.length; i++) ranked[i] = ranked[i].filter((r) => tokensOf(r) !== undefined);
 
   const picks: BudgetPick[][] = [];
   for (let i = 0; i < layers.length; i++) {

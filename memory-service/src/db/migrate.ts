@@ -5,11 +5,48 @@ import { join } from "node:path";
 import { derivedColumns } from "../core/memory";
 import type { SqliteDb } from "./sqlite";
 
+const INITIAL = "0001_initial.sql";
+
+/** Python 版が、後から ALTER TABLE で memories に足してきた列（main.py の init_db と同じ並び） */
+const LEGACY_COLUMNS: [string, string][] = [
+  ["category", "TEXT"], ["tags", "TEXT"], ["deprecated", "BOOLEAN DEFAULT FALSE"], ["superseded_by", "TEXT"],
+  ["source", "TEXT"], ["session_id", "TEXT"], ["source_ref", "TEXT"], ["provisional", "INTEGER DEFAULT 0"], ["revision", "INTEGER DEFAULT 1"],
+  ["memory_key", "TEXT"], ["summary_source", "TEXT"], ["review_flag", "TEXT"], ["review_reason", "TEXT"], ["review_flagged_at", "TEXT"],
+  ["review_checked_at", "TEXT"],
+];
+
+/**
+ * Python 版が作った DB を初めて開くときに 1 回だけ通す。古い版の Python で止まっていた DB には、0001 が索引を張る列が
+ * 無いことがあるので、足りない列を足す。Python 版が起動時に行っていた 1 回限りのデータの修正（未完了の todo と、
+ * 決定・知見の期限を外す）も行う。
+ */
+function upgradeLegacySchema(db: SqliteDb): void {
+  const columns = new Set((db.raw.prepare("PRAGMA table_info(memories)").all() as { name: string }[]).map((c) => c.name));
+  if (columns.size === 0) return; // 新しい DB
+  if (columns.has("project_id") && !columns.has("scope")) {
+    throw new Error("この DB は古い形式（project_id の列）のまま。先に Python 版の Memory Service で 1 回起動して、今の形式に移すこと");
+  }
+  db.execScript("BEGIN IMMEDIATE");
+  try {
+    for (const [name, ddl] of LEGACY_COLUMNS) {
+      if (!columns.has(name)) db.execScript(`ALTER TABLE memories ADD COLUMN ${name} ${ddl}`);
+    }
+    db.execScript(`UPDATE memories SET expires_at = NULL WHERE type = 'todo' AND expires_at IS NOT NULL
+        AND COALESCE(json_extract(metadata, '$.status'), 'pending') = 'pending';
+      UPDATE memories SET expires_at = NULL WHERE type IN ('decision', 'knowledge') AND expires_at IS NOT NULL;`);
+    db.execScript("COMMIT");
+  } catch (e) {
+    db.execScript("ROLLBACK");
+    throw new Error(`Python 版の DB の列の追加に失敗した: ${(e as Error).message}`);
+  }
+}
+
 /** まだ当てていないマイグレーションを当てる。当てたファイルの名前を返す */
 export function applyMigrations(db: SqliteDb, dir: string): string[] {
   db.execScript("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)");
   const done = new Set((db.raw.prepare("SELECT name FROM schema_migrations").all() as { name: string }[]).map((r) => r.name));
   const applied: string[] = [];
+  if (!done.has(INITIAL)) upgradeLegacySchema(db);
   for (const name of readdirSync(dir).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort()) {
     if (done.has(name)) continue;
     const sql = readFileSync(join(dir, name), "utf8");

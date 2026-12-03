@@ -74,11 +74,31 @@ export function clientIp(c: Ctx): string {
   return (header && c.req.header(header)) || "unknown";
 }
 
-/** JSON の本文を読んで、モデルで検証する。失敗は 422 */
+/** Content-Type が JSON か（FastAPI と同じ: ヘッダが無ければ JSON として読む。application/json と application/*+json） */
+function isJsonContentType(header: string | undefined): boolean {
+  if (header === undefined || header.trim() === "") return true;
+  const [type, subtype = ""] = header.split(";")[0].trim().toLowerCase().split("/");
+  return type === "application" && (subtype === "json" || subtype.endsWith("+json"));
+}
+
+/**
+ * JSON の本文を読んで、モデルで検証する。失敗は 422。認証もここで行う（順序を Python 版に合わせるため）:
+ * JSON として読めない本文は認証より先に 422、認証の失敗（401）は項目の検証（422）より先。
+ */
 export async function readBody<T>(c: Ctx, model: Model): Promise<{ value: T; fieldsSet: Set<string> }> {
   const text = await c.req.text();
   let json: unknown;
-  if (text === "") throw new HttpError(422, [{ type: "missing", loc: ["body"], msg: "Field required", input: null }]);
+  if (text === "") {
+    await currentUser(c);
+    throw new HttpError(422, [{ type: "missing", loc: ["body"], msg: "Field required", input: null }]);
+  }
+  if (!isJsonContentType(c.req.header("Content-Type"))) {
+    // JSON でない本文（curl -d の既定の application/x-www-form-urlencoded など）は、文字列のまま検証に渡して断る
+    await currentUser(c);
+    const result = validate<T>(model, text);
+    if (!result.ok) throw validationError("body", result.errors);
+    return result;
+  }
   try {
     json = JSON.parse(text);
   } catch (e) {
@@ -87,6 +107,7 @@ export async function readBody<T>(c: Ctx, model: Model): Promise<{ value: T; fie
     const position = Number(/position (\d+)/.exec(message)?.[1] ?? 0);
     throw new HttpError(422, [{ type: "json_invalid", loc: ["body", position], msg: "JSON decode error", input: {}, ctx: { error: message } }]);
   }
+  await currentUser(c);
   const result = validate<T>(model, json);
   if (!result.ok) throw validationError("body", result.errors);
   return result;

@@ -6,7 +6,7 @@ Cloudflare は Worker の CPU 時間を応答に載せないので、`wrangler t
   1. 計測用の Worker と D1 を作ってデプロイする（本番のデータとは別にする）
   2. `wrangler tail <Worker の名前> --format json > tail.log` を動かしておく
   3. python3 scripts/measure-cloudflare.py seed    <URL> <データ>   記憶を 1 件ずつ /store で入れる（書き込みの計測を兼ねる）
-     python3 scripts/measure-cloudflare.py measure <URL>            /context・/search・GET /memory を呼ぶ
+     python3 scripts/measure-cloudflare.py measure <URL> <データ> [回数]   /context・/search・GET /memory を呼ぶ（クエリはデータから取る）
   4. python3 scripts/measure-cloudflare.py report  tail.log         経路ごとの CPU 時間・経過時間・結果をまとめる
 
 API キーは環境変数で渡す（ISAC_GATE_ADMIN_KEY = 管理者、ISAC_GATE_USER_KEY = 利用者）。

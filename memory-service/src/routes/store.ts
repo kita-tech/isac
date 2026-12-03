@@ -5,7 +5,7 @@ import { actorOf, autoDetectCategory, contentNotEmpty, createSummary, mergeTags,
 import { MAX_CONTENT_LENGTH } from "../core/constants";
 import { HttpError } from "../core/errors";
 import { type MemoryRow, derivedColumns, generateId } from "../core/memory";
-import { pyLen } from "../core/py";
+import { pyFalsy, pyLen } from "../core/py";
 import { checkRateLimit } from "../core/state";
 import { daysFromNow, isIsoDatetime, nowIso } from "../core/time";
 import { type MemoryEntry, MemoryEntryModel } from "../core/validate";
@@ -30,7 +30,7 @@ function enforceTypeMetadata(entry: MemoryEntry, user: CurrentUser): string[] {
   if (entry.type !== "todo") return warnings;
   const md = entry.metadata;
   let ownerWarned = false;
-  if (!md.owner) {
+  if (pyFalsy(md.owner)) {
     if (user.userId !== "anonymous" && user.userId !== "admin") md.owner = user.userId;
     else {
       warnings.push("type=todo に metadata.owner が未指定です。owner の無い todo は /my/todos の owner フィルタに現れません。" +
@@ -38,8 +38,8 @@ function enforceTypeMetadata(entry: MemoryEntry, user: CurrentUser): string[] {
       ownerWarned = true;
     }
   }
-  if (!md.status) md.status = "pending";
-  if (!md.owner && !ownerWarned) warnings.push("type=todo に metadata.owner が未指定です。");
+  if (pyFalsy(md.status)) md.status = "pending";
+  if (pyFalsy(md.owner) && !ownerWarned) warnings.push("type=todo に metadata.owner が未指定です。");
   if (!TODO_STATUSES.includes(md.status as string)) {
     throw new HttpError(422, `metadata.status は ['pending', 'done'] のいずれかである必要があります（指定値: ${String(md.status)}）`);
   }
@@ -126,7 +126,13 @@ export async function planStore(db: Db, entry: MemoryEntry, user: CurrentUser): 
        AND (deprecated IS NULL OR deprecated = FALSE)`, [entry.scope, entry.scope_id, entry.key]);
     existing = rows[0] ?? null;
     // supersedes に自分自身が入っていれば、上書きではなく置き換え（新しい記憶を作り、古い方を廃止する）
-    if (existing && entry.supersedes.includes(existing.id)) existing = null;
+    if (existing && entry.supersedes.includes(existing.id)) {
+      // 他人の記憶は廃止できないので、同じ key の新しい記憶も作れない（一意の索引に必ずぶつかる）。やり直しても同じなので、ここで断る
+      if (!user.isAdmin && existing.created_by && existing.created_by !== userId) {
+        throw new HttpError(409, `key '${entry.key}' の有効な記憶は他の利用者のもので、置き換えられない`);
+      }
+      existing = null;
+    }
   }
   if (existing) {
     if (existing.type !== entry.type) {
@@ -247,8 +253,8 @@ export async function writeWithRetry<T>(db: Db, plan: () => Promise<{ statements
 
 /** POST /store */
 export async function storeMemory(c: Ctx): Promise<Response> {
-  const user = await currentUser(c);
   const { value: entry } = await readBody<MemoryEntry>(c, MemoryEntryModel);
+  const user = await currentUser(c);
   const metadataWarnings = await prepareEntry(entry, user);
 
   const config = c.get("config");

@@ -28,7 +28,7 @@ const env: Bindings = {
 };
 const app = createApp();
 
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   // 1 つの不正なリクエスト（Request が受け付けないメソッドなど）でプロセスが落ちないようにする
   try {
     const chunks: Buffer[] = [];
@@ -58,4 +58,17 @@ createServer(async (req, res) => {
     if (!res.headersSent) res.writeHead(500, { "content-type": "text/plain" });
     res.end("Internal Server Error");
   }
-}).listen(port, "0.0.0.0", () => console.log(`ISAC Memory Service ${process.env.npm_package_version ?? ""} ready on :${port}`));
+});
+server.listen(port, "0.0.0.0", () => console.log(`ISAC Memory Service ready on :${port}`));
+
+// コンテナの中では PID 1 で動くので、止める合図を自分で受ける（受けないと、docker stop が 10 秒待ってから強制終了する）。
+// DB を閉じて、WAL を本体に書き戻してから終わる
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    server.close(() => {
+      db.raw.close();
+      process.exit(0);
+    });
+    server.closeIdleConnections();
+  });
+}

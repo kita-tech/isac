@@ -43,6 +43,7 @@ pytestmark = pytest.mark.skipif(not (alive(PY_URL) and alive(TS_URL)), reason="P
 
 def both(method: str, path: str, **kwargs) -> tuple[requests.Response, requests.Response]:
     """同じ要求を両方に送る"""
+    kwargs.setdefault("allow_redirects", False)
     return (requests.request(method, f"{PY_URL}{path}", timeout=TIMEOUT, **kwargs),
             requests.request(method, f"{TS_URL}{path}", timeout=TIMEOUT, **kwargs))
 
@@ -250,7 +251,39 @@ INVALID = [
     ("POST", "/context/p", {"json": {}}),
     ("GET", "/memory/no-such-id", {}),
     ("GET", "/no-such-path", {}),
+    ("GET", "/no-such-path/", {}),
+    ("POST", "/search", {"params": {"query": "x"}}),
+    ("DELETE", "/store", {}),
+    ("PUT", "/context/p", {"json": {"query": "x"}}),
+    ("POST", "/store", {"data": '{"content": "x"}', "headers": {"Content-Type": "application/x-www-form-urlencoded"}}),
+    ("POST", "/store", {"data": '{"content": "x"}', "headers": {"Content-Type": "text/plain"}}),
+    ("POST", "/store", {"json": {"content": "x", "type": "todo", "metadata": {"status": "doing", "owner": []}}}),
 ]
+REDIRECTS = ["/search/?query=x", "/context/p/?query=x", "/store/", "/health/"]
+
+
+@pytest.mark.parametrize("path", REDIRECTS)
+def test_trailing_slash_redirects_match(path: str) -> None:
+    """末尾に / を付けた要求は、どちらも 307 で / の無い経路に送る"""
+    py, ts = both("GET", path)
+    assert py.status_code == ts.status_code == 307
+    strip = lambda r, base: r.headers["Location"].replace(base, "")
+    assert strip(py, PY_URL) == strip(ts, TS_URL)
+
+
+def test_method_not_allowed_matches() -> None:
+    """違うメソッドは、どちらも 405 で、使えるメソッドを Allow に入れる"""
+    for method, path in (("POST", "/search?query=x"), ("DELETE", "/store"), ("PATCH", "/health")):
+        py, ts = both(method, path)
+        assert py.status_code == ts.status_code == 405
+        assert py.headers["Allow"] == ts.headers["Allow"], (method, path)
+
+
+def test_todo_empty_metadata_values_match() -> None:
+    """todo の metadata の空の配列は、どちらも未指定として扱う"""
+    py, ts = both("POST", "/store", json={"content": "todo", "type": "todo", "scope_id": "parity-todo", "metadata": {"status": []}})
+    assert py.status_code == ts.status_code == 200
+    assert py.json()["warnings"] == ts.json()["warnings"]
 
 
 @pytest.mark.parametrize("case", range(len(INVALID)))

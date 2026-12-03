@@ -5,7 +5,9 @@ import { test } from "node:test";
 import { createApp } from "../src/app";
 import type { Bindings } from "../src/context";
 import { hashApiKey } from "../src/core/auth-hash";
+import { countTokens } from "../src/core/tokens";
 import { applyMigrations, backfillDerivedColumns } from "../src/db/migrate";
+import { flagAgedMemories, resetAgedCheckForTest } from "../src/routes/context";
 import { SqliteDb } from "../src/db/sqlite";
 import { DbError, guard } from "../src/db/types";
 
@@ -32,15 +34,18 @@ async function addUser(db: SqliteDb, id: string, opts: { role?: string; team?: s
 function client(db: SqliteDb, env: Partial<Bindings> = {}) {
   const app = createApp();
   const bindings: Bindings = { db, REQUIRE_AUTH: "true", ADMIN_API_KEY: ADMIN_KEY, RATE_LIMIT_REQUESTS: "0", ...env };
-  return async (method: string, path: string, opts: { key?: string; bearer?: string; json?: unknown; headers?: Record<string, string> } = {}) => {
+  return async (method: string, path: string, opts: { key?: string; bearer?: string; json?: unknown; raw?: string; headers?: Record<string, string> } = {}) => {
     const headers: Record<string, string> = { ...(opts.headers ?? {}) };
     if (opts.key) headers["X-API-Key"] = opts.key;
     if (opts.bearer) headers.Authorization = `Bearer ${opts.bearer}`;
     if (opts.json !== undefined) headers["Content-Type"] = "application/json";
-    const response = await app.fetch(new Request(`http://test${path}`, { method, headers, body: opts.json === undefined ? undefined : JSON.stringify(opts.json) }), bindings);
+    // 文字列のまま渡すと Request が Content-Type: text/plain を付けるので、バイト列で渡す
+    const payload = opts.raw !== undefined ? new TextEncoder().encode(opts.raw) : opts.json === undefined ? undefined : JSON.stringify(opts.json);
+    const response = await app.fetch(new Request(`http://test${path}`, { method, headers, body: payload }), bindings);
     const text = await response.text();
     let body: any = text;
     try { body = JSON.parse(text); } catch { /* JSON でない応答はそのまま */ }
+    if (opts.headers?.["x-want-headers"]) return { status: response.status, body, location: response.headers.get("Location"), allow: response.headers.get("Allow") };
     return { status: response.status, body };
   };
 }
@@ -237,4 +242,117 @@ test("回数制限（Docker 版）: 上限を超えた保存は 429", async () =
   const call = client(db, { REQUIRE_AUTH: "false", RATE_LIMIT_REQUESTS: "2", RATE_LIMIT_WINDOW: "60", CLIENT_IP_HEADER: "x-test-ip" });
   const post = () => call("POST", "/store", { json: entry("rate", "x"), headers: { "x-test-ip": "10.0.0.1" } });
   assert.deepEqual([(await post()).status, (await post()).status, (await post()).status], [200, 200, 429]);
+});
+
+test("入口の形: 違うメソッドは 405（Allow つき）、末尾の / は 307、無い経路は末尾に / があっても 404", async () => {
+  const call = client(newDb(), { REQUIRE_AUTH: "false" });
+  const h = { "x-want-headers": "1" };
+  assert.deepEqual(await call("POST", "/search?query=x", { headers: h }), { status: 405, body: { detail: "Method Not Allowed" }, location: null, allow: "GET" });
+  assert.deepEqual(await call("DELETE", "/context/p", { headers: h }), { status: 405, body: { detail: "Method Not Allowed" }, location: null, allow: "GET, POST" });
+  assert.deepEqual(await call("GET", "/search/?query=x", { headers: h }), { status: 307, body: "", location: "http://test/search?query=x", allow: null });
+  assert.equal((await call("POST", "/store/", { json: { content: "x" }, headers: h })).location, "http://test/store");
+  assert.equal((await call("GET", "/context/p/?query=x", { headers: h })).location, "http://test/context/p?query=x");
+  assert.equal((await call("GET", "/nope/")).status, 404);
+  assert.equal((await call("GET", "/")).status, 404);
+});
+
+test("本文の読み方: JSON でない Content-Type は断る。JSON の誤りは認証より先に 422、項目の誤りは認証（401）の後", async () => {
+  const db = newDb();
+  const open = client(db, { REQUIRE_AUTH: "false" });
+  const form = await open("POST", "/store", { raw: '{"content":"x"}', headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+  assert.deepEqual([form.status, form.body.detail[0].type, form.body.detail[0].input], [422, "model_attributes_type", '{"content":"x"}']);
+  assert.equal((await open("POST", "/store", { raw: '{"content":"x"}', headers: { "Content-Type": "application/vnd.x+json; charset=utf-8" } })).status, 200);
+  assert.equal((await open("POST", "/store", { raw: '{"content":"x"}' })).status, 200, "Content-Type が無ければ JSON として読む");
+  const closed = client(db);
+  const json = { "Content-Type": "application/json" };
+  assert.equal((await closed("POST", "/store", { raw: "{bad", headers: json })).body.detail[0].type, "json_invalid");
+  assert.equal((await closed("POST", "/context/p", { raw: "{bad", headers: json })).status, 422);
+  assert.deepEqual(await closed("POST", "/store", { raw: "{}", headers: json }), { status: 401, body: { detail: "API key required" } });
+  assert.equal((await closed("POST", "/store", { raw: "", headers: json })).status, 401);
+});
+
+test("特殊トークンの文字列を含む本文も保存でき、ふつうの文字として数える", async () => {
+  const call = client(newDb(), { REQUIRE_AUTH: "false" });
+  const stored = await call("POST", "/store", { json: entry("p", "GPT の終端は <|endoftext|> と書く") });
+  assert.equal(stored.status, 200);
+  assert.ok(stored.body.tokens > countTokens("GPT の終端は  と書く"));
+});
+
+test("todo の metadata: 空の配列・空のオブジェクトも「未指定」として補う（Python の not と同じ）", async () => {
+  const db = newDb();
+  const alice = await addUser(db, "alice", { projects: { p1: "member" } });
+  const call = client(db);
+  const stored = await call("POST", "/store", { key: alice, json: entry("p1", "やること", { type: "todo", metadata: { status: [], owner: {} } }) });
+  assert.equal(stored.status, 200);
+  assert.deepEqual((await call("GET", `/memory/${stored.body.id}`, { key: alice })).body.metadata, { status: "pending", owner: "alice" });
+});
+
+test("他人の key つきの記憶を supersedes で置き換えようとしたら、やり直さずに 409 で理由を返す", async () => {
+  const db = newDb();
+  const alice = await addUser(db, "alice", { projects: { p1: "member" } });
+  const bob = await addUser(db, "bob", { projects: { p1: "member" } });
+  const call = client(db);
+  const first = await call("POST", "/store", { key: alice, json: entry("p1", "アリスの記憶", { key: "k" }) });
+  let batches = 0;
+  const realBatch = db.batch.bind(db);
+  db.batch = async (statements) => { batches++; return realBatch(statements); };
+  const result = await call("POST", "/store", { key: bob, json: entry("p1", "置き換えたい", { key: "k", supersedes: [first.body.id] }) });
+  db.batch = realBatch;
+  assert.equal(result.status, 409);
+  assert.match(result.body.detail, /他の利用者/);
+  assert.equal(batches, 0, "書き込みを試みない");
+  // 本人は置き換えられる
+  const own = await call("POST", "/store", { key: alice, json: entry("p1", "置き換えた", { key: "k", supersedes: [first.body.id] }) });
+  assert.deepEqual([own.status, own.body.created, own.body.superseded_ids], [200, true, [first.body.id]]);
+});
+
+test("マイグレーション: 古い版の Python で止まっていた DB（後から足した列が無い）も開ける。v1 の形式は理由を示して断る", async () => {
+  const db = new SqliteDb(":memory:");
+  db.execScript(`CREATE TABLE memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, scope_id TEXT, type TEXT NOT NULL, content TEXT NOT NULL, summary TEXT,
+      importance REAL DEFAULT 0.5, metadata TEXT, created_by TEXT, created_at TEXT NOT NULL, expires_at TEXT, access_count INTEGER DEFAULT 0, last_accessed_at TEXT);
+    INSERT INTO memories (id, scope, scope_id, type, content, created_at, expires_at, metadata) VALUES
+      ('t1', 'project', 'old', 'todo', '未完了の todo', '2025-01-01T00:00:00', '2025-02-01T00:00:00', '{"owner": "a"}'),
+      ('t2', 'project', 'old', 'todo', '完了した todo', '2025-01-01T00:00:00', '2025-02-01T00:00:00', '{"status": "done"}'),
+      ('d1', 'project', 'old', 'decision', '古い決定', '2025-01-01T00:00:00', '2026-01-01T00:00:00', NULL),
+      ('w1', 'project', 'old', 'work', '古い作業', '2025-01-01T00:00:00', '2025-02-01T00:00:00', NULL);`);
+  assert.deepEqual(applyMigrations(db, MIGRATIONS), ["0001_initial.sql", "0002_derived_columns.sql"]);
+  assert.equal(backfillDerivedColumns(db), 4);
+  const expires = Object.fromEntries((db.raw.prepare("SELECT id, expires_at FROM memories").all() as { id: string; expires_at: string | null }[]).map((r) => [r.id, r.expires_at]));
+  assert.deepEqual(expires, { t1: null, t2: "2025-02-01T00:00:00", d1: null, w1: "2025-02-01T00:00:00" });
+  const call = client(db, { REQUIRE_AUTH: "false" });
+  const found = await call("GET", `/search?query=${encodeURIComponent("古い決定")}&scope_id=old&fallback=false`);
+  assert.deepEqual(found.body.memories.map((m: any) => [m.id, m.revision, m.deprecated, m.provisional]), [["d1", 1, false, false]]);
+  assert.equal((await call("POST", "/store", { json: entry("old", "新しい記憶", { key: "k" }) })).status, 200);
+
+  const v1 = new SqliteDb(":memory:");
+  v1.execScript("CREATE TABLE memories (id TEXT PRIMARY KEY, project_id TEXT, content TEXT)");
+  assert.throws(() => applyMigrations(v1, MIGRATIONS), /古い形式/);
+});
+
+test("保存から 1 年たった決定・知見に「要確認」の印を付ける（1 時間に 1 回。廃止済み・確認済み・作業は対象外）", async () => {
+  const db = newDb();
+  const old = "2025-01-01T00:00:00";
+  const insert = (id: string, type: string, extra = "") =>
+    db.execScript(`INSERT INTO memories (id, scope, scope_id, type, content, created_at ${extra ? ", " + extra.split("=")[0] : ""})
+                   VALUES ('${id}', 'project', 'aged', '${type}', '${id} の本文', '${old}' ${extra ? ", " + extra.split("=")[1] : ""})`);
+  insert("dec", "decision"); insert("know", "knowledge"); insert("work", "work"); insert("dep", "decision", "deprecated=1");
+  insert("checked", "decision", `review_checked_at='${new Date().toISOString().slice(0, 19)}'`);
+  db.execScript(`INSERT INTO memories (id, scope, scope_id, type, content, created_at) VALUES ('new', 'project', 'aged', 'decision', '新しい決定', '${new Date().toISOString().slice(0, 19)}')`);
+  resetAgedCheckForTest();
+  const call = client(db, { REQUIRE_AUTH: "false" });
+  const context = await call("GET", "/context/aged?query=x");
+  assert.equal(context.status, 200);
+  const flags = () => Object.fromEntries((db.raw.prepare("SELECT id, review_flag FROM memories").all() as { id: string; review_flag: string | null }[]).map((r) => [r.id, r.review_flag]));
+  assert.deepEqual(flags(), { dec: "needs_review", know: "needs_review", work: null, dep: null, checked: null, new: null });
+  assert.equal(context.body.project_decisions.find((m: any) => m.id === "dec").review_flag, "needs_review", "印を付けた同じ応答に出る");
+  assert.equal((db.raw.prepare("SELECT review_reason FROM memories WHERE id = 'dec'").get() as { review_reason: string }).review_reason, "保存から1年が経過した（まだ有効か確認する）");
+  // 1 時間たつまでは、メモリ上の時刻でも service_state の時刻でも、もう実行しない
+  db.execScript("UPDATE memories SET review_flag = NULL WHERE id = 'dec'");
+  await flagAgedMemories(db);
+  resetAgedCheckForTest();
+  await flagAgedMemories(db);
+  assert.equal(flags().dec, null);
+  resetAgedCheckForTest();
+  await flagAgedMemories(db, Date.now() + 3601 * 1000);
+  assert.equal(flags().dec, "needs_review");
 });
