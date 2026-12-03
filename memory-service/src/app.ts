@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { type AppEnv, configOf, dbOf } from "./context";
 import { HttpError } from "./core/errors";
-import { START_TIME_MS, candidatePressure } from "./core/state";
+import { candidatePressure, uptimeSeconds } from "./core/state";
 import { getContext, postContext } from "./routes/context";
 import { getMemory } from "./routes/memory";
 import { searchMemories } from "./routes/search";
@@ -19,6 +19,7 @@ export function createApp(): Hono<AppEnv> {
     return cors({ origin: origins.includes("*") ? (origin) => origin || "*" : origins, credentials: true, allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"] })(c, next);
   });
   app.use("*", async (c, next) => {
+    uptimeSeconds(); // 最初のリクエストの時点を、起動の時刻として覚える
     c.set("config", configOf(c.env));
     c.set("db", dbOf(c.env));
     await next();
@@ -32,7 +33,7 @@ export function createApp(): Hono<AppEnv> {
       service: "isac-memory",
       version: VERSION,
       auth_required: c.get("config").requireAuth,
-      uptime_seconds: Math.round((Date.now() - START_TIME_MS) / 100) / 10,
+      uptime_seconds: uptimeSeconds(),
       // 照合の候補が上限に近づいた種類（無ければ空）。上限を上げるか、古い記憶を整理する目安
       candidate_pressure: candidatePressure,
       underived_memories: rows[0]?.n ?? 0,

@@ -62,11 +62,21 @@ def comparable(memory: dict, ids: dict[str, str]) -> dict:
     return out
 
 
-def assert_same_memories(py: list[dict], ts: list[dict], py_ids: dict, ts_ids: dict, where: str) -> None:
-    """記憶の並びが同じ（順番・中身・スコア）"""
+def assert_same_memories(py: list[dict], ts: list[dict], py_ids: dict, ts_ids: dict, where: str) -> bool:
+    """記憶の並びが同じ（順番・中身・スコア）。全部を比べられたら True を返す。
+
+    短くした記憶（abridged）があると、そのトークン数は記憶の id に依って 1〜2 ずれ、残りの予算に入る記憶が変わりうる。
+    その場合は、最初の短くした記憶までを厳密に比べ、その後ろは選ばれた記憶が同じときだけ比べる（違えば False を返す）。
+    """
     a = [comparable(m, py_ids) for m in py]
     b = [comparable(m, ts_ids) for m in ts]
-    assert [m["id"] for m in a] == [m["id"] for m in b], f"{where}: 選ばれた記憶か順番が違う"
+    complete = True
+    if [m["id"] for m in a] != [m["id"] for m in b]:
+        first = next((i for i, (x, y) in enumerate(zip(a, b)) if x.get("abridged") or y.get("abridged")), None)
+        assert first is not None, f"{where}: 選ばれた記憶か順番が違う"
+        a, b, py, ts = a[:first + 1], b[:first + 1], py[:first + 1], ts[:first + 1]
+        assert [m["id"] for m in a] == [m["id"] for m in b], f"{where}: 最初の短くした記憶までの、選ばれた記憶か順番が違う"
+        complete = False
     for x, y in zip(a, b):
         if x.get("abridged") == "truncated" and y.get("abridged") == "truncated":
             # 切り詰める長さは「印（記憶の id を含む）のトークン数」で決まるので、id が違うと切る位置が数文字ずれる。
@@ -79,6 +89,7 @@ def assert_same_memories(py: list[dict], ts: list[dict], py_ids: dict, ts_ids: d
     for x, y in zip(py, ts):
         if x.get("score") is not None or y.get("score") is not None:
             assert abs(x["score"] - y["score"]) <= SCORE_TOLERANCE, f"{where}: スコアが違う {x['score']} / {y['score']}"
+    return complete
 
 
 @pytest.fixture(scope="module")
@@ -186,7 +197,7 @@ LAYERS = ["global_knowledge", "team_knowledge", "project_decisions", "project_re
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_context_matches(seeded: dict, inputs: dict, method: str) -> None:
     """/context が、クエリ・予算・絞り込みの組み合わせで同じ（選ばれる記憶・順番・短くした本文・トークン数・スコア）"""
-    checked = 0
+    checked = compared = complete = 0
     for qi, query in enumerate(inputs["queries"] + ["認証", "zzzz 該当なし"]):
         if not query:
             continue
@@ -200,9 +211,11 @@ def test_context_matches(seeded: dict, inputs: dict, method: str) -> None:
             for layer in LAYERS:
                 if layer == "global_knowledge":
                     continue  # 全体共有の記憶は、ほかのテストが入れたものが混ざるので下で別に見る
-                assert_same_memories(py.json()[layer], ts.json()[layer], seeded["py_ids"], seeded["ts_ids"], f"{method} context {qi}/{vi} {layer}")
+                compared += 1
+                complete += assert_same_memories(py.json()[layer], ts.json()[layer], seeded["py_ids"], seeded["ts_ids"], f"{method} context {qi}/{vi} {layer}")
             checked += 1
     assert checked > 50
+    assert complete >= compared * 0.9, f"全部を比べられた層が少ない（{complete}/{compared}）"
 
 
 INVALID = [

@@ -1,6 +1,15 @@
 // プロセスの中だけで持つ状態（docs/DESIGN_memory_service_ts.md §8）。Cloudflare では実行環境ごとに別々で、長くは残らない。
 
-export const START_TIME_MS = Date.now();
+let startTimeMs: number | null = null;
+
+/**
+ * 起動してからの秒数（小数 1 桁）。最初に呼ばれた時点を起動の時刻とする。
+ * Cloudflare Workers では、リクエストの外（モジュールの読み込み時）の Date.now() が 0 を返すので、読み込み時には取らない。
+ */
+export function uptimeSeconds(): number {
+  if (startTimeMs === null) startTimeMs = Date.now();
+  return Math.round((Date.now() - startTimeMs) / 100) / 10;
+}
 
 export interface CandidatePressure {
   count: number;
