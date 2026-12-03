@@ -1,0 +1,9 @@
+[project]
+name = "isac-memory-spike-py"
+version = "0.1.0"
+description = "検証用: Memory Service を Python Workers で動かせるか"
+requires-python = ">=3.13"
+dependencies = []
+
+[dependency-groups]
+dev = ["workers-py", "workers-runtime-sdk"]
