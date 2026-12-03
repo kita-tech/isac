@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS memories (
     provisional INTEGER DEFAULT 0,
     session_id TEXT,
     source TEXT,
-    tokens INTEGER
+    tokens INTEGER,
+    -- 照合を SQL の中で行うための列（保存時に text_match の normalize を通したもの）
+    content_norm TEXT,
+    tags_norm TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, scope_id, type);
