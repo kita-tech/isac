@@ -50,8 +50,15 @@ function selectWithinBudget(rows: Row[], maxTokens: number): Row[] {
 
 const COMMON_RATIO = 0.2;
 const COMMON_MIN_DOCS = 20;
+function chunks<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
 const DEFAULT_TOP_K = 50; // SQL で照合するとき、各層で Worker に返す上位の件数（予算内の選択はこの中から行う）。top_k で変えられる
-const COMPARE_TOP = 50;   // 突き合わせ（debug）で返す各層の上位の件数 // SQL で照合するとき、各層で Worker に返す上位の件数（予算内の選択はこの中から行う）
+const COMPARE_TOP = 50;   // 突き合わせ（debug）で返す各層の上位の件数
+const ID_CHUNK = 90;      // 1 文に並べる id の数（D1 は 1 文の bind が 100 個まで）
 
 interface Layer {
   name: string;
@@ -248,18 +255,23 @@ async function context(env: Env, projectId: string, body: Row): Promise<Row> {
     });
     if (mode === "mask" && selectedIds.length) {
       // 選ばれた記憶の本文だけを読む
-      const res = await env.DB.prepare(`SELECT id, content FROM memories WHERE id IN (${selectedIds.map(() => "?").join(",")})`)
-        .bind(...selectedIds).all<{ id: string; content: string }>();
-      rowsRead += res.meta.rows_read ?? 0;
-      const content = new Map(res.results.map((r) => [r.id, r.content]));
+      const content = new Map<string, string>();
+      const results = await env.DB.batch<{ id: string; content: string }>(chunks(selectedIds, ID_CHUNK).map((ids) =>
+        env.DB.prepare(`SELECT id, content FROM memories WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids)));
+      for (const res of results) {
+        rowsRead += res.meta.rows_read ?? 0;
+        for (const r of res.results) content.set(r.id, r.content);
+      }
       for (const l of layers) for (const m of out[l.name]) m.content = content.get(m.id);
     }
     if (selectedIds.length && !body.no_update) {
-      const upd = await env.DB.prepare(
-        `UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN (${selectedIds.map(() => "?").join(",")})`,
-      ).bind(now, ...selectedIds).run();
-      rowsRead += upd.meta.rows_read ?? 0;
-      rowsWritten += upd.meta.rows_written ?? 0;
+      const results = await env.DB.batch(chunks(selectedIds, ID_CHUNK).map((ids) =>
+        env.DB.prepare(`UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN (${ids.map(() => "?").join(",")})`)
+          .bind(now, ...ids)));
+      for (const upd of results) {
+        rowsRead += upd.meta.rows_read ?? 0;
+        rowsWritten += upd.meta.rows_written ?? 0;
+      }
     }
   }
   return {
@@ -294,6 +306,8 @@ export default {
         // 検証用: batch の中の「条件を確かめる文」が失敗したら、同じ batch の他の書き込みも取り消されるか。
         // body: {id, expect_revision}。id の記憶の access_count が expect_revision と同じときだけ、+1 して印の記憶を足す
         const body = (await request.json()) as Row;
+        // 入力の誤りで batch が失敗しても「取り消された」と同じ応答になるので、先に断る
+        if (typeof body.id !== "string" || !Number.isInteger(body.expect_revision)) return json({ error: "id と expect_revision が要る" }, 400);
         const marker = `guard-${crypto.randomUUID().slice(0, 8)}`;
         let error: string | null = null;
         try {
@@ -312,7 +326,7 @@ export default {
           `SELECT (SELECT access_count FROM memories WHERE id = ?) AS access_count, (SELECT COUNT(*) FROM memories WHERE id = ?) AS marker_rows`,
         ).bind(body.id, marker).all();
         if (!error) await env.DB.prepare(`DELETE FROM memories WHERE id = ?`).bind(marker).run();
-        return json({ error, ...after.results[0] });
+        return json({ error, guard_failed: !!error && error.includes("CHECK constraint failed"), ...after.results[0] });
       }
       if (path === "/time-test") {
         // 検証用: 1 つのリクエストの中で、CPU を使っている間に時計が進むか（Workers は進まない。Node は進む）

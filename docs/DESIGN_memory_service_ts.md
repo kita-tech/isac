@@ -102,6 +102,8 @@ interface Db {
 - **エラーの種類を差し込み口で揃える**。同じ失敗でも文面が環境で違う（✅ 条件の確認の失敗は、D1 では
   `D1_ERROR: CHECK constraint failed: ok = 1: SQLITE_CONSTRAINT ...`、`node:sqlite` では `CHECK constraint failed: ok = 1`）。
   差し込み口が `DbError`（`kind`: `guard` = 条件の確認の失敗 / `unique` = 一意制約の違反 / `other`）に直して投げ、アプリ本体は文面を見ない。
+- **2 つの差し込み口は、受け付けない値も揃える**。D1 は bind の `undefined` を型エラーで断る。SQLite 向けの差し込み口も同じく断る
+  （黙って NULL にすると、Docker 版で通ったコードが Cloudflare 版で落ちる。PR 前の `/code-review` の指摘）。
 - **1 往復で済む問い合わせにまとめる**。D1 では問い合わせ 1 回がネットワークの 1 往復になる。今の `list_auto_changes` は
   変更 1 件ごとに 1〜2 回問い合わせている（N+1）ので、`IN` や結合でまとめて読む形に書き直す。
 

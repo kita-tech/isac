@@ -86,6 +86,9 @@ def tail() -> None:
         v = by[label]
         cpu = [x[0] for x in v if x[0] is not None]
         out = collections.Counter(x[2] for x in v)
+        if not cpu:
+            print(f"{label:22} n={len(v):3} CPU 時間の記録なし {dict(out)}")
+            continue
         print(f"{label:22} n={len(v):3} CPU 中央値 {statistics.median(cpu):6.1f} ms 最大 {max(cpu):4} ms "
               f"経過 中央値 {statistics.median(x[1] for x in v):6.1f} ms {dict(out)}")
 

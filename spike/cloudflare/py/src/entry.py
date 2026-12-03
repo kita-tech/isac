@@ -55,7 +55,7 @@ async def store(db, entries: list[dict]) -> dict:
     for e in entries:
         await stmt.bind(
             e.get("id") or uuid.uuid4().hex[:8], e["scope"], n(e.get("scope_id")), e["type"], e["content"],
-            e.get("importance", 0.5), json.dumps(e.get("metadata") or {}), n(e.get("category")),
+            e["importance"] if e.get("importance") is not None else 0.5, json.dumps(e.get("metadata") or {}), n(e.get("category")),
             json.dumps(e.get("tags") or [], ensure_ascii=False), e.get("created_at") or now, len(e["content"]) // 4,
         ).run()
     return {"stored": len(entries)}

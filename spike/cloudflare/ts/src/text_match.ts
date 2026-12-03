@@ -1,4 +1,4 @@
-// memory-service/text_match.py の移植（挙動を変えない。bench/parity.py が Python 版と順位・スコアを突き合わせる）。
+// memory-service/text_match.py の移植（挙動を変えない。bench/bench.py parity が Python 版と順位・スコアを突き合わせる）。
 
 const MAX_TERMS = 40;
 const SUBTERM_WEIGHT = 0.5;

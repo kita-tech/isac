@@ -8,8 +8,11 @@ class Statement {
   constructor(private db: DatabaseSync, private sql: string, private params: Param[] = []) {}
 
   bind(...params: unknown[]): Statement {
-    // D1 は true / false を 1 / 0 として受け取る。node:sqlite は boolean を受け取らないので合わせる
-    return new Statement(this.db, this.sql, params.map((p) => (typeof p === "boolean" ? Number(p) : (p ?? null))) as Param[]);
+    // D1 は true / false を 1 / 0 として受け取る。node:sqlite は boolean を受け取らないので合わせる。
+    // undefined は D1 が型エラーで断るので、ここでも断る（黙って NULL にすると、Docker で通ったコードが Cloudflare で落ちる）
+    const i = params.findIndex((p) => p === undefined);
+    if (i >= 0) throw new TypeError(`D1_TYPE_ERROR: Type 'undefined' not supported for value 'undefined'（bind の ${i + 1} 番目）`);
+    return new Statement(this.db, this.sql, params.map((p) => (typeof p === "boolean" ? Number(p) : p)) as Param[]);
   }
 
   private exec() {
