@@ -1552,13 +1552,25 @@ isac backup --list    # 一覧
 gunzip -c ~/.isac/backups/memory-YYYYmmdd-HHMMSS.db.gz > /tmp/restore.db
 # サービス停止（コンテナは消さない）
 docker compose -f memory-service/docker-compose.yml stop
-# バックアップからリストア（前の WAL のファイルが残っていれば消す。ファイルをコピーするだけなので、イメージは何でもよい）
+# バックアップからリストア（前の WAL のファイルを消してから置く。rm -f は必ず実行する。ファイルをコピーするだけなので、イメージは何でもよい）
 docker run --rm -v isac-memory-data:/data -v /tmp:/in node:24-bookworm-slim \
   sh -c 'rm -f /data/memory.db-wal /data/memory.db-shm && cp /in/restore.db /data/memory.db'
 # サービス再開
 docker compose -f memory-service/docker-compose.yml start
 rm /tmp/restore.db
 ```
+
+**`rm -f` は必ず実行する**。最後の停止が強制終了だったとき（`docker kill`、`docker compose stop` が 10 秒で止まらなかったとき、ホストの電源断）は、
+ボリュームに前の `memory.db-wal` が残る。残したまま写しを置くと、起動時に古い WAL が写しに混ざり、バックアップより後の記憶が残る（戻っていない）か、
+データベースが壊れる。戻っていない場合は、サービスは普通に起動してエラーも出ないので気づけない。普通に止まれば WAL は残らないが、見分けにくいので常に消す。
+
+**戻した後に確かめる**: 整合性の検査が `ok` を返すことと、バックアップより後に保存した記憶が検索に出ないこと。
+
+```bash
+docker exec isac-memory node --no-warnings -e 'const {DatabaseSync}=require("node:sqlite");console.log(JSON.stringify(new DatabaseSync("/data/memory.db",{readOnly:true}).prepare("PRAGMA integrity_check").all()))'    # [{"integrity_check":"ok"}] と出ればよい
+```
+
+確かめた範囲（✅ と ⚠️）は [memory-service/README.md](../memory-service/README.md) の「バックアップと戻し方」。
 
 ### 期限切れデータのクリーンアップ
 
