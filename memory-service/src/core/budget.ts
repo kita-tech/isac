@@ -25,31 +25,72 @@ export interface BudgetItem {
   abridged?: string | null;
 }
 
+/** 短くするときに要る中身（本文と要約） */
+export interface BudgetBody {
+  content: string;
+  summary?: string | null;
+  summary_source?: string | null;
+}
+
+export interface BudgetPick {
+  id: string;
+  tokens: number;
+  /** 短くした本文（短くしていなければ null。そのときは元の本文を使う） */
+  content: string | null;
+  abridged: "summary" | "truncated" | null;
+}
+
 /**
  * 関連の強い順に並んだ記憶から、トークン予算内に収まるものを選ぶ。予算を超える記憶で打ち切らず、
  * 書き手の要約に置き換えるか（abridged="summary"）、先頭から切り詰めて入れる（abridged="truncated"）。
+ *
+ * 候補は id とトークン数だけでよい。本文と要約が要るのは短くする記憶だけで、bodyOf で取り出す。
+ * bodyOf が undefined を返したら（まだ読んでいない）、その id を need で返す。呼び出し側が読んでからやり直す。
  */
-export function selectWithinBudget<T extends BudgetItem>(memories: T[], maxTokens: number): T[] {
-  if (maxTokens <= 0) return [];
+export function planWithinBudget(
+  candidates: { id: string; tokens: number }[],
+  maxTokens: number,
+  bodyOf: (id: string) => BudgetBody | undefined,
+): { picks: BudgetPick[] } | { need: string } {
+  if (maxTokens <= 0) return { picks: [] };
   const perItem = Math.max(BUDGET_MIN_TRUNCATED_TOKENS, Math.trunc(maxTokens * BUDGET_PER_ITEM_RATIO));
-  const selected: T[] = [];
+  const picks: BudgetPick[] = [];
   let total = 0;
-  for (let memory of memories) {
+  for (const candidate of candidates) {
     const remaining = maxTokens - total;
-    if (remaining < Math.min(memory.tokens, BUDGET_MIN_TRUNCATED_TOKENS)) continue;
+    if (remaining < Math.min(candidate.tokens, BUDGET_MIN_TRUNCATED_TOKENS)) continue;
     const limit = Math.min(perItem, remaining);
-    if (memory.tokens > limit) {
+    let pick: BudgetPick = { id: candidate.id, tokens: candidate.tokens, content: null, abridged: null };
+    if (candidate.tokens > limit) {
       if (limit < BUDGET_MIN_TRUNCATED_TOKENS) continue;
-      const summaryContent = pyRstrip(memory.summary ?? "") + SUMMARY_MARK.replace("{id}", memory.id);
-      if (memory.summary_source === "writer" && memory.summary && countTokens(summaryContent) <= limit) {
-        memory = { ...memory, content: summaryContent, tokens: countTokens(summaryContent), abridged: "summary" };
+      const body = bodyOf(candidate.id);
+      if (body === undefined) return { need: candidate.id };
+      const summaryContent = pyRstrip(body.summary ?? "") + SUMMARY_MARK.replace("{id}", candidate.id);
+      if (body.summary_source === "writer" && body.summary && countTokens(summaryContent) <= limit) {
+        pick = { id: candidate.id, tokens: countTokens(summaryContent), content: summaryContent, abridged: "summary" };
       } else {
-        const content = truncateToTokens(memory.content, limit, memory.id);
-        memory = { ...memory, content, tokens: countTokens(content), abridged: "truncated" };
+        const content = truncateToTokens(body.content, limit, candidate.id);
+        pick = { id: candidate.id, tokens: countTokens(content), content, abridged: "truncated" };
       }
     }
-    selected.push(memory);
-    total += memory.tokens;
+    picks.push(pick);
+    total += pick.tokens;
   }
-  return selected;
+  return { picks };
+}
+
+/** 予算を超える記憶が「短くする候補」になりうる大きさか（先読みする記憶を選ぶのに使う） */
+export function perItemLimit(maxTokens: number): number {
+  return Math.max(BUDGET_MIN_TRUNCATED_TOKENS, Math.trunc(maxTokens * BUDGET_PER_ITEM_RATIO));
+}
+
+/** planWithinBudget の、中身が手元にあるとき用の形（Python 版の select_within_budget と同じ入出力） */
+export function selectWithinBudget<T extends BudgetItem>(memories: T[], maxTokens: number): T[] {
+  const byId = new Map(memories.map((m) => [m.id, m]));
+  const plan = planWithinBudget(memories, maxTokens, (id) => byId.get(id));
+  if ("need" in plan) throw new Error("unreachable");
+  return plan.picks.map((p) => {
+    const memory = byId.get(p.id)!;
+    return p.abridged ? { ...memory, content: p.content!, tokens: p.tokens, abridged: p.abridged } : memory;
+  });
 }

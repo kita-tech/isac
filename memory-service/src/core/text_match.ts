@@ -79,3 +79,48 @@ export function rankDetailed<T>(
   scored.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   return scored.map(([s, , it, m]) => [s, it, m]);
 }
+
+/** SQL が返す「語ごとの一致の印」。語 1 つにつき 1 文字で、'2' = タグに含む、'1' = 本文に含む、'0' = 含まない */
+export type TermMask = string;
+
+/**
+ * 印の SQL の式（語の数だけ並べる。語は ?1〜?N で渡す）。content_norm / tags_norm は保存時に正規化してある列。
+ * 語が無ければ空文字を返す式になる。
+ */
+export function maskSql(termCount: number): string {
+  if (termCount === 0) return "''";
+  return Array.from({ length: termCount }, (_, i) =>
+    `(CASE WHEN instr(COALESCE(tags_norm, ''), ?${i + 1}) > 0 THEN '2' WHEN instr(COALESCE(content_norm, ''), ?${i + 1}) > 0 THEN '1' ELSE '0' END)`,
+  ).join(" || ");
+}
+
+/** 本文とタグから印を作る（SQL の式と同じ結果。テストと、SQL を通さない経路で使う） */
+export function maskOf(terms: [string, number][], text: string, tags: string[]): TermMask {
+  const body = normalize(text);
+  const tagText = normalize((tags ?? []).join(" "));
+  return terms.map(([t]) => (tagText.includes(t) ? "2" : body.includes(t) ? "1" : "0")).join("");
+}
+
+/**
+ * 印から、各候補のスコアと一致した語を計算する（rankDetailed と同じ計算。候補の本文を読まずに済ませるためのもの）。
+ * 戻り値は候補と同じ順・同じ長さで、一致しない候補は score が 0。
+ */
+export function scoreMasks(terms: [string, number][], masks: TermMask[]): { score: number; matched: string[] }[] {
+  const n = masks.length;
+  const df = terms.map((_, t) => {
+    let c = 0;
+    for (const m of masks) if (m[t] !== "0") c++;
+    return n >= COMMON_MIN_DOCS && c > n * COMMON_RATIO ? 0 : c;
+  });
+  const idf = df.map((d) => (d === 0 ? 0 : Math.log(1.0 + n / d)));
+  return masks.map((m) => {
+    let score = 0;
+    const matched: string[] = [];
+    for (let t = 0; t < terms.length; t++) {
+      if (df[t] === 0 || m[t] === "0") continue;
+      score += terms[t][1] * idf[t] * (m[t] === "2" ? TAG_BONUS : 1);
+      matched.push(terms[t][0]);
+    }
+    return { score, matched };
+  });
+}

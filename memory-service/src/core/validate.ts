@@ -15,7 +15,7 @@ type Field =
   | { kind: "str"; min?: number; max?: number; pattern?: string }
   | { kind: "enum"; values: readonly string[] }
   | { kind: "float"; ge?: number; le?: number }
-  | { kind: "int" }
+  | { kind: "int"; ge?: number; le?: number }
   | { kind: "bool" }
   | { kind: "strList" }
   | { kind: "dict" }
@@ -91,17 +91,23 @@ function checkField(field: Field, input: unknown, loc: (string | number)[], erro
       return value;
     }
     case "int": {
+      let value: number;
       if (typeof input === "number") {
         if (!Number.isInteger(input)) return fail("int_from_float", "Input should be a valid integer, got a number with a fractional part");
-        return input;
-      }
-      if (typeof input === "boolean") return input ? 1 : 0;
-      if (typeof input === "string") {
+        value = input;
+      } else if (typeof input === "boolean") value = input ? 1 : 0;
+      else if (typeof input === "string") {
         const text = input.trim();
         if (!/^[+-]?\d+(\.0*)?$/.test(text)) return fail("int_parsing", "Input should be a valid integer, unable to parse string as an integer");
-        return Number(text.replace(/\.0*$/, ""));
+        value = Number(text.replace(/\.0*$/, ""));
+      } else return fail("int_type", "Input should be a valid integer");
+      if (field.ge !== undefined && !(value >= field.ge)) {
+        return fail("greater_than_equal", `Input should be greater than or equal to ${field.ge}`, { ge: field.ge });
       }
-      return fail("int_type", "Input should be a valid integer");
+      if (field.le !== undefined && !(value <= field.le)) {
+        return fail("less_than_equal", `Input should be less than or equal to ${field.le}`, { le: field.le });
+      }
+      return value;
     }
     case "bool": {
       if (typeof input === "boolean") return input;
@@ -281,3 +287,50 @@ export const DeprecateRequestModel: Model = {
   deprecated: { field: { kind: "bool" }, required: true },
   superseded_by: optStr(),
 };
+
+// ---- クエリ文字列のモデル（GET のエンドポイント。値は文字列で届き、ここで変換する） ----
+
+export const ContextQueryModel: Model = {
+  query: { field: { kind: "str" }, required: true },
+  max_tokens: { field: { kind: "int" }, default: () => 2000 },
+  category: optCategory,
+  include_deprecated: flag,
+  session_id: optStr(),
+  owner: optStr(),
+  debug: flag,
+  include_edit_logs: flag,
+};
+
+export const SearchQueryModel: Model = {
+  query: { field: { kind: "str" }, required: true },
+  scope: { field: { kind: "enum", values: MEMORY_SCOPES }, nullable: true },
+  scope_id: optStr(),
+  type: { field: { kind: "enum", values: MEMORY_TYPES }, nullable: true },
+  category: optCategory,
+  tags: optStr(),
+  include_deprecated: flag,
+  source: optStr(),
+  session_id: optStr(),
+  provisional: { field: { kind: "bool" }, nullable: true },
+  fallback: { field: { kind: "bool" }, default: () => true },
+  review_flag: optStr(undefined, { pattern: "^needs_review$" }),
+  limit: { field: { kind: "int", le: 100 }, default: () => 10 },
+  offset: { field: { kind: "int", ge: 0 }, default: () => 0 },
+};
+
+export interface SearchQuery {
+  query: string;
+  scope: string | null;
+  scope_id: string | null;
+  type: string | null;
+  category: string | null;
+  tags: string | null;
+  include_deprecated: boolean;
+  source: string | null;
+  session_id: string | null;
+  provisional: boolean | null;
+  fallback: boolean;
+  review_flag: string | null;
+  limit: number;
+  offset: number;
+}

@@ -1,0 +1,47 @@
+# TypeScript 版のテスト用（Python 版のテスト用は docker-compose.test.yml。ポートを分けて、同時に動かせるようにする）
+#   memory-test-ts:      認証なし。ポート 8300
+#   memory-test-ts-auth: 認証あり。ポート 8301
+
+services:
+  memory-test-ts:
+    build:
+      context: .
+      dockerfile: Dockerfile.ts
+    container_name: isac-memory-test-ts
+    ports:
+      - "127.0.0.1:8300:8000"
+    volumes:
+      - memory-test-ts-data:/data
+    environment:
+      - REQUIRE_AUTH=false
+      - ADMIN_API_KEY=isac_test_admin_key_12345
+      - RATE_LIMIT_REQUESTS=999999
+      - CANDIDATE_WARN_RATIO=0
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch(process.argv[1]).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 3s
+
+  memory-test-ts-auth:
+    build:
+      context: .
+      dockerfile: Dockerfile.ts
+    container_name: isac-memory-test-ts-auth
+    ports:
+      - "127.0.0.1:8301:8000"
+    volumes:
+      - memory-test-ts-auth-data:/data
+    environment:
+      - REQUIRE_AUTH=true
+      - ADMIN_API_KEY=isac_test_admin_key_12345
+      - RATE_LIMIT_REQUESTS=999999
+    restart: "no"
+
+volumes:
+  memory-test-ts-data:
+    name: isac-memory-test-ts-data
+  memory-test-ts-auth-data:
+    name: isac-memory-test-ts-auth-data
