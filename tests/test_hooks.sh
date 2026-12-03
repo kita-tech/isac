@@ -692,6 +692,26 @@ printf 'memory_service_url: %s   # 共有のサーバー\r\n' "$MEMORY_SERVICE_U
 OUTPUT=$(cd "$TEST_DIR" && env -u MEMORY_SERVICE_URL ISAC_GLOBAL_DIR="$CMT_HOME" ISAC_SKIP_UPDATE_CHECK=1 bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "Memory connected" "memory_service_url の行末コメントと CRLF を取り除いて接続する"
 
+# テスト1d4: 更新の通知は、キャッシュの最新版が手元の履歴に含まれていれば出さない
+#   git pull の後はキャッシュ（最大24時間）が古いハッシュのまま残る。ハッシュの一致だけで比べると、
+#   手元のほうが新しいのに「Update available」と出ていた
+UPD_HOME="$TEST_DIR/upd-isac"
+mkdir -p "$UPD_HOME"
+printf 'memory_service_url: %s\n' "$MEMORY_SERVICE_URL" > "$UPD_HOME/config.yaml"
+OLDER_HEAD=$(git -C "$SCRIPT_DIR" rev-list --max-count=1 --skip=1 HEAD 2>/dev/null | head -c 7)
+if [ -n "$OLDER_HEAD" ]; then
+    echo "$OLDER_HEAD" > "$UPD_HOME/.version_cache"
+    OUTPUT=$(cd "$TEST_DIR" && env -u ISAC_SKIP_UPDATE_CHECK ISAC_GLOBAL_DIR="$UPD_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
+    assert_not_contains "$OUTPUT" "Update available" "キャッシュの最新版が手元より古い（git pull 後）なら更新を通知しない"
+fi
+git -C "$SCRIPT_DIR" rev-parse --short=7 HEAD > "$UPD_HOME/.version_cache"
+OUTPUT=$(cd "$TEST_DIR" && env -u ISAC_SKIP_UPDATE_CHECK ISAC_GLOBAL_DIR="$UPD_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
+assert_not_contains "$OUTPUT" "Update available" "キャッシュの最新版と手元が同じなら更新を通知しない"
+# 手元の履歴に無いハッシュ（リモートが先に進んでいる）なら通知する
+echo "0000000" > "$UPD_HOME/.version_cache"
+OUTPUT=$(cd "$TEST_DIR" && env -u ISAC_SKIP_UPDATE_CHECK ISAC_GLOBAL_DIR="$UPD_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "Update available" "手元の履歴に無い最新版がキャッシュにあれば更新を通知する"
+
 # テスト1e: _memory.sh が無いプロジェクト（isac init 前）でも、~/.isac/hooks から読むか素の curl で動く
 OUTPUT=$(cd "$TEST_DIR" && echo '{"prompt":"テスト"}' | ISAC_GLOBAL_DIR=/nonexistent bash -c 'D=$(mktemp -d); cp "'"$HOOKS_DIR"'/on-prompt.sh" "'"$HOOKS_DIR"'/_log.sh" "'"$HOOKS_DIR"'/resolve-project.sh" "$D/"; bash "$D/on-prompt.sh"; echo "rc=$?"; rm -rf "$D"' 2>/dev/null | tail -1)
 assert_equals "rc=0" "$OUTPUT" "_memory.sh が無くてもフックは止まらない"

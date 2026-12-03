@@ -1118,14 +1118,21 @@ cmd_status() {
         remote_head=$(get_remote_version "${use_cache}")
 
         if [ -n "${remote_head}" ]; then
-            if [ "${local_head}" = "${remote_head}" ]; then
+            # キャッシュの最新版が手元の履歴に含まれていれば、手元のほうが同じか新しい
+            # （git pull の後はキャッシュが古いまま残るので、ハッシュの一致だけで比べると更新ありと誤判定する）
+            if [ "${local_head}" = "${remote_head}" ] || \
+               git -C "${ISAC_SOURCE_DIR}" merge-base --is-ancestor "${remote_head}" HEAD 2>/dev/null; then
                 echo -e "  Status: ${GREEN}✓ Up to date${NC}"
             else
                 # コミット差を計算
                 git -C "${ISAC_SOURCE_DIR}" fetch origin main --quiet 2>/dev/null || true
                 commits_behind=$(git -C "${ISAC_SOURCE_DIR}" rev-list --count HEAD..origin/main 2>/dev/null || echo "?")
-                echo -e "  Status: ${YELLOW}⚠ Update available${NC} (${commits_behind} commits behind)"
-                echo -e "  Remote: ${remote_head}"
+                if [ "${commits_behind}" = "0" ]; then
+                    echo -e "  Status: ${GREEN}✓ Up to date${NC}"
+                else
+                    echo -e "  Status: ${YELLOW}⚠ Update available${NC} (${commits_behind} commits behind)"
+                    echo -e "  Remote: ${remote_head}"
+                fi
             fi
         else
             echo -e "  Status: ${CYAN}? Could not check remote${NC}"

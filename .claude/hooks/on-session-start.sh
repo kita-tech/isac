@@ -68,7 +68,10 @@ elif [ -e "${ISAC_SOURCE_DIR}/.git" ] && [ -f "${ISAC_CACHE_FILE}" ]; then
     CACHED_REMOTE=$(cat "${ISAC_CACHE_FILE}" 2>/dev/null || true)
 
     if [ -n "${LOCAL_HEAD}" ] && [ -n "${CACHED_REMOTE}" ]; then
-        if [ "${LOCAL_HEAD}" = "${CACHED_REMOTE}" ]; then
+        # キャッシュの最新版が手元の履歴に含まれていれば、手元のほうが同じか新しい
+        # （git pull の後はキャッシュが古いまま残るので、ハッシュの一致だけで比べると更新ありと誤判定する）
+        if [ "${LOCAL_HEAD}" = "${CACHED_REMOTE}" ] || \
+           git -C "${ISAC_SOURCE_DIR}" merge-base --is-ancestor "${CACHED_REMOTE}" HEAD 2>/dev/null; then
             UPDATE_STATUS="up_to_date"
         else
             UPDATE_STATUS="update_available"

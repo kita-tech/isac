@@ -198,6 +198,20 @@ if [ -f "$CACHE_FILE" ]; then
     fi
 fi
 
+# 4-4. キャッシュの最新版が手元より古い（git pull の後）なら「Up to date」と表示する
+#      ハッシュの一致だけで比べていたので「⚠ Update available (0 commits behind)」と出ていた
+OLDER_HEAD=$(git -C "$SCRIPT_DIR" rev-list --max-count=1 --skip=1 HEAD 2>/dev/null | head -c 7)
+if [ -n "$OLDER_HEAD" ]; then
+    echo "$OLDER_HEAD" > "$CACHE_FILE"
+    STALE_OUTPUT=$("$ISAC_CMD" status 2>&1)
+    if echo "$STALE_OUTPUT" | grep -q "Up to date" && ! echo "$STALE_OUTPUT" | grep -q "Update available"; then
+        test_pass "キャッシュの最新版が手元より古いなら Up to date と表示する"
+    else
+        test_fail "古いキャッシュでの更新表示" "$(echo "$STALE_OUTPUT" | grep -E 'Status:|Remote:' | head -2)"
+    fi
+    rm -f "$CACHE_FILE"
+fi
+
 echo ""
 
 # ========================================
