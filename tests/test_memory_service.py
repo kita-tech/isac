@@ -1811,7 +1811,7 @@ class TestSecurity:
 
     def test_large_content_handling(self):
         """非常に大きなコンテンツ（1MB）は422で拒否される"""
-        # 1MBのコンテンツを生成（上限65,536文字を大幅に超過）
+        # 1MBのコンテンツを生成（上限10,000文字を大幅に超過）
         large_content = "A" * (1024 * 1024)
 
         response = requests.post(f"{BASE_URL}/store", json={
@@ -1826,7 +1826,7 @@ class TestSecurity:
         data = response.json()
         detail = data["detail"]
         assert detail["current_length"] == 1024 * 1024
-        assert detail["max_length"] == 65536
+        assert detail["max_length"] == 10000
         assert "hint" in detail
 
     def test_unicode_normalization(self):
@@ -2755,7 +2755,7 @@ class TestSpecialCharactersComprehensive:
         assert get_response.json()["content"] == "更新後コンテンツ"
 
     def test_update_content_over_max_rejected(self):
-        """PATCH で 65,536文字超のコンテンツ更新は422で拒否される"""
+        """PATCH で 10,000文字超のコンテンツ更新は422で拒否される"""
         # 初期データ作成
         response = requests.post(f"{BASE_URL}/store", json={
             "content": "初期コンテンツ",
@@ -2769,12 +2769,102 @@ class TestSpecialCharactersComprehensive:
         # 上限超のコンテンツで更新
         update_response = requests.patch(
             f"{BASE_URL}/memory/{memory_id}",
-            json={"content": "A" * 65537}
+            json={"content": "A" * 10001}
         )
         assert update_response.status_code == 422
         detail = update_response.json()["detail"]
-        assert detail["current_length"] == 65537
-        assert detail["max_length"] == 65536
+        assert detail["current_length"] == 10001
+        assert detail["max_length"] == 10000
+
+
+class TestContentLengthLimit:
+    """本文の上限（10,000 文字。コードポイントで数える）は、書き込むすべての経路で同じ。
+
+    Cloudflare D1 は SQL 文 1 つが 99,999 バイトまでで、上限を超える長さの記憶があると、書き出したファイルを戻せなくなる
+    （docs/TEAM_SHARING.md 6.4）。
+    """
+
+    LIMIT = 10000
+
+    def _entry(self, content):
+        return {"content": content, "type": "knowledge", "scope": "project", "scope_id": f"len-{uuid.uuid4().hex[:8]}",
+                "category": "other", "tags": ["len"]}
+
+    @pytest.mark.parametrize("char", ["a", "あ", "🎉", "'"])
+    def test_store_boundary(self, char):
+        """ちょうど上限の本文は保存でき、同じ本文が読める。1 文字超えると 422（絵文字も 1 文字と数える）"""
+        ok = requests.post(f"{BASE_URL}/store", json=self._entry(char * self.LIMIT))
+        assert ok.status_code == 200, ok.text[:200]
+        assert requests.get(f"{BASE_URL}/memory/{ok.json()['id']}").json()["content"] == char * self.LIMIT
+        over = requests.post(f"{BASE_URL}/store", json=self._entry(char * (self.LIMIT + 1)))
+        assert over.status_code == 422
+        detail = over.json()["detail"]
+        assert (detail["current_length"], detail["max_length"]) == (self.LIMIT + 1, self.LIMIT)
+        assert "10,000文字以内" in detail["message"]
+
+    @pytest.mark.parametrize("char,expanded", [("㍿", 4), ("ﷺ", 18), ("İ", 2)])
+    def test_normalized_length_is_limited_too(self, char, expanded):
+        """正規化（NFKC と小文字化）で文字数が増える文字は、正規化した後の長さも上限で見る。
+
+        本文が上限内でも、検索用の写し（content_norm）が何倍にもなると、D1 の SQL 文の上限を超える。
+        """
+        fit = self.LIMIT // expanded
+        ok = requests.post(f"{BASE_URL}/store", json=self._entry(char * fit))
+        assert ok.status_code == 200, ok.text[:200]
+        over = requests.post(f"{BASE_URL}/store", json=self._entry(char * (fit + 1)))
+        assert over.status_code == 422
+        detail = over.json()["detail"]
+        assert (detail["current_length"], detail["content_length"], detail["max_length"]) == ((fit + 1) * expanded, fit + 1, self.LIMIT)
+        assert "正規化" in detail["message"] and "…" in detail["hint"]
+        mid = ok.json()["id"]
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": char * (fit + 1)}).status_code == 422
+        assert requests.get(f"{BASE_URL}/memory/{mid}").json()["content"] == char * fit
+        imported = requests.post(f"{BASE_URL}/import", json={"memories": [
+            {"id": f"norm-{uuid.uuid4().hex[:8]}", "content": char * (fit + 1), "type": "work", "scope": "project", "scope_id": "len-norm"}]})
+        assert imported.json()["imported"] == 0 and len(imported.json()["skipped_too_long"]) == 1
+
+    def test_ellipsis_counts_three_after_normalization(self):
+        """「…」は正規化で「...」になる（ふつうの文章にも出る文字）。9,900 字 + 「…」34 個は通り、35 個は 422"""
+        body = "あ" * 9898
+        assert requests.post(f"{BASE_URL}/store", json=self._entry(body + "…" * 34)).status_code == 200      # 9898 + 102 = 10000
+        over = requests.post(f"{BASE_URL}/store", json=self._entry(body + "…" * 35))                           # 9898 + 105 = 10003
+        assert over.status_code == 422
+        assert (over.json()["detail"]["current_length"], over.json()["detail"]["content_length"]) == (10003, 9933)
+
+    def test_patch_boundary(self):
+        """PATCH も同じ上限。超えたときは本文が変わらず、版も増えない"""
+        mid = requests.post(f"{BASE_URL}/store", json=self._entry("初め")).json()["id"]
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "あ" * self.LIMIT}).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "あ" * (self.LIMIT + 1)}).status_code == 422
+        m = requests.get(f"{BASE_URL}/memory/{mid}").json()
+        assert (m["content"], m["revision"]) == ("あ" * self.LIMIT, 2)
+
+    def test_batch_rejects_whole_batch(self):
+        """/batch は、上限を超える本文が 1 件でもあれば全体を断り、ほかの操作も書かれない"""
+        fine = self._entry("上限内 batch-len")
+        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+            {"op": "store", "entry": fine},
+            {"op": "store", "entry": {**self._entry("あ" * (self.LIMIT + 1)), "scope_id": fine["scope_id"]}},
+        ]})
+        assert r.status_code == 422, r.text[:200]
+        found = requests.get(f"{BASE_URL}/search", params={"query": "batch-len", "scope_id": fine["scope_id"], "fallback": "false"}).json()
+        assert found["memories"] == []
+        ok = requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "store", "entry": self._entry("あ" * self.LIMIT)}]})
+        assert ok.status_code == 200
+
+    def test_import_skips_over_limit(self):
+        """/import は、上限を超える項目だけを飛ばし、ちょうど上限の項目とほかの項目は入れる"""
+        pid = f"len-{uuid.uuid4().hex[:8]}"
+        item = lambda mid, content: {"id": mid, "content": content, "type": "work", "scope": "project", "scope_id": pid}
+        ids = [f"{pid}-{name}" for name in ("fit", "over", "short")]
+        r = requests.post(f"{BASE_URL}/import", json={"memories": [
+            item(ids[0], "あ" * self.LIMIT), item(ids[1], "あ" * (self.LIMIT + 1)), item(ids[2], "短い")]})
+        assert r.status_code == 200 and r.json() == {"imported": 2, "skipped_too_long": [ids[1]]}
+        assert [requests.get(f"{BASE_URL}/memory/{i}").status_code for i in ids] == [200, 404, 200]
+        # 飛ばした項目が無ければ、応答は今までどおり imported だけ。id の無い長い項目は null で知らせる
+        assert requests.post(f"{BASE_URL}/import", json={"memories": [item(ids[2], "短い")]}).json() == {"imported": 1}
+        no_id = {"content": "あ" * (self.LIMIT + 1), "type": "work", "scope": "project", "scope_id": pid}
+        assert requests.post(f"{BASE_URL}/import", json={"memories": [no_id]}).json() == {"imported": 0, "skipped_too_long": [None]}
 
 
 class TestUpdateImmutableFields:

@@ -3,10 +3,10 @@
 import { type Ctx, currentUser, readBody } from "../context";
 import type { CurrentUser } from "../core/auth";
 import { actorOf, contentNotEmpty } from "../core/classify";
-import { MAX_CONTENT_LENGTH, MAX_TAGS } from "../core/constants";
+import { MAX_TAGS } from "../core/constants";
 import { HttpError } from "../core/errors";
-import { type MemoryRow, derivedColumns, generateId } from "../core/memory";
-import { pyLen, pyPrefix, pyStrip } from "../core/py";
+import { type MemoryRow, contentTooLong, derivedColumns, generateId } from "../core/memory";
+import { pyPrefix, pyStrip } from "../core/py";
 import { nowIso } from "../core/time";
 import { DeprecateRequestModel, FeedbackRequestModel, MemoryUpdateModel } from "../core/validate";
 import { DbError, type Statement, guard } from "../db/types";
@@ -102,15 +102,8 @@ export async function updateMemory(c: Ctx): Promise<Response> {
     let content = row.content;
     if (update.content !== null) {
       if (!contentNotEmpty(update.content)) throw new HttpError(422, "コンテンツは空にできません");
-      const length = pyLen(update.content);
-      if (length > MAX_CONTENT_LENGTH) {
-        throw new HttpError(422, {
-          message: `コンテンツが上限を超えています（${MAX_CONTENT_LENGTH.toLocaleString("en-US")}文字以内にしてください）`,
-          current_length: length,
-          max_length: MAX_CONTENT_LENGTH,
-          hint: "内容を要約するか、複数の記憶に分割して保存してください",
-        });
-      }
+      const tooLong = contentTooLong(update.content);
+      if (tooLong) throw new HttpError(422, tooLong);
       content = update.content;
       set("content = ?", content);
     }

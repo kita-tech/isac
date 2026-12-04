@@ -240,7 +240,7 @@ POST /store
 
 | パラメータ | 必須 | 説明 |
 |-----------|------|------|
-| `content` | Yes | 記憶の内容 |
+| `content` | Yes | 記憶の内容（10,000 文字まで。超えると 422。検索用に正規化した後の長さも同じ上限。理由は [docs/MEMORY_SERVICE.md](../docs/MEMORY_SERVICE.md) の「本文（`content`）の長さ」） |
 | `type` | No | `work`, `decision`, `knowledge`, `todo` のいずれか（デフォルト: `work`） |
 | `scope` | No | `global`, `team`, `project` のいずれか（デフォルト: `project`） |
 | `scope_id` | No | チームID または プロジェクトID（`team`/`project` スコープの場合に使用） |
@@ -338,7 +338,7 @@ PATCH /memory/{id}
 
 | パラメータ | 必須 | 説明 |
 |-----------|------|------|
-| `content` | No | 新しいコンテンツ |
+| `content` | No | 新しいコンテンツ（10,000 文字まで） |
 | `category` | No | 新しいカテゴリ |
 | `tags` | No | 新しいタグ（上書き。重複は除き、入力の順を保つ。10 個まで） |
 | `add_tags` | No | 追加するタグ |

@@ -1,4 +1,6 @@
 // 記憶の行と応答の変換、保存時に一緒に作る列。
+import { MAX_CONTENT_LENGTH } from "./constants";
+import { pyLen } from "./py";
 import { normalize } from "./text_match";
 import { countTokens } from "./tokens";
 
@@ -13,6 +15,48 @@ export function generateId(): string {
  */
 export function derivedColumns(content: string, tags: string[]): { tokens: number; content_norm: string; tags_norm: string } {
   return { tokens: countTokens(content), content_norm: normalize(content), tags_norm: normalize(tags.join(" ")) };
+}
+
+/** 本文が上限を超えたときに 422 で返す内容 */
+export interface ContentTooLong {
+  message: string;
+  /** 上限を超えた長さ（正規化した後の長さで超えたときは、その長さ） */
+  current_length: number;
+  /** 送られた本文の文字数（正規化した後の長さで超えたときだけ付ける） */
+  content_length?: number;
+  max_length: number;
+  hint: string;
+}
+
+/**
+ * 本文が上限（MAX_CONTENT_LENGTH）を超えていれば、422 で返す内容。超えていなければ null。本文を書く所（保存・まとめて保存・PATCH・取り込み）は、必ずここを通す。
+ * 検索用に正規化した写し（content_norm）の長さも同じ上限で見る: 「㍿」→「株式会社」のように正規化で文字数が増える文字があり、
+ * 本文が上限内でも写しが何倍にもなって、D1 の SQL 文の大きさの上限（99,999 バイト）を超えるため
+ * （✅ 実測: 「㍿」10,000 字の記憶は、書き出しの 1 文が 150,914 バイトになった）。
+ */
+export function contentTooLong(content: string): ContentTooLong | null {
+  const limit = MAX_CONTENT_LENGTH.toLocaleString("en-US");
+  const length = pyLen(content);
+  if (length > MAX_CONTENT_LENGTH) {
+    return {
+      message: `コンテンツが上限を超えています（${limit}文字以内にしてください）`,
+      current_length: length,
+      max_length: MAX_CONTENT_LENGTH,
+      hint: "内容を要約するか、複数の記憶に分割して保存してください",
+    };
+  }
+  const normalized = pyLen(normalize(content));
+  if (normalized > MAX_CONTENT_LENGTH) {
+    return {
+      message: `コンテンツが上限を超えています（検索用に正規化した後の長さも ${limit}文字以内にしてください）`,
+      current_length: normalized,
+      content_length: length,
+      max_length: MAX_CONTENT_LENGTH,
+      hint: "本文の文字数は上限内ですが、検索用の正規化で文字数が増える文字（「…」→「...」、「㍿」→「株式会社」、「㎡」「™」「½」「Ⅲ」など）が多く、" +
+        "正規化した後に上限を超えます。内容を要約するか、複数の記憶に分割して保存してください",
+    };
+  }
+  return null;
 }
 
 export interface MemoryRow {
