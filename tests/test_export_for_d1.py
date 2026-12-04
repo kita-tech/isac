@@ -183,6 +183,98 @@ def test_label_without_primary_key_uses_first_column_and_truncates(E, tmp_path):
     assert labels == ["nopk body='" + "長" * 59 + "…", "nopk body='短い'"]
 
 
+def test_nul_is_removed_and_reported(E, tmp_path, capsys):
+    """NUL 文字は除いて書き出し、どの行かを知らせる。NUL より後ろの文字は失われない（quote() は NUL の所で切る）。
+
+    本文・検索用の写し・書き換える前の版・メタデータ・後継の ID のどこにあっても除き、NUL の無い行は知らせない。元の DB は変えない。
+    """
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "nul-1", "前\x00後 it's\x00", content_norm="前\x00後 it's\x00", metadata='{"k": "v\x00"}', superseded_by="clean\x00")
+    add_memory(conn, "clean", "NUL なし\x01")                             # ほかの制御文字はそのまま
+    conn.execute("INSERT INTO memory_revisions (memory_id, revision, content, changed_at) VALUES ('clean', 1, ?, 'x')", ("\x00先頭と末尾\x00",))
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "2 行から除いて" in printed and "memories id='nul-1'（rowid=1）" in printed
+    assert "memory_revisions memory_id='clean' revision=1（rowid=" in printed
+    assert "memories id='clean'" not in printed
+    assert "\x00" not in out.read_text(encoding="utf-8")
+    restored = load(out, tmp_path / "dst.db")
+    assert restored.execute("SELECT content, content_norm, metadata, superseded_by FROM memories WHERE id = 'nul-1'").fetchone() == (
+        "前後 it's", "前後 it's", '{"k": "v"}', "clean")
+    assert restored.execute("SELECT content FROM memories WHERE id = 'clean'").fetchone() == ("NUL なし\x01",)
+    assert restored.execute("SELECT content FROM memory_revisions").fetchone() == ("先頭と末尾",)
+    assert conn.execute("SELECT content FROM memories WHERE id = 'nul-1'").fetchone() == ("前\x00後 it's\x00",)
+
+
+def test_no_nul_prints_no_notice(E, tmp_path, capsys):
+    """NUL が無ければ、注意は出さない"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "a", "本文")
+    conn.commit()
+    assert E.main([str(src), str(tmp_path / "out.sql")]) == 0
+    assert "注意" not in capsys.readouterr().out
+
+
+def test_nul_removal_that_duplicates_primary_key_is_refused(E, tmp_path, capsys):
+    """NUL を除くと主キーが重なるなら、書き出さずに知らせる（そのまま入れると D1 が取り込み全体を断る）。元の行は rowid で探せる"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "same", "1 つめ")
+    add_memory(conn, "sa\x00me", "2 つめ")
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 1
+    err = capsys.readouterr().err
+    assert not out.exists() and "重なって D1 に入らない" in err and "UNIQUE constraint failed: memories.id" in err
+    assert "memories id='same'（rowid=2）" in err
+
+
+def test_nul_removal_that_duplicates_unique_index_is_refused(E, tmp_path, capsys):
+    """主キーは別でも、NUL を除くと一意の索引（同じスコープ・同じ key の有効な記憶）が重なるなら断る。廃止済みなら重ならないので通る"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "a", "1 つめ", memory_key="k")
+    add_memory(conn, "b", "2 つめ", memory_key="k\x00")
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 1
+    err = capsys.readouterr().err
+    assert not out.exists() and "UNIQUE constraint failed" in err and "memories id='b'（rowid=2）" in err
+    conn.execute("UPDATE memories SET deprecated = 1 WHERE id = 'a'")
+    conn.commit()
+    assert E.main([str(src), str(out)]) == 0
+    assert load(out, tmp_path / "dst.db").execute("SELECT id, memory_key FROM memories ORDER BY id").fetchall() == [("a", "k"), ("b", "k")]
+
+
+def test_null_primary_keys_do_not_block_nul_removal(E, tmp_path):
+    """主キーが NULL の行が複数ある表（SQLite では入る）があっても、NUL を除く書き出しを誤って断らない"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "a", "NUL\x00あり")
+    conn.execute("CREATE TABLE odd (k TEXT PRIMARY KEY, n INTEGER)")
+    conn.executemany("INSERT INTO odd VALUES (NULL, ?)", [(1,), (2,)])
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 0
+    assert out.read_text(encoding="utf-8").count('INSERT INTO "odd"') == 2
+
+
+def test_json_escaped_nul_is_left_as_is(E, tmp_path, capsys):
+    """JSON の列の中にエスケープ（\\u0000）で書かれた NUL は、そのまま書き出す（生の NUL ではないので、除いた行としても知らせない）"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "a", "本文", metadata='{"k": "v\\u0000"}')
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 0
+    assert "注意" not in capsys.readouterr().out
+    assert load(out, tmp_path / "dst.db").execute("SELECT metadata FROM memories").fetchone() == ('{"k": "v\\u0000"}',)
+
+
 def test_path_with_uri_special_characters(E, tmp_path):
     """パスに # ? % があっても、その名前のファイルを開く（URI の区切りとして読まない）"""
     src = tmp_path / "move#1?x%20.db"
