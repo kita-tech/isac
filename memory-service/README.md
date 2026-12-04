@@ -243,19 +243,21 @@ POST /store
 | `content` | Yes | 記憶の内容（10,000 文字まで。超えると 422。検索用に正規化した後の長さも同じ上限。理由は [docs/MEMORY_SERVICE.md](../docs/MEMORY_SERVICE.md) の「本文（`content`）の長さ」） |
 | `type` | No | `work`, `decision`, `knowledge`, `todo` のいずれか（デフォルト: `work`） |
 | `scope` | No | `global`, `team`, `project` のいずれか（デフォルト: `project`） |
-| `scope_id` | No | チームID または プロジェクトID（`team`/`project` スコープの場合に使用） |
-| `supersedes` | No | 廃止する記憶IDのリスト（50 件まで） |
+| `scope_id` | No | チームID または プロジェクトID（`team`/`project` スコープの場合に使用。128 文字まで） |
+| `supersedes` | No | 廃止する記憶IDのリスト（50 件まで。ID は 128 文字まで） |
 | `category` | No | カテゴリ（主題に合うものを指定することを推奨。省略時は本文の語から自動推定し、応答の `warnings` で知らせる） |
-| `tags` | No | タグのリスト（指定を推奨。指定すればそれだけを使う。省略時は本文から自動抽出し、応答の `warnings` で知らせる） |
+| `tags` | No | タグのリスト（10 個、1 個 50 文字まで。指定を推奨。指定すればそれだけを使う。省略時は本文から自動抽出し、応答の `warnings` で知らせる） |
 | `importance` | No | 重要度（0.0-1.0、デフォルト0.5） |
-| `summary` | No | 要約（省略時は自動生成） |
-| `metadata` | No | メタデータ（JSON形式）。分類は入れない（`metadata.category` / `metadata.tags` は検索に使われず、`warnings` で知らせる） |
-| `expires_at` | No | 有効期限（ISO 8601形式、省略時は自動TTL計算。work は30日、決定・知見は期限なし、todo は未完了の間は期限なしで完了にしてから30日） |
+| `summary` | No | 要約（500 文字まで。省略時は自動生成） |
+| `metadata` | No | メタデータ（JSON形式。JSON にして 2,048 バイトまで）。分類は入れない（`metadata.category` / `metadata.tags` は検索に使われず、`warnings` で知らせる） |
+| `expires_at` | No | 有効期限（ISO 8601形式・64 文字まで、省略時は自動TTL計算。work は30日、決定・知見は期限なし、todo は未完了の間は期限なしで完了にしてから30日） |
 | `source` | No | 何が書いたか（`hook:post-edit`、`skill:<スキル名>`、`auto-summary`、`manual`、`import` など。英小文字・数字と `:_-` で64文字まで。後から変更不可） |
 | `session_id` | No | 書いた Claude Code のセッションの ID（後から変更不可） |
 | `source_ref` | No | 根拠の場所（会話の記録の位置、PR、コミットなど。500文字まで） |
 | `provisional` | No | 暫定の記憶か（デフォルト: `false`）。暫定の記憶は `/context` に既定で入らない |
 | `key` | No | 呼び出し側が決める識別子（200文字まで）。同じスコープで key が同じ有効な記憶があれば、新しく作らずに上書きする（応答の `created` が `false`）。`supersedes` に既存の記憶自身を入れると、上書きではなく置き換えになる |
+
+項目の長さの上限を超えると 422。上限の一覧と理由（Cloudflare D1 の書き出しを戻せる大きさに 1 件を収める）は [docs/MEMORY_SERVICE.md](../docs/MEMORY_SERVICE.md) の「項目の長さの上限」。NUL 文字（U+0000）は、どの項目からも除いて保存する。
 
 ### 記憶の検索
 
@@ -340,12 +342,12 @@ PATCH /memory/{id}
 |-----------|------|------|
 | `content` | No | 新しいコンテンツ（10,000 文字まで） |
 | `category` | No | 新しいカテゴリ |
-| `tags` | No | 新しいタグ（上書き。重複は除き、入力の順を保つ。10 個まで） |
-| `add_tags` | No | 追加するタグ |
+| `tags` | No | 新しいタグ（上書き。重複は除き、入力の順を保つ。10 個、1 個 50 文字まで） |
+| `add_tags` | No | 追加するタグ（1 個 50 文字まで） |
 | `remove_tags` | No | 削除するタグ |
 | `importance` | No | 新しい重要度 |
-| `summary` | No | 新しい要約 |
-| `metadata` | No | メタデータの更新（既存とマージ）。更新できるのは `status` / `completed_at` / `priority` / `due_date` だけで、それ以外（`owner` や未知のキー）は反映せず応答の `ignored_fields` で知らせる（全部反映できなければ 400）。todo の `status` は `pending` / `done` だけで、`done` にすると30日の期限が付き、`pending` に戻すと外れる |
+| `summary` | No | 新しい要約（500 文字まで） |
+| `metadata` | No | メタデータの更新（既存とマージ。マージした後が 2,048 バイトを超えて大きくなる更新は 422）。更新できるのは `status` / `completed_at` / `priority` / `due_date` だけで、それ以外（`owner` や未知のキー）は反映せず応答の `ignored_fields` で知らせる（全部反映できなければ 400）。todo の `status` は `pending` / `done` だけで、`done` にすると30日の期限が付き、`pending` に戻すと外れる |
 | `provisional` | No | 暫定かどうか（`false` で確定させる） |
 | `source_ref` | No | 根拠の場所 |
 

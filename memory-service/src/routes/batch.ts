@@ -5,6 +5,7 @@
 import { type Ctx, clientIp, currentUser, readBody } from "../context";
 import { actorOf } from "../core/classify";
 import { HttpError } from "../core/errors";
+import { utf8Bytes } from "../core/memory";
 import { checkRateLimit } from "../core/state";
 import { BatchRequestModel, type MemoryEntry } from "../core/validate";
 import { MAX_SUPERSEDES, MemoryView, type StoreResult, auditStatement, planStore, prepareEntry, writeWithRetry } from "./store";
@@ -17,6 +18,30 @@ interface BatchOperation {
 }
 
 type BatchResult = ({ index: number; op: "store" } & StoreResult) | { index: number; op: "deprecate"; id: string };
+
+/** 監査ログ 1 行の details に入れる、操作と置き換えた記憶の ID の大きさの目安（JSON の UTF-8 のバイト数） */
+const AUDIT_PART_BYTES = 40000;
+
+/**
+ * /batch の監査ログの中身（操作の一覧と、置き換えで廃止した記憶の ID）を、1 行が大きくなりすぎないように分ける。
+ * ふつうは 1 つ（ID が 8 文字なら、50 操作 × 置き換え 50 件でも約 3 万バイト）。長い ID（/import で 128 文字まで付けられる）が多いと、
+ * 1 行が D1 の SQL 文の大きさの上限（99,999 バイト）を超えて、書き出しを戻せなくなるため。読む側（/changes/auto）は行ごとに読むので、分けても結果は同じ。
+ */
+export function auditParts(operations: { op: string; id: string }[], superseded: string[]): { operations: { op: string; id: string }[]; superseded: string[] }[] {
+  const parts: { operations: { op: string; id: string }[]; superseded: string[] }[] = [{ operations: [], superseded: [] }];
+  let bytes = 0;
+  const add = (size: number): { operations: { op: string; id: string }[]; superseded: string[] } => {
+    if (bytes > 0 && bytes + size > AUDIT_PART_BYTES) {
+      parts.push({ operations: [], superseded: [] });
+      bytes = 0;
+    }
+    bytes += size;
+    return parts[parts.length - 1];
+  };
+  for (const op of operations) add(utf8Bytes(JSON.stringify(op)) + 1).operations.push(op);
+  for (const id of superseded) add(utf8Bytes(JSON.stringify(id)) + 1).superseded.push(id);
+  return parts;
+}
 
 /** POST /batch */
 export async function batchOperations(c: Ctx): Promise<Response> {
@@ -63,11 +88,9 @@ export async function batchOperations(c: Ctx): Promise<Response> {
       }
     }
 
-    view.statements.push(auditStatement(user.userId, "batch", "memory", null, {
-      actor,
-      operations: done.map((r) => ({ op: r.op === "store" && !r.created ? "update" : r.op, id: r.id })),
-      superseded: done.flatMap((r) => (r.op === "store" ? r.superseded_ids : [])),
-    }, ip));
+    const operations = done.map((r) => ({ op: r.op === "store" && !r.created ? "update" : r.op, id: r.id }));
+    const superseded = done.flatMap((r) => (r.op === "store" ? r.superseded_ids : []));
+    for (const part of auditParts(operations, superseded)) view.statements.push(auditStatement(user.userId, "batch", "memory", null, { actor, ...part }, ip));
     return { statements: view.all(), result: done };
   });
   return c.json({ results, count: results.length });

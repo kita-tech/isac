@@ -3,8 +3,9 @@ import { type Ctx, clientIp, currentUser, readBody } from "../context";
 import type { CurrentUser } from "../core/auth";
 import { actorOf, autoDetectCategory, contentNotEmpty, createSummary, mergeTags, sanitizeControlChars, sanitizeMetadata } from "../core/classify";
 import { HttpError } from "../core/errors";
-import { type MemoryRow, contentTooLong, derivedColumns, generateId } from "../core/memory";
-import { pyFalsy, pyStrip } from "../core/py";
+import { MAX_ID_LENGTH } from "../core/constants";
+import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, tagsTooLong } from "../core/memory";
+import { pyFalsy, pyLen, pyStrip } from "../core/py";
 import { checkRateLimit } from "../core/state";
 import { daysFromNow, isIsoDatetime, nowIso } from "../core/time";
 import { type MemoryEntry, MemoryEntryModel } from "../core/validate";
@@ -88,6 +89,16 @@ export async function prepareEntry(entry: MemoryEntry, user: CurrentUser): Promi
   entry.metadata = sanitizeMetadata(entry.metadata);
 
   const warnings = enforceTypeMetadata(entry, user);
+
+  // 本文のほかの項目の上限（1 つの記憶の行が、D1 の SQL 文の大きさの上限に収まるように。core/constants.ts）
+  // タグは、実際に書くもの（重複と空を除いた先頭の 10 個）だけを見る。指定が無いときに本文とファイル名から拾うタグは、planStore で長いものを捨てる
+  const longTag = tagsTooLong(mergeTags(entry.tags, "", null));
+  if (longTag) throw new HttpError(422, longTag);
+  const bigMetadata = metadataTooLarge(entry.metadata);
+  if (bigMetadata) throw new HttpError(422, bigMetadata);
+  if (entry.supersedes.some((id) => pyLen(id) > MAX_ID_LENGTH)) {
+    throw new HttpError(422, `supersedes の ID は ${MAX_ID_LENGTH} 文字まで`);
+  }
 
   if (entry.scope === "project" && entry.scope_id && !(await user.canWriteProject(entry.scope_id))) {
     throw new HttpError(403, "No write access to this project");
@@ -242,7 +253,8 @@ export async function planStore(view: MemoryView, entry: MemoryEntry, user: Curr
   const summarySource = entry.summary ? "writer" : "auto";
   const filePath = typeof entry.metadata.file === "string" ? entry.metadata.file : null;
   const category = entry.category ?? autoDetectCategory(entry.content, filePath);
-  const tags = mergeTags(entry.tags, entry.content, filePath);
+  // 指定されたタグの長さは prepareEntry が確かめてある。ここで落ちるのは、ファイル名から拾った長いタグだけ
+  const tags = mergeTags(entry.tags, entry.content, filePath).filter((tag) => tagsTooLong([tag]) === null);
   const derived = derivedColumns(entry.content, tags);
   warnings.push(...classificationWarnings(entry, category, tags));
 

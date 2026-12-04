@@ -5,7 +5,7 @@ import type { CurrentUser } from "../core/auth";
 import { actorOf, contentNotEmpty } from "../core/classify";
 import { MAX_TAGS } from "../core/constants";
 import { HttpError } from "../core/errors";
-import { type MemoryRow, contentTooLong, derivedColumns, generateId } from "../core/memory";
+import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, tagsTooLong, utf8Bytes } from "../core/memory";
 import { pyPrefix, pyStrip } from "../core/py";
 import { nowIso } from "../core/time";
 import { DeprecateRequestModel, FeedbackRequestModel, MemoryUpdateModel } from "../core/validate";
@@ -128,6 +128,9 @@ export async function updateMemory(c: Ctx): Promise<Response> {
       }
     }
     if (newTags !== null) {
+      // 長さは、今回送られて実際に使うタグだけを見る（tags があれば add_tags は使わない。以前の上限で付いた長いタグが残っていても、ほかのタグの追加・削除は通す）
+      const longTag = tagsTooLong(cleanTags(update.tags ?? update.add_tags ?? []));
+      if (longTag) throw new HttpError(422, longTag);
       newTags = newTags.slice(0, MAX_TAGS);
       set("tags = ?", JSON.stringify(newTags));
     }
@@ -144,7 +147,11 @@ export async function updateMemory(c: Ctx): Promise<Response> {
         }
       }
       if (Object.keys(accepted).length) {
+        const bytesBefore = utf8Bytes(JSON.stringify(current));
         Object.assign(current, accepted);
+        // 上限を超えていて、かつ更新で大きくなるときだけ断る（以前の上限で保存された大きな metadata でも、todo を完了にできるように）
+        const bigMetadata = metadataTooLarge(current);
+        if (bigMetadata && utf8Bytes(JSON.stringify(current)) > bytesBefore) throw new HttpError(422, bigMetadata);
         set("metadata = ?", JSON.stringify(current));
       }
       if (ignoredFields.length) {

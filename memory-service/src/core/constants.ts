@@ -13,6 +13,19 @@ export const MEMORY_CATEGORIES = [
 // 以前の 65,536 文字では、日本語でおよそ 1.6 万字を超える記憶があると、書き出したファイルを戻せなかった（docs/TEAM_SHARING.md 6.4）
 export const MAX_CONTENT_LENGTH = 10000;
 export const MAX_TAGS = 10;
+// 本文のほかの項目の上限。1 つの記憶の行を SQL 文に書き出したとき、どの項目を上限まで使っても D1 の上限（99,999 バイト）に収まるように決めた
+// （本文と検索用の写しで最大 80,000 バイト。残りの約 19,000 バイトを、下の項目と key・source_ref などで分ける。docs/MEMORY_SERVICE.md「項目の長さの上限」）。
+// 上限を上げるときは、全部の項目を上限まで使った記憶を書き出して戻せることを確かめる（tests/test_service_worker.sh が流す）
+/** 要約（文字数） */
+export const MAX_SUMMARY_LENGTH = 500;
+/** タグ 1 個（文字数。検索用に正規化した後の長さも） */
+export const MAX_TAG_LENGTH = 50;
+/** メタデータ（JSON にしたときの UTF-8 のバイト数） */
+export const MAX_METADATA_BYTES = 2048;
+/** ID の類（scope_id、利用者・チーム・プロジェクトの ID、supersedes などで指す記憶の ID。文字数） */
+export const MAX_ID_LENGTH = 128;
+/** 時刻の文字列（expires_at など。文字数） */
+export const MAX_DATETIME_LENGTH = 64;
 export const BATCH_MAX_OPERATIONS = 50;
 export const SEARCH_MAX_CANDIDATES = 5000;
 export const CONTEXT_MAX_CANDIDATES = 2000;

@@ -170,6 +170,70 @@ check "呼び出し元の IP は、実行環境が付けた値（CF-Connecting-I
 check "D1 に保存した記憶が検索に当たる" \
     "$(curl -s --max-time 30 -H "X-API-Key: ${ADMIN_KEY}" "${AUTH_URL}/search?query=worker&scope_id=worker-test" | jq -r '.count')" "3"
 
+# D1 の書き出しを戻せること。D1 は SQL 文 1 つが 99,999 バイトまでで、1 文でも超えると取り込み全体を断る（docs/TEAM_SHARING.md 6.4）。
+# 項目の長さの上限（memory-service/src/core/constants.ts）は、1 つの記憶の行がこの大きさに収まるように決めてある。
+# どの項目も上限まで、1 文字 4 バイトの文字で埋めた記憶（と、その書き換えの履歴・要確認の印）を足してから、
+# 上の API テストが書いた全データごと書き出して、空の D1 に戻す
+WORST=$(MEMORY_URL="${URL}" python3 - <<'PYEOF'
+import json, os, sys, urllib.request
+
+url = os.environ["MEMORY_URL"]
+E = "\U0001F389"                                    # UTF-8 で 4 バイトの文字
+
+
+def call(method, path, body):
+    req = urllib.request.Request(url + path, data=json.dumps(body).encode(), method=method, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as res:
+            return res.status, json.loads(res.read())
+    except urllib.error.HTTPError as e:
+        return e.code, {"error": e.read().decode()[:300]}
+
+
+entry = {
+    "content": E * 10000, "summary": E * 500, "type": "knowledge", "scope": "project", "scope_id": E * 128, "category": "other",
+    "tags": [E * 49 + chr(0x1F600 + i) for i in range(10)], "metadata": {"k": "'" * 2040},
+    "key": E * 200, "source": "a" * 64, "session_id": E * 128, "source_ref": E * 500, "expires_at": "2099-01-01T00:00:00." + "1" * 44,
+}
+status, stored = call("POST", "/store", entry)
+if status != 200:
+    sys.exit(f"store {status}: {stored}")
+mid = stored["id"]
+# PATCH は NUL 以外の制御文字を除かない（/store は除く）。それが列に入っていても、書き出しを戻せることも一緒に確かめる
+# （上限まで使った記憶とは別の記憶に書く。同じ記憶に書くと、その行が短くなって、最長の文を測れない）
+CONTROL = "".join(chr(c) for c in range(1, 32)) + chr(127)
+status, small = call("POST", "/store", {"content": "制御文字の確認", "type": "work", "scope": "project", "scope_id": "worker-control", "category": "other", "tags": ["worker"]})
+if status != 200:
+    sys.exit(f"store {status}: {small}")
+for target, body in ((mid, {"content": E * 9999 + "x", "summary": E * 499 + "x"}),     # 上限まで使った前の版が、履歴に残る
+                     (mid, {"review_flag": "needs_review", "review_reason": E * 200}),
+                     (small["id"], {"content": "制御文字 " + CONTROL + " NUL \x00 の後", "summary": CONTROL + "\x00", "source_ref": CONTROL + "\x00"})):
+    status, res = call("PATCH", f"/memory/{target}", body)
+    if status != 200:
+        sys.exit(f"patch {status}: {res}")
+print(mid)
+PYEOF
+) || WORST=""
+check "どの項目も上限まで使った記憶を保存・書き換えできる" "$([ -n "${WORST}" ] && echo ok)" "ok"
+EXPORTED=$(docker exec "${CONTAINER}" sh -c '
+    cd /app && npx wrangler d1 export DB --local --output /tmp/export.sql > /tmp/export.log 2>&1 || { tail -5 /tmp/export.log; exit 1; }
+    LC_ALL=C awk "{ if (length(\$0) > m) m = length(\$0) } END { print m + 0 }" /tmp/export.sql' 2>&1) || true
+echo "  書き出しの最長の文: ${EXPORTED} バイト"
+check "書き出しの最長の文が、D1 の上限（99,999 バイト）以内" \
+    "$([ "${EXPORTED}" -gt 80000 ] 2>/dev/null && [ "${EXPORTED}" -le 99999 ] && echo ok)" "ok"
+# 空の D1（名前と ID を変えた設定の、別の作業ディレクトリ）に戻し、記憶と履歴の数を元と比べる
+COUNT_SQL="SELECT (SELECT count(*) FROM memories) || \"/\" || (SELECT count(*) FROM memory_revisions) || \"/\" || (SELECT count(*) FROM audit_logs) AS n"
+RESTORED=$(docker exec "${CONTAINER}" sh -c '
+    count() { npx wrangler d1 execute DB --local --json --command "$1" 2>/dev/null | grep "\"n\":" | tr -d " \n"; }
+    cd /app && BEFORE=$(count "$1")
+    mkdir -p /tmp/restore && cd /tmp/restore && ln -sf /app/node_modules /app/src /app/migrations /app/package.json . &&
+    sed "s/00000000-0000-0000-0000-000000000000/11111111-1111-1111-1111-111111111111/; s/isac-memory\"/isac-memory-restored\"/" /app/wrangler.toml > wrangler.toml &&
+    npx wrangler d1 execute DB --local --file /tmp/export.sql > /tmp/restore.log 2>&1 || { grep -o "ERROR.*" /tmp/restore.log | head -2; exit 1; }
+    AFTER=$(count "$1")
+    [ -n "${BEFORE}" ] && [ "${BEFORE}" = "${AFTER}" ] && echo "ok ${AFTER}" || echo "元: ${BEFORE} 戻した先: ${AFTER}"' sh "${COUNT_SQL}" 2>&1) || true
+echo "  戻した後の記憶/履歴/監査ログの数: ${RESTORED}"
+check "書き出したファイルを空の D1 に戻せて、記憶・履歴・監査ログの数が元と同じ" "${RESTORED%% *}" "ok"
+
 echo "PASSED: ${PASSED}  FAILED: ${FAILED}"
 [ "${FAILED}" -eq 0 ] || STATUS=1
 

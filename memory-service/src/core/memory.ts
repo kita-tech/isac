@@ -1,5 +1,5 @@
 // 記憶の行と応答の変換、保存時に一緒に作る列。
-import { MAX_CONTENT_LENGTH } from "./constants";
+import { MAX_CONTENT_LENGTH, MAX_METADATA_BYTES, MAX_TAGS, MAX_TAG_LENGTH } from "./constants";
 import { pyLen } from "./py";
 import { normalize } from "./text_match";
 import { countTokens } from "./tokens";
@@ -58,6 +58,34 @@ export function contentTooLong(content: string): ContentTooLong | null {
   }
   return null;
 }
+
+/** UTF-8 にしたときのバイト数 */
+export function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/**
+ * タグのどれかが上限（MAX_TAG_LENGTH）を超えていれば、422 で返す文。超えていなければ null。
+ * 検索用に正規化した後の長さも見る（タグも tags_norm に写しを持つため）。
+ */
+export function tagsTooLong(tags: string[]): string | null {
+  for (const tag of tags) {
+    const length = Math.max(pyLen(tag), pyLen(normalize(tag)));
+    if (length > MAX_TAG_LENGTH) {
+      return `タグは 1 個 ${MAX_TAG_LENGTH} 文字まで（検索用に正規化した後の長さも。受け取った長さ: ${length}、タグの先頭: ${[...tag].slice(0, 20).join("")}）`;
+    }
+  }
+  return null;
+}
+
+/** メタデータが上限（JSON にして MAX_METADATA_BYTES バイト）を超えていれば、422 で返す文。超えていなければ null */
+export function metadataTooLarge(metadata: unknown): string | null {
+  const bytes = utf8Bytes(JSON.stringify(metadata ?? {}));
+  if (bytes <= MAX_METADATA_BYTES) return null;
+  return `metadata は JSON にして ${MAX_METADATA_BYTES.toLocaleString("en-US")} バイトまで（受け取った大きさ: ${bytes.toLocaleString("en-US")} バイト）。` +
+    "長い内容は本文に書き、metadata には状態や担当などの短い値だけを入れてください";
+}
+
 
 export interface MemoryRow {
   id: string;

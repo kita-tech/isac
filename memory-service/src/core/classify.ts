@@ -108,6 +108,21 @@ export function createSummary(content: string, maxLength = 100): string {
 
 const CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 
+/**
+ * JSON の本文の中の文字列（値とキー）から NUL 文字（U+0000）を除く。すべての書き込みの入口（readBody）で通す。
+ * NUL を含む文字列が列に入ると、D1 の書き出し（wrangler d1 export）がその文字で文を切ってしまい、書き出しを戻せなくなるため
+ * （tests/test_service_worker.sh が、NUL を含む本文を送った後の書き出しを戻して確かめる）。
+ * キーから除いた結果、同じ名前のキーが 2 つになったら、後のものが残る（{"a": 1, "a\u0000": 2} は {"a": 2}）。
+ */
+export function stripNul(value: unknown): unknown {
+  if (typeof value === "string") return value.includes("\0") ? value.replaceAll("\0", "") : value;
+  if (Array.isArray(value)) return value.map(stripNul);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [stripNul(k) as string, stripNul(v)]));
+  }
+  return value;
+}
+
 /** タブ・改行・復帰以外の制御文字を除く */
 export function sanitizeControlChars<T>(text: T): T {
   return (typeof text === "string" ? text.replace(CONTROL_CHARS_RE, "") : text) as T;

@@ -16,6 +16,7 @@ import os
 import pytest
 import re
 import requests
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -2680,7 +2681,8 @@ class TestSpecialCharactersComprehensive:
         # 更新内容を確認
         get_response = requests.get(f"{BASE_URL}/memory/{memory_id}")
         assert get_response.status_code == 200
-        assert content in get_response.json()["content"]
+        # NUL 文字だけは PATCH でも除かれる（D1 の書き出しを壊すため）。ほかの制御文字は PATCH では残る
+        assert content.replace("\x00", "") in get_response.json()["content"]
 
     @pytest.mark.parametrize("char_index", range(14))
     def test_tags_with_special_chars(self, special_chars, char_index):
@@ -2703,7 +2705,8 @@ class TestSpecialCharactersComprehensive:
         get_response = requests.get(f"{BASE_URL}/memory/{memory_id}")
         assert get_response.status_code == 200
         saved_tags = get_response.json().get("tags", [])
-        assert any(tag_content in tag for tag in saved_tags), f"タグ '{tag_content}' が保存されていません"
+        expected_tag = tag_content.replace("\x00", "")                  # NUL 文字はどの項目からも除かれる
+        assert any(expected_tag in tag for tag in saved_tags), f"タグ '{tag_content}' が保存されていません"
 
     @pytest.mark.parametrize("char_index", range(14))
     def test_metadata_with_special_chars(self, special_chars, char_index):
@@ -2865,6 +2868,180 @@ class TestContentLengthLimit:
         assert requests.post(f"{BASE_URL}/import", json={"memories": [item(ids[2], "短い")]}).json() == {"imported": 1}
         no_id = {"content": "あ" * (self.LIMIT + 1), "type": "work", "scope": "project", "scope_id": pid}
         assert requests.post(f"{BASE_URL}/import", json={"memories": [no_id]}).json() == {"imported": 0, "skipped_too_long": [None]}
+
+
+class TestFieldLengthLimits:
+    """本文のほかの項目の上限（要約 500 文字、タグ 1 個 50 文字、メタデータ 2,048 バイト、ID の類 128 文字、時刻 64 文字）。
+
+    1 つの記憶の行が、どの項目を上限まで使っても Cloudflare D1 の SQL 文の大きさの上限（99,999 バイト）に収まるように決めた値
+    （memory-service/src/core/constants.ts）。上限まで使った記憶を D1 から書き出して戻せることは tests/test_service_worker.sh が確かめる。
+    """
+
+    def _entry(self, **extra):
+        return {"content": "項目の長さ fieldlen", "type": "knowledge", "scope": "project", "scope_id": f"flen-{uuid.uuid4().hex[:8]}",
+                "category": "other", "tags": ["flen"], **extra}
+
+    def _store(self, **extra):
+        return requests.post(f"{BASE_URL}/store", json=self._entry(**extra))
+
+    def _get(self, mid):
+        return requests.get(f"{BASE_URL}/memory/{mid}").json()
+
+    @pytest.mark.parametrize("char", ["a", "要", "🎉"])
+    def test_summary_boundary(self, char):
+        """要約は 500 文字まで（絵文字も 1 文字）。保存も PATCH も同じで、超えた PATCH は何も変えない"""
+        ok = self._store(summary=char * 500)
+        assert ok.status_code == 200, ok.text[:200]
+        mid = ok.json()["id"]
+        assert self._get(mid)["summary"] == char * 500
+        assert self._store(summary=char * 501).status_code == 422
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"summary": char * 501}).status_code == 422
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"summary": char * 499 + "終"}).status_code == 200
+        assert (self._get(mid)["summary"], self._get(mid)["revision"]) == (char * 499 + "終", 2)
+
+    @pytest.mark.parametrize("fit,over", [("a" * 50, "a" * 51), ("タ" * 50, "タ" * 51), ("🎉" * 50, "🎉" * 51), ("㍿" * 12, "㍿" * 13)])
+    def test_tag_boundary(self, fit, over):
+        """タグは 1 個 50 文字まで。正規化で増える文字（㍿ は 4 文字になる）は、正規化した後の長さで見る"""
+        ok = self._store(tags=["flen", fit])
+        assert ok.status_code == 200, ok.text[:200]
+        mid = ok.json()["id"]
+        assert fit.lower() in self._get(mid)["tags"]
+        bad = self._store(tags=["flen", over])
+        assert bad.status_code == 422 and "タグは 1 個 50 文字まで" in bad.json()["detail"]
+        for body in ({"tags": [over]}, {"add_tags": [over]}):
+            assert requests.patch(f"{BASE_URL}/memory/{mid}", json=body).status_code == 422
+        assert sorted(self._get(mid)["tags"]) == sorted(["flen", fit.lower()])
+        # 長いタグを消す指定は通る（以前の上限で付いた長いタグを外せるように）
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"remove_tags": [over, fit]}).status_code == 200
+        assert self._get(mid)["tags"] == ["flen"]
+
+    def test_tag_length_checks_only_tags_that_are_written(self):
+        """長さを見るのは、実際に書くタグだけ: 11 個目以降・重複で捨てるタグ、tags と一緒に送った add_tags（使われない）は見ない"""
+        ok = self._store(tags=[f"t{i}" for i in range(10)] + ["x" * 51])
+        assert ok.status_code == 200 and len(self._get(ok.json()["id"])["tags"]) == 10
+        mid = ok.json()["id"]
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"tags": ["flen"], "add_tags": ["x" * 51]}).status_code == 200
+        assert self._get(mid)["tags"] == ["flen"]
+
+    def test_auto_extracted_long_tag_is_dropped(self):
+        """tags を省いた保存で、ファイル名から拾ったタグが 50 文字を超えるなら、そのタグだけ捨てる（保存は断らない）"""
+        r = self._store(tags=[], content="pytest の設定", metadata={"file": "/src/" + "a" * 51 + "_" + "b" * 50 + "-shortname.ts"})
+        assert r.status_code == 200, r.text[:200]
+        tags = self._get(r.json()["id"])["tags"]
+        assert "b" * 50 in tags and "shortname" in tags and "a" * 51 not in tags
+
+    def test_deeply_nested_body_is_422(self):
+        """入れ子がとても深い本文は 422（NUL を除く処理が落ちて 500 や「JSON として読めない」にならない）"""
+        depth = 20000
+        body = '{"content": "x", "metadata": {"k": ' + "[" * depth + "]" * depth + "}}"
+        r = requests.post(f"{BASE_URL}/store", data=body, headers={"Content-Type": "application/json"})
+        assert r.status_code == 422 and "json_invalid" not in r.text
+
+    @pytest.mark.parametrize("fit,over", [("x" * 2040, "x" * 2041), ("あ" * 680, "あ" * 680 + "x"), ("'" * 2040, "'" * 2041)])
+    def test_metadata_boundary(self, fit, over):
+        """メタデータは JSON にして 2,048 バイトまで（{"k":"..."} は値のバイト数 + 8）。日本語は 1 文字 3 バイトで数える"""
+        ok = self._store(metadata={"k": fit})
+        assert ok.status_code == 200, ok.text[:200]
+        assert self._get(ok.json()["id"])["metadata"] == {"k": fit}
+        bad = self._store(metadata={"k": over})
+        assert bad.status_code == 422 and "2,048 バイトまで" in bad.json()["detail"]
+
+    def test_metadata_patch_cannot_grow_past_limit(self):
+        """PATCH で metadata が上限を超えて大きくなるなら断る。上限ちょうどまでは通り、小さくなる更新は通る"""
+        base = {"owner": "flen@example.com", "status": "pending"}
+        pad = 2048 - len(json.dumps({**base, "note": ""}, ensure_ascii=False, separators=(",", ":")).encode()) - len(',"priority":"abc"')
+        mid = self._store(type="todo", metadata={**base, "note": "n" * pad}).json()["id"]
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"priority": "abcd"}}).status_code == 422
+        assert "priority" not in self._get(mid)["metadata"]
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"priority": "abc"}}).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "done"}}).status_code == 200
+        m = self._get(mid)["metadata"]
+        assert (m["priority"], m["status"]) == ("abc", "done")
+
+    def test_ids_and_datetime_boundary(self):
+        """scope_id・supersedes の ID・廃止の後継の ID は 128 文字まで、expires_at は 64 文字まで"""
+        assert self._store(scope_id="p" * 128).status_code == 200
+        assert self._store(scope_id="p" * 129).status_code == 422
+        assert self._store(supersedes=["i" * 128]).status_code == 200            # 無い ID は飛ばされるだけ
+        assert self._store(supersedes=["i" * 129]).status_code == 422
+        mid = self._store().json()["id"]
+        assert requests.patch(f"{BASE_URL}/memory/{mid}/deprecate", json={"deprecated": True, "superseded_by": "n" * 129}).status_code == 422
+        assert self._get(mid)["deprecated"] is False
+        assert requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "deprecate", "id": "i" * 129}]}).status_code == 422
+        when = "2099-01-01T00:00:00." + "1" * 44                                  # 64 文字
+        assert len(when) == 64 and self._store(expires_at=when).status_code == 200
+        assert self._store(expires_at=when + "1").status_code == 422
+
+    def test_batch_rejects_whole_batch(self):
+        """/batch は、どれか 1 件の項目が上限を超えると全体を断り、ほかの操作も書かれない"""
+        fine = self._entry(content="上限内 flen-batch")
+        for bad in ({"summary": "s" * 501}, {"tags": ["t" * 51]}, {"metadata": {"k": "x" * 2041}}):
+            r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+                {"op": "store", "entry": fine}, {"op": "store", "entry": {**self._entry(**bad), "scope_id": fine["scope_id"]}}]})
+            assert r.status_code == 422, (bad.keys(), r.text[:200])
+        found = requests.get(f"{BASE_URL}/search", params={"query": "flen-batch", "scope_id": fine["scope_id"], "fallback": "false"}).json()
+        assert found["memories"] == []
+
+    def test_import_skips_and_reports(self):
+        """/import は、項目が上限を超える記憶だけを飛ばして ID を知らせ、上限ちょうどの記憶は入れる"""
+        pid = f"flen-{uuid.uuid4().hex[:8]}"
+        item = lambda name, **extra: {"id": f"{pid}-{name}", "content": "取り込み", "type": "work", "scope": "project", "scope_id": pid, **extra}
+        fit = item("fit", summary="s" * 500, tags=["t" * 50] * 1 + [f"t{i}" for i in range(9)], metadata={"k": "x" * 2040}, created_at="2026-01-01T00:00:00")
+        # タグが 11 個以上の記憶は、飛ばさずに先頭の 10 個で入れる（/store と同じ。11 個目が長くても、使わないので通る）
+        many = item("ntags", tags=[f"t{i}" for i in range(10)] + ["t" * 51])
+        over = [item("summary", summary="s" * 501), item("tag", tags=["t" * 51]), item("tagjson", tags=json.dumps(["t" * 51])),
+                item("meta", metadata={"k": "x" * 2041}),
+                item("scope", scope_id="p" * 129), item("by", created_by="u" * 129), item("at", created_at="2026-01-01T00:00:00." + "1" * 45),
+                {**item("id"), "id": "i" * 129}]
+        r = requests.post(f"{BASE_URL}/import", json={"memories": [fit, many] + over})
+        assert r.status_code == 200
+        assert r.json() == {"imported": 2, "skipped_too_long": [m["id"] for m in over]}
+        assert requests.get(f"{BASE_URL}/memory/{fit['id']}").status_code == 200
+        assert requests.get(f"{BASE_URL}/memory/{many['id']}").json()["tags"] == [f"t{i}" for i in range(10)]
+        assert [requests.get(f"{BASE_URL}/memory/{m['id']}").status_code for m in over[:4]] == [404] * 4
+
+    def test_admin_ids_boundary(self):
+        """利用者・チーム・プロジェクトのメンバーの ID は 128 文字まで"""
+        tag = uuid.uuid4().hex[:8]
+        fit = lambda prefix: prefix + tag + "x" * (128 - len(prefix) - len(tag))
+        assert requests.post(f"{BASE_URL}/admin/users", json={"id": fit("u")}).status_code == 200
+        assert requests.post(f"{BASE_URL}/admin/users", json={"id": fit("u") + "x"}).status_code == 422
+        assert requests.post(f"{BASE_URL}/admin/users", json={"id": f"u2{tag}", "team_id": "t" * 129}).status_code == 422
+        assert requests.post(f"{BASE_URL}/admin/teams", json={"id": fit("t"), "name": "n" * 128}).status_code == 200
+        assert requests.post(f"{BASE_URL}/admin/teams", json={"id": fit("t") + "x", "name": "n"}).status_code == 422
+        assert requests.post(f"{BASE_URL}/admin/teams", json={"id": f"t2{tag}", "name": "n" * 129}).status_code == 422
+        assert requests.post(f"{BASE_URL}/projects/{fit('p')}/members", json={"user_id": fit("u")}).status_code == 200
+        assert requests.post(f"{BASE_URL}/projects/{fit('p')}x/members", json={"user_id": fit("u")}).status_code == 422
+        assert requests.post(f"{BASE_URL}/projects/{fit('p')}/members", json={"user_id": "u" * 129}).status_code == 422
+
+    def test_nul_is_removed_from_every_field(self):
+        """NUL 文字は、どの経路・どの項目からも除かれる（列に入ると D1 の書き出しを戻せなくなる）。ほかの文字はそのまま"""
+        pid = f"flen-nul-{uuid.uuid4().hex[:8]}"
+        r = self._store(content="本\x00文 it's", summary="要\x00約", scope_id=pid + "\x00", key="k\x00ey", source_ref="ref\x00",
+                        session_id="s\x00id", tags=["flen", "ta\x00g"], metadata={"k\x00": "v\x00"})
+        assert r.status_code == 200, r.text[:200]
+        m = self._get(r.json()["id"])
+        assert (m["content"], m["summary"], m["scope_id"], m["key"], m["source_ref"], m["session_id"]) == ("本文 it's", "要約", pid, "key", "ref", "sid")
+        assert (sorted(m["tags"]), m["metadata"]) == (["flen", "tag"], {"k": "v"})
+        # PATCH: NUL だけ除く（ほかの制御文字は、PATCH では残る）
+        assert requests.patch(f"{BASE_URL}/memory/{m['id']}", json={"content": "直\x00した\x01", "summary": "\x00新要約", "source_ref": "r\x002",
+                                                                 "review_flag": "needs_review", "review_reason": "理\x00由"}).status_code == 200
+        m = self._get(m["id"])
+        assert (m["content"], m["summary"], m["source_ref"], m["review_reason"]) == ("直した\x01", "新要約", "r2", "理由")
+        # NUL だけの本文は、空として断る
+        assert self._store(content="\x00").status_code == 422
+        # /import と /batch
+        r = requests.post(f"{BASE_URL}/import", json={"memories": [{"id": f"{pid}\x00-imp", "content": "取り\x00込み", "summary": "\x00s",
+                                                                   "type": "work", "scope": "project", "scope_id": pid, "created_by": "u\x00"}]})
+        assert r.json() == {"imported": 1}
+        m = self._get(f"{pid}-imp")
+        assert (m["content"], m["summary"], m["created_by"]) == ("取り込み", "s", "u")
+        r = requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "store", "entry": self._entry(content="まと\x00めて", scope_id=pid)}]})
+        assert r.status_code == 200 and self._get(r.json()["results"][0]["id"])["content"] == "まとめて"
+        # 管理の ID と、URL の中のプロジェクト ID
+        uid = f"u{uuid.uuid4().hex[:8]}"
+        assert requests.post(f"{BASE_URL}/admin/users", json={"id": uid + "\x00"}).json()["user_id"] == uid
+        assert requests.post(f"{BASE_URL}/projects/{pid}%00x/members", json={"user_id": uid}).status_code == 422
 
 
 class TestUpdateImmutableFields:
@@ -4094,7 +4271,7 @@ class TestContextBudgetSummary:
 
     def test_too_long_writer_summary_falls_back_to_truncation(self):
         pid = f"budget-sum-{uuid.uuid4().hex[:8]}"
-        self._dec(pid, self.LONG, summary="要約も長い。" * 300)
+        self._dec(pid, self.LONG, summary="要約も長い。" * 83)           # 498 文字（要約の上限は 500 文字）。それでも層の予算には入らない
         m = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "署名付きクッキー", "max_tokens": 1000}).json()["project_decisions"][0]
         assert m["abridged"] == "truncated" and m["tokens"] <= 150
 

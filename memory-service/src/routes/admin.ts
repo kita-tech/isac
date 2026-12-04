@@ -2,9 +2,10 @@
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
 import { requireAdmin, requireProjectAccess } from "../core/auth";
 import { hashApiKey } from "../core/auth-hash";
-import { MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES } from "../core/constants";
+import { MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MAX_TAGS, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES } from "../core/constants";
 import { HttpError } from "../core/errors";
-import { type MemoryRow, contentTooLong, derivedColumns, generateId } from "../core/memory";
+import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, tagsTooLong } from "../core/memory";
+import { pyLen } from "../core/py";
 import { nowIso } from "../core/time";
 import type { Model } from "../core/validate";
 import { DbError, type Statement } from "../db/types";
@@ -14,8 +15,9 @@ const USER_ROLES = ["admin", "member", "viewer"] as const;
 const requiredStr = { field: { kind: "str" }, required: true } as const;
 const optionalStr = { field: { kind: "str" }, nullable: true } as const;
 
-const TeamCreateModel: Model = { id: requiredStr, name: requiredStr };
-const UserCreateModel: Model = { id: requiredStr, team_id: optionalStr, role: { field: { kind: "enum", values: USER_ROLES }, default: () => "member" } };
+const idStr = { field: { kind: "str", max: MAX_ID_LENGTH }, required: true } as const;
+const TeamCreateModel: Model = { id: idStr, name: idStr };
+const UserCreateModel: Model = { id: idStr, team_id: { field: { kind: "str", max: MAX_ID_LENGTH }, nullable: true }, role: { field: { kind: "enum", values: USER_ROLES }, default: () => "member" } };
 const AuditLogsQueryModel: Model = { limit: { field: { kind: "int", ge: 0, le: 1000 }, default: () => 100 }, user_id: optionalStr, action: optionalStr };
 
 /** API キーを作る（isac_ + 32 バイトの乱数の URL 用 Base64。Python 版の secrets.token_urlsafe(32) と同じ形） */
@@ -193,13 +195,15 @@ function importStatement(m: unknown, userId: string): Statement | null {
   }
   if (typeof id !== "string" || id === "" || typeof content !== "string" || typeof createdAt !== "string") return null;
   // 本文の上限は、保存（/store・/batch・PATCH）と同じ。超える項目は入れない（入れると、D1 の書き出しを戻せなくなる）
-  if (contentTooLong(content)) return null;
+  if (importTooLong(m)) return null;
   if (!MEMORY_SCOPES.includes(scope as never) || !MEMORY_TYPES.includes(type as never)) return null;
   if (!isStringOrNull(scopeId) || !isStringOrNull(summary) || !isStringOrNull(createdBy)) return null;
   if (category !== null && !MEMORY_CATEGORIES.includes(category as never)) return null;
   if (typeof importance !== "number" || !Number.isFinite(importance)) return null;
   if (!isPlainObject(metadata)) return null;
   if (!Array.isArray(tags) || !tags.every((t) => typeof t === "string")) return null;
+  // タグは先頭の 10 個まで（/store・PATCH と同じ。11 個以上あっても、記憶ごと飛ばさない）
+  tags = tags.slice(0, MAX_TAGS);
   const derived = derivedColumns(content, tags as string[]);
   return {
     sql: `INSERT OR REPLACE INTO memories
@@ -211,9 +215,30 @@ function importStatement(m: unknown, userId: string): Statement | null {
 }
 
 /**
+ * 取り込む項目のどれかが、保存（/store・PATCH）と同じ長さの上限を超えているか。超えた項目は入れない
+ * （入れると、その記憶の行が D1 の SQL 文の大きさの上限を超えて、書き出しを戻せなくなる）。
+ */
+function importTooLong(m: Record<string, unknown>): boolean {
+  const longer = (value: unknown, max: number) => typeof value === "string" && pyLen(value) > max;
+  if (typeof m.content === "string" && contentTooLong(m.content)) return true;
+  if (longer(m.id, MAX_ID_LENGTH) || longer(m.scope_id, MAX_ID_LENGTH) || longer(m.created_by, MAX_ID_LENGTH)) return true;
+  if (longer(m.summary, MAX_SUMMARY_LENGTH) || longer(m.created_at, MAX_DATETIME_LENGTH)) return true;
+  let tags = m.tags;
+  if (typeof tags === "string") {
+    try {
+      tags = JSON.parse(tags);
+    } catch {
+      return false;
+    }
+  }
+  if (Array.isArray(tags) && tags.every((t) => typeof t === "string") && tagsTooLong(tags.slice(0, MAX_TAGS)) !== null) return true;
+  return isPlainObject(m.metadata) && metadataTooLarge(m.metadata) !== null;
+}
+
+/**
  * POST /import（管理者だけ。id・作成者・スコープを指定して書き込め、既存の記憶を上書きできるため）。
  * 同じ id の記憶は置き換える（版・廃止の印・key は初めの値に戻る。Python 版と同じ）。
- * 本文が上限を超えて飛ばした項目があれば、その id を応答の skipped_too_long に入れる（id の無い項目は null）。
+ * 本文などが長さの上限を超えて飛ばした項目があれば、その id を応答の skipped_too_long に入れる（id の無い項目は null）。
  * 上限を下げる前に保存された長い記憶が、移すときに黙って消えないようにするため。
  */
 export async function importMemories(c: Ctx): Promise<Response> {
@@ -231,7 +256,7 @@ export async function importMemories(c: Ctx): Promise<Response> {
   if (!Array.isArray(memories)) throw new HttpError(422, "memories は配列で指定してください");
   const statements = memories.map((m) => importStatement(m, user.userId)).filter((s): s is Statement => s !== null);
   const tooLong = memories
-    .filter((m): m is Record<string, unknown> => isPlainObject(m) && typeof m.content === "string" && contentTooLong(m.content) !== null)
+    .filter((m): m is Record<string, unknown> => isPlainObject(m) && importTooLong(m))
     .map((m) => (typeof m.id === "string" ? m.id : null));
   const db = c.get("db");
   let imported = 0;
