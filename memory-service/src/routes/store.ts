@@ -2,10 +2,9 @@
 import { type Ctx, clientIp, currentUser, readBody } from "../context";
 import type { CurrentUser } from "../core/auth";
 import { actorOf, autoDetectCategory, contentNotEmpty, createSummary, mergeTags, sanitizeControlChars, sanitizeMetadata } from "../core/classify";
-import { MAX_CONTENT_LENGTH } from "../core/constants";
 import { HttpError } from "../core/errors";
-import { type MemoryRow, derivedColumns, generateId } from "../core/memory";
-import { pyFalsy, pyLen, pyStrip } from "../core/py";
+import { type MemoryRow, contentTooLong, derivedColumns, generateId } from "../core/memory";
+import { pyFalsy, pyStrip } from "../core/py";
 import { checkRateLimit } from "../core/state";
 import { daysFromNow, isIsoDatetime, nowIso } from "../core/time";
 import { type MemoryEntry, MemoryEntryModel } from "../core/validate";
@@ -76,15 +75,8 @@ export function classificationWarnings(entry: MemoryEntry, category: string | nu
 /** 保存の前の検証・無害化・権限の確認。entry を書き換え、警告を返す */
 export async function prepareEntry(entry: MemoryEntry, user: CurrentUser): Promise<string[]> {
   if (!contentNotEmpty(entry.content)) throw new HttpError(422, "コンテンツは空にできません");
-  const length = pyLen(entry.content);
-  if (length > MAX_CONTENT_LENGTH) {
-    throw new HttpError(422, {
-      message: `コンテンツが上限を超えています（${MAX_CONTENT_LENGTH.toLocaleString("en-US")}文字以内にしてください）`,
-      current_length: length,
-      max_length: MAX_CONTENT_LENGTH,
-      hint: "内容を要約するか、複数の記憶に分割して保存してください",
-    });
-  }
+  const tooLong = contentTooLong(entry.content);
+  if (tooLong) throw new HttpError(422, tooLong);
   if (entry.supersedes.length > MAX_SUPERSEDES) {
     throw new HttpError(422, `supersedes は ${MAX_SUPERSEDES} 件まで（受け取った数: ${entry.supersedes.length}）`);
   }

@@ -84,7 +84,10 @@ test("検証するモデルが正解データと同じ", () => assert.deepStrict
 test("categories と constants", () => {
   assert.deepStrictEqual([...C.MEMORY_CATEGORIES], golden.categories);
   const mine: Record<string, unknown> = { ...C, MAX_TERMS: TM.MAX_TERMS, SUBTERM_WEIGHT: TM.SUBTERM_WEIGHT, TAG_BONUS: TM.TAG_BONUS, COMMON_RATIO: TM.COMMON_RATIO, COMMON_MIN_DOCS: TM.COMMON_MIN_DOCS };
-  for (const [key, value] of Object.entries(golden.constants)) assert.deepStrictEqual(mine[key], value, key);
+  // 本文の上限だけは、Python 版（正解データの 65,536）から意図して下げた（D1 の SQL 文の大きさの上限に収めるため。constants.ts）
+  const changed: Record<string, unknown> = { MAX_CONTENT_LENGTH: 10000 };
+  assert.strictEqual(golden.constants.MAX_CONTENT_LENGTH, 65536);
+  for (const [key, value] of Object.entries(golden.constants)) assert.deepStrictEqual(mine[key], changed[key] ?? value, key);
 });
 
 test("正解データの項目をすべて確かめている", () => {
