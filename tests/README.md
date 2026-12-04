@@ -194,6 +194,11 @@ Cloudflare のローカル実行環境（workerd。`wrangler dev`）で起動し
 | 認証なし（ポート 8210） | `ALLOW_NO_AUTH=true`（手元の検証用） | API テスト（`test_memory_service.py`） |
 | 認証あり（ポート 8211） | `REQUIRE_AUTH=false`・`ALLOW_NO_AUTH=1`・`RATE_LIMIT_REQUESTS=1` を渡す（どれも効かないことを見る） | 権限テスト（`test_permission.py`）と、Cloudflare 版に固有の動き（認証を外す設定を渡しても 401、回数制限を数えない、利用者が送った `x-isac-client-ip` を呼び出し元の IP として記録しない） |
 
+最後に、D1 の書き出しを戻せることを確かめる: どの項目も長さの上限まで、1 文字 4 バイトの文字で埋めた記憶（と、その書き換えの履歴・要確認の印）を足し、
+上の API テストが書いたデータ（NUL 文字を含む本文の `PATCH` など）ごと `wrangler d1 export` で書き出して、最長の文が D1 の上限（99,999 バイト）以内であること、
+空の D1 に入れて記憶・履歴・監査ログの数が元と同じになることを見る（項目の上限は [docs/MEMORY_SERVICE.md](../docs/MEMORY_SERVICE.md) の「項目の長さの上限」。
+記憶に列を足したら、この記憶にもその項目を上限まで入れる）。
+
 `--full` を付けると、Memory Service を使うほかのテスト（自動要約・評価・付け直しの pytest、フック・統合・Todo のシェル）も、
 認証なしの方に向けて流す（`run_all_tests.sh` からは付けない。時間がかかるため）。ポートは `ISAC_WORKER_TEST_PORT`・
 `ISAC_WORKER_TEST_AUTH_PORT` で変えられる。docker・pytest・jq のどれかが無いときは、流さずに終了コード 77 で終わる（`run_all_tests.sh` は SKIPPED と表示する）。

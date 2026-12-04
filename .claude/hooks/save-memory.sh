@@ -72,8 +72,9 @@ fi
 TYPE=$(echo "$JSON_CONTENT" | jq -r '.type // "work"' 2>/dev/null || echo "work")
 SCOPE=$(echo "$JSON_CONTENT" | jq -r '.scope // "project"' 2>/dev/null || echo "project")
 CATEGORY=$(echo "$JSON_CONTENT" | jq -r '.category // "other"' 2>/dev/null || echo "other")
-TAGS=$(echo "$JSON_CONTENT" | jq -c '.tags // []' 2>/dev/null || echo "[]")
-SUMMARY=$(echo "$JSON_CONTENT" | jq -r '.summary // ""' 2>/dev/null || echo "")
+# タグは 1 個 50 文字、要約は 500 文字まで（Memory Service の上限。超えると保存が 422 で断られるので、ここで切る）
+TAGS=$(echo "$JSON_CONTENT" | jq -c '[(.tags // [])[] | tostring | .[0:50]]' 2>/dev/null || echo "[]")
+SUMMARY=$(echo "$JSON_CONTENT" | jq -r '(.summary // "") | tostring | .[0:500]' 2>/dev/null || echo "")
 IMPORTANCE=$(echo "$JSON_CONTENT" | jq -r '.importance // 0.5' 2>/dev/null || echo "0.5")
 
 # scopeバリデーション（project/global以外はprojectにフォールバック）

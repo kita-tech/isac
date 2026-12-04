@@ -1,6 +1,8 @@
 // 入力の検証（Python 版の pydantic のモデルと同じ規則・同じエラーの種類と場所。test/golden.test.ts が正解データと突き合わせる）。
 // 検証ライブラリを使わないのは、エラーの形を今の API（422 の detail）に合わせるため。
-import { BATCH_MAX_OPERATIONS, CONTEXT_MAX_QUERY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES } from "./constants";
+import {
+  BATCH_MAX_OPERATIONS, CONTEXT_MAX_QUERY_LENGTH, MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES,
+} from "./constants";
 import { pyLen } from "./py";
 
 export interface ValidationIssue {
@@ -189,14 +191,14 @@ export const MemoryEntryModel: Model = {
   content: { field: { kind: "str" }, required: true },
   type: { field: { kind: "enum", values: MEMORY_TYPES }, default: () => "work" },
   scope: { field: { kind: "enum", values: MEMORY_SCOPES }, default: () => "project" },
-  scope_id: optStr(),
+  scope_id: optStr(MAX_ID_LENGTH),
   importance: { field: { kind: "float", ge: 0, le: 1 }, default: () => 0.5 },
-  summary: optStr(),
+  summary: optStr(MAX_SUMMARY_LENGTH),
   metadata: { field: { kind: "dict" }, default: () => ({}) },
   category: optCategory,
   tags: { field: { kind: "strList" }, default: () => [] },
   supersedes: { field: { kind: "strList" }, default: () => [] },
-  expires_at: optStr(),
+  expires_at: optStr(MAX_DATETIME_LENGTH),
   source: optStr(64, { pattern: "^[a-z0-9:_\\-]+$" }),
   session_id: optStr(128),
   source_ref: optStr(500),
@@ -230,7 +232,7 @@ export const MemoryUpdateModel: Model = {
   add_tags: { field: { kind: "strList" }, nullable: true },
   remove_tags: { field: { kind: "strList" }, nullable: true },
   importance: { field: { kind: "float", ge: 0, le: 1 }, nullable: true },
-  summary: optStr(),
+  summary: optStr(MAX_SUMMARY_LENGTH),
   metadata: { field: { kind: "dict" }, nullable: true },
   provisional: { field: { kind: "bool" }, nullable: true },
   source_ref: optStr(500),
@@ -263,8 +265,8 @@ export interface ContextRequest {
 export const BatchOperationModel: Model = {
   op: { field: { kind: "str", pattern: "^(store|deprecate)$" }, required: true },
   entry: { field: { kind: "model", model: MemoryEntryModel }, nullable: true },
-  id: optStr(),
-  superseded_by: optStr(),
+  id: optStr(MAX_ID_LENGTH),
+  superseded_by: optStr(MAX_ID_LENGTH),
 };
 
 export const BatchRequestModel: Model = {
@@ -285,7 +287,7 @@ export const AuditRequestModel: Model = {
 
 export const DeprecateRequestModel: Model = {
   deprecated: { field: { kind: "bool" }, required: true },
-  superseded_by: optStr(),
+  superseded_by: optStr(MAX_ID_LENGTH),
 };
 
 // ---- クエリ文字列のモデル（GET のエンドポイント。値は文字列で届き、ここで変換する） ----

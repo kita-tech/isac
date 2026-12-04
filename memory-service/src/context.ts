@@ -1,6 +1,7 @@
 // リクエストの処理で共有する型と小さな道具。
 import type { Context } from "hono";
 import { type AuthConfig, type CurrentUser, getCurrentUser } from "./core/auth";
+import { stripNul } from "./core/classify";
 import { HttpError, validationError } from "./core/errors";
 import { type Model, validate } from "./core/validate";
 import { D1Db } from "./db/d1";
@@ -108,6 +109,14 @@ export async function readBody<T>(c: Ctx, model: Model): Promise<{ value: T; fie
     throw new HttpError(422, [{ type: "json_invalid", loc: ["body", position], msg: "JSON decode error", input: {}, ctx: { error: message } }]);
   }
   await currentUser(c);
+  // NUL 文字は、どの項目からも除く（D1 の書き出しを壊すため。core/classify.ts の stripNul）
+  try {
+    json = stripNul(json);
+  } catch (e) {
+    // 入れ子がとても深い本文（再帰でスタックがあふれる）は、形の誤りとして断る
+    if (e instanceof RangeError) throw new HttpError(422, "本文の入れ子が深すぎる");
+    throw e;
+  }
   const result = validate<T>(model, json);
   if (!result.ok) throw validationError("body", result.errors);
   return { ...result, raw: json };

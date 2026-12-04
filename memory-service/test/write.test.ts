@@ -240,9 +240,33 @@ test("削除は履歴も消す。廃止済みの記憶の key は、復元のと
   assert.equal(count(db, "SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'delete_memory'"), 1);
 });
 
-test("NUL 文字を含む本文も、PATCH で書いて読める（Node 22 の node:sqlite は NUL の所で切って読む）", async () => {
-  const call = client(newDb(), { REQUIRE_AUTH: "false" });
+test("NUL 文字は書き込みで除く。以前に入った NUL を含む本文は、そのまま読める（Node 22 の node:sqlite は NUL の所で切って読む）", async () => {
+  const db = newDb();
+  const call = client(db, { REQUIRE_AUTH: "false" });
   const id = (await call("POST", "/store", { json: entry("p", "x") })).body.id;
-  await call("PATCH", `/memory/${id}`, { json: { content: "前\u0000後" } });
+  // 書き込みの入口（readBody）で除く。列に入ると、D1 の書き出しを戻せなくなるため
+  await call("PATCH", `/memory/${id}`, { json: { content: "前\u0000後", summary: "\u0000要約" } });
+  const patched = (await call("GET", `/memory/${id}`)).body;
+  assert.deepEqual([patched.content, patched.summary], ["前後", "要約"]);
+  // 以前（除く前）に書かれた行には NUL が入っていることがある。読む側は切らずに返す
+  db.raw.prepare("UPDATE memories SET content = ? WHERE id = ?").run("前\u0000後", id);
   assert.equal((await call("GET", `/memory/${id}`)).body.content, "前\u0000後");
+});
+
+test("/batch の監査ログ: ふつうは 1 行。長い ID が多いときは行を分け、どの行も D1 の文の上限に収まり、中身は欠けない", async () => {
+  const { auditParts } = await import("../src/routes/batch");
+  const short = auditParts([{ op: "store", id: "abcd1234" }], Array.from({ length: 2500 }, (_, i) => `id${String(i).padStart(6, "0")}`));
+  assert.equal(short.length, 1, "8 文字の ID なら、50 操作 × 置き換え 50 件でも 1 行");
+  assert.deepEqual(auditParts([], []), [{ operations: [], superseded: [] }], "空でも 1 行（境界）");
+  // 128 文字の 4 バイトの文字の ID と、引用符だけの ID（SQL で 2 倍になる）
+  const longIds = Array.from({ length: 2500 }, (_, i) => (i % 2 ? "🎉".repeat(124) : "'".repeat(124)) + String(i).padStart(4, "0"));
+  const operations = longIds.slice(0, 50).map((id) => ({ op: "update", id }));
+  const parts = auditParts(operations, longIds);
+  assert.ok(parts.length > 1);
+  for (const part of parts) {
+    const sqlBytes = Buffer.byteLength(JSON.stringify({ actor: "a".repeat(64), ...part }).replaceAll("'", "''"));
+    assert.ok(sqlBytes < 90000, `1 行が ${sqlBytes} バイト`);
+  }
+  assert.deepEqual(parts.flatMap((p) => p.operations), operations);
+  assert.deepEqual(parts.flatMap((p) => p.superseded), longIds);
 });

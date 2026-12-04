@@ -1,17 +1,17 @@
 // プロジェクト・タグ・統計・todo の一覧（Python 版だった頃の main.py の同名の処理の移植）。
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
 import { readableScopeFilter, requireProjectAccess } from "../core/auth";
-import { MEMORY_CATEGORIES } from "../core/constants";
+import { MAX_ID_LENGTH, MEMORY_CATEGORIES } from "../core/constants";
 import { HttpError } from "../core/errors";
 import { type MemoryRow, rowToMemory } from "../core/memory";
-import { pyRound } from "../core/py";
+import { pyLen, pyRound } from "../core/py";
 import { nowIso } from "../core/time";
 import type { Model } from "../core/validate";
 import { DbError } from "../db/types";
 
 const requiredStr = { field: { kind: "str" }, required: true } as const;
 const ProjectMemberAddModel: Model = {
-  user_id: requiredStr,
+  user_id: { field: { kind: "str", max: MAX_ID_LENGTH }, required: true },
   role: { field: { kind: "enum", values: ["admin", "member", "viewer"] }, default: () => "member" },
 };
 const TodosQueryModel: Model = { project_id: requiredStr, owner: requiredStr, status: { field: { kind: "str" }, default: () => "pending" } };
@@ -24,6 +24,9 @@ export async function addProjectMember(c: Ctx): Promise<Response> {
   const user = await currentUser(c);
   const projectId = c.req.param("project_id")!;
   if (!user.isAdmin && (await user.projectRole(projectId)) !== "admin") throw new HttpError(403, "Project admin access required");
+  if (pyLen(projectId) > MAX_ID_LENGTH) throw new HttpError(422, `project_id は ${MAX_ID_LENGTH} 文字まで`);
+  // URL の中の値は readBody を通らないので、NUL 文字はここで断る（D1 の書き出しを壊すため）
+  if (projectId.includes("\0")) throw new HttpError(422, "project_id に NUL 文字は使えない");
   try {
     await c.get("db").run("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, ?, ?)",
       [projectId, member.user_id, member.role, nowIso()]);
