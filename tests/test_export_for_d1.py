@@ -124,6 +124,76 @@ def test_statement_size_limit_boundary(E, tmp_path, monkeypatch, capsys):
     assert not out.exists() and "上限" in capsys.readouterr().err
 
 
+def _db_with_statement_of(E, path: Path, size: int) -> None:
+    """memories の 1 行の INSERT 文が、ちょうど size バイトになる DB を作る（本文の長さで合わせる）"""
+    conn = new_db(path)
+    add_memory(conn, "a", "", content_norm="")
+    conn.commit()
+    base = max(len(s.encode("utf-8")) for s in E.statements(conn))
+    conn.execute("UPDATE memories SET content = ? WHERE id = 'a'", ("x" * (size - base),))
+    conn.commit()
+    assert max(len(s.encode("utf-8")) for s in E.statements(conn)) == size
+    conn.close()
+
+
+def test_default_limit_is_what_d1_accepts(E, tmp_path, capsys):
+    """既定の上限は D1 が実際に受け付ける大きさ: 99,999 バイトの文は通り、100,000 バイトの文は断る。
+
+    D1（wrangler 4.170.0 の d1 execute --local --file）は 100,000 バイトちょうどの文を SQLITE_TOOBIG で断り、取り込み全体を止める
+    （2026-12-04 に実行して確認）。以前は 100,000 バイトを通していて、書き出せたのに取り込めない文ができた。
+    """
+    assert E.MAX_STATEMENT_BYTES == 99_999
+    out = tmp_path / "out.sql"
+    _db_with_statement_of(E, tmp_path / "fit.db", 99_999)
+    assert E.main([str(tmp_path / "fit.db"), str(out)]) == 0
+    assert "最長 99999 バイト" in capsys.readouterr().out
+    out.unlink()
+    _db_with_statement_of(E, tmp_path / "over.db", 100_000)
+    assert E.main([str(tmp_path / "over.db"), str(out)]) == 1
+    assert not out.exists() and "100000 バイト" in capsys.readouterr().err
+
+
+def test_too_long_statement_names_the_row(E, tmp_path, monkeypatch, capsys):
+    """上限を超えた文は、どの表のどの行かを出す（文の先頭は列名の並びで、どの記憶か分からないため）。
+
+    書き換える前の版（memory_revisions）が長いときも、その記憶の ID が分かる。上限内の行は出さない。
+    """
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "short-1", "短い")
+    add_memory(conn, "long-'1", "長" * 400)                              # ID に引用符（特殊文字）
+    add_memory(conn, "patched", "今は短い")
+    conn.execute("INSERT INTO memory_revisions (memory_id, revision, content, changed_at) VALUES ('patched', 1, ?, 'x')", ("前" * 400,))
+    conn.commit()
+    monkeypatch.setattr(E, "MAX_STATEMENT_BYTES", 1000)
+    assert E.main([str(src), str(tmp_path / "out.sql")]) == 1
+    err = capsys.readouterr().err
+    assert "2 個ある" in err
+    assert "memories id='long-''1'" in err and "memory_revisions memory_id='patched' revision=1" in err
+    assert "short-1" not in err and "memories id='patched'" not in err
+
+
+def test_label_without_primary_key_uses_first_column_and_truncates(E, tmp_path):
+    """主キーの無い表は最初の列で示し、長い値は 60 文字で切って「…」を付ける（本文がそのまま出ない）"""
+    conn = sqlite3.connect(tmp_path / "x.db")
+    conn.execute("CREATE TABLE nopk (body TEXT, n INTEGER)")
+    conn.execute("INSERT INTO nopk VALUES (?, 1)", ("長" * 100,))
+    conn.execute("INSERT INTO nopk VALUES ('短い', 2)")
+    labels = [label for label, _ in E.labelled_statements(conn)]
+    assert labels == ["nopk body='" + "長" * 59 + "…", "nopk body='短い'"]
+
+
+def test_path_with_uri_special_characters(E, tmp_path):
+    """パスに # ? % があっても、その名前のファイルを開く（URI の区切りとして読まない）"""
+    src = tmp_path / "move#1?x%20.db"
+    conn = new_db(src)
+    add_memory(conn, "a", "本文")
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 0
+    assert "'本文'" in out.read_text(encoding="utf-8")
+
+
 def test_bad_arguments_and_missing_file(E, tmp_path, capsys):
     assert E.main([]) == 1
     assert E.main([str(tmp_path / "none.db"), str(tmp_path / "out.sql")]) == 1

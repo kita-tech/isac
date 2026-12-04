@@ -7,7 +7,8 @@
 - スキーマは入れない（D1 には `wrangler d1 migrations apply` で作る）。`INSERT` 文だけを書き出す
 - `INSERT` には列名を付ける（古いデータベースは、後から足した列の並びが D1 のスキーマと違うことがあるため。
   列名なしだと、値が別の列に黙って入る）
-- D1 の SQL 文 1 つの大きさの上限（100 KB）を超える文があれば、書き出さずに終了コード 1 で知らせる
+- D1 の SQL 文 1 つの大きさの上限（99,999 バイトまで）を超える文があれば、書き出さずに終了コード 1 で知らせる
+  （どの表のどの行かを出す。1 文でも超えると、D1 は取り込み全体を断って 1 行も入れない）
 - 検索用の列がまだ埋まっていない記憶があれば、書き出さずに知らせる（先に Docker 版を v3.0.0 以降で起動する）
 """
 
@@ -20,8 +21,10 @@ from pathlib import Path
 
 # D1 が当てたマイグレーションを別の表（d1_migrations）で持つので、Docker 版の記録は入れない
 SKIP_TABLES = {"schema_migrations", "sqlite_sequence"}
-# D1 の SQL 文 1 つの大きさの上限（バイト）
-MAX_STATEMENT_BYTES = 100_000
+# D1 が受け付ける SQL 文 1 つの大きさ（バイト。末尾の「;」を含む）の最大。資料の上の上限は 100 KB で、ちょうど 100,000 バイトの文は
+# 断られる（✅ 2026-12-04 に wrangler 4.170.0 の `d1 execute --local --file` で確認: 99,999 バイトは通り、100,000 バイトは
+# 「statement too long: SQLITE_TOOBIG」。⚠️ --remote では未確認）
+MAX_STATEMENT_BYTES = 99_999
 
 
 def quote_identifier(name: str) -> str:
@@ -34,19 +37,32 @@ def literal(conn: sqlite3.Connection, value: object) -> str:
     return conn.execute("SELECT quote(?)", (value,)).fetchone()[0]
 
 
-def statements(conn: sqlite3.Connection) -> list[str]:
-    """すべての表の行を、列名つきの INSERT 文にする（表は名前の順、行は rowid の順）"""
-    out: list[str] = []
+def labelled_statements(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """すべての表の行を、（どの行かの説明, 列名つきの INSERT 文）にする（表は名前の順、行は rowid の順）。
+
+    説明は「表の名前 主キーの列=値」（例: memories id='abc123'、memory_revisions memory_id='abc123' revision=2）。
+    上限を超えた文を知らせるときに、直す行を特定するために使う。主キーの無い表は最初の列を使い、長い値は 60 文字で切って「…」を付ける。
+    """
+    out: list[tuple[str, str]] = []
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
     for table in tables:
         if table in SKIP_TABLES:
             continue
-        columns = [r[1] for r in conn.execute(f"PRAGMA table_info({quote_identifier(table)})")]
+        info = list(conn.execute(f"PRAGMA table_info({quote_identifier(table)})"))
+        columns = [r[1] for r in info]
+        # 主キーの列の位置（複合の主キーは定義の順）。無ければ最初の列
+        key_positions = [i for _, i in sorted((r[5], i) for i, r in enumerate(info) if r[5] > 0)] or [0]
         column_list = ", ".join(quote_identifier(c) for c in columns)
         for row in conn.execute(f"SELECT {column_list} FROM {quote_identifier(table)} ORDER BY rowid"):
-            values = ", ".join(literal(conn, v) for v in row)
-            out.append(f"INSERT INTO {quote_identifier(table)} ({column_list}) VALUES ({values});")
+            values = [literal(conn, v) for v in row]
+            label = table + "".join(f" {columns[i]}={values[i] if len(values[i]) <= 60 else values[i][:60] + '…'}" for i in key_positions)
+            out.append((label, f"INSERT INTO {quote_identifier(table)} ({column_list}) VALUES ({', '.join(values)});"))
     return out
+
+
+def statements(conn: sqlite3.Connection) -> list[str]:
+    """すべての表の行を、列名つきの INSERT 文にする（表は名前の順、行は rowid の順）"""
+    return [sql for _, sql in labelled_statements(conn)]
 
 
 def underived_count(conn: sqlite3.Connection) -> int | None:
@@ -67,22 +83,25 @@ def main(argv: list[str]) -> int:
     if not source.is_file():
         print(f"error: データベースが無い: {source}", file=sys.stderr)
         return 1
-    conn = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    # パスに ? や # があっても同じファイルを開くように、エスケープした URI にする
+    conn = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
     try:
         pending = underived_count(conn)
         if pending is None or pending > 0:
             print("error: 検索用の列が埋まっていない記憶がある。先に Docker 版の Memory Service を v3.0.0 以降で 1 回起動する"
                   f"（埋まっていない記憶: {'すべて' if pending is None else pending}）", file=sys.stderr)
             return 1
-        rows = statements(conn)
+        labelled = labelled_statements(conn)
     finally:
         conn.close()
-    too_long = [(len(s.encode("utf-8")), s[:80]) for s in rows if len(s.encode("utf-8")) > MAX_STATEMENT_BYTES]
+    rows = [sql for _, sql in labelled]
+    too_long = [(len(sql.encode("utf-8")), label) for label, sql in labelled if len(sql.encode("utf-8")) > MAX_STATEMENT_BYTES]
     if too_long:
         print(f"error: D1 の SQL 文 1 つの上限（{MAX_STATEMENT_BYTES} バイト）を超える文が {len(too_long)} 個ある。"
-              "本文の長い記憶を、先に Docker 版で短くする（PATCH）か廃止・削除する:", file=sys.stderr)
-        for size, head in too_long:
-            print(f"  {size} バイト: {head}...", file=sys.stderr)
+              "本文の長い記憶を、先に Docker 版で削除するか短くして（PATCH）、バックアップから取り直す"
+              "（短くすると前の版が memory_revisions に残る。その行が上限を超えるなら、記憶ごと削除する）:", file=sys.stderr)
+        for size, label in too_long:
+            print(f"  {size} バイト: {label}", file=sys.stderr)
         return 1
     # 記憶と API キーのハッシュが入るので、本人だけが読める権限で作る
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
