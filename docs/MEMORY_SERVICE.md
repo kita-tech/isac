@@ -534,7 +534,8 @@ ANSI エスケープシーケンスや CLI のページトークン等が保存�
 文字列の値とキーから除く。`core/classify.ts` の `stripNul`）。NUL を含む文字列が列に入ると、Cloudflare D1 の書き出し
 （`wrangler d1 export`）がその文字で文を切り、書き出したファイルを戻せなくなるため（✅ `--local` で確認、2026-12-04。
 NUL 以外の制御文字が列に入っていても戻せる）。URL の中のプロジェクト ID（`POST /projects/{project_id}/members`）に NUL があれば 422。
-以前に保存された NUL を含む記憶は、そのまま読める（D1 に移す前・書き出す前に、`PATCH` で本文を書き直すと除かれる）。
+以前に保存された NUL を含む記憶は、そのまま読める。Docker 版から D1 に移すときは、`scripts/export-for-d1.py` が NUL を除いて書き出し、
+どの行から除いたかを知らせる（`PATCH` で本文を書き直しても、書き換える前の版が `memory_revisions` に NUL つきで残る）。
 
 ### 項目の長さの上限
 

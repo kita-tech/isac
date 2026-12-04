@@ -10,6 +10,10 @@
 - D1 の SQL 文 1 つの大きさの上限（99,999 バイトまで）を超える文があれば、書き出さずに終了コード 1 で知らせる
   （どの表のどの行かを出す。1 文でも超えると、D1 は取り込み全体を断って 1 行も入れない）
 - 検索用の列がまだ埋まっていない記憶があれば、書き出さずに知らせる（先に Docker 版を v3.0.0 以降で起動する）
+- 文字列の中の NUL 文字（U+0000）は除いて書き出し、どの行から除いたかを知らせる（以前の版の PATCH で入った行がありうる。
+  SQLite の quote() は NUL の所で文字列を切るので、そのままだと NUL より後ろが黙って失われる。今の Memory Service は書き込みで NUL を除く）。
+  除いた結果、主キーや一意の索引（同じ key の有効な記憶など）が重なって D1 に入らなくなるなら、書き出さずに知らせる。
+  JSON の列（metadata・tags・監査ログの details）の中にエスケープ（\\u0000）で書かれた NUL は、そのままにする（D1 の書き出しは壊さない）
 """
 
 from __future__ import annotations
@@ -37,8 +41,10 @@ def literal(conn: sqlite3.Connection, value: object) -> str:
     return conn.execute("SELECT quote(?)", (value,)).fetchone()[0]
 
 
-def labelled_statements(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+def labelled_statements(conn: sqlite3.Connection, nul_rows: list[str] | None = None) -> list[tuple[str, str]]:
     """すべての表の行を、（どの行かの説明, 列名つきの INSERT 文）にする（表は名前の順、行は rowid の順）。
+
+    文字列の中の NUL 文字は除く。除いた行の説明（元のデータベースで行を探せるように rowid を添える）を nul_rows に足す（渡されたとき）。
 
     説明は「表の名前 主キーの列=値」（例: memories id='abc123'、memory_revisions memory_id='abc123' revision=2）。
     上限を超えた文を知らせるときに、直す行を特定するために使う。主キーの無い表は最初の列を使い、長い値は 60 文字で切って「…」を付ける。
@@ -53,16 +59,39 @@ def labelled_statements(conn: sqlite3.Connection) -> list[tuple[str, str]]:
         # 主キーの列の位置（複合の主キーは定義の順）。無ければ最初の列
         key_positions = [i for _, i in sorted((r[5], i) for i, r in enumerate(info) if r[5] > 0)] or [0]
         column_list = ", ".join(quote_identifier(c) for c in columns)
-        for row in conn.execute(f"SELECT {column_list} FROM {quote_identifier(table)} ORDER BY rowid"):
-            values = [literal(conn, v) for v in row]
+        for rowid, *row in conn.execute(f"SELECT rowid, {column_list} FROM {quote_identifier(table)} ORDER BY rowid"):
+            clean = [v.replace("\x00", "") if isinstance(v, str) else v for v in row]
+            values = [literal(conn, v) for v in clean]
             label = table + "".join(f" {columns[i]}={values[i] if len(values[i]) <= 60 else values[i][:60] + '…'}" for i in key_positions)
+            if nul_rows is not None and row != clean:
+                # 主キーに NUL があると、除いた後の値では元の行を探せないので、rowid を添える
+                nul_rows.append(f"{label}（rowid={rowid}）")
             out.append((label, f"INSERT INTO {quote_identifier(table)} ({column_list}) VALUES ({', '.join(values)});"))
     return out
 
 
 def statements(conn: sqlite3.Connection) -> list[str]:
-    """すべての表の行を、列名つきの INSERT 文にする（表は名前の順、行は rowid の順）"""
+    """すべての表の行を、列名つきの INSERT 文にする（表は名前の順、行は rowid の順）。文字列の中の NUL 文字は除く（どの行かは返さない）"""
     return [sql for _, sql in labelled_statements(conn)]
+
+
+def insert_error(conn: sqlite3.Connection, labelled: list[tuple[str, str]]) -> str | None:
+    """書き出す文を、元と同じスキーマ（表と索引）の空のデータベースに順に入れてみて、入らない文があれば「どの行か: 理由」を返す。
+
+    NUL 文字を除いた結果、主キーや一意の索引が重なる行ができていないかを確かめる（1 文でも失敗すると、D1 は取り込み全体を断る）。
+    """
+    check = sqlite3.connect(":memory:")
+    try:
+        for (sql,) in conn.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type = 'table' DESC"):
+            check.execute(sql)
+        for label, sql in labelled:
+            try:
+                check.execute(sql)
+            except sqlite3.Error as e:
+                return f"{label}: {e}"
+    finally:
+        check.close()
+    return None
 
 
 def underived_count(conn: sqlite3.Connection) -> int | None:
@@ -91,7 +120,19 @@ def main(argv: list[str]) -> int:
             print("error: 検索用の列が埋まっていない記憶がある。先に Docker 版の Memory Service を v3.0.0 以降で 1 回起動する"
                   f"（埋まっていない記憶: {'すべて' if pending is None else pending}）", file=sys.stderr)
             return 1
-        labelled = labelled_statements(conn)
+        nul_rows: list[str] = []
+        labelled = labelled_statements(conn, nul_rows)
+        # NUL を除いた行があるときだけ、除いた結果が重ならないかを、実際に入れてみて確かめる
+        failed = insert_error(conn, labelled) if nul_rows else None
+        if failed:
+            print("error: NUL 文字（U+0000）を除くと、ほかの行と主キーか一意の索引が重なって D1 に入らない行がある（入らなかった行と理由）:", file=sys.stderr)
+            print(f"  {failed}", file=sys.stderr)
+            print("NUL 文字を含む行:", file=sys.stderr)
+            for label in nul_rows:
+                print(f"  {label}", file=sys.stderr)
+            print("重なる行のどちらかを、元のデータベースで消してから取り直す（NUL を含む ID の記憶は、API では指せないことがある。"
+                  "そのときはバックアップの写しを sqlite3 で開き、上の rowid で消す）", file=sys.stderr)
+            return 1
     finally:
         conn.close()
     rows = [sql for _, sql in labelled]
@@ -108,6 +149,10 @@ def main(argv: list[str]) -> int:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write("\n".join(rows) + "\n")
     os.chmod(dest, 0o600)
+    if nul_rows:
+        print(f"注意: NUL 文字（U+0000）を {len(nul_rows)} 行から除いて書き出した（D1 に入れると、書き出しを戻せなくなるため。元のデータベースは変えていない）:")
+        for label in nul_rows:
+            print(f"  {label}")
     print(f"ok: {len(rows)} 文を {dest} に書き出した（最長 {max((len(s.encode('utf-8')) for s in rows), default=0)} バイト）")
     return 0
 
