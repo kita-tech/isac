@@ -76,9 +76,23 @@ export function memoriesPath(f: Filters): string {
   return `/memories?${p.toString()}`;
 }
 
-/** ログイン後の戻り先。同じサイトの経路（/ で始まり // や /\ でない）だけを通し、ほかは /。ログイン画面には戻さない。 */
+// 解釈の基準にするだけの仮のサイト（同じサイトかどうかを、ブラウザと同じ URL の解釈で確かめる）
+const NEXT_BASE = 'https://isac-admin.invalid';
+
+/**
+ * ログイン後の戻り先。同じサイトの経路だけを通し、ほかは /。ログイン画面には戻さない。
+ * 制御文字（タブ・改行など。URL の解釈で取り除かれ、/<TAB>/evil が //evil になる）を含むものは拒む。
+ * URL として解釈して同じサイトのときだけ、解釈した後の pathname + search + hash を返す。
+ */
 export function safeNext(next: string | null | undefined): string {
-  if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return '/';
-  if (next === '/login' || next.startsWith('/login?') || next.startsWith('/login/')) return '/';
-  return next;
+  if (!next || !next.startsWith('/') || /[\x00-\x1F\x7F]/.test(next)) return '/';
+  let url: URL;
+  try {
+    url = new URL(next, NEXT_BASE);
+  } catch {
+    return '/';
+  }
+  if (url.origin !== NEXT_BASE) return '/';
+  if (url.pathname === '/login' || url.pathname.startsWith('/login/')) return '/';
+  return url.pathname + url.search + url.hash;
 }

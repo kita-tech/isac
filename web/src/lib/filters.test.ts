@@ -75,6 +75,8 @@ describe('ログイン後の戻り先', () => {
   test('同じサイトの経路だけ通す', () => {
     expect(safeNext('/memories/abc?x=1')).toBe('/memories/abc?x=1');
     expect(safeNext('/')).toBe('/');
+    expect(safeNext('/?project=a%26b#x')).toBe('/?project=a%26b#x');
+    expect(safeNext('/memories/%E8%A8%98')).toBe('/memories/%E8%A8%98');
   });
 
   test('外のサイト・経路でないもの・ログイン画面は / にする', () => {
@@ -88,6 +90,15 @@ describe('ログイン後の戻り先', () => {
       'memories',
       '/login',
       '/login?next=/',
+      // URL の解釈ではタブ・改行が取り除かれるので、/<TAB>/evil は //evil（外のサイト）になる
+      '/\t/evil.example.com',
+      '/\n/evil.example.com',
+      '/\r/evil.example.com',
+      '/\t\\evil.example.com',
+      '\\/evil.example.com',
+      '/\u0000/x',
+      '/\u007f',
+      '/%2e%2e/login',
     ]) {
       expect(safeNext(bad)).toBe('/');
     }
