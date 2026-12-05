@@ -337,9 +337,20 @@ export async function planStore(view: MemoryView, entry: MemoryEntry, user: Curr
 export function auditStatement(userId: string | null, action: string, resourceType: string | null, resourceId: string | null,
   details: Record<string, unknown> | null, ipAddress: string | null): Statement {
   return {
-    sql: "INSERT INTO audit_logs (id, user_id, action, resource_type, resource_id, details, ip_address, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    sql: `INSERT INTO audit_logs (${AUDIT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     params: [generateId(), userId, action, resourceType, resourceId, details ? JSON.stringify(details) : null, ipAddress, nowIso()],
   };
+}
+
+const AUDIT_COLUMNS = "id, user_id, action, resource_type, resource_id, details, ip_address, created_at";
+
+/**
+ * 監査ログの文を、`existsSql`（SELECT 1 FROM ... WHERE ... の形。? の値は `existsParams`）の行があるときだけ入る形にする。
+ * 対象が無いときに、変更が 0 行なのに監査ログだけ残ることを防ぐ（INSERT ... SELECT ... WHERE EXISTS）。
+ */
+export function auditIfExists(audit: Statement, existsSql: string, existsParams: unknown[]): Statement {
+  const placeholders = AUDIT_COLUMNS.split(",").map(() => "?").join(", ");
+  return { sql: `INSERT INTO audit_logs (${AUDIT_COLUMNS}) SELECT ${placeholders} WHERE EXISTS (${existsSql})`, params: [...(audit.params ?? []), ...existsParams] };
 }
 
 /**

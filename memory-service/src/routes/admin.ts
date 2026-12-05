@@ -9,7 +9,7 @@ import { pyLen } from "../core/py";
 import { nowIso } from "../core/time";
 import type { Model } from "../core/validate";
 import { DbError, type Statement } from "../db/types";
-import { auditStatement, defaultExpiresAt } from "./store";
+import { auditIfExists, auditStatement, defaultExpiresAt } from "./store";
 
 const USER_ROLES = ["admin", "member", "viewer"] as const;
 const requiredStr = { field: { kind: "str" }, required: true } as const;
@@ -96,7 +96,7 @@ export async function regenerateApiKey(c: Ctx): Promise<Response> {
   const audit = auditStatement(user.userId, "regenerate_api_key", "user", userId, null, null);
   const [updated] = await c.get("db").batch([
     { sql: "UPDATE users SET api_key_hash = ? WHERE id = ?", params: [await hashApiKey(apiKey), userId] },
-    { sql: audit.sql.replace(/VALUES \((.*)\)$/, "SELECT $1 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)"), params: [...(audit.params ?? []), userId] },
+    auditIfUserExists(audit, userId),
   ]);
   if (updated.changes === 0) throw new HttpError(404, "User not found");
   return c.json({ message: "API key regenerated", user_id: userId, api_key: apiKey, warning: "Save this API key - it cannot be retrieved later" });
@@ -104,7 +104,7 @@ export async function regenerateApiKey(c: Ctx): Promise<Response> {
 
 /** 監査ログの INSERT を、対象の利用者が users にあるときだけ入る形（INSERT ... SELECT ... WHERE EXISTS）にする */
 function auditIfUserExists(audit: Statement, userId: string): Statement {
-  return { sql: audit.sql.replace(/VALUES \((.*)\)$/, "SELECT $1 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)"), params: [...(audit.params ?? []), userId] };
+  return auditIfExists(audit, "SELECT 1 FROM users WHERE id = ?", [userId]);
 }
 
 /** PATCH /admin/users/{user_id}（team_id と role を変える。管理者だけ。自分の管理者の権限は外せない） */

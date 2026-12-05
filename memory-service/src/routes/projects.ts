@@ -8,7 +8,7 @@ import { pyLen, pyRound } from "../core/py";
 import { nowIso } from "../core/time";
 import type { Model } from "../core/validate";
 import { DbError } from "../db/types";
-import { auditStatement } from "./store";
+import { auditIfExists, auditStatement } from "./store";
 
 const requiredStr = { field: { kind: "str" }, required: true } as const;
 const ProjectMemberAddModel: Model = {
@@ -51,7 +51,7 @@ export async function removeProjectMember(c: Ctx): Promise<Response> {
   // 監査ログは、メンバーがいるときだけ入れたいので、消す文より先に置く（同じ batch の中で順に実行される）
   const audit = auditStatement(user.userId, "remove_project_member", "project", projectId, { user_id: userId }, null);
   const [, removed] = await c.get("db").batch([
-    { sql: audit.sql.replace(/VALUES \((.*)\)$/, "SELECT $1 WHERE EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)"), params: [...(audit.params ?? []), projectId, userId] },
+    auditIfExists(audit, "SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?", [projectId, userId]),
     { sql: "DELETE FROM project_members WHERE project_id = ? AND user_id = ?", params: [projectId, userId] },
   ]);
   if (removed.changes === 0) throw new HttpError(404, "Member not found");
