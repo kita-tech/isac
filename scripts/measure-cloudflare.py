@@ -7,6 +7,8 @@ Cloudflare は Worker の CPU 時間を応答に載せないので、`wrangler t
   2. `wrangler tail <Worker の名前> --format json > tail.log` を動かしておく
   3. python3 scripts/measure-cloudflare.py seed    <URL> <データ>   記憶を 1 件ずつ /store で入れる（書き込みの計測を兼ねる）
      python3 scripts/measure-cloudflare.py measure <URL> <データ> [回数]   /context・/search・GET /memory を呼ぶ（クエリはデータから取る）
+     python3 scripts/measure-cloudflare.py write   <URL> <プロジェクト> [回数]   書き込みの経路（/batch・PATCH・廃止・削除ほか）と、
+                                                                          段階 3 の読み出しを呼び、/batch に並べられる文の数を探す
   4. python3 scripts/measure-cloudflare.py report  tail.log         経路ごとの CPU 時間・経過時間・結果をまとめる
 
 API キーは環境変数で渡す（ISAC_GATE_ADMIN_KEY = 管理者、ISAC_GATE_USER_KEY = 利用者）。
@@ -112,6 +114,79 @@ def measure(base: str, data_path: str, rounds: int) -> None:
         print(f"{'health':28} {status} 往復 {elapsed:6.0f} ms")
 
 
+def _entry(project: str, text: str, **extra) -> dict:
+    """計測用の記憶を 1 件作る（本文は 200 文字ほど）。"""
+    return {"content": f"{text} " + "計測用の本文。" * 25, "type": "work", "scope": "project", "scope_id": project,
+            "category": "other", "tags": ["measure"], **extra}
+
+
+def _batch(base: str, key: str, label: str, operations: list[dict]) -> tuple[int, dict | str, float]:
+    return call("POST", f"{base}/batch?c={label}", key, {"operations": operations}, timeout=120)
+
+
+def write(base: str, project: str, rounds: int) -> None:
+    """書き込みの経路と段階 3 の読み出しを呼ぶ。最後に、/batch の supersedes の合計をどこまで並べられるかを探す。
+
+    利用者のキー（ISAC_GATE_USER_KEY）は、project の admin のメンバーであること。管理者だけの経路は ISAC_GATE_ADMIN_KEY で呼ぶ。
+    """
+    admin, user = os.environ["ISAC_GATE_ADMIN_KEY"], os.environ["ISAC_GATE_USER_KEY"]
+    seq = iter(range(10**9))
+    status, me, _ = call("GET", f"{base}/me?c=me", user)
+    owner = me.get("user_id", "") if isinstance(me, dict) else ""
+
+    def show(label: str, result: tuple[int, dict | str, float], note: str = "") -> None:
+        status, body, elapsed = result
+        detail = "" if status == 200 else f" {str(body)[:160]}"
+        print(f"{label:28} {status} 往復 {elapsed:6.0f} ms {note}{detail}")
+
+    ids: list[str] = []
+    for _ in range(rounds):
+        for size in (1, 10, 50):
+            result = _batch(base, user, f"batch-{size}", [{"op": "store", "entry": _entry(project, f"batch {next(seq)}")} for _ in range(size)])
+            show(f"batch-{size}", result)
+            if result[0] == 200 and isinstance(result[1], dict):
+                ids += [r["id"] for r in result[1]["results"]]
+    if not ids:
+        print("記憶を作れなかったので、ほかの経路は呼ばない")
+        return
+
+    # 前から書き換え、後ろから消す（同じ記憶に当てない）
+    for i in range(min(rounds, len(ids) // 2)):
+        target = ids[i]
+        show("patch", call("PATCH", f"{base}/memory/{target}?c=patch", user, {"content": f"書き換え {i} " + "書き換えた本文。" * 25}))
+        show("revisions", call("GET", f"{base}/memory/{target}/revisions?c=revisions", user))
+        show("feedback", call("POST", f"{base}/memory/{target}/feedback?c=feedback", user, {"verdict": "stale", "reason": "計測"}))
+        show("deprecate", call("PATCH", f"{base}/memory/{target}/deprecate?c=deprecate", user, {"deprecated": True}))
+        show("restore", call("PATCH", f"{base}/memory/{target}/deprecate?c=restore", user, {"deprecated": False}))
+        show("delete", call("DELETE", f"{base}/memory/{ids[-1 - i]}?c=delete", user))
+        show("my-todos", call("GET", f"{base}/my/todos?c=my-todos&project_id={project}&owner={urllib.parse.quote(owner)}", user))
+        show("stats", call("GET", f"{base}/stats/{project}?c=stats", user))
+        show("tags", call("GET", f"{base}/tags/{project}?c=tags", user))
+        show("export", call("GET", f"{base}/export/{project}?c=export", user, timeout=120))
+        show("audit-logs", call("GET", f"{base}/admin/audit-logs?c=audit-logs&limit=100", admin))
+        show("auto-changes", call("GET", f"{base}/auto-changes?c=auto-changes&since=2000-01-01T00:00:00", admin))
+    status, exported, _ = call("GET", f"{base}/export/{project}?c=export", user, timeout=120)
+    if status == 200 and isinstance(exported, dict):
+        sample = exported["memories"][:200]
+        show("project-import", call("POST", f"{base}/projects/{project}-imported/import?c=project-import", admin, {"memories": sample}, timeout=120),
+             f"{len(sample)} 件")
+
+    # supersedes の合計。50 操作 × 50 件（約 2,600 文）から始めて、断られたら減らす
+    for ops in (50, 25, 10):
+        pool: list[str] = []
+        while len(pool) < ops * 50:
+            result = _batch(base, user, "batch-50", [{"op": "store", "entry": _entry(project, f"置き換えられる {next(seq)}")} for _ in range(50)])
+            if result[0] != 200 or not isinstance(result[1], dict):
+                show("batch-50", result, "（置き換える記憶を作れなかった）")
+                return
+            pool += [r["id"] for r in result[1]["results"]]
+        operations = [{"op": "store", "entry": _entry(project, f"置き換える {next(seq)}", supersedes=pool[i * 50:(i + 1) * 50])} for i in range(ops)]
+        result = _batch(base, user, f"batch-supersede-{ops}x50", operations)
+        show(f"batch-supersede-{ops}x50", result, f"置き換え {ops * 50} 件")
+        if result[0] == 200:
+            return
+
+
 def report(tail_path: str) -> None:
     """wrangler tail の記録から、経路（?c= の印）ごとの CPU 時間・経過時間・結果をまとめる。"""
     text = open(tail_path, encoding="utf-8", errors="replace").read()
@@ -163,6 +238,8 @@ def main(argv: list[str]) -> int:
         seed(argv[2].rstrip("/"), argv[3], argv[4].split(",") if len(argv) > 4 else ["global", "p200", "p1000"])
     elif len(argv) >= 4 and argv[1] == "measure":
         measure(argv[2].rstrip("/"), argv[3], int(argv[4]) if len(argv) > 4 else 6)
+    elif len(argv) >= 4 and argv[1] == "write":
+        write(argv[2].rstrip("/"), argv[3], int(argv[4]) if len(argv) > 4 else 6)
     elif len(argv) == 3 and argv[1] == "report":
         report(argv[2])
     else:
