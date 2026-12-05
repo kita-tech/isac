@@ -1503,11 +1503,18 @@ _SP_FUNC_FILE=$(mktemp)
 sed -n '/^check_superpowers() {$/,/^}$/p' "$ISAC_CMD" >> "$_SP_FUNC_FILE"
 SP_MOCK_DIR=$(mktemp -d)
 
-# モックの claude plugin list の出力（$1）と終了コード（$2）で check_superpowers を流し、出力を SP_OUT、終了コードを SP_STATUS に入れる
+# モックの claude で check_superpowers を流し、出力を SP_OUT、終了コードを SP_STATUS に入れる。
+# $1/$2: claude plugin list（文字）の出力と終了コード。$3/$4: claude plugin list --json の出力と終了コード（省略時は終了コード 1 ＝ --json の無い古い CLI）。
+# $5: PATH（省略時は「モック:今の PATH」）
 run_check_superpowers() {
     printf '%s\n' "$1" > "$SP_MOCK_DIR/list.txt"
+    printf '%s\n' "${3:-}" > "$SP_MOCK_DIR/list.json"
     cat > "$SP_MOCK_DIR/claude" << MOCK_EOF
 #!/bin/bash
+if [ "\$1" = "plugin" ] && [ "\$2" = "list" ] && [ "\$3" = "--json" ]; then
+    cat "$SP_MOCK_DIR/list.json"
+    exit ${4:-1}
+fi
 if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then
     cat "$SP_MOCK_DIR/list.txt"
     exit $2
@@ -1516,19 +1523,27 @@ exit 0
 MOCK_EOF
     chmod +x "$SP_MOCK_DIR/claude"
     SP_STATUS=0
-    SP_OUT=$(bash -c "
-        export PATH=\"$SP_MOCK_DIR:\$PATH\"
+    SP_OUT=$(PATH="${5:-$SP_MOCK_DIR:$PATH}" "$BASH" -c "
         GREEN='' YELLOW='' NC=''
         source '$_SP_FUNC_FILE'
         check_superpowers
     " 2>&1) || SP_STATUS=$?
 }
 
+# 出力が「入っている」だけか（警告が無いか）
+sp_installed() { [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin: installed" && ! echo "$SP_OUT" | grep -q "not found\|disabled\|command not found"; }
+# 出力が「入っていない」の警告と入れ方か
+sp_not_found() {
+    [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin not found" \
+        && echo "$SP_OUT" | grep -qF "/plugin install superpowers@claude-plugins-official" && ! echo "$SP_OUT" | grep -q "installed$" \
+        && ! echo "$SP_OUT" | grep -q "command not found"
+}
+
 # 18.5-1〜2. 入っている（組織から同期・公式のマーケットプレイス）
 for line in '  ❯ superpowers@synced' '  ❯ superpowers@claude-plugins-official'; do
     run_check_superpowers "$line" 0
-    if [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin: installed" && ! echo "$SP_OUT" | grep -q "not found"; then
-        test_pass "Superpowers が入っていれば installed と出す（$line）"
+    if sp_installed; then
+        test_pass "Superpowers が入っていれば installed と出す（--json の無い CLI。$line）"
     else
         test_fail "Superpowers の検出（$line）" "Status: $SP_STATUS Output: $SP_OUT"
     fi
@@ -1537,14 +1552,53 @@ done
 # 18.5-3〜5. 入っていない（ほかのプラグインだけ・似た名前だけ・空）
 for line in '  ❯ frontend-design@synced' '  ❯ my-superpowers@x' ''; do
     run_check_superpowers "$line" 0
-    if [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin not found" \
-       && echo "$SP_OUT" | grep -qF "/plugin install superpowers@claude-plugins-official" && ! echo "$SP_OUT" | grep -q "installed$" \
-       && ! echo "$SP_OUT" | grep -q "command not found"; then
-        test_pass "Superpowers が無ければ警告と入れ方を出す（'$line'）"
+    if sp_not_found; then
+        test_pass "Superpowers が無ければ警告と入れ方を出す（--json の無い CLI。'$line'）"
     else
         test_fail "Superpowers が無いときの警告（'$line'）" "Status: $SP_STATUS Output: $SP_OUT"
     fi
 done
+
+# 18.5-J. claude plugin list --json の enabled を見る（無効にしたプラグインは「入っている」にしない）
+SP_EN='[{"id":"frontend-design@synced","enabled":true},{"id":"superpowers@synced","version":"7.0.2","enabled":true}]'
+SP_DIS='[{"id":"superpowers@synced","version":"7.0.2","enabled":false}]'
+SP_BOTH='[{"id":"superpowers@old","enabled":false},{"id":"superpowers@claude-plugins-official","enabled":true}]'
+SP_LOOK='[{"id":"my-superpowers@x","enabled":true},{"id":"superpowers-extra@x","enabled":true}]'
+
+# 文字の一覧は、JSON と食い違う内容にしておく（JSON を見ていることを確かめるため）
+run_check_superpowers '' 0 "$SP_EN" 0
+if sp_installed; then test_pass "JSON: 有効な superpowers@ があれば installed と出す"; else test_fail "JSON: 有効" "Status: $SP_STATUS Output: $SP_OUT"; fi
+
+run_check_superpowers '  ❯ superpowers@synced' 0 "$SP_DIS" 0
+if [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin is disabled" \
+   && echo "$SP_OUT" | grep -qF "claude plugin enable superpowers@synced" \
+   && ! echo "$SP_OUT" | grep -q "installed$\|not found"; then
+    test_pass "JSON: 無効にしてあれば disabled の警告と有効にするコマンドを出す"
+else
+    test_fail "JSON: 無効" "Status: $SP_STATUS Output: $SP_OUT"
+fi
+
+run_check_superpowers '' 0 "$SP_BOTH" 0
+if sp_installed; then test_pass "JSON: 無効と有効が両方あれば installed と出す"; else test_fail "JSON: 無効と有効" "Status: $SP_STATUS Output: $SP_OUT"; fi
+
+run_check_superpowers '  ❯ superpowers@synced' 0 "$SP_LOOK" 0
+if sp_not_found; then test_pass "JSON: 似た名前（my-superpowers@・superpowers-extra@）だけなら not found"; else test_fail "JSON: 似た名前" "Status: $SP_STATUS Output: $SP_OUT"; fi
+
+run_check_superpowers '  ❯ superpowers@synced' 0 '[]' 0
+if sp_not_found; then test_pass "JSON: 空の一覧なら not found"; else test_fail "JSON: 空" "Status: $SP_STATUS Output: $SP_OUT"; fi
+
+# JSON として読めない・配列でない出力なら、文字の一覧で判定する
+for bad in 'not json' '{"id":"superpowers@synced","enabled":false}'; do
+    run_check_superpowers '  ❯ superpowers@synced' 0 "$bad" 0
+    if sp_installed; then test_pass "JSON が読めない・配列でなければ文字の一覧で判定する（'$bad'）"; else test_fail "JSON が読めないとき（'$bad'）" "Status: $SP_STATUS Output: $SP_OUT"; fi
+done
+
+# jq が無ければ文字の一覧で判定する（モックと、grep・cat だけを置いた PATH）
+SP_NOJQ_DIR=$(mktemp -d)
+ln -s "$(command -v grep)" "$SP_NOJQ_DIR/grep"
+ln -s "$(command -v cat)" "$SP_NOJQ_DIR/cat"
+run_check_superpowers '  ❯ superpowers@synced' 0 "$SP_DIS" 0 "$SP_MOCK_DIR:$SP_NOJQ_DIR"
+if sp_installed; then test_pass "jq が無ければ文字の一覧で判定する"; else test_fail "jq が無いとき" "Status: $SP_STATUS Output: $SP_OUT"; fi
 
 # 18.5-6. claude plugin list が失敗したら何も出さず、止めない
 run_check_superpowers '  ❯ superpowers@synced' 1
@@ -1576,7 +1630,7 @@ else
     test_fail "check_superpowers の呼び出し" "bin/isac に呼び出しが 2 か所無い"
 fi
 
-rm -rf "$SP_MOCK_DIR" "$SP_NOCLAUDE_DIR"
+rm -rf "$SP_MOCK_DIR" "$SP_NOCLAUDE_DIR" "$SP_NOJQ_DIR"
 rm -f "$_SP_FUNC_FILE"
 
 echo ""

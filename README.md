@@ -41,7 +41,7 @@ isac install
 ```
 
 Superpowers のプラグインも入れる（**必須**。設計の brainstorming・計画の writing-plans・実装の subagent-driven-development などを使う）。
-Claude Code の中で次を実行する（claude.ai の組織から同期されている場合は入れなくてよい。`isac init` が入っているかを確かめて知らせる）:
+Claude Code の中で次を実行する（claude.ai の組織から同期されている場合は入れなくてよい。`isac init` が入っていて有効かを確かめて知らせる）:
 
 ```
 /plugin install superpowers@claude-plugins-official
@@ -125,7 +125,7 @@ claude
 3. **MCPサーバーの自動登録**
    - `notion`（Notion のページを読む）と `context7`（ライブラリドキュメント参照）を `~/.claude.json` に登録
    - `.isac.secrets.yaml` があれば、そのAPIキーを使用して登録
-   - 続けて、Superpowers のプラグインが入っているかを確かめる（無ければ入れ方を出す。`.claude/` を作る・再同期するときだけ。`claude` が無いときは確かめない）
+   - 続けて、Superpowers のプラグインが入っていて有効かを確かめる（無ければ入れ方、無効なら有効にするコマンドを出す。`.claude/` を作る・再同期するときだけ。`claude` が無いときは確かめない）
 
 4. **シークレット管理**
    - `.isac.secrets.yaml.example` をテンプレートとして生成
