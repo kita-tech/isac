@@ -25,6 +25,12 @@
 廃止するスキルだけが使う Workflow も廃止する: `isac-pr-review-issues.js`（v1）、`isac-review-agents.js`、`isac-review-dialectic.js`、`isac-review-issues.js`。
 v2 の Workflow `isac-pr-review-v2-issues.js` は `isac-pr-review-issues.js` に名前を変える（スキルの名前にそろえる）。
 
+### 追加で人が決めたこと
+
+- **Superpowers はチームで必須にする**。廃止したスキルの代わりは、ほとんどが Superpowers（brainstorming・writing-plans・subagent-driven-development・requesting-code-review など）のため
+- **設計原則 7・8 と「レビューの限界と実行検証」**: 核（正しさは実行で確かめる・同じモデルの自己レビューを最終保証にしない）は残し、ペルソナ・`/isac-review` の名前を外す。設計判断は「brainstorming で人と詰める」に置き換える。原則 7 は「PR レビューには懐疑的な観点を含める」に縮める
+- **Notion の MCP サーバーは残す**。CLAUDE.md の用途の欄を「Notion のページを読む」に直すだけ（`bin/isac` の登録、`.isac.secrets.yaml` の許可キーは変えない）
+
 ## 進め方の選択肢（名前）
 
 | 案 | 判断 |
@@ -41,6 +47,22 @@ v2 の Workflow `isac-pr-review-v2-issues.js` は `isac-pr-review-issues.js` に
 - 設計書（`docs/DESIGN_isac-review-agents.md` など、廃止したスキルの設計書）: 消さずに経緯として残し、冒頭に「廃止済み（2026-12-05）」と書き足す。ほかの文書（README.md・docs/*）にある廃止したスキルへの案内は直す。過去の記録（変更履歴・評価の記録）は書き換えない
 - 使っている人の手元: `isac init` / `isac update` で、廃止・改名したスキルと Workflow のリンクが消え、新しい名前のリンクができることを、実際に流して確かめる
 - 記憶: 廃止したスキルに触れている過去の記憶は書き換えない
+
+## Superpowers を必須にする方法（AI の判断）
+
+- 入れ方は `/plugin install superpowers@claude-plugins-official`（公式のマーケットプレイス。Superpowers の README による）。claude.ai の組織から同期される場合（`superpowers@synced`）もあるので、名前は `superpowers@` で始まるものを全部入っているとみなす
+- `isac init` が `claude plugin list` で入っているかを確かめ、無ければ警告と入れ方を出す（自分では入れない。組織の同期で入る人がいるのと、プラグインの導入は本人の判断にするため）。`claude` が無い・失敗したときは何も言わずに進む（init を止めない）
+- README・CLAUDE.md（技術スタックかセットアップ）に、必須であることと入れ方を書く
+
+## 名前を変えた /isac-pr-review の動き方（AI の判断）
+
+- 中身は v2 のまま。旧版の `--agents` は受け付け、「既定で徹底版なので不要」と一言出す
+- 軽いレビューの案内先は組み込みの `/code-review` にする
+- 既定では PR に投稿せず、`--post` を付けたときだけ投稿することを、スキルの説明と PR の説明に書く
+
+## 手元のリンクの掃除（AI の判断）
+
+- 今の仕組み（`isac update` の後に `isac init`。`sync_isac_links` が古いリンクを消す）で足りるとする。`bin/isac` に、全プロジェクトを巡って掃除する処理は足さない。実際に流して、廃止・改名したリンクが消え、新しい名前のリンクができることを確かめる
 
 ## やらないこと
 
