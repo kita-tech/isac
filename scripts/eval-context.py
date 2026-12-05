@@ -551,7 +551,7 @@ def main(argv: list[str]) -> int:
         else:
             print("\n比べる保存結果が無い（--save で残す）")
     if args.save:
-        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+        private_dir(RESULTS_DIR)
         os.chmod(EVAL_DIR, 0o700)
         path = save_path(args.label)
         path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")

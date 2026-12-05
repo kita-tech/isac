@@ -105,6 +105,13 @@ class TestUnits:
         now = [result("a", ["m1"]), result("b", ["m2"]), result("new", ["m3"])]
         assert E.compare(prev, now) == ["a: 注入 1 → 0"]
 
+    def test_private_dir_makes_results_700(self, E, tmp_path, monkeypatch):
+        eval_dir = tmp_path / "eval"
+        monkeypatch.setattr(E, "EVAL_DIR", eval_dir)
+        results = eval_dir / "results"
+        E.private_dir(results)
+        assert (results.stat().st_mode & 0o777) == 0o700
+
     def test_render_marks_excluded(self, E):
         rs = [result("a", ["m1", "m2", "m3"], injected=["m1"], stale=["m2"], provisional=["m3"])]
         text = E.render(rs, E.summarize(rs))
@@ -162,6 +169,7 @@ class TestAgainstService:
         assert E.main(["--cases", str(cases), "--save"]) == 0
         saved = list((tmp_path / "isac" / "eval" / "results").glob("*.json"))
         assert len(saved) == 1 and json.loads(saved[0].read_text())["summary"]["hit_rate"] == 1.0
+        assert (saved[0].parent.stat().st_mode & 0o777) == 0o700, "results ディレクトリは本人だけ（700）"
         assert "注入率 100%" in capsys.readouterr().out
 
     def test_main_bad_cases_file(self, E, tmp_path):

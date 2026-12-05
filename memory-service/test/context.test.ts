@@ -252,7 +252,7 @@ test("min_weight は一致した語の重みの合計（部品の語だけの一
   const y = await store(call, "alpha だけ", { type: "decision" });
   const z = await store(call, "alpha と bravo-charlie", { type: "decision" });
   const q = "alpha bravo-charlie";
-  const all = await post(call, {}, q);
+  const all = await post(call, { min_weight: 0 }, q);
   const w = Object.fromEntries(all.body.project_decisions.map((m: any) => [m.id, m.weight]));
   assert.deepEqual(w, { [x]: 0.5, [y]: 1, [z]: 3 });
   assert.deepEqual(ids((await post(call, { min_weight: 0.5 }, q)).body.project_decisions).sort(), [x, y, z].sort(), "ちょうどは入る");
@@ -300,6 +300,22 @@ test("しきい値 0・null・省略は当てないのと同じ", async () => {
     assert.equal(r.status, 200);
     assert.deepEqual(ids(r.body.project_decisions).sort(), expected, JSON.stringify(extra));
   }
+});
+
+test("既定のしきい値（min_weight 1）: 省略すると部品の語だけの一致は落ち、0 を送れば入る。my_todos とカテゴリ一致は対象外", async () => {
+  const call = client(newDb());
+  const sub = await store(call, "bravo だけ", { type: "decision" });
+  const full = await store(call, "alpha だけ", { type: "decision" });
+  const cat = await store(call, "関係のない決定", { type: "decision", category: "security" });
+  const todo = await store(call, "bravo の todo", { type: "todo", metadata: { owner: "me", status: "pending" } });
+  const q = "alpha bravo-charlie";
+  const req = (extra: Record<string, unknown>) =>
+    call("POST", "/context/p", { json: { query: q, category: "security", owner: "me", debug: true, ...extra } });
+  const dflt = await req({});
+  assert.deepEqual(ids(dflt.body.project_decisions).sort(), [full, cat].sort(), "部品の語だけ（重み 0.5）の記憶は既定で落ちる");
+  assert.deepEqual(ids(dflt.body.my_todos), [todo], "my_todos は対象外");
+  assert.deepEqual(ids((await req({ min_weight: 0 })).body.project_decisions).sort(), [sub, full, cat].sort(), "0 を送れば入る");
+  assert.deepEqual(ids((await req({ min_weight: null })).body.project_decisions).sort(), [full, cat].sort(), "null は既定のまま");
 });
 
 test("しきい値は層ごとに判定する（別の層の最上位は基準にならない）", async () => {

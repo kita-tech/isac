@@ -821,7 +821,7 @@ max_tokens = 2000 の場合
 
 **層の中での選び方**: クエリに一致した記憶（`category` を指定したときは、そのカテゴリの記憶も）だけを候補にし、一致が無い層は空にする
 （以前は、一致が無い層に先頭 5 件を埋め合わせに入れていた）。一致した記憶のうち弱いものは、要求のしきい値（`min_score`・`min_ratio`・`min_weight`。
-「[GET / POST /context/{project_id}](#get--post-contextproject_id---コンテキスト取得)」）で落とせる（既定は、まだ当てない）。
+「[GET / POST /context/{project_id}](#get--post-contextproject_id---コンテキスト取得)」）で落とせる（既定は `min_weight` が 1 で、部品の語だけの一致は落とす。`0` を送ると当てない）。
 `exclude_ids` に指定された記憶は、しきい値で落とした後・予算内の選択の前に、候補から外す（順序は しきい値 → `exclude_ids` → 予算内の選択）。
 候補を関連の強い順に入れていき、予算に収まらない記憶は次のように短くして入れる。
 以前は、予算を超える記憶に当たった時点でその層の残りをすべて打ち切っていた（関連の最も強い記憶が長いと、その層に1件も入らなかった）。
@@ -1109,7 +1109,7 @@ TypeScript への書き直し（v3.0.0）で、API の形は変えていない�
 | NUL 文字（U+0000） | すべての書き込みで、どの項目からも除く（以前は `/store` の本文・要約・メタデータだけ。`PATCH` などで列に入ると、D1 の書き出しを戻せなかった）。「[制御文字のサニタイズ](#制御文字のサニタイズ)」 |
 | `/search`・`/admin/audit-logs` の `limit` | 負の値は 422（以前は上限なしとして扱われ、全件を返した）。0 は空の結果 |
 | `/context` の `max_tokens` | 1〜100,000。範囲の外は 422（以前は上限・下限が無かった） |
-| `/context` の `min_score`・`min_ratio`・`min_weight` | `min_score`・`min_weight` は 0 以上、`min_ratio` は 0〜1。範囲の外は 422（v3.0.0 より後に足した項目。既定は、まだ当てない） |
+| `/context` の `min_score`・`min_ratio`・`min_weight` | `min_score`・`min_weight` は 0 以上、`min_ratio` は 0〜1。範囲の外は 422（v3.0.0 より後に足した項目。既定は `min_weight` = 1、`min_score`・`min_ratio` は当てない） |
 | `/context` の `exclude_ids` | 500 件まで・1 つ 128 文字まで。超えると 422（v3.0.0 より後に足した項目。「[GET / POST /context/{project_id}](#get--post-contextproject_id---コンテキスト取得)」） |
 | 想定外の失敗（500） | 本文が JSON（`{"detail": "Internal Server Error"}`）。以前は素のテキスト |
 | 他人の `key` つきの記憶の置き換え | 同じ `key` で、他人の有効な記憶を `supersedes` して置き換えようとすると 409（以前は 500） |
@@ -1213,7 +1213,7 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 - `min_weight` (オプション): 0 以上の数。一致した語の重みの合計（通常の語は 1、部品の語は 0.5。多くの記憶に出るため数えない語は入れない）がこれ未満のものを入れない
   （ちょうどは入る）。部品の語だけの一致は 0.5 になる
   - 3 つの値は省略または `null` ならサーバーの既定（`constants.ts` の `CONTEXT_MIN_SCORE`・`CONTEXT_MIN_RATIO`・`CONTEXT_MIN_WEIGHT`）、`0` なら当てない。
-    **既定はどれも、まだ当てない（評価で決める。[EVAL_context.md](EVAL_context.md)）**。複数を指定したときは、すべてを満たす記憶だけが入る。
+    **既定は `min_weight` が 1（部品の語だけの一致は、省略すると入らない。`0` を送ると入る）、`min_score`・`min_ratio` は当てない（2026-12-05 に評価で決めた。[EVAL_context.md](EVAL_context.md)「2 回目の測定」）**。複数を指定したときは、すべてを満たす記憶だけが入る。
     範囲の外は 422（`min_score`・`min_weight` の負の値は `greater_than_equal`、`min_ratio` の 1 を超える値は `less_than_equal`、数でない値は `float_parsing`・`float_type`。
     GET は `loc` の先頭が `query`）
   - **当てない所**: `my_todos` の層（自分の todo）と、`category` が一致した記憶（呼び出し側が明示したため）。ほかの層には、層ごとに当てる
@@ -1228,7 +1228,7 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
   （注入の評価のための呼び出しが、使われた回数を動かさないため。「要確認」の印付けは今までどおり行う）
 
 一致する記憶が無い層は空になる（`/context` は、クエリに関係の薄い記憶を埋め合わせに入れない。`/search` の `fallback` は別で、今までどおり）。
-しきい値を指定すると、一致しても弱い記憶も入らなくなり、層が空になることがある。
+しきい値（既定の `min_weight` = 1 を含む）を当てると、一致しても弱い記憶も入らなくなり、層が空になることがある。
 全部の層が空なら `total_tokens` は 0。
 
 **レスポンス**:
@@ -1288,7 +1288,7 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
    `category` を指定したときは、そのカテゴリの記憶は一致しなくても入る）。
 6. **弱い一致を落とす（`/context` だけ）**: 要求の `min_score`（点数の下限）・`min_ratio`（層の最上位の点数に対する割合）・`min_weight`（重みの合計の下限）に届かない記憶を、
    層ごとに入れない。判定には、カテゴリ指定の加点を含めない点数を使う。`my_todos` の層と、`category` が一致した記憶には当てない。
-   `min_ratio` の最上位は、`exclude_ids` で外す前の最上位。既定は、まだ当てない（値は評価で決める。[EVAL_context.md](EVAL_context.md)）。
+   `min_ratio` の最上位は、`exclude_ids` で外す前の最上位。既定は `min_weight` = 1（評価で決めた。[EVAL_context.md](EVAL_context.md)）で、`min_score`・`min_ratio` は当てない。
 
 照合は、条件に合う記憶すべてに対して行う。上限は `/search` が5,000件、`/context` が各層2,000件で、応答時間の歯止めにしている。
 
@@ -1901,7 +1901,7 @@ docker logs isac-memory
 **症状**: `/context` API が空を返す
 
 **確認ポイント**:
-- `min_score`・`min_ratio`・`min_weight` を指定していないか（弱い一致は入らなくなる。`debug=true` の `score`・`weight` で、落ちた記憶の値を確かめる）
+- `min_score`・`min_ratio`・`min_weight` を指定していないか（弱い一致は入らなくなる。`min_weight` は省略しても既定の 1 が当たり、部品の語だけの一致は入らない。`0` を送れば入る。`debug=true` の `score`・`weight` で、落ちた記憶の値を確かめる）
 - クエリに一致する記憶が無ければ、空が正しい動き（`/context` は、一致が無い層を埋め合わせずに空にする。`debug=true` で一致した語を見られる）
 - `exclude_ids` で外していないか（同じセッションで注入済みの記憶は、`on-prompt.sh` が外す。もう一度出したいときは、新しいセッションにするか、`~/.isac/state/context-injected/<session_id>` を消す）
 - `query` パラメータは必須

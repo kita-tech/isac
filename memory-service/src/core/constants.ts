@@ -38,9 +38,10 @@ export const BUDGET_MIN_TRUNCATED_TOKENS = 40;
 export const TRUNCATION_MARK = "…（以下略。全文は GET /memory/{id}）";
 export const SUMMARY_MARK = "（要約。全文は GET /memory/{id}）";
 /**
- * /context が弱い一致を落とすしきい値の既定（null = まだ当てない。値は評価で決める。docs/EVAL_context.md）。
+ * /context が弱い一致を落とすしきい値の既定（null = 当てない。値は評価で決めた。docs/EVAL_context.md「2 回目の測定」。min_weight だけ 1 で、
+ * 部品の語だけ（重み 0.5）の一致を既定で落とす）。
  * 要求の min_score / min_ratio / min_weight で上書きできる（0 なら当てない）。
  */
 export const CONTEXT_MIN_SCORE: number | null = null;
 export const CONTEXT_MIN_RATIO: number | null = null;
-export const CONTEXT_MIN_WEIGHT: number | null = null;
+export const CONTEXT_MIN_WEIGHT: number | null = 1;
