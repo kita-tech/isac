@@ -5,26 +5,89 @@
 
 ## やり方
 
+ケースの作成 → 版ごとの実行 → AI の判定 → 人の見直し → 集計 の順に進める。ケース・判定・結果は**実データ（実際のプロンプトと
+記憶の本文）なので、リポジトリに入れない**（すべて `~/.isac/eval/` に置く。ディレクトリは本人だけが読める 700、ファイルは 600）。
+
+```bash
+# 1. ケースの作成: 会話の記録から、人が打ったプロンプトを取り出す（既定の出力 ~/.isac/eval/context-cases.json）
+python3 scripts/eval-context-cases.py --transcripts ~/.claude/projects/<プロジェクトのディレクトリ> --project-id isac \
+  [--limit 60] [--seed 0] [--out path.json]
+
+# 2. 版ごとの実行: 比べる版ごとに --label を付けて結果を残す（~/.isac/eval/results/<日時>-<label>.json）
+python3 scripts/eval-context.py --save --label nofill                  # しきい値を当てない（基準の版）
+python3 scripts/eval-context.py --save --label t1 --min-ratio 0.3      # しきい値の候補（--min-score・--min-ratio・--min-weight）
+python3 scripts/eval-context.py --save --label seq --sequence          # 1 つの会話を順に流し、前に注入した記憶を除く
+
+# 3. AI の判定: 結果に出てきた記憶を、まだ判定の無い組だけ claude -p に判定させる（~/.isac/eval/judgments.json）
+python3 scripts/eval-context-judge.py ~/.isac/eval/results/<日時>-nofill.json ~/.isac/eval/results/<日時>-t1.json ...
+
+# 4. 人の見直し: AI が迷ったもの（unsure）全部と、ほかから無作為の 10 件を並べて見て、違うものを人の判定で上書きする
+python3 scripts/eval-context-judge.py --review ~/.isac/eval/results/*.json [--sample 10] [--seed 0]
+python3 scripts/eval-context-judge.py --set <鍵> relevant|irrelevant|unsure
+
+# 5. 集計: 判定を使って版ごとの指標を表にし、しきい値の既定に使う版を選ぶ
+python3 scripts/eval-context.py --report ~/.isac/eval/results/*.json --baseline nofill [--max-drop 0.05]
+```
+
+- **ケースの作成**（`eval-context-cases.py`）: 会話の記録（`*.jsonl`）のうち、`type` が `user` で本文が文字列のもの
+  （ツールの結果は入らない）から、`isMeta`（スキルの本文など）・`isCompactSummary`・`toolUseResult` の付いたもの、`<` で始まる
+  システムの通知（`<task-notification>`・`<command-name>` など）、`entrypoint` が `cli` でないもの（自動要約のワーカーなどが
+  `claude -p` で渡した指示は `sdk-cli`）を除く。`entrypoint` の無い古い記録は入れる。セッション（ファイル）を `--seed` で決まる
+  無作為の順に並べ、選んだセッションのプロンプトは順に全部入れる（繰り返しを測るため）。合計が `--limit` を超えるセッションは飛ばす。
+  ケースの名前は `<セッションの先頭8文字>-<n>`、`session` と `order`（会話の中の順）を持つ。
+- **版ごとの実行**（`eval-context.py`）: フック（`on-prompt.sh`）と同じ形で `POST /context/{project_id}` を呼ぶ（`max_tokens` 2000、
+  todo の層は数えない）。評価の呼び出しには常に `record_access: false` を付け、記憶の使われた回数を数えない（以前の形のケースの
+  `expected` を `GET /memory` で確かめるときだけは、その記憶の回数が増える）。`--min-score`・`--min-ratio`・`--min-weight` は
+  そのまま要求に入れる。`--sequence` は、同じ `session` のケースを `order` の順に流し、それまでに注入した ID を `exclude_ids`
+  （新しい方から 500 件まで）で渡す（フックの繰り返しの抑止と同じ）。保存する結果には `label`・`mode`（`single` か `sequence`）・
+  しきい値と、ケースごとの `prompt_key`（プロンプトの sha1 の先頭 12 文字）・`injected_ids`・`search_ids`（`GET /search` の上位）・
+  `total_tokens`（注入した記憶のトークンの合計。todo を除く）・`memories`（記憶の本文。判定に使う）が入る。
+- 前後の比較は、手元の Memory Service のデータベースの写しで行う（本番・普段使うデータには向けない）。写しから、前（`main` の
+  イメージ）と後（変更したイメージ）の使い捨てのコンテナを順に起動し、`MEMORY_SERVICE_URL` で向け先を変えて同じケースを流す。
+  前の版は `--label before` で残す（集計で、埋め合わせをやめたことで落ちる分を出すのに使う）。
+- **AI の判定**（`eval-context-judge.py`）: ケース 1 件につき `claude -p` を 1 回呼び、注入した記憶と検索の上位を「このプロンプトの
+  作業に関係ある（relevant）／ない（irrelevant）／迷う（unsure）」で判定させる。指示は毎回同じ。判定は「プロンプトの鍵:記憶の ID」
+  ごとに保存し、同じ組は 2 回判定しない（版の前後で判定が揺れないように）。答えが読めない・ID が欠けた・知らない判定があるときは、
+  そのケースの判定を保存しない（終了コード 1。もう一度流せば、残った組だけを判定する）。`claude -p` には
+  `ISAC_AUTO_SUMMARY_WORKER=1` を付け、フックも止める（判定の中で記憶を注入・記録しない）。
+- **人の見直し**: `--review` で、AI が `unsure` にしたもの全部と、ほかの AI の判定から `--seed` で決まる無作為の `--sample` 件
+  （既定 10）を、プロンプト・記憶の本文・AI の理由と並べて出す。`--set` で上書きした判定（`by: human`）は、AI が上書きしない。
+- **集計**（`--report`）: 判定の無い組が 1 つでもあれば、件数を出して集計しない（終了コード 2。先に判定する）。出てほしい記憶は、
+  ケースごとに、比べるすべての版の `injected_ids` と `search_ids` の和のうち `relevant` と判定されたもの（どれか 1 つの版だけの
+  取りこぼしも測れるように）。版の名前は結果の `label`（無ければファイル名）。
+- **しきい値の既定の選び方**（`--baseline` を付けたとき）: 基準の版（しきい値を当てない「埋め合わせなし」）より再現率の下がりが
+  `--max-drop`（既定 0.05 = 5 ポイント。ちょうど 5 ポイントは合格）以内の版のうち、要らない記憶の割合が一番少ないもの（同じなら
+  再現率の高い方、それも同じなら label の名前順）。基準の版自身と `before` は候補にしない。候補が無ければ「しきい値を入れない」と出す。
+  `before` の結果があれば、`before` と基準の版の再現率の差を「埋め合わせをやめたことで落ちる分」として別の行に出す
+  （埋め合わせをやめることは人が決めたため、しきい値の合否には含めない）。
+
+以前のケースの形（出てほしい記憶を `expected` に手で書く）も今どおり使える。書き方は `scripts/eval-context.example.json`。
+
 ```bash
 python3 scripts/eval-context.py                  # 既定のケース（~/.isac/eval/context-cases.json）で評価
 python3 scripts/eval-context.py --session-id <ID> # そのセッションの目で測る（そのセッションの暫定の記憶も対象）
 python3 scripts/eval-context.py --save --compare  # 結果を ~/.isac/eval/results/ に残し、前回と比べる
 ```
 
-- ケースの書き方は `scripts/eval-context.example.json`。**実データ（実際のプロンプトと記憶の ID）なので、ケースと結果は
-  リポジトリに入れない**（`~/.isac/eval/` は本人だけが読める 700）。
-- フック（`on-prompt.sh`）と同じ形で `POST /context/{project_id}` を呼ぶ（`max_tokens` 2000、todo は除く）。
 - `kind` で **real**（実際に打ったプロンプト）と **paraphrase**（起きた問題を言い換えたもの）を分けて率を出す。言い換えは
   記憶の中身を知る人が書くので、言葉が似て成績が良く出がち。判断には real を主に使う。
 - 期待の記憶が廃止済み・存在しないケース（古い）と、暫定の記憶（自動要約が書き、書いたセッションが終わるまでほかの
   セッションには注入されない）のケースは、率の計算から外して別に数える。
+- `--compare` は、出てほしい記憶の注入された件数か、注入した記憶の ID が前回の保存結果から変わったケースを出す。
 
-| 指標 | 意味 |
-|------|------|
-| 注入率 | 出てほしい記憶が 1 件でも注入されたケースの割合 |
-| 再現率 | 出てほしい記憶のうち注入された割合（ケースの平均） |
-| 上位5件 | 注入された記憶を score の順に並べ、出てほしい記憶が上位 5 件に入る割合 |
-| 検索の上位5件 | `GET /search`（プロジェクトと全体共有を別々に）の上位 5 件に入る割合。注入の枠・予算の影響と、照合そのものの弱さを分ける |
+| 指標 | 意味 | どこで出るか |
+|------|------|------------|
+| 注入率 | 出てほしい記憶が 1 件でも注入されたケースの割合 | 表・`--report` |
+| 再現率 | 出てほしい記憶のうち注入された割合（ケースの平均） | 表・`--report` |
+| 上位5件 | 注入された記憶を score の順に並べ、出てほしい記憶が上位 5 件に入る割合 | 表（`expected` のケース） |
+| 検索の上位5件 | `GET /search`（プロジェクトと全体共有を別々に）の上位 5 件に入る割合。注入の枠・予算の影響と、照合そのものの弱さを分ける | 表（`expected` のケース） |
+| 要らない記憶の割合 | 注入した記憶のうち `irrelevant` の数 ÷（`relevant` ＋ `irrelevant` の数）。`unsure` はどちらにも数えない | `--report` |
+| 注入した件数・トークンの平均 | 1 ケースあたりの注入した記憶の件数と、そのトークンの合計（todo を除く）の平均 | 表・`--report` |
+| 何も入らなかったケースの割合 | 注入した記憶が 0 件のケースの割合 | 表・`--report` |
+| 繰り返し | セッションごとに、同じ記憶が 2 回目以降に注入された回数の合計。`--sequence` の結果は抑止あり、そうでない結果は抑止なし（同じ会話を順に流したとき）の回数 | `--report` |
+| 埋め合わせで落ちる分 | `before` と基準の版の再現率の差 | `--report`（`before` と `--baseline` があるとき） |
+
+`--report` の再現率・注入率は、出てほしい記憶（`relevant`）が 1 件以上あるケースだけで出す。ほかの指標はエラーでないケース全部で出す。
 
 ## 最初の測定（2026-12-01）
 
