@@ -13,7 +13,8 @@ ISACは**複数プロジェクトを切り替えながら開発**でき、**チ�
 - **軽量**: Dockerコンテナ1つ（Memory Service）
 - **高速起動**: 即座に利用可能
 - **セキュリティ**: 機密情報の自動フィルタリング
-- **マルチエージェントレビュー**: `--agents`（多レンズ並列＋🔴独立検証）／`--dialectic`（弁証法で意思決定）による Workflow ベースのレビュー
+- **PR レビュー**: `/isac-pr-review` が、組み込みの `/code-review`（バグ探し）に、多レンズ（リポジトリの決まり・PR 説明との照合・経路間の整合・運用・テスト）と独立検証を足す
+- **Superpowers と組む**: 設計・計画・実装・コードレビューは Superpowers のプラグイン（必須）と組み込みの `/code-review` に任せ、ISAC は記憶とチーム共有を受け持つ
 
 ## クイックスタート
 
@@ -37,6 +38,13 @@ source ~/.zshrc
 # → ~/.isac/ フォルダを作成し、hooks（自動処理）とskills（コマンド）をコピー
 # → これにより、どのプロジェクトでもISACの機能が使えるようになる
 isac install
+```
+
+Superpowers のプラグインも入れる（**必須**。設計の brainstorming・計画の writing-plans・実装の subagent-driven-development などを使う）。
+Claude Code の中で次を実行する（claude.ai の組織から同期されている場合は入れなくてよい。`isac init` が入っているかを確かめて知らせる）:
+
+```
+/plugin install superpowers@claude-plugins-official
 ```
 
 ### 2. Memory Service起動
@@ -115,7 +123,7 @@ claude
 ```
 
 3. **MCPサーバーの自動登録**
-   - `notion`（Notionページ取得）と `context7`（ライブラリドキュメント参照）を `~/.claude.json` に登録
+   - `notion`（Notion のページを読む）と `context7`（ライブラリドキュメント参照）を `~/.claude.json` に登録
    - `.isac.secrets.yaml` があれば、そのAPIキーを使用して登録
 
 4. **シークレット管理**
@@ -123,7 +131,7 @@ claude
    - `.gitignore` に `.isac.secrets.yaml` を自動追記
    - プロジェクトごとに `.isac.secrets.yaml` でMCPのAPIキーを管理可能（詳細は [CLAUDE.md](CLAUDE.md) を参照）
 
-5. **Memory Service 接続確認**
+5. **Memory Service 接続確認**と、**Superpowers のプラグインが入っているかの確認**（無ければ入れ方を出す）
 
 6. **既存プロジェクトでの再実行（`.claude/` がすでにある場合）**
    - `~/.isac/` に増えたスキル・Workflow・Hooks・Agents へのリンクを追加する（`isac update` で新しいスキルが入ったときに実行）
@@ -176,16 +184,11 @@ $ isac init
 │  │  - sensitive-filter.sh: 機密情報マスキング     │  │
 │  ├───────────────────────────────────────────────┤  │
 │  │ Skills（~/.isac/skills/ または .claude/skills/）│  │
-│  │  - /isac-autopilot: 自動実装フロー             │  │
-│  │  - /isac-review: 設計レビュー                  │  │
-│  │  - /isac-code-review: コードレビュー           │  │
 │  │  - /isac-pr-review: PRレビュー                 │  │
-│  │  - /isac-pr-review-v2: PRレビュー（実験版）    │  │
 │  │  - /isac-memory: 記憶管理                      │  │
 │  │  - /isac-decide: 重要決定の記録                │  │
 │  │  - /isac-suggest: Skill提案                    │  │
 │  │  - /isac-save-memory: 保存形式提案             │  │
-│  │  - /isac-notion-design: Notion設計             │  │
 │  │  - /isac-todo: 個人タスク管理                  │  │
 │  │  - /isac-later: タスク素早く追加               │  │
 │  └───────────────────────────────────────────────┘  │
@@ -205,8 +208,7 @@ $ isac init
 > ※ post-edit.sh は自動要約が無効のときだけ編集の記録（「X を編集」）を保存する。この記録はプロンプトに注入する記憶には入れない（検索では引ける）。
 
 > **Agents / Workflows**: 上記の Skills に加え、`~/.isac/agents/`（サブエージェント定義: memory-classifier ほか）と
-> `~/.isac/workflows/`（マルチエージェントWorkflow: `isac-review-agents` / `isac-review-issues` / `isac-review-dialectic` /
-> `isac-pr-review-issues` / `isac-pr-review-v2-issues`）が配布されます。`/isac-review --agents` や `/isac-pr-review --agents`、`--dialectic` から利用されます。
+> `~/.isac/workflows/`（マルチエージェントWorkflow: `isac-pr-review-issues`）が配布されます。Workflow は `/isac-pr-review` の手順の途中で呼ばれる部品で、直接は呼びません。
 
 ## 記憶の階層
 
@@ -372,22 +374,18 @@ isac/
 │   │   ├── post-edit.sh        # 編集の記録を保存（自動要約が無効のときだけ。注入には使わない）
 │   │   ├── resolve-project.sh  # プロジェクトID解決
 │   │   └── sensitive-filter.sh # 機密情報フィルター
-│   ├── skills/                 # Skill定義（isac-autopilot / isac-review / isac-code-review /
-│   │   │                       #   isac-pr-review / isac-pr-review-v2(実験) / isac-memory / isac-decide / isac-suggest /
-│   │   │                       #   isac-save-memory / isac-notion-design / isac-todo / isac-later）
+│   ├── skills/                 # Skill定義（isac-pr-review / isac-memory / isac-decide / isac-suggest /
+│   │   │                       #   isac-save-memory / isac-todo / isac-later）
 │   │   └── <skill-name>/SKILL.md
 │   ├── agents/                 # サブエージェント定義
 │   │   ├── memory-classifier.md
 │   │   ├── memory-editor.md
 │   │   └── memory-searcher.md
 │   └── workflows/              # マルチエージェントWorkflowスクリプト
-│       ├── isac-review-agents.js     # 旧・投票式 --agents（廃止。記録とテスト用に残置）
-│       ├── isac-review-issues.js     # --agents レビュー版（issue-finding＋🔴検証）
-│       ├── isac-review-dialectic.js  # --dialectic（弁証法・意思決定）
-│       ├── isac-pr-review-issues.js  # PRレビュー徹底版
-│       └── isac-pr-review-v2-issues.js  # PRレビューv2（実験・/code-review を補う多レンズ）
+│       └── isac-pr-review-issues.js  # /isac-pr-review の部品（/code-review を補う多レンズ＋独立検証）
 ├── docs/                       # 設計・ガイド
-│   ├── DESIGN_isac-review-agents.md
+│   ├── archive/                # 廃止した機能の設計書（経緯として残すだけ。今の動きの根拠にしない）
+│   ├── superpowers/            # Superpowers で作った設計（specs/）と計画（plans/）
 │   ├── DESIGN_memory_api_v2.md # Memory Service の API の見直し（出どころ・版の履歴・key での保存・/batch）
 │   ├── DESIGN_auto_summary.md  # 自動要約と記憶の棚卸し
 │   ├── DESIGN_memory_service_ts.md # Memory Service の TypeScript への書き直し（設計と経緯）

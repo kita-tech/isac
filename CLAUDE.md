@@ -14,6 +14,7 @@ Claude Code CLI + Memory Service による軽量開発支援システム
 - **フレームワーク**: Hono（Memory Service。Node 24 + Node 標準の `node:sqlite`）
 - **データベース**: SQLite（Cloudflare で動かす場合は D1）
 - **コンテナ**: Docker
+- **Superpowers**（Claude Code のプラグイン。**必須**）: 設計（brainstorming）→ 計画（writing-plans）→ 実装（subagent-driven-development / executing-plans）→ レビュー（requesting-code-review）の流れに使う。入れ方は Claude Code の中で `/plugin install superpowers@claude-plugins-official`（claude.ai の組織から同期される場合は `superpowers@synced` の名前で入っている）。`isac init` は入っているかを確かめ、無ければ入れ方を出す
 
 ### MCP サーバー
 
@@ -21,7 +22,7 @@ Claude Code CLI + Memory Service による軽量開発支援システム
 
 | MCP サーバー | パッケージ | 用途 | 環境変数 |
 |-------------|-----------|------|----------|
-| `notion` | `@notionhq/notion-mcp-server` | Notion ページ取得（`/isac-notion-design`） | `NOTION_API_TOKEN` |
+| `notion` | `@notionhq/notion-mcp-server` | Notion のページを読む | `NOTION_API_TOKEN` |
 | `context7` | `@upstash/context7-mcp` | ライブラリの最新ドキュメント参照 | `CONTEXT7_API_KEY` |
 
 #### セットアップ
@@ -122,11 +123,12 @@ isac/
 │   │   └── sensitive-filter.sh  # 機密情報フィルター
 │   ├── skills/            # Skill 定義
 │   ├── agents/            # サブエージェント定義
-│   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-review-issues.js）
+│   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-pr-review-issues.js）
 ├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
 ├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）。起動・デプロイは web/README.md
 ├── .github/workflows/     # GitHub Actions（test.yml: PR と main への push でテストを流す。deploy.yml: v* のタグで Cloudflare に本番をデプロイ。docs/TEAM_SHARING.md 6.8）
 ├── templates/             # プロジェクトテンプレート
+├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
 ├── tests/                 # テストスイート
 └── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
 
@@ -267,18 +269,15 @@ Memory Service で認証を有効にしても動く。フックは `.claude/hook
 
 ISACのスキルは必ず `isac-` プレフィックスを付けること（他のコマンドとの競合回避）。
 
+設計・計画・実装・コードレビューは ISAC のスキルではなく、Superpowers（brainstorming・writing-plans・subagent-driven-development・requesting-code-review など）と組み込みの `/code-review` を使う（2026-12-05 に、これらと重なっていた `/isac-autopilot`・`/isac-review`・`/isac-code-review`・旧 `/isac-pr-review`・`/isac-notion-design` を廃止し、`/isac-pr-review-v2` を `/isac-pr-review` に改名した。設計は [docs/superpowers/specs/2026-12-05-skill-cleanup-design.md](docs/superpowers/specs/2026-12-05-skill-cleanup-design.md)）。
+
 | スキル名 | 用途 |
 |---------|------|
-| `/isac-autopilot` | 設計→実装→テスト→レビュー→Draft PR作成を自動実行 |
-| `/isac-review` | 設計レビュー（ペルソナ議論。`--dialectic` で選択肢の意思決定、`--agents` で多レンズの徹底レビュー＝issue-finding） |
-| `/isac-code-review` | コードレビュー（4ペルソナ・スコアリング） |
-| `/isac-pr-review` | GitHub PRレビュー（4ペルソナ・PRコメント投稿。`--agents` で多レンズ並列＋🔴独立検証の徹底レビュー） |
-| `/isac-pr-review-v2` | **実験版** PRレビュー（`/isac-pr-review --agents` の改良候補。組み込みの `/code-review` でバグを探し、多レンズでそれが見ない領域＝リポジトリの決まり・PR説明との照合・経路間の整合・運用・テストを補う。実行して確かめる接地が既定。比較用に併存） |
+| `/isac-pr-review` | GitHub PRレビュー（組み込みの `/code-review` でバグを探し、多レンズでそれが見ない領域＝リポジトリの決まり・PR説明との照合・経路間の整合・運用・テストを補い、独立検証を通した指摘を出す。実行して確かめる接地が既定。`--post` で PR コメントに投稿） |
 | `/isac-memory` | 記憶の検索・管理 |
 | `/isac-decide` | 決定の記録 |
 | `/isac-suggest` | 状況に応じたSkill提案（未完了タスクも表示） |
 | `/isac-save-memory` | AI分析による保存形式提案（記憶/Skill/Hooks） |
-| `/isac-notion-design` | Notionの概要から設計を実行 |
 | `/isac-todo` | 個人タスク管理（add/list/done） |
 | `/isac-later` | 「後でやる」タスクを素早く記録 |
 
@@ -286,7 +285,7 @@ ISACのスキルは必ず `isac-` プレフィックスを付けること（他�
 
 ### Workflow はスキルの部品（直接呼ばない）
 
-`.claude/workflows/*.js` はスキル（例 `/isac-pr-review-v2`）の手順の途中で呼ばれる部品で、PR の取得やレポート整形は行わない。
+`.claude/workflows/*.js` はスキル（例 `/isac-pr-review`）の手順の途中で呼ばれる部品で、PR の取得やレポート整形は行わない。
 Claude Code は Workflow もスキル一覧に名前で並べるため、単独で使えるように見えやすい。
 そのため `meta.description` の先頭に **`【内部用・直接呼ばない】`** と書き、どのスキルから呼ばれるか・ユーザーが代わりに使うスキルを明記すること（新しい Workflow を追加するときも同様）。
 
@@ -296,9 +295,9 @@ Claude Code CLI がスキルを認識するには、ディレクトリ構造と 
 
 ```
 .claude/skills/
-├── isac-review/
+├── isac-pr-review/
 │   └── SKILL.md      # エントリーポイント（必須）
-├── isac-code-review/
+├── isac-todo/
 │   └── SKILL.md
 └── ...
 ```
@@ -307,12 +306,12 @@ Claude Code CLI がスキルを認識するには、ディレクトリ構造と 
 
 ```markdown
 ---
-name: isac-review
-description: 設計や技術選定を複数のペルソナで検討し、決定を記録します。
+name: isac-pr-review
+description: GitHub PRを /code-review（バグ探し）＋多レンズでレビューし、独立検証を通した指摘を提示します。
 effort: high
 ---
 
-# ISAC Review Skill
+# ISAC PR Review Skill
 ...
 ```
 
@@ -324,19 +323,18 @@ effort: high
 
 | effort | 対象スキル | 理由 |
 |--------|-----------|------|
-| `xhigh` | `/isac-autopilot` | 設計→実装→テスト→レビューの全工程を一括実行。最も深い推論が必要 |
-| `high` | `/isac-review`, `/isac-code-review`, `/isac-pr-review`, `/isac-pr-review-v2`, `/isac-notion-design` | 多ペルソナ議論・設計・懐疑的レビューの質が effort に効く |
+| `high` | `/isac-pr-review` | 多レンズ・懐疑的レビュー・独立検証の質が effort に効く |
 | `medium` | `/isac-save-memory`, `/isac-suggest` | 分類・提案の精度を確保しつつコストは抑える |
 | `low` | `/isac-todo`, `/isac-later`, `/isac-memory`, `/isac-decide` | API 呼び出し＋整形が主体。高 effort は不要 |
 
-**新規スキル追加時**: 上表の区分に倣って `effort` を設定すること（多ペルソナ/設計/実装系は
+**新規スキル追加時**: 上表の区分に倣って `effort` を設定すること（レビュー・設計・実装系は
 `high` 以上、CRUD・整形系は `low`）。
 
 ### Skill ごとの model は原則 inherit（指定しない）
 
 `model` フィールドは**原則として指定せず、セッションのモデルを継承（inherit）する**。
 スキルの軽重は `effort`（環境非依存の抽象レベル）で表現し、どのモデルで動かすかは
-実行環境（各自のセッション）に委ねる。`isac-review`（4ペルソナ）で全員一致した方針。
+実行環境（各自のセッション）に委ねる（4 ペルソナのレビューで全員一致した方針）。
 
 | 観点 | model 固定（しない理由） |
 |------|------------------------|
@@ -386,7 +384,7 @@ curl -X PATCH http://localhost:8100/memory/{id}/deprecate -d '{"deprecated": tru
 
 - **専用スキルを優先する**: todo は `/isac-todo`（`isac-todo add`）、決定は `/isac-decide`、
   汎用記憶は `/isac-save-memory` を使う。これらは owner / status 等を自動設定する。
-  PR レビューの「実施側の問題点」は、`/isac-pr-review`・`/isac-pr-review-v2` の最後の手順で保存する
+  PR レビューの「実施側の問題点」は、`/isac-pr-review` の最後の手順で保存する
   （全体共有の知見、`category: process`、タグに `pr-review` と `verification`。同じ型の記憶があれば追記）。
 - **生API直叩きは最小限に**。やむを得ず直叩きする場合は、保存先と同じ scope/type の既存
   レコードを 1〜2 件サンプリング（`GET /search` 等）して metadata の慣例を踏襲する。
@@ -463,9 +461,9 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 4. **Claude Code CLI ファースト**: CLI の機能を最大限活用
 5. **セキュリティ**: 機密情報は自動フィルタリング
 6. **CLAUDE.mdを必ずコンテキストに含める**: ルール、規約、決定事項が集約されている
-7. **懐疑的レビュアー必須**: ペルソナを使うスキル（`/isac-review`, `/isac-code-review`, `/isac-pr-review`, `/isac-pr-review-v2`, `/isac-autopilot`）では、ペルソナ数に関わらず最低1人は懐疑的レビュアーを含めること
-8. **correctness は実行で、設計判断はペルソナで**: 後述「レビューの限界と実行検証」を厳守すること
-9. **AI は推奨する、決定は人間が下す**: レビュー系スキル（`/isac-review` 等）の結論は *推奨* であって *チームの決定* ではない。AI の推奨を `type=decision` として自動保存しない（人間が決めていないものが「決定事項」として権威を持って想起されるのを防ぐ）。決定として残すのは人間が明示的に `/isac-decide` で確定した時のみ（＝記憶に "決定" として出るものは必ず人間が著者）。「AI による PR のマージ禁止」と同型の原則。詳細は [docs/DESIGN_isac-review-agents.md](docs/DESIGN_isac-review-agents.md) §11。
+7. **懐疑的な観点を含める**: PR レビュー（`/isac-pr-review`）には、懐疑的な観点を必ず含めること（お勧め）
+8. **correctness は実行で確かめ、設計判断は brainstorming で人と詰める**: 後述「レビューの限界と実行検証」を守ること（お勧め）
+9. **AI は推奨する、決定は人間が下す**: レビューや設計の相談（`/isac-pr-review`・Superpowers の brainstorming 等）での AI の結論は *推奨* であって *チームの決定* ではない。AI の推奨を `type=decision` として自動保存しない（人間が決めていないものが「決定事項」として権威を持って想起されるのを防ぐ）。決定として残すのは人間が明示的に `/isac-decide` で確定した時のみ（＝記憶に "決定" として出るものは必ず人間が著者）。「AI による PR のマージ禁止」と同型の原則。経緯は [docs/archive/DESIGN_isac-review-agents.md](docs/archive/DESIGN_isac-review-agents.md) §11（廃止した `/isac-review` の設計書。この原則の考え方は今も有効）。
    **例外（記憶の自動整理。2026-12-01 に `/isac-decide` で確定）**: AI は人の決定を廃止しない。ただし次は自動で行う。
    (1) より新しい人の決定が同じ論点を覆している場合の古い決定の置き換え（独立した検証者の同意と、引用の機械的な確認が要る）
    (2) 決定が現状と食い違う可能性がある場合の「要確認」の印付け（廃止はしない。注入時に表示し、その話題で作業した人が判断する）
@@ -474,13 +472,13 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 
 ### レビューの限界と実行検証（重要）
 
-ペルソナレビュー（`/isac-review` 等）の**4人は全員同じモデル（Claude）であり、知識の盲点が相関する**。
-そのため、ペルソナ合意で保証できるのは「トレードオフ・考慮漏れ・設計判断」までで、**事実の正しさ（correctness）は保証できない**。
+同じモデルによるレビュー（ペルソナ・複数のサブエージェントを含む）は、**全員が同じモデル（Claude）であり、知識の盲点が相関する**。
+そのため、レビューの合意で保証できるのは「トレードオフ・考慮漏れ・設計判断」までで、**事実の正しさ（correctness）は保証できない**。
 同一モデルの自己レビューは、見落としよりも「**そもそも誤って覚えている事実（plausible-but-wrong）**」に原理的に弱い。
 
 | 領域 | 潰し方 |
 |------|--------|
-| 設計判断・トレードオフ・考慮漏れ | ペルソナ議論（`/isac-review` 等） |
+| 設計判断・トレードオフ・考慮漏れ | brainstorming（Superpowers）で人と詰める |
 | 事実の正しさ・機械的バグ（ツール/コマンド/ランタイムの挙動、シェル、SQL、正規表現） | **実行検証**（`bash -n`／stub 実走／`docker` で環境依存確認／`/verify` スキル） |
 | 重要設計の最終確認 | 可能なら**独立した別モデル**でクロスチェック（盲点が相関しないため最も効く。CLI が無ければ省略） |
 
@@ -498,13 +496,7 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 機能実装後、テストコードを作成し、**ソースをわざと壊してテストが落ちるかを確かめる（変異の確認。必須）**。
 変更した振る舞いから 3〜5 か所を選んで 1 か所ずつ壊し、関係するテストを時間切れ付きで流して、落ちることを確かめてから戻す。
 生き残った変異はテストを足す・強めるか理由を書き、結果を PR の説明に書く（手順は [docs/TEST_DESIGN_GUIDE.md](docs/TEST_DESIGN_GUIDE.md)「変異の確認」）。
-ペルソナのレビューは同じモデルで盲点が重なり、テストの強さを保証できないため（「レビューの限界と実行検証」）。
-
-ペルソナのレビューは任意（観点の洗い出し・学ぶため）。既定の 4 人で足りる（広く見たいときは `--team`）。
-
-```
-/isac-review テストケースの網羅性
-```
+同じモデルによるレビューは盲点が重なり、テストの強さを保証できないため（「レビューの限界と実行検証」）。
 
 **チェック観点:**
 - 正常系・異常系の網羅
@@ -532,12 +524,11 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 ### 3. PR作成前チェックリスト
 
 - [ ] テストコードを作成した
-- [ ] 組み込みの `/code-review` を実施し、指摘を確認した（`/isac-code-review` ではない。PR を作る前に正しさのバグを見つけて直すため）
+- [ ] 組み込みの `/code-review` を実施し、指摘を確認した（PR を作る前に正しさのバグを見つけて直すため）
 - [ ] テストが全て通過する（`bash tests/run_all_tests.sh`。`/code-review` の指摘を直した後に実行する）
 - [ ] PR の CI（GitHub Actions の `test`）が緑である（`all-tests` が通らないとマージできない。CI だけで落ちたら、テストを弱めずに原因を直す）
 - [ ] 関連ドキュメントを全文読み、必要な箇所を更新した
 - [ ] 変異の確認をした（テストを足した・変えたとき。結果を PR の説明に書いた）
-- [ ] （任意）ペルソナでテストケースをレビューした（`/isac-review テストケースの網羅性`）
 - [ ] PR に入るコミットが、この PR の目的のものだけである（`git fetch origin && git log --oneline origin/main..HEAD` で確認。無関係なコミットがあればブランチを `origin/main` から切り直す）
 
 > PR のタイトル・説明に無い変更が同梱されると、レビューの目に入らないまま main に入る
