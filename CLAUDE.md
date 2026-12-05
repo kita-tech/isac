@@ -119,7 +119,6 @@ isac/
 │   │   ├── memory-backup.py     # 記憶のデータベースのバックアップ（isac backup とセッション開始時の自動バックアップ）
 │   │   ├── post-edit.sh         # 記憶保存
 │   │   ├── resolve-project.sh   # プロジェクトID解決
-│   │   ├── save-memory.sh       # AI分類結果の記憶保存
 │   │   └── sensitive-filter.sh  # 機密情報フィルター
 │   ├── skills/            # Skill 定義
 │   ├── agents/            # サブエージェント定義
