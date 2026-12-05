@@ -28,7 +28,8 @@ describe('isEmailUserId・normalizeUserId（新しく作るユーザーの ID。
   });
 
   test.each(['alice', 'alice@', '@example.com', 'alice@example', 'alice@.com', 'alice@example.', 'alice@ex..com',
-    'a@b@example.com', 'bob @example.com', '', '   ', 'admin', 'anonymous'])('形が違うものは断る: %j', (bad) => {
+    'a@b@example.com', 'bob @example.com', '', '   ', 'admin', 'anonymous',
+    'a/b@example.com', 'a\\b@example.com', 'alice@exa/mple.com', 'alice\u200b@example.com', 'a\u0001b@example.com'])('形が違うものは断る: %j', (bad) => {
     expect(check(bad)).toBe(false);
   });
 

@@ -4,8 +4,8 @@
 import { MAX_ID_LENGTH } from "./constants";
 import { pyLen } from "./py";
 
-/** ローカル部に空白と @ なし、ドメインは . で区切った 2 つ以上の空でないラベル */
-export const EMAIL_ID_RE = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
+/** ローカル部に空白と @ なし、ドメインは . で区切った 2 つ以上の空でないラベル。どちらにも / と \（URL のパスで ID を指すときに中継が断る）、制御文字・ゼロ幅文字などの見えない文字（\p{Cc}・\p{Cf}。見た目が同じ別のユーザーになる）を入れない */
+export const EMAIL_ID_RE = /^[^\s@/\\\p{Cc}\p{Cf}]+@[^\s@./\\\p{Cc}\p{Cf}]+(\.[^\s@./\\\p{Cc}\p{Cf}]+)+$/u;
 
 /** 前後の空白を除き、小文字にそろえる（大文字違いで別の利用者にならないように） */
 export function normalizeUserId(raw: string): string {

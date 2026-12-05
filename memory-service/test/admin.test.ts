@@ -202,7 +202,8 @@ test("利用者の作成: ID はメールアドレスの形だけ。前後の空
   assert.equal((await post("alice@example.com")).status, 409, "大文字違いは同じ利用者");
   assert.equal((await post("a.b+tag@sub.example.co.jp")).body.user_id, "a.b+tag@sub.example.co.jp");
   for (const bad of ["alice", "alice@", "@example.com", "alice@example", "alice@.com", "alice@example.", "alice@ex..com",
-                     "a@b@example.com", "bob @example.com", "", "   ", "admin", "anonymous"]) {
+                     "a@b@example.com", "bob @example.com", "", "   ", "admin", "anonymous",
+                     "a/b@example.com", "a\\b@example.com", "alice@exa/mple.com", "alice\u200b@example.com", "a\u0001b@example.com"]) {
     const r = await post(bad);
     assert.equal(r.status, 422, bad);
     assert.equal(r.body.detail[0].msg, "ID はメールアドレスの形（例: alice@example.com）で指定する", bad);

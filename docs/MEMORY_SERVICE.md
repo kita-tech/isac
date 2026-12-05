@@ -1457,10 +1457,13 @@ POST /memory/{id}/feedback
 - **ID はメールアドレスの形**（2026-12-05 から）。前後の空白を除き、全体を小文字にしてから検査・保存する（`Alice@Example.com` で作ると
   `alice@example.com` になり、大文字違いで別の利用者は作れない）。形は緩く見る: ローカル部に空白と `@` が無く、ドメインは `.` で区切った
   2 つ以上の空でないラベル（`a.b+tag@sub.example.co.jp` は通り、`alice`・`alice@example`・`alice@.com`・`a@b@example.com` は断る）。
+  `/` と `\`（URL のパスで ID を指す管理画面の操作が断られる）と、制御文字・ゼロ幅文字などの見えない文字（見た目が同じ別のユーザーになる）も断る。
   長さは小文字にした後で 128 文字まで。合わなければ 422（`detail[0].msg` が `ID はメールアドレスの形（例: alice@example.com）で指定する`）。
   実装は `memory-service/src/core/user_id.ts`（管理画面の `web/src/lib/users.ts` に同じ検査がある）
 - 理由: 後でメールの疎通確認（確認のメールを送る等）を入れるときに、ID をそのまま宛先に使えるようにする準備。
-  todo の `owner`（`git config user.email`）とも同じ形になり、ID から owner を補うとき（`POST /store`）にそろう
+  todo の `owner`（`/isac-todo` は `git config user.email` をそのまま使う）と同じ形になる。ただし ID は小文字にそろえ、owner の比べ方
+  （`/my/todos?owner=`）は大文字小文字を区別するので、git の `user.email` に大文字があると、owner を付けずに保存した todo
+  （ID から owner を補う）は `/isac-todo list` に出ない
 - **検査するのは作るときだけ**。以前に作った、メールアドレスの形でない ID のユーザー（`alice` など）は、そのまま使える
   （ログイン・読み書き・更新・削除・キーの再発行・プロジェクトのメンバーへの追加）。ID を変える API は無い
 - `admin`・`anonymous`（共有の管理者キーとキーなしの呼び出しが記録に使う名前）は、メールアドレスの形でないので作れない
