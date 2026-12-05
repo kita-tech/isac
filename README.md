@@ -173,7 +173,6 @@ $ isac init
 │  │  - memory-backup.py: 記憶のバックアップ        │  │
 │  │  - post-edit.sh: 編集の記録を保存（※）         │  │
 │  │  - resolve-project.sh: プロジェクトID解決      │  │
-│  │  - save-memory.sh: AI分類結果の記憶保存        │  │
 │  │  - sensitive-filter.sh: 機密情報マスキング     │  │
 │  ├───────────────────────────────────────────────┤  │
 │  │ Skills（~/.isac/skills/ または .claude/skills/）│  │
@@ -372,7 +371,6 @@ isac/
 │   │   ├── memory-backup.py    # 記憶のデータベースのバックアップ（isac backup・自動バックアップ）
 │   │   ├── post-edit.sh        # 編集の記録を保存（自動要約が無効のときだけ。注入には使わない）
 │   │   ├── resolve-project.sh  # プロジェクトID解決
-│   │   ├── save-memory.sh      # AI分類結果の記憶保存
 │   │   └── sensitive-filter.sh # 機密情報フィルター
 │   ├── skills/                 # Skill定義（isac-autopilot / isac-review / isac-code-review /
 │   │   │                       #   isac-pr-review / isac-pr-review-v2(実験) / isac-memory / isac-decide / isac-suggest /

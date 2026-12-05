@@ -188,8 +188,9 @@ cmd_install() {
     if [ -d "${ISAC_SOURCE_DIR}/.claude/hooks" ]; then
         cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_SOURCE_DIR}/.claude/hooks/"*.py "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
         chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/"*.py 2>/dev/null || true
-        # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた）
-        rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh"
+        # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた。
+        # save-memory.sh: on-stop.sh の後に流す前提で、ほかに呼ぶ所が無かった）
+        rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh" "${ISAC_GLOBAL_DIR}/hooks/save-memory.sh"
         echo -e "  Copied hooks to ${ISAC_GLOBAL_DIR}/hooks/"
     else
         echo -e "${YELLOW}  Warning: Source hooks not found${NC}"
@@ -311,8 +312,9 @@ cmd_update() {
     if [ -d "${ISAC_SOURCE_DIR}/.claude/hooks" ]; then
         cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_SOURCE_DIR}/.claude/hooks/"*.py "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
         chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/"*.py 2>/dev/null || true
-        # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた）
-        rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh"
+        # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた。
+        # save-memory.sh: on-stop.sh の後に流す前提で、ほかに呼ぶ所が無かった）
+        rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh" "${ISAC_GLOBAL_DIR}/hooks/save-memory.sh"
         echo -e "  Updated hooks"
     fi
 

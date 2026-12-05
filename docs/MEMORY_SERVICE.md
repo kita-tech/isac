@@ -91,7 +91,6 @@ Memory Serviceは、ISACシステムの中核を担う**長期記憶管理サー
 │  │  │  • on-prompt.sh   → コンテキスト取得            │    │      │
 │  │  │  • on-auto-summary.sh → 自動要約（裏で要約・保存）│    │      │
 │  │  │  • post-edit.sh   → 作業履歴保存                │    │      │
-│  │  │  • save-memory.sh → AI分類結果の記憶保存        │    │      │
 │  │  └─────────────────────────────────────────────────┘    │      │
 │  └───────────────────────────┬─────────────────────────────┘      │
 │                              │ HTTP REST API                       │
@@ -974,20 +973,20 @@ curl -X POST "http://localhost:8100/store" \
 **シナリオ**: タスク完了時にClaudeが作業内容を分析し、適切なタグを自動付与
 
 ```
-# 方法1: /save-memory スキルで手動実行
-> /save-memory
+# 方法1: /isac-save-memory スキルで手動実行
+> /isac-save-memory
 
-Claudeが今回の作業を分析して出力:
+Claudeが今回の作業を分析し、保存の形（記憶 / Skill / Hooks）と分類を提案:
 {
   "type": "decision",
   "category": "architecture",
-  "tags": ["hooks", "ai-classification", "automation"],
-  "summary": "Stop HookによるAI分類機能を実装",
+  "tags": ["hooks", "automation"],
+  "summary": "作業の区切りで記憶を自動で書く仕組みを実装",
   "importance": 0.9
 }
 
-# 方法2: Stop Hook (prompt type) で自動実行
-# settings.json で設定すると、タスク完了時に自動で分類
+# 方法2: 自動要約（on-auto-summary.sh）で自動実行
+# 作業の区切りで、会話の記録を別の Claude が要約し、分類を付けて保存する
 ```
 
 **技術的な仕組み**:
@@ -1026,8 +1025,8 @@ Claudeが今回の作業を分析して出力:
 - キーワードベースでは困難なコンテキスト理解
 - 作業中の Claude ではなく、会話の記録全体を読んだ別の Claude が書くので、後で覆った結論を書かずに済む
 
-> 以前の `on-stop.sh`（標準出力に分類の指示を出す方式）は、2026-02 の `settings.json` への移行で登録が抜けて動いておらず、
-> また今の Claude Code では Stop フックの標準出力は Claude に届かないため、自動要約（[DESIGN_auto_summary.md](DESIGN_auto_summary.md)）に置き換えた。
+> 以前の `on-stop.sh`（標準出力に分類の指示を出す方式）と、その出力を保存する `save-memory.sh` は、2026-02 の `settings.json` への移行で登録が抜けて動いておらず、
+> また今の Claude Code では Stop フックの標準出力は Claude に届かないため、自動要約（[DESIGN_auto_summary.md](DESIGN_auto_summary.md)）に置き換えて、どちらも消した。
 
 ---
 

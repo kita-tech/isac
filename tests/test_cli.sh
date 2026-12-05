@@ -484,6 +484,16 @@ else
 fi
 rm -rf "$LB_DIR"
 
+# 廃止したフック（on-stop.sh・save-memory.sh）は、以前のインストールで ~/.isac/hooks に残っていても isac update が消す
+printf '#!/bin/bash\n' > "$HOME/.isac/hooks/save-memory.sh"
+printf '#!/bin/bash\n' > "$HOME/.isac/hooks/on-stop.sh"
+"$ISAC_CMD" update > /dev/null 2>&1
+if [ ! -e "$HOME/.isac/hooks/save-memory.sh" ] && [ ! -e "$HOME/.isac/hooks/on-stop.sh" ] && [ -f "$HOME/.isac/hooks/on-prompt.sh" ]; then
+    test_pass "isac update が廃止したフック（save-memory.sh・on-stop.sh）を ~/.isac/hooks から消し、ほかのフックは残す"
+else
+    test_fail "廃止したフックの削除" "$(ls "$HOME/.isac/hooks")"
+fi
+
 # スキル・定義ファイルのコード例は、Memory Service を素の curl ではなく isac-curl で呼ぶ（認証を有効にしても動くように）
 RAW=$(grep -n -E '(^|[[:space:]$(|;`])curl[[:space:]]+(-|"|\$)' "$SCRIPT_DIR"/.claude/skills/*/SKILL.md "$SCRIPT_DIR"/.claude/agents/*.md 2>/dev/null || true)
 if [ -z "$RAW" ]; then
