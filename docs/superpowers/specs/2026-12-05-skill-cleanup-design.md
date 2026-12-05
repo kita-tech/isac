@@ -44,7 +44,7 @@ v2 の Workflow `isac-pr-review-v2-issues.js` は `isac-pr-review-issues.js` に
 - `docs/TEST_DESIGN_GUIDE.md`: 「ペルソナのレビュー（任意）」の節を消す（変更履歴に 1 行）
 - 残すスキルの中の参照: `isac-suggest`・`isac-memory`・`isac-decide`・`isac-save-memory`、名前を変える PR レビューのスキル本体（v1 との比較の説明を消す）
 - テスト: `tests/workflow_pr_review_v1.test.mjs`・`tests/workflow_review.test.mjs` を消す。`tests/workflow_pr_review_v2.test.mjs` は新しい Workflow の名前に合わせる。`tests/test_cli.sh` の v1 と v2 の文の一致の検査は消し、Workflow の配布の検査は残る Workflow を見るようにする。`tests/README.md` も合わせる
-- 設計書（`docs/DESIGN_isac-review-agents.md` など、廃止したスキルの設計書）: 消さずに経緯として残し、冒頭に「廃止済み（2026-12-05）」と書き足す。ほかの文書（README.md・docs/*）にある廃止したスキルへの案内は直す。過去の記録（変更履歴・評価の記録）は書き換えない
+- 廃止したスキルの設計書（`docs/DESIGN_isac-review-agents.md` の 1 つ）: 消さずに `docs/archive/` へ移す（人が決定。パスに archive が入っていれば、検索の結果の時点で AI にも古いものと分かる）。`docs/archive/README.md` に「廃止した機能の設計書。経緯として残す。今の動きの根拠にしない」と書き、移したファイルの冒頭にも「廃止済み（2026-12-05）」を書く。リンクを直す（CLAUDE.md の原則 9 は §11 の考え方が今も有効なので、archive を指したまま「経緯」と添える）。CLAUDE.md のディレクトリ構成に `docs/archive/` を足す。ほかの文書（README.md・docs/*）にある廃止したスキルへの案内は直す。過去の記録（変更履歴・評価の記録）は書き換えない
 - 使っている人の手元: `isac init` / `isac update` で、廃止・改名したスキルと Workflow のリンクが消え、新しい名前のリンクができることを、実際に流して確かめる
 - 記憶: 廃止したスキルに触れている過去の記憶は書き換えない
 
