@@ -40,6 +40,8 @@ export function apiErrorMessage(status: number, body: unknown): string {
       return withDetail('この操作をする権限がありません');
     case 404:
       return '見つかりません（存在しないか、読む権限がありません）';
+    case 409:
+      return withDetail('すでにあるか、ほかの操作とぶつかりました');
     case 422:
       return withDetail('入力が正しくありません');
     default:
@@ -88,4 +90,14 @@ export async function fetchJson<T = unknown>(
 /** Memory Service を中継（/api/m）ごしに GET する。path は /memories?... のような Memory Service の経路。 */
 export function memoryGet<T = unknown>(path: string): Promise<T> {
   return fetchJson<T>(`/api/m${path}`);
+}
+
+/** Memory Service を中継（/api/m）ごしに GET 以外で呼ぶ。body があれば JSON にして送る。 */
+export function memorySend<T = unknown>(method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method };
+  if (body !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' };
+    init.body = JSON.stringify(body);
+  }
+  return fetchJson<T>(`/api/m${path}`, init);
 }

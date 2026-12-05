@@ -47,9 +47,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen bg-muted/30">
       <header className="border-b bg-background">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3">
-          <a href="/" className="font-semibold">
-            ISAC 管理画面
-          </a>
+          <div className="flex flex-wrap items-center gap-4">
+            <a href="/" className="font-semibold">
+              ISAC 管理画面
+            </a>
+            {/* 管理者のメニューは全体の管理者だけに出す（それ以外の人には経路も出さない） */}
+            {session?.isAdmin && (
+              <nav className="flex flex-wrap gap-3 text-sm" data-testid="admin-nav">
+                <a href="/" className="text-muted-foreground hover:text-foreground">
+                  記憶
+                </a>
+                <a href="/admin/users" className="text-muted-foreground hover:text-foreground">
+                  ユーザー
+                </a>
+                <a href="/admin/transfer" className="text-muted-foreground hover:text-foreground">
+                  エクスポート・インポート
+                </a>
+              </nav>
+            )}
+          </div>
           {session && (
             <div className="flex items-center gap-3 text-sm">
               <span data-testid="current-user">{session.userId}</span>

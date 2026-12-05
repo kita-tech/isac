@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, apiErrorMessage, fetchJson, loginUrl } from './api';
+import { ApiError, apiErrorMessage, fetchJson, loginUrl, memorySend } from './api';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -51,6 +51,26 @@ describe('画面からの API の呼び出し', () => {
 
   test('detail が配列（422 の検証エラー）でも文字にする', () => {
     expect(apiErrorMessage(422, { detail: [{ msg: 'bad scope' }] })).toBe('入力が正しくありません（bad scope）');
+  });
+
+  test('400 は detail をそのまま、409 は日本語の文に detail を添える', () => {
+    expect(apiErrorMessage(400, { detail: '自分自身は削除できない' })).toBe('自分自身は削除できない');
+    expect(apiErrorMessage(409, { detail: 'User already exists' })).toBe('すでにあるか、ほかの操作とぶつかりました（User already exists）');
+    expect(apiErrorMessage(409, null)).toBe('すでにあるか、ほかの操作とぶつかりました');
+  });
+
+  test('memorySend: 中継（/api/m）へ JSON の本文を送る。本文が無ければ Content-Type も付けない', async () => {
+    const f = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ id: 'x' }));
+    vi.stubGlobal('fetch', f);
+    expect(await memorySend('POST', '/store', { content: '"<b>"\n' })).toEqual({ id: 'x' });
+    expect(f.mock.calls[0][0]).toBe('/api/m/store');
+    expect(f.mock.calls[0][1]?.method).toBe('POST');
+    expect(f.mock.calls[0][1]?.body).toBe(JSON.stringify({ content: '"<b>"\n' }));
+    expect(new Headers(f.mock.calls[0][1]?.headers).get('Content-Type')).toBe('application/json');
+    await memorySend('DELETE', '/memory/x');
+    expect(f.mock.calls[1][1]?.method).toBe('DELETE');
+    expect(f.mock.calls[1][1]?.body).toBeUndefined();
+    expect(new Headers(f.mock.calls[1][1]?.headers).get('Content-Type')).toBeNull();
   });
 
   test('ログイン画面の URL は戻り先を next に入れる', () => {

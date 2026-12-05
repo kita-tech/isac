@@ -1,0 +1,123 @@
+/**
+ * 記憶の作成・編集の画面の入力欄と、Memory Service に送る本文（POST /store・PATCH /memory/{id}）。
+ * 長さの上限は Memory Service と同じ（docs/MEMORY_SERVICE.md「項目の長さの上限」）。最終的な検査は Memory Service が行う。
+ */
+import type { Memory } from './types';
+
+/** 入力欄の値（すべて文字列。タグはカンマ区切り）。 */
+export type MemoryForm = {
+  scope: string;
+  scopeId: string;
+  type: string;
+  content: string;
+  summary: string;
+  category: string;
+  tags: string;
+  importance: string;
+};
+
+export const EMPTY_MEMORY_FORM: MemoryForm = {
+  scope: 'project',
+  scopeId: '',
+  type: 'knowledge',
+  content: '',
+  summary: '',
+  category: '',
+  tags: '',
+  importance: '0.5',
+};
+
+export const MAX_CONTENT_LENGTH = 10000;
+export const MAX_SUMMARY_LENGTH = 500;
+export const MAX_TAGS = 10;
+export const MAX_TAG_LENGTH = 50;
+export const MAX_ID_LENGTH = 128;
+
+// 文字数は Memory Service（Python の len と同じ数え方）に合わせ、コードポイントで数える
+const len = (s: string) => [...s].length;
+
+/** タグの入力（カンマ・読点・改行区切り）を配列にする。前後の空白と空を除き、大文字小文字を区別せずに重複を除く（先のものを残す）。 */
+export function parseTags(text: string): string[] {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const raw of text.split(/[,、\n]/)) {
+    const t = raw.trim();
+    if (!t || seen.has(t.toLowerCase())) continue;
+    seen.add(t.toLowerCase());
+    tags.push(t);
+  }
+  return tags;
+}
+
+function parseImportance(text: string): number | null {
+  if (text.trim() === '') return null;
+  const n = Number(text);
+  return Number.isFinite(n) && n >= 0 && n <= 1 ? n : null;
+}
+
+/** 入力の誤りを、画面に出す文の配列で返す（誤りが無ければ []）。edit ではスコープの ID を見ない（変えられないため）。 */
+export function validateMemoryForm(form: MemoryForm, mode: 'create' | 'edit'): string[] {
+  const errors: string[] = [];
+  if (mode === 'create' && form.scope !== 'global') {
+    if (!form.scopeId.trim()) errors.push('スコープの ID を入力してください');
+    else if (len(form.scopeId.trim()) > MAX_ID_LENGTH) errors.push(`スコープの ID は ${MAX_ID_LENGTH} 文字までです`);
+  }
+  if (!form.content.trim()) errors.push('本文を入力してください');
+  else if (len(form.content) > MAX_CONTENT_LENGTH) errors.push(`本文は ${MAX_CONTENT_LENGTH} 文字までです`);
+  if (len(form.summary.trim()) > MAX_SUMMARY_LENGTH) errors.push(`要約は ${MAX_SUMMARY_LENGTH} 文字までです`);
+  if (!form.category) errors.push('カテゴリを選んでください');
+  const tags = parseTags(form.tags);
+  if (tags.length === 0) errors.push('タグを 1 つ以上入力してください');
+  else if (tags.length > MAX_TAGS) errors.push(`タグは ${MAX_TAGS} 個までです`);
+  else if (tags.some((t) => len(t) > MAX_TAG_LENGTH)) errors.push(`タグは 1 個 ${MAX_TAG_LENGTH} 文字までです`);
+  if (parseImportance(form.importance) === null) errors.push('重要度は 0 から 1 の数で入力してください');
+  return errors;
+}
+
+/** POST /store の本文。category と tags は必ず送る。要約が空なら送らない（Memory Service が作る）。source は manual。 */
+export function storeBody(form: MemoryForm): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    content: form.content,
+    type: form.type,
+    scope: form.scope,
+  };
+  if (form.scope !== 'global') body.scope_id = form.scopeId.trim();
+  body.importance = parseImportance(form.importance);
+  const summary = form.summary.trim();
+  if (summary) body.summary = summary;
+  body.category = form.category;
+  body.tags = parseTags(form.tags);
+  body.source = 'manual';
+  return body;
+}
+
+/** 記憶から編集の入力欄を作る。 */
+export function formFromMemory(m: Memory): MemoryForm {
+  return {
+    scope: m.scope,
+    scopeId: m.scope_id ?? '',
+    type: m.type,
+    content: m.content,
+    summary: m.summary ?? '',
+    category: m.category ?? '',
+    tags: m.tags.join(', '),
+    importance: String(m.importance),
+  };
+}
+
+const sameTags = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((t, i) => t.toLowerCase() === b[i].toLowerCase());
+
+/** PATCH /memory/{id} の本文。変えた項目（本文・要約・カテゴリ・タグ・重要度）だけ。何も変えていなければ null。スコープ・種類は送らない。 */
+export function patchBody(m: Memory, form: MemoryForm): Record<string, unknown> | null {
+  const body: Record<string, unknown> = {};
+  if (form.content !== m.content) body.content = form.content;
+  const summary = form.summary.trim();
+  if (summary !== (m.summary ?? '')) body.summary = summary;
+  if (form.category !== (m.category ?? '')) body.category = form.category;
+  const tags = parseTags(form.tags);
+  if (!sameTags(tags, m.tags)) body.tags = tags;
+  const importance = parseImportance(form.importance);
+  if (importance !== null && importance !== m.importance) body.importance = importance;
+  return Object.keys(body).length > 0 ? body : null;
+}

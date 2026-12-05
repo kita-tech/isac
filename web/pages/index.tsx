@@ -1,7 +1,7 @@
 // 記憶の一覧: 絞り込み（プロジェクト・スコープ・種類・カテゴリ・タグ・廃止済みを含む・キーワード）、新しい順、ページ送り。
 // 絞り込みは画面の URL に持つ（詳細から戻ったときや再読み込みで同じ一覧に戻る）。読める範囲は Memory Service が決める。
 import * as React from 'react';
-import { AppShell } from '@/components/app-shell';
+import { AppShell, useSession } from '@/components/app-shell';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -37,6 +37,7 @@ function preview(m: Memory): string {
 }
 
 function MemoryListView() {
+  const session = useSession();
   // applied: 一覧に出している絞り込み（URL と同じ）。form: 入力中の値
   const [applied, setApplied] = React.useState<Filters | null>(null);
   const [form, setForm] = React.useState<Filters>(EMPTY_FILTERS);
@@ -116,7 +117,14 @@ function MemoryListView() {
 
   return (
     <div className="flex flex-col gap-6">
-      <h1 className="text-xl font-semibold">記憶の一覧</h1>
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-xl font-semibold">記憶の一覧</h1>
+        {session.isAdmin && (
+          <Button asChild size="sm">
+            <a href="/admin/memories/new">記憶を作る</a>
+          </Button>
+        )}
+      </div>
 
       <Card className="py-4">
         <CardContent className="px-4">
