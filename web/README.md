@@ -128,6 +128,7 @@ $W secret put MEMORY_SERVICE_URL --name isac-web  # https://isac-memory.<アカ�
 ```
 
 - secret は入れたときから効く。更新の後は `npx vite build` と `$W deploy -c dist/ssr/wrangler.json` だけを流す。
+  タグを打ったら Memory Service と一緒に自動でデプロイすることもできる（[docs/TEAM_SHARING.md](../docs/TEAM_SHARING.md) の 6.8。⚠️ 本番では未確認）。
 - `npx void connect` / `npx void deploy` は WSL では使えなかった（Void がログイン情報を OS の keyring に置こうとし、`secret-tool` と
   keyring のサービスが無いと止まる。keyring を使わない設定は無い）。
 - 互換フラグ `global_fetch_strictly_public` を `void.config.ts` に書いてある（ビルドの出力に入る）。無いと、同じアカウントの `*.workers.dev`

@@ -170,11 +170,13 @@ npx wrangler -c wrangler.prod.toml deploy                             # 出力�
 - `deploy` は「`workers_dev` が無いので workers.dev の URL を有効にする」「`preview_urls` が無いのでプレビュー用の URL も有効にする」と警告する。
   workers.dev の URL は使うのでそのままでよい。バージョンごとのプレビュー用の URL（認証は同じく要る）が要らなければ、`wrangler.prod.toml` に `preview_urls = false` を書く。
 - `wrangler login` は OAuth でログインし、その認証情報を自分のホームディレクトリの設定ファイルに保存する（共用のマシンでは使わない。
-  終わったら `npx wrangler logout` で消せる）。長く有効な API トークンを自分で作ってファイルに置くことはしない。
+  終わったら `npx wrangler logout` で消せる）。長く有効な API トークンを自分で作ってファイルに置くことはしない
+  （タグでの自動デプロイ（6.8）を使うときだけ、権限を絞った API トークンを作り、GitHub の Secrets にだけ置く）。
 - コンテナや SSH の先で実行するときは、ブラウザから `localhost:8976` に戻れないので `npx wrangler login --device` を使う
   （✅ オプションがあることは確認。⚠️ ログインそのものは未確認）。
 - ISAC を更新（`git pull`）したら、`wrangler.toml` の変更（`compatibility_date` など）を `wrangler.prod.toml` に写し、
   `npx wrangler -c wrangler.prod.toml d1 migrations apply DB --remote`（増えたスキーマの変更を当てる）→ `npx wrangler -c wrangler.prod.toml deploy` の順に実行する。
+  6.8 の自動デプロイを用意したら、この手順の代わりにタグを打てばよい。
 
 ### 6.3 Docker 版のデータを移す（任意）
 
@@ -292,7 +294,7 @@ curl -s -o /dev/null -w '%{http_code}\n' "$URL/search?query=x"   # 401（キー�
 | 回数制限 | アプリが数える（`RATE_LIMIT_*`） | Cloudflare 側のルールで |
 | バックアップ | `isac backup`（サーバーでは cron） | `wrangler d1 export` を定期的に |
 | `/health` の `uptime_seconds` | 起動からの秒数 | 意味を持たない（実行環境が入れ替わるたびに 0 に戻る） |
-| スキーマの更新 | 起動時に自動 | `wrangler d1 migrations apply` を手で |
+| スキーマの更新 | 起動時に自動 | `wrangler d1 migrations apply` を手で（6.8 の自動デプロイなら、タグを打つと当たる） |
 | 管理画面（`web/`） | 無い（`curl` で API を呼ぶ） | 6.7 でデプロイして使える |
 
 ### 6.7 管理画面をデプロイする（任意）
@@ -318,6 +320,7 @@ $W secret put MEMORY_SERVICE_URL --name isac-web   # 6.2 で出た Memory Servic
 ```
 
 - secret は入れたときから効く（デプロイし直さなくてよい）。更新（`git pull`）の後は、`npx vite build` と `$W deploy -c dist/ssr/wrangler.json` だけを流す。
+  6.8 の自動デプロイを用意したら、更新はタグを打つだけでよい（secret は残る）。
 - Void の `npx void connect` / `npx void deploy` は、WSL では使えなかった（Void がログイン情報を OS の keyring に置こうとし、
   `secret-tool` と keyring のサービスが無いと止まる。keyring を使わない設定は無い）。そのため wrangler で出す。
 - 管理画面は互換フラグ `global_fetch_strictly_public` を付けてデプロイする（`web/void.config.ts` に書いてあり、ビルドの出力に入る）。
@@ -330,3 +333,46 @@ $W secret put MEMORY_SERVICE_URL --name isac-web   # 6.2 で出た Memory Servic
 - ログインの試行回数は数えない（Memory Service の Cloudflare 版と同じ）。URL を社内の人だけに絞るなら、Cloudflare Access などを前に置く（⚠️ 未確認）。
 - 確認: 管理画面の URL を開いてログイン画面が出る → 自分の管理者ユーザーのキーでログインして、一覧とナビ（ユーザー・エクスポートとインポート）が出る →
   メンバーのキーでログインして、メンバーのプロジェクトの記憶だけが出る。
+
+### 6.8 タグを打ったら自動でデプロイする（任意）
+
+6.2・6.7 を手で 1 回済ませた後は、`v` で始まるタグを GitHub に push すると、GitHub Actions（`.github/workflows/deploy.yml`）が
+D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Service のデプロイ → 管理画面のビルドとデプロイを順に流す。
+途中で失敗したら、その後ろは流さない（スキーマの更新に失敗したら、新しいコードは出ない）。
+
+> ⚠️ **未確認**: ワークフローは、本番では一度も流していない（2026-12-05 時点）。手元で確かめたのは、本番用の設定を作るスクリプトのテスト
+> （`tests/test_make_prod_wrangler.py`）と、「main に入っているか」の判定のコマンドだけ。最初のタグで、Actions の画面と 6.5・6.7 の確認をすること。
+
+- **main に入っていないコミットは出さない**: タグを打ったコミットが `main` に含まれていなければ、何もせずに失敗する（作業ブランチに誤って打ったタグを出さない）。
+- **テストは流さない**（個人で使う前提。`main` に入れる前に手元で `bash tests/run_all_tests.sh` を通しておく）。
+- **1 本ずつ流す**（続けてタグを打っても、前のデプロイが終わってから次が始まる）。
+- Worker の secret（`ADMIN_API_KEY`・`SESSION_SECRET`・`MEMORY_SERVICE_URL`）はデプロイしても消えないので、ワークフローでは扱わない。
+- 本番用の設定（`wrangler.prod.toml`）は、ワークフローの中で、リポジトリの `wrangler.toml` の `database_id` だけを置き換えて作る
+  （`scripts/make-prod-wrangler.py`）。手元の `wrangler.prod.toml` に足した設定（`preview_urls = false` など）は使われないので、
+  要るならリポジトリの `wrangler.toml` に入れる。
+
+**最初に 1 回やること**:
+
+1. Cloudflare のダッシュボードで API トークンを作る（My Profile → API Tokens → Create Token → Custom token）。権限は次の 2 つだけにし、
+   対象のアカウントを 6.2 と同じものに絞る（⚠️ この 2 つで足りるかは未確認。足りなければ、失敗したステップのエラーに出る権限を足す）。
+   - Account → Workers Scripts → Edit
+   - Account → D1 → Edit
+   アカウントが 1 つだけのときは、対象を選ぶ欄が出ず「すべてのアカウント」になる（それでよい。後でほかのアカウントに招待されて加わると、
+   そちらにも効くようになるので、そのときは作り直して対象を絞る）。IP アドレスでは絞らない（GitHub Actions の IP は決まっていない）。
+2. GitHub のリポジトリの Settings → Secrets and variables → Actions に、次の 3 つを入れる（値はリポジトリ・ファイルに書かない）。
+   | 名前 | 値 |
+   |------|-----|
+   | `CLOUDFLARE_API_TOKEN` | 1. で作ったトークン |
+   | `CLOUDFLARE_ACCOUNT_ID` | ダッシュボードの Workers & Pages の画面の右に出る Account ID |
+   | `D1_DATABASE_ID` | 手元の `memory-service/wrangler.prod.toml` の `database_id`（UUID の形でなければ、ワークフローが止まる） |
+
+**デプロイする**:
+
+```bash
+git checkout main && git pull
+git tag v2026.12.05        # 名前は v で始まれば何でもよい
+git push origin v2026.12.05
+```
+
+GitHub の Actions の画面で `deploy` が緑になったら、6.5 と 6.7 の確認をする。同じコミットをもう一度出すときは、Actions の画面の
+「Run workflow」で、出すタグを選んで流す。トークンを漏らしたと思ったら、Cloudflare でそのトークンを消して作り直し、Secrets を入れ直す。
