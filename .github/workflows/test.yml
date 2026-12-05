@@ -1,0 +1,66 @@
+# main 向けの PR と main への push で、テストの種類ごとにジョブを分けて同時に流す。
+# ブランチの保護は、まとめのジョブ all-tests だけを必須にする（種類を足すときは matrix に足すだけでよい）。
+# 設計: docs/superpowers/specs/2026-12-05-pr-tests-design.md
+name: test
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # main への push は止めない（どのコミットも main で通ったかを残す）
+
+jobs:
+  test:
+    name: test (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false   # 1 つ落ちても、ほかの種類の結果も見る
+      matrix:
+        # 合わせて、オプションなしの bash tests/run_all_tests.sh と同じテストになる（tests/test_cli.sh のテスト19.10 が見る）
+        suite:
+          - --pytest-only
+          - --unit-only
+          - --worker-only
+          - --web-only
+          - --hooks-only
+          - --integration
+          - --todo-only
+          - --cli-only
+          - --workflows-only
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-python@v5   # Ubuntu の python3 に pip で入れると、OS の管理と衝突して断られることがある
+        with:
+          python-version: '3.12'
+
+      - name: pytest を入れる
+        run: python -m pip install -r tests/requirements.txt
+
+      - name: テストを流す
+        run: bash tests/run_all_tests.sh "${{ matrix.suite }}" --strict
+
+  all-tests:
+    # ブランチの保護はこのジョブだけを見る。テストのジョブが 1 つでも成功でなければ（失敗・中止・スキップ）失敗する
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: テストのジョブの結果を確かめる
+        run: |
+          if [ "${{ needs.test.result }}" != "success" ]; then
+            echo "::error::テストのジョブが成功していない（${{ needs.test.result }}）"
+            exit 1
+          fi

@@ -743,6 +743,8 @@ class TestFirstRunBacklog:
         monkeypatch.setattr(W, "FIRST_RUN_MAX_LINES", 10)
         W.save_state("s", {"processed_lines": 2})
         t = write_transcript(tmp_path / "t.jsonl", [user(f"発言 {i}") for i in range(12)])
+        # 本物の claude を呼ばない（以前はここだけ差し替えが無く、手元では本物の claude が要約していた。CI で見つかった）
+        monkeypatch.setattr(W, "call_claude", lambda *a, **k: ('```json\n{"memories": []}\n```', {}))
         W.process_session("s", t, "", "stop", {})
         assert "skipped_backlog_lines" not in W.load_state("s")
 

@@ -8,13 +8,15 @@
 #   bash tests/run_all_tests.sh
 #
 # オプション:
-#   --api-only      APIテストのみ実行
+#   --api-only      APIテスト・権限テストと、単体・Cloudflare 版・管理画面のテスト（Hook・統合・Todo・CLI・Workflow 以外）
 #   --hooks-only    Hookテストのみ実行
 #   --integration   統合テストのみ実行
 #   --quick         Hookテストと統合テストのみ（pytest不要）
 #   --unit-only     Memory Service の単体テストのみ（Docker 必要）
 #   --worker-only   Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要）
 #   --web-only      管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要）
+#   --pytest-only   API テストと権限テスト（pytest）のみ（--api-only は単体・Cloudflare 版・管理画面も流す。CI でジョブを分けるときに使う）
+#   --strict        SKIPPED（道具が無くて流せなかったテスト）が 1 つでもあれば失敗にする（CI で使う）
 #   --coverage      Memory Service のカバレッジを出す（HTTP ごしのテストと単体テストの合算。--unit-only と一緒なら単体テストだけ）
 
 set -e
@@ -41,6 +43,8 @@ RUN_UNIT=false
 UNIT_ONLY=false
 WORKER_ONLY=false
 WEB_ONLY=false
+PYTEST_ONLY=false
+STRICT=false
 
 for arg in "$@"; do
     case $arg in
@@ -50,6 +54,18 @@ for arg in "$@"; do
             RUN_TODO=false
             RUN_CLI=false
             RUN_WORKFLOWS=false
+            ;;
+        --pytest-only)
+            # API テストと権限テストだけ（単体・Cloudflare 版・管理画面は、それぞれの --*-only で流す）
+            PYTEST_ONLY=true
+            RUN_HOOKS=false
+            RUN_INTEGRATION=false
+            RUN_TODO=false
+            RUN_CLI=false
+            RUN_WORKFLOWS=false
+            ;;
+        --strict)
+            STRICT=true
             ;;
         --hooks-only)
             RUN_API=false
@@ -115,7 +131,7 @@ for arg in "$@"; do
             echo "Usage: $0 [OPTIONS]"
             echo ""
             echo "Options:"
-            echo "  --api-only      APIテストのみ実行 (pytest必要)"
+            echo "  --api-only      APIテスト・権限テストと、単体・Cloudflare 版・管理画面のテスト (pytest必要。pytest だけなら --pytest-only)"
             echo "  --hooks-only    Hookテストのみ実行"
             echo "  --integration   統合テストのみ実行"
             echo "  --todo-only     Todoテストのみ実行"
@@ -125,6 +141,8 @@ for arg in "$@"; do
             echo "  --worker-only   Cloudflare 版 (workerd + D1) に向けた API テスト・権限テストのみ (Docker と pytest 必要)"
             echo "  --web-only      管理画面 (web/) の単体テストと通しのテスト (Playwright) のみ (Docker と node 必要)"
             echo "  --quick         Hookテストと統合テストとTodoテストとCLIテストとWorkflowテストのみ (pytest不要)"
+            echo "  --pytest-only   API テストと権限テスト (pytest) のみ (--api-only と違い、単体・Cloudflare 版・管理画面は流さない)"
+            echo "  --strict        SKIPPED (道具が無くて流せなかったテスト) が 1 つでもあれば失敗にする (CI 用)"
             echo "  --coverage      Memory Service のカバレッジを出す (HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ)"
             echo ""
             exit 0
@@ -174,6 +192,20 @@ run_workflow_tests() {
     echo ""
 }
 
+# --strict のとき、SKIPPED が 1 つでもあれば失敗にする（流していないテストを成功に見せない）
+apply_strict() {
+    if [ "$STRICT" = true ]; then
+        local r
+        for r in "${RESULTS[@]}"; do
+            if [[ "$r" == *SKIPPED* ]]; then
+                echo -e "${RED}--strict: 流せなかったテストがあるので失敗にします${NC}"
+                EXIT_CODE=1
+                return
+            fi
+        done
+    fi
+}
+
 # Workflow テストだけを走らせる場合は Memory Service（Docker）が要らないので、起動せずに実行して終わる
 if [ "$RUN_WORKFLOWS" = true ] && [ "$RUN_API" = false ] && [ "$RUN_HOOKS" = false ] && \
    [ "$RUN_INTEGRATION" = false ] && [ "$RUN_TODO" = false ] && [ "$RUN_CLI" = false ]; then
@@ -183,6 +215,7 @@ if [ "$RUN_WORKFLOWS" = true ] && [ "$RUN_API" = false ] && [ "$RUN_HOOKS" = fal
     for result in "${RESULTS[@]}"; do
         echo -e "  $result"
     done
+    apply_strict
     exit $EXIT_CODE
 fi
 
@@ -375,7 +408,7 @@ fi
 # ========================================
 # Memory Service の単体テスト（Docker の中で流す。型検査を含む）
 # ========================================
-if [ "$RUN_API" = true ] || [ "$RUN_UNIT" = true ]; then
+if { [ "$RUN_API" = true ] || [ "$RUN_UNIT" = true ]; } && [ "$PYTEST_ONLY" = false ]; then
     echo "========================================"
     echo -e "${BLUE}1c. Memory Service 単体テスト${NC}"
     echo "========================================"
@@ -404,7 +437,7 @@ fi
 # ========================================
 # Cloudflare 版（workerd + D1）に、API テストと権限テストを向ける（自分で wrangler dev を起動する。ポート 8210・8211）
 # ========================================
-if [ "$RUN_API" = true ]; then
+if [ "$RUN_API" = true ] && [ "$PYTEST_ONLY" = false ]; then
     echo "========================================"
     echo -e "${BLUE}1d. Cloudflare 版（workerd + D1）のテスト${NC}"
     echo "========================================"
@@ -427,7 +460,7 @@ fi
 # 管理画面（web/）: 単体テストと通しのテスト（自分で Memory Service の Cloudflare 版と管理画面を起動する。ポート 8220・5320）
 # pytest は使わないので、pytest が無くて API テストを飛ばしたときも流す
 # ========================================
-if [ "$RUN_API" = true ] || [ "${API_SKIPPED:-false}" = true ]; then
+if { [ "$RUN_API" = true ] || [ "${API_SKIPPED:-false}" = true ]; } && [ "$PYTEST_ONLY" = false ]; then
     echo "========================================"
     echo -e "${BLUE}1e. 管理画面（web/）のテスト${NC}"
     echo "========================================"
@@ -560,6 +593,7 @@ for result in "${RESULTS[@]}"; do
     echo -e "  $result"
 done
 echo ""
+apply_strict
 
 if [ $EXIT_CODE -eq 0 ]; then
     echo -e "${GREEN}========================================${NC}"

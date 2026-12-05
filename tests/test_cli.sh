@@ -1839,6 +1839,66 @@ done
 echo ""
 
 # ========================================
+# テスト19.10: テストランナーの --strict・--pytest-only と CI のワークフロー
+# ========================================
+echo -e "${BLUE}テスト19.10: テストランナーの --strict と CI のワークフロー${NC}"
+echo "----------------------------------------"
+
+RUNNER="$SCRIPT_DIR/tests/run_all_tests.sh"
+# node の無い PATH（Workflow テストが SKIPPED になる）
+STRICT_PATH=$(mktemp -d)
+for _tool in bash dirname cat; do ln -s "$(command -v "$_tool")" "$STRICT_PATH/$_tool"; done
+STRICT_STATUS=0
+STRICT_OUT=$(PATH="$STRICT_PATH" bash "$RUNNER" --workflows-only 2>&1) || STRICT_STATUS=$?
+if [ "$STRICT_STATUS" -eq 0 ] && echo "$STRICT_OUT" | grep -q "SKIPPED"; then
+    test_pass "--strict なしでは、SKIPPED があっても 0 で終わる（手元の挙動のまま）"
+else
+    test_fail "--strict なし" "status=$STRICT_STATUS output=$STRICT_OUT"
+fi
+STRICT_STATUS=0
+STRICT_OUT=$(PATH="$STRICT_PATH" bash "$RUNNER" --workflows-only --strict 2>&1) || STRICT_STATUS=$?
+rm -rf "$STRICT_PATH"
+if [ "$STRICT_STATUS" -eq 1 ] && echo "$STRICT_OUT" | grep -q "SKIPPED"; then
+    test_pass "--strict では、SKIPPED が 1 つでもあれば 1 で終わる（流していないテストを成功にしない）"
+else
+    test_fail "--strict" "status=$STRICT_STATUS output=$STRICT_OUT"
+fi
+HELP_OUT=$(bash "$RUNNER" --help 2>&1)
+if echo "$HELP_OUT" | grep -q -- "--strict" && echo "$HELP_OUT" | grep -q -- "--pytest-only"; then
+    test_pass "--help に --strict と --pytest-only が出る"
+else
+    test_fail "--help" "$HELP_OUT"
+fi
+
+# CI（.github/workflows/test.yml）: 合わせてオプションなしの実行と同じテストを流し、すべて --strict、まとめのジョブがある
+CI_YML="$SCRIPT_DIR/.github/workflows/test.yml"
+if [ -f "$CI_YML" ]; then
+    CI_MISSING=""
+    for opt in --pytest-only --unit-only --worker-only --web-only --hooks-only --integration --todo-only --cli-only --workflows-only; do
+        grep -qE -- "^[[:space:]]+- ${opt}\$" "$CI_YML" || CI_MISSING="$CI_MISSING $opt"
+    done
+    if [ -z "$CI_MISSING" ]; then
+        test_pass "CI の matrix に、テストの種類のオプションが 9 つそろっている"
+    else
+        test_fail "CI の matrix" "足りない:$CI_MISSING"
+    fi
+    if grep -q 'run_all_tests.sh "${{ matrix.suite }}" --strict' "$CI_YML"; then
+        test_pass "CI のテストのジョブは --strict で流す"
+    else
+        test_fail "CI の --strict" "run_all_tests.sh \"\${{ matrix.suite }}\" --strict が無い"
+    fi
+    if grep -qE '^  all-tests:' "$CI_YML" && grep -q 'needs.test.result' "$CI_YML" && grep -q 'if: always()' "$CI_YML"; then
+        test_pass "CI にまとめのジョブ all-tests がある（ブランチの保護はこれだけを見る）"
+    else
+        test_fail "CI の all-tests" "all-tests のジョブ・needs.test.result・if: always() のどれかが無い"
+    fi
+else
+    test_fail "CI のワークフロー" "$CI_YML が無い"
+fi
+
+echo ""
+
+# ========================================
 # テスト20: ステータスライン（自動要約の状態と Git のブランチ）
 # ========================================
 echo -e "${BLUE}テスト20: ステータスライン（自動要約の状態と Git のブランチ）${NC}"

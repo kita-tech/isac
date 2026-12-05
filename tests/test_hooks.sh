@@ -1552,28 +1552,39 @@ echo "----------------------------------------"
 echo "isac CLI テスト"
 echo "----------------------------------------"
 
+# isac init は ~/.isac（isac install が作る）の hooks・skills などへのリンクを張る。手元の ~/.isac に頼らず
+# （CI には無い。手元でも、テストしているブランチではなく install した時点の中身を見てしまう）、
+# install と同じ置き方をした一時の置き場を ISAC_GLOBAL_DIR で渡す
+CLI_GLOBAL="$TEST_DIR/cli-isac"
+mkdir -p "$CLI_GLOBAL/hooks" "$CLI_GLOBAL/skills" "$CLI_GLOBAL/agents" "$CLI_GLOBAL/workflows"
+cp "$SCRIPT_DIR/.claude/hooks/"*.sh "$SCRIPT_DIR/.claude/hooks/"*.py "$CLI_GLOBAL/hooks/"
+cp -R "$SCRIPT_DIR/.claude/skills/"* "$CLI_GLOBAL/skills/"
+cp "$SCRIPT_DIR/.claude/agents/"*.md "$CLI_GLOBAL/agents/"
+cp "$SCRIPT_DIR/.claude/workflows/"*.js "$CLI_GLOBAL/workflows/"
+isac_cli() { ISAC_GLOBAL_DIR="$CLI_GLOBAL" "$BIN_DIR/isac" "$@"; }
+
 # テスト1: isac help
-HELP_OUTPUT=$("$BIN_DIR/isac" help 2>/dev/null)
+HELP_OUTPUT=$(isac_cli help 2>/dev/null)
 assert_contains "$HELP_OUTPUT" "install" "isac helpにinstallコマンドが含まれる"
 assert_contains "$HELP_OUTPUT" "init" "isac helpにinitコマンドが含まれる"
 
 # テスト2: isac version
-VERSION_OUTPUT=$("$BIN_DIR/isac" version 2>/dev/null)
+VERSION_OUTPUT=$(isac_cli version 2>/dev/null)
 assert_contains "$VERSION_OUTPUT" "ISAC version" "isac versionが出力される"
 
 # テスト3: isac status
-STATUS_OUTPUT=$("$BIN_DIR/isac" status 2>/dev/null)
+STATUS_OUTPUT=$(isac_cli status 2>/dev/null)
 assert_contains "$STATUS_OUTPUT" "Memory Service" "isac statusにMemory Service情報が含まれる"
 
 # テスト4: isac projects
-PROJECTS_OUTPUT=$("$BIN_DIR/isac" projects 2>/dev/null)
+PROJECTS_OUTPUT=$(isac_cli projects 2>/dev/null)
 assert_contains "$PROJECTS_OUTPUT" "Projects" "isac projectsがプロジェクト一覧を表示"
 
 # テスト5: isac init (基本)
 cd "$TEST_DIR"
 rm -f .isac.yaml
 rm -rf .claude
-echo "test-cli-init" | "$BIN_DIR/isac" init 2>/dev/null
+echo "test-cli-init" | isac_cli init 2>/dev/null
 if [ -f "$TEST_DIR/.isac.yaml" ]; then
     echo -e "${GREEN}✓ PASS${NC}: isac initで.isac.yamlが作成される"
     PASSED=$((PASSED + 1))
@@ -1585,7 +1596,7 @@ fi
 # テスト6: isac init --yes で .claude/ が作成される
 cd "$TEST_DIR"
 rm -rf .claude .isac.yaml
-"$BIN_DIR/isac" init test-auto-claude --yes 2>/dev/null
+isac_cli init test-auto-claude --yes 2>/dev/null
 if [ -d "$TEST_DIR/.claude" ] && [ -f "$TEST_DIR/.claude/settings.json" ]; then
     echo -e "${GREEN}✓ PASS${NC}: isac init --yesで.claude/settings.jsonが作成される"
     PASSED=$((PASSED + 1))
@@ -1613,7 +1624,7 @@ else
 fi
 
 # テスト9: isac init --force で再作成
-"$BIN_DIR/isac" init test-force --force --yes 2>/dev/null
+isac_cli init test-force --force --yes 2>/dev/null
 FORCE_PROJECT=$(grep "project_id:" "$TEST_DIR/.isac.yaml" | sed 's/project_id: *//')
 if [ "$FORCE_PROJECT" = "test-force" ]; then
     echo -e "${GREEN}✓ PASS${NC}: isac init --forceでproject_idが上書きされる"
@@ -1626,11 +1637,11 @@ fi
 # テスト10: isac init --force で settings.yaml が自動削除される
 cd "$TEST_DIR"
 rm -rf .claude .isac.yaml
-"$BIN_DIR/isac" init test-settings-cleanup --yes 2>/dev/null
+isac_cli init test-settings-cleanup --yes 2>/dev/null
 # settings.yaml を手動で作成（レガシー状態を再現）
 echo "hooks:" > "$TEST_DIR/.claude/settings.yaml"
 # --force で再初期化
-OUTPUT=$("$BIN_DIR/isac" init test-settings-cleanup --force --yes 2>&1)
+OUTPUT=$(isac_cli init test-settings-cleanup --force --yes 2>&1)
 if [ ! -f "$TEST_DIR/.claude/settings.yaml" ]; then
     echo -e "${GREEN}✓ PASS${NC}: isac init --forceでsettings.yamlが自動削除される"
     PASSED=$((PASSED + 1))
@@ -1657,13 +1668,13 @@ echo "hooks:" > "$TEST_DIR/.claude/settings.yaml"
 # --force ありで init（.claude/ が既に存在するので force で setup_claude_directory が呼ばれる）
 # ここでは --force なしの動作を確認するため .claude/ を削除して新規作成させる
 rm -rf .claude .isac.yaml
-"$BIN_DIR/isac" init test-settings-warn --yes 2>/dev/null
+isac_cli init test-settings-warn --yes 2>/dev/null
 # init で .claude/ が新規作成された後に settings.yaml を配置
 echo "hooks:" > "$TEST_DIR/.claude/settings.yaml"
 # 再度 --force で init して、force=true の動作を確認（テスト10で検証済み）
 # --force なしの場合は .claude/ が存在するため setup_claude_directory が呼ばれない（正常動作）
 # よって「通常の init で settings.yaml が残る」ことをテスト
-OUTPUT=$("$BIN_DIR/isac" init test-settings-warn --yes 2>&1)
+OUTPUT=$(isac_cli init test-settings-warn --yes 2>&1)
 if [ -f "$TEST_DIR/.claude/settings.yaml" ]; then
     echo -e "${GREEN}✓ PASS${NC}: --forceなしではsettings.yamlが残る（setup_claude_directoryが呼ばれない）"
     PASSED=$((PASSED + 1))
@@ -1683,7 +1694,7 @@ echo "----------------------------------------"
 # テスト10: isac init で生成される settings.json に mcpServers が含まれないこと
 cd "$TEST_DIR"
 rm -rf .claude .isac.yaml
-"$BIN_DIR/isac" init test-mcp-new --yes 2>/dev/null
+isac_cli init test-mcp-new --yes 2>/dev/null
 if jq -e '.mcpServers' "$TEST_DIR/.claude/settings.json" > /dev/null 2>&1; then
     echo -e "${RED}✗ FAIL${NC}: settings.jsonにmcpServersが含まれている"
     FAILED=$((FAILED + 1))
@@ -1702,7 +1713,7 @@ else
 fi
 
 # テスト12: --force で再作成しても mcpServers が含まれないこと
-"$BIN_DIR/isac" init test-mcp-force --force --yes 2>/dev/null
+isac_cli init test-mcp-force --force --yes 2>/dev/null
 if jq -e '.mcpServers' "$TEST_DIR/.claude/settings.json" > /dev/null 2>&1; then
     echo -e "${RED}✗ FAIL${NC}: --forceでもsettings.jsonにmcpServersが含まれている"
     FAILED=$((FAILED + 1))
