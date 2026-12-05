@@ -33,6 +33,7 @@
 - **部品**（AI の判断）: `actions/checkout` と `actions/setup-node`（GitHub 公式）だけ。wrangler は `memory-service/package.json` で固定した版を `npm ci` で入れて `npx` で呼ぶ（手元と同じ版。外部の Action に頼らない）。Node は 24（Void が 24.22 以上を求める）
 - **Secrets**（GitHub のリポジトリの Secrets。値はリポジトリに置かない）: `CLOUDFLARE_API_TOKEN`（Workers のスクリプトの編集と D1 の編集だけの権限）、`CLOUDFLARE_ACCOUNT_ID`、`D1_DATABASE_ID`
 - **Worker 側の secret はそのまま**: `ADMIN_API_KEY`・`SESSION_SECRET`・`MEMORY_SERVICE_URL` はデプロイしても消えないので CI では扱わない
+  （→ 2026-12-05 に改めた。GitHub の Secrets／Variables からデプロイのたびに入れる。[2026-12-05-worker-secrets-design.md](2026-12-05-worker-secrets-design.md)）
 - **同時の実行**（AI の判断）: `concurrency` で 1 本ずつにする（続けてタグを打ったときに、スキーマ更新とデプロイが重ならない）
 - **方針の変更**: TEAM_SHARING.md の「長く有効な API トークンを作ってファイルに置かない」を、「権限を絞った API トークンを GitHub の Secrets にだけ置く（自動デプロイを使うとき）」に改める。手でのデプロイの手順はそのまま残す
 
