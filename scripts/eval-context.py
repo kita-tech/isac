@@ -96,6 +96,16 @@ def judgment_key(prompt: str, memory_id: str) -> str:
     return f"{prompt_key(prompt)}:{memory_id}"
 
 
+def private_dir(path: Path) -> None:
+    """書き出すファイルのディレクトリを用意する。700 にするのは、自分で作ったディレクトリか ~/.isac/eval とその下だけ
+    （--out にリポジトリやホームの下を渡したとき、そのディレクトリの権限を変えないため）"""
+    created = not path.exists()
+    path.mkdir(parents=True, exist_ok=True)
+    resolved, eval_dir = path.resolve(), EVAL_DIR.resolve()
+    if created or resolved == eval_dir or eval_dir in resolved.parents:
+        os.chmod(path, 0o700)
+
+
 def http_json(method: str, url: str, body: dict | None = None) -> tuple[int, dict]:
     headers = {"Content-Type": "application/json"}
     key = os.environ.get("ISAC_MEMORY_API_KEY") or config_value("memory_api_key")
@@ -385,20 +395,28 @@ def unjudged_keys(results_by_label: dict[str, list[dict]], judgments: dict) -> s
 def choose_threshold(rows: list[dict], baseline: str, max_drop: float = 0.05) -> str | None:
     """しきい値の既定に使う版を選ぶ。
 
-    rows は版ごとの {"label", "recall", "irrelevant_ratio"}。基準の版より再現率の下がりが max_drop 以内（ちょうどは合格）の版のうち、
-    要らない記憶の割合が一番少ないもの（同じなら再現率の高い方、それも同じなら label の名前順）。基準の版自身と
-    before（埋め合わせのある前の版）は候補にしない。再現率の無い版は外し、割合の無い版（判定の付く記憶を注入しなかった）は 0 と見る。
-    候補が無ければ None（しきい値を入れない）。
+    rows は版ごとの {"label", "recall", "irrelevant_ratio"}（mode があれば使う）。基準の版より再現率の下がりが max_drop 以内
+    （ちょうどは合格）の候補のうち、要らない記憶の割合が一番少ないもの（同じなら再現率の高い方、それも同じなら label の名前順）。
+    候補は is_candidate の版（基準の版自身・before・--sequence の版は入れない）で、再現率の無い版も外す。割合の無い版
+    （判定の付く記憶を注入しなかった）は一番悪いと見る。候補が無ければ None（しきい値を入れない）。
     """
     base = next((r for r in rows if r["label"] == baseline), None)
     if base is None or base.get("recall") is None:
         return None
     # 小数の誤差で「ちょうど 5 ポイント」が落ちないように、わずかな幅を許す
-    cands = [r for r in rows if r["label"] not in (baseline, BEFORE_LABEL) and r.get("recall") is not None
+    cands = [r for r in rows if is_candidate(r, baseline) and r.get("recall") is not None
              and base["recall"] - r["recall"] <= max_drop + 1e-9]
     if not cands:
         return None
-    return min(cands, key=lambda r: (r.get("irrelevant_ratio") or 0.0, -r["recall"], r["label"]))["label"]
+    worst = float("inf")
+    return min(cands, key=lambda r: (worst if r.get("irrelevant_ratio") is None else r["irrelevant_ratio"],
+                                     -r["recall"], r["label"]))["label"]
+
+
+def is_candidate(row: dict, baseline: str | None) -> bool:
+    """しきい値の候補になる版か。基準の版・before（埋め合わせのある前の版）・--sequence の版（前に注入した記憶を除くので、
+    再現率・要らない記憶の割合を基準の版と同じ条件で比べられない）は候補にしない"""
+    return row["label"] not in (baseline, BEFORE_LABEL) and row.get("mode") != "sequence"
 
 
 def fallback_loss(rows: list[dict], baseline: str | None) -> float | None:
@@ -414,10 +432,11 @@ def render_report(rows: list[dict], baseline: str | None, max_drop: float) -> st
     """--report の表と、しきい値の選び方・埋め合わせで落ちる分"""
     pct = lambda v: "-" if v is None else f"{v * 100:.1f}%"  # noqa: E731
     num = lambda v: "-" if v is None else f"{v:.1f}"  # noqa: E731
-    lines = ["| 版 | 流し方 | ケース | 再現率 | 注入率 | 要らない記憶の割合 | 注入した件数の平均 | トークンの平均 | 何も入らない | 繰り返し |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["| 版 | 流し方 | しきい値の候補 | ケース | 再現率 | 注入率 | 要らない記憶の割合 | 注入した件数の平均 | トークンの平均 | 何も入らない | 繰り返し |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        lines.append(f"| {r['label']} | {r['mode']} | {r['cases']}（出てほしい記憶あり {r['expected_cases']}・エラー {r['errors']}） | "
+        role = ("基準" if r["label"] == baseline else "候補" if is_candidate(r, baseline) else "対象外") if baseline else "-"
+        lines.append(f"| {r['label']} | {r['mode']} | {role} | {r['cases']}（出てほしい記憶あり {r['expected_cases']}・エラー {r['errors']}） | "
                      f"{pct(r['recall'])} | {pct(r['hit_rate'])} | {pct(r['irrelevant_ratio'])} | {num(r['avg_injected'])} | "
                      f"{num(r['avg_tokens'])} | {pct(r['empty_rate'])} | {r['repeats']} |")
     lines.append("")
@@ -428,6 +447,8 @@ def render_report(rows: list[dict], baseline: str | None, max_drop: float) -> st
     if baseline is None:
         lines.append("しきい値の選び方は --baseline を付けたときだけ出す")
     else:
+        lines.append("しきい値の候補は、基準の版・before・--sequence の版を除く版（--sequence の版は前に注入した記憶を除くので、"
+                     "基準の版と同じ条件で比べられない）")
         chosen = choose_threshold(rows, baseline, max_drop)
         if chosen:
             lines.append(f"しきい値の既定: {chosen}（{baseline} より再現率の下がりが {max_drop * 100:.1f} ポイント以内の版のうち、"

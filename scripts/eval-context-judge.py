@@ -13,7 +13,9 @@
 - claude -p には ISAC_AUTO_SUMMARY_WORKER=1 を付け、フックも止める（判定の実行の中で記憶を注入・記録しない）
 
 使い方:
-  python3 scripts/eval-context-judge.py <results.json>...                  # まだ判定の無い組を AI に判定させる
+  python3 scripts/eval-context-judge.py <results.json>... [--cases path.json]  # まだ判定の無い組を AI に判定させる
+                                         # --cases は結果を作ったときのケースのファイル（既定 ~/.isac/eval/context-cases.json）。
+                                         # ケースに無いプロンプトの結果は件数を出して飛ばし、全部が無ければ終了コード 2
   python3 scripts/eval-context-judge.py --review <results.json>... [--sample 10] [--seed 0]
                                          # AI が迷ったもの（unsure）全部と、ほかから無作為の 10 件を、プロンプト・記憶の本文・AI の理由と並べて出す
   python3 scripts/eval-context-judge.py --set <key> relevant|irrelevant|unsure  # 人の判定で上書きする
@@ -180,9 +182,8 @@ def review_keys(judgments: dict, sample: int = 10, seed: int = 0) -> list[str]:
 
 
 def save_judgments(judgments: dict, path: Path = JUDGMENTS_FILE) -> None:
-    """判定のファイルを本人だけが読めるように書く（ディレクトリ 700・ファイル 600）"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    """判定のファイルを本人だけが読めるように書く（ファイル 600。ディレクトリは自分で作ったものか ~/.isac/eval の下なら 700）"""
+    _ec.private_dir(path.parent)
     tmp = path.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -264,6 +265,14 @@ def main(argv: list[str], run_claude: Callable[[str], str] = run_claude) -> int:
     if not args.results:
         print("判定する結果のファイルを渡す（eval-context.py --save の出力）", file=sys.stderr)
         return 2
+    known = {prompt_key(c["prompt"]) for c in cases}
+    keyed = [r for r in results if "error" not in r and r.get("prompt_key")]
+    unknown = [r for r in keyed if r["prompt_key"] not in known]
+    if unknown:
+        print(f"ケースのファイル（{args.cases}）に無いプロンプトの結果が {len(unknown)} 件ある（判定しない）。"
+              "結果を作ったときのケースのファイルを --cases で渡す", file=sys.stderr)
+        if len(unknown) == len(keyed):
+            return 2
     failed = done = 0
     for case, ids in pending_pairs(results, cases, judgments):
         new = judge_case(case, [{"id": m, "content": contents.get(m, "")} for m in ids], run_claude)

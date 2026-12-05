@@ -6,7 +6,8 @@
 ## やり方
 
 ケースの作成 → 版ごとの実行 → AI の判定 → 人の見直し → 集計 の順に進める。ケース・判定・結果は**実データ（実際のプロンプトと
-記憶の本文）なので、リポジトリに入れない**（すべて `~/.isac/eval/` に置く。ディレクトリは本人だけが読める 700、ファイルは 600）。
+記憶の本文）なので、リポジトリに入れない**（すべて `~/.isac/eval/` に置く。ディレクトリは本人だけが読める 700、ファイルは 600。
+`--out` でほかの場所に書くときも、ファイルは 600。ディレクトリを 700 にするのは自分で作ったときだけで、既にあるディレクトリの権限は変えない）。
 
 ```bash
 # 1. ケースの作成: 会話の記録から、人が打ったプロンプトを取り出す（既定の出力 ~/.isac/eval/context-cases.json）
@@ -19,10 +20,10 @@ python3 scripts/eval-context.py --save --label t1 --min-ratio 0.3      # しき�
 python3 scripts/eval-context.py --save --label seq --sequence          # 1 つの会話を順に流し、前に注入した記憶を除く
 
 # 3. AI の判定: 結果に出てきた記憶を、まだ判定の無い組だけ claude -p に判定させる（~/.isac/eval/judgments.json）
-python3 scripts/eval-context-judge.py ~/.isac/eval/results/<日時>-nofill.json ~/.isac/eval/results/<日時>-t1.json ...
+python3 scripts/eval-context-judge.py ~/.isac/eval/results/<日時>-nofill.json ~/.isac/eval/results/<日時>-t1.json ... [--cases path.json]
 
 # 4. 人の見直し: AI が迷ったもの（unsure）全部と、ほかから無作為の 10 件を並べて見て、違うものを人の判定で上書きする
-python3 scripts/eval-context-judge.py --review ~/.isac/eval/results/*.json [--sample 10] [--seed 0]
+python3 scripts/eval-context-judge.py --review ~/.isac/eval/results/*.json [--sample 10] [--seed 0] [--cases path.json]
 python3 scripts/eval-context-judge.py --set <鍵> relevant|irrelevant|unsure
 
 # 5. 集計: 判定を使って版ごとの指標を表にし、しきい値の既定に使う版を選ぶ
@@ -50,7 +51,9 @@ python3 scripts/eval-context.py --report ~/.isac/eval/results/*.json --baseline 
 - **AI の判定**（`eval-context-judge.py`）: ケース 1 件につき `claude -p` を 1 回呼び、注入した記憶と検索の上位を「このプロンプトの
   作業に関係ある（relevant）／ない（irrelevant）／迷う（unsure）」で判定させる。指示は毎回同じ。判定は「プロンプトの鍵:記憶の ID」
   ごとに保存し、同じ組は 2 回判定しない（版の前後で判定が揺れないように）。答えが読めない・ID が欠けた・知らない判定があるときは、
-  そのケースの判定を保存しない（終了コード 1。もう一度流せば、残った組だけを判定する）。`claude -p` には
+  そのケースの判定を保存しない（終了コード 1。もう一度流せば、残った組だけを判定する）。プロンプトの本文はケースのファイルから引くので、
+  ケースを既定（`~/.isac/eval/context-cases.json`）以外に書いたときは、結果を作ったときのファイルを `--cases` で渡す（`--review` も同じ）。
+  ケースのファイルに無いプロンプトの結果は、件数を出して判定しない。渡した結果が全部そうなら、終了コード 2 で終わる。`claude -p` には
   `ISAC_AUTO_SUMMARY_WORKER=1` を付け、フックも止める（判定の中で記憶を注入・記録しない）。
 - **人の見直し**: `--review` で、AI が `unsure` にしたもの全部と、ほかの AI の判定から `--seed` で決まる無作為の `--sample` 件
   （既定 10）を、プロンプト・記憶の本文・AI の理由と並べて出す。`--set` で上書きした判定（`by: human`）は、AI が上書きしない。
@@ -59,7 +62,9 @@ python3 scripts/eval-context.py --report ~/.isac/eval/results/*.json --baseline 
   取りこぼしも測れるように）。版の名前は結果の `label`（無ければファイル名）。
 - **しきい値の既定の選び方**（`--baseline` を付けたとき）: 基準の版（しきい値を当てない「埋め合わせなし」）より再現率の下がりが
   `--max-drop`（既定 0.05 = 5 ポイント。ちょうど 5 ポイントは合格）以内の版のうち、要らない記憶の割合が一番少ないもの（同じなら
-  再現率の高い方、それも同じなら label の名前順）。基準の版自身と `before` は候補にしない。候補が無ければ「しきい値を入れない」と出す。
+  再現率の高い方、それも同じなら label の名前順）。基準の版自身・`before`・`--sequence` の版（前に注入した記憶を除くので、
+  基準の版と同じ条件で比べられない）は候補にしない。表の「しきい値の候補」の列に、版ごとに基準・候補・対象外を出す。
+  要らない記憶の割合が出ない版（判定の付く記憶を 1 件も注入しなかった）は、一番悪いものとして扱う。候補が無ければ「しきい値を入れない」と出す。
   `before` の結果があれば、`before` と基準の版の再現率の差を「埋め合わせをやめたことで落ちる分」として別の行に出す
   （埋め合わせをやめることは人が決めたため、しきい値の合否には含めない）。
 

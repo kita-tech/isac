@@ -15,7 +15,8 @@
 （同じ会話の中での繰り返しを eval-context.py --sequence で測るため）。合計が --limit を超えるセッションは飛ばす
 （--limit より多いプロンプトのセッションは入らない）。
 
-出力（既定 ~/.isac/eval/context-cases.json。実データなのでリポジトリに入れない。ディレクトリは 700、ファイルは 600）:
+出力（既定 ~/.isac/eval/context-cases.json。実データなのでリポジトリに入れない。ファイルは 600。ディレクトリは、
+自分で作ったものか ~/.isac/eval とその下なら 700。--out に既にあるほかのディレクトリを渡しても、その権限は変えない）:
 
     {"cases": [{"name": "<セッションの先頭8文字>-<n>", "project_id": "isac", "prompt": "...", "kind": "real",
                 "session": "<セッションのID>", "order": <n>}, ...]}
@@ -28,14 +29,18 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import random
 import sys
 from pathlib import Path
 
-ISAC_GLOBAL_DIR = Path(os.environ.get("ISAC_GLOBAL_DIR", str(Path.home() / ".isac")))
-EVAL_DIR = ISAC_GLOBAL_DIR / "eval"
+_spec = importlib.util.spec_from_file_location("eval_context_for_cases", Path(__file__).resolve().parent / "eval-context.py")
+_ec = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ec)
+
+EVAL_DIR = _ec.EVAL_DIR
 DEFAULT_OUT = EVAL_DIR / "context-cases.json"
 
 
@@ -97,9 +102,8 @@ def select_cases(prompts: list[dict], limit: int = 60, seed: int = 0) -> list[di
 
 
 def write_private(path: Path, data: dict) -> None:
-    """本人だけが読めるように書く（ディレクトリ 700・ファイル 600）"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    """本人だけが読めるように書く（ファイル 600。ディレクトリは自分で作ったものか ~/.isac/eval の下なら 700）"""
+    _ec.private_dir(path.parent)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps(data, ensure_ascii=False, indent=2))

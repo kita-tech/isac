@@ -270,6 +270,27 @@ class TestCases:
         assert C.main(["--transcripts", str(d), "--project-id", "isac", "--limit", "1", "--out", str(other)]) == 0
         assert len(json.loads(other.read_text())["cases"]) == 1 and stat.S_IMODE(other.stat().st_mode) == 0o600
 
+    def test_out_does_not_chmod_existing_dir(self, C, tmp_path):
+        """--out に既にあるディレクトリ（リポジトリやホームなど）の下を渡しても、その権限は変えない。作ったディレクトリは 700"""
+        d = tmp_path / "proj"
+        d.mkdir()
+        write_jsonl(d / "aaaaaaaa.jsonl", [human("一")])
+        existing = tmp_path / "repo"
+        existing.mkdir()
+        existing.chmod(0o755)
+        assert C.main(["--transcripts", str(d), "--project-id", "p", "--out", str(existing / "cases.json")]) == 0
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o755
+        assert stat.S_IMODE((existing / "cases.json").stat().st_mode) == 0o600
+        new = existing / "new-dir"
+        assert C.main(["--transcripts", str(d), "--project-id", "p", "--out", str(new / "cases.json")]) == 0
+        assert stat.S_IMODE(new.stat().st_mode) == 0o700 and stat.S_IMODE(existing.stat().st_mode) == 0o755
+        # ~/.isac/eval が既にあって緩い権限でも、そこは 700 にそろえる
+        eval_dir = tmp_path / "isac" / "eval"
+        eval_dir.mkdir(parents=True)
+        eval_dir.chmod(0o755)
+        assert C.main(["--transcripts", str(d), "--project-id", "p"]) == 0
+        assert stat.S_IMODE(eval_dir.stat().st_mode) == 0o700
+
     def test_main_errors(self, C, tmp_path):
         assert C.main(["--transcripts", str(tmp_path / "none"), "--project-id", "p"]) == 2
         empty = tmp_path / "empty"
@@ -434,6 +455,29 @@ class TestJudge:
         assert J.main(["--set", "not-a-key", "relevant"]) == 2
         assert json.loads(path.read_text())[k]["verdict"] == "irrelevant"
 
+    def test_save_judgments_does_not_chmod_existing_dir(self, J, tmp_path):
+        existing = tmp_path / "shared"
+        existing.mkdir()
+        existing.chmod(0o755)
+        J.save_judgments({"a" * 12 + ":m": verdict("relevant")}, existing / "j.json")
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o755
+        assert stat.S_IMODE((existing / "j.json").stat().st_mode) == 0o600
+
+    def test_main_cases_not_found(self, J, tmp_path, capsys):
+        """結果のプロンプトがケースのファイルに無いときは件数を出す。全部無ければ終了コード 2（黙って 0 件で終わらない）"""
+        other = tmp_path / "other.json"
+        other.write_text(json.dumps({"cases": [{"name": "x", "prompt": "別のプロンプト"}]}))
+        res = tmp_path / "r.json"
+        res.write_text(json.dumps({"results": [run("a", "P1", injected=["m1"]), run("b", "P2", injected=["m2"])]}))
+        calls = []
+        stub = lambda p: calls.append(p) or json.dumps([{"id": "m1", "verdict": "relevant", "reason": "r"}])  # noqa: E731
+        assert J.main([str(res), "--cases", str(other)], run_claude=stub) == 2
+        assert "2 件" in capsys.readouterr().err and calls == []
+        part = tmp_path / "part.json"
+        part.write_text(json.dumps({"cases": [{"name": "a", "prompt": "P1"}]}))
+        assert J.main([str(res), "--cases", str(part)], run_claude=stub) == 0   # 一部だけ無い: 件数を出して残りを判定する
+        assert "1 件" in capsys.readouterr().err and len(calls) == 1
+
     def test_main_bad_files(self, J, tmp_path):
         bad = tmp_path / "bad.json"
         bad.write_text("{not json")
@@ -581,13 +625,29 @@ class TestReport:
         assert E.choose_threshold(rows, "base") == "tc"            # 割合が同じなら再現率の高い方
         rows = [r for r in rows if r["label"] != "tc"]
         assert E.choose_threshold(rows, "base") == "ta"            # それも同じなら label の名前順
-        # 基準の版・before（埋め合わせのある前の版）は候補にしない。recall の無い版も外す。割合の無い版は 0 と見る
+        # 基準の版・before（埋め合わせのある前の版）は候補にしない。recall の無い版も外す
         rows = [{"label": "base", "recall": 0.8, "irrelevant_ratio": 0.0},
                 {"label": "before", "recall": 0.9, "irrelevant_ratio": 0.1},
                 {"label": "tn", "recall": None, "irrelevant_ratio": 0.0},
-                {"label": "tz", "recall": 0.8, "irrelevant_ratio": None},
                 {"label": "ty", "recall": 0.8, "irrelevant_ratio": 0.05}]
-        assert E.choose_threshold(rows, "base") == "tz"
+        assert E.choose_threshold(rows, "base") == "ty"
+
+    def test_choose_threshold_none_ratio_is_worst(self, E):
+        """要らない記憶の割合が出ない版（判定の付く記憶を注入しなかった）は、一番悪いものとして扱う"""
+        rows = [{"label": "base", "recall": 0.8, "irrelevant_ratio": 0.5},
+                {"label": "t1", "recall": 0.8, "irrelevant_ratio": 0.9},
+                {"label": "t2", "recall": 0.8, "irrelevant_ratio": None}]
+        assert E.choose_threshold(rows, "base") == "t1"
+        assert E.choose_threshold([rows[0], rows[2]], "base") == "t2"   # ほかに無ければ選ばれうる
+
+    def test_choose_threshold_skips_sequence(self, E):
+        """--sequence の版は前に注入した記憶を除くので、しきい値の候補にしない"""
+        rows = [{"label": "nofill", "mode": "single", "recall": 0.8, "irrelevant_ratio": 0.5},
+                {"label": "t1", "mode": "single", "recall": 0.78, "irrelevant_ratio": 0.4},
+                {"label": "seq", "mode": "sequence", "recall": 0.77, "irrelevant_ratio": 0.2}]
+        assert E.choose_threshold(rows, "nofill") == "t1"
+        assert E.choose_threshold([rows[0], rows[2]], "nofill") is None
+        assert [E.is_candidate(r, "nofill") for r in rows] == [False, True, False]
 
     def test_fallback_loss_reported_separately(self, E):
         rows = [{"label": "before", "recall": 0.8}, {"label": "nofill", "recall": 0.7}]
@@ -600,8 +660,8 @@ class TestReport:
         files = []
         for label, mode, a, b in (("before", "single", ["m1", "m2", "m5"], ["m3"]),
                                    ("nofill", "single", ["m1", "m2"], ["m3"]),
-                                   ("t1", "single", ["m1"], ["m3"]),
-                                   ("seq", "sequence", ["m1"], [])):
+                                   ("t1", "single", ["m1", "m2"], ["m3"]),
+                                   ("seq", "sequence", ["m1"], ["m3"])):
             f = tmp_path / f"{label}.json"
             f.write_text(json.dumps({"label": label, "mode": mode, "results": [
                 run("s-1", P, injected=a, session="s", order=1, tokens=10 * len(a)),
@@ -614,8 +674,10 @@ class TestReport:
         jf.write_text(json.dumps(j))
         assert E.main(["--report", *files, "--baseline", "nofill"]) == 0
         out = capsys.readouterr().out
-        for label in ("before", "nofill", "t1", "seq"):
-            assert f"| {label} |" in out
+        for label, mode, role in (("before", "single", "対象外"), ("nofill", "single", "基準"),
+                                  ("t1", "single", "候補"), ("seq", "sequence", "対象外")):
+            assert f"| {label} | {mode} | {role} |" in out
+        # seq は要らない記憶の割合が 0 で t1（1/3）より良く再現率も同じだが、--sequence の版なので選ばない
         assert "しきい値の既定: t1" in out
         assert "埋め合わせをやめたことで落ちる分" in out and "25.0 ポイント" in out
         assert E.main(["--report", *files, "--baseline", "before"]) == 0       # どれも 5 ポイントを超えて下がる
