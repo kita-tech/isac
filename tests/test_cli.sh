@@ -1495,6 +1495,94 @@ rm -f "$_REGISTER_MCP_FUNC_FILE"
 echo ""
 
 # ========================================
+# テスト18.5: check_superpowers（Superpowers のプラグインが入っているかを確かめる）
+# ========================================
+echo -e "${BLUE}テスト18.5: check_superpowers${NC}"
+echo "----------------------------------------"
+
+_SP_FUNC_FILE=$(mktemp)
+sed -n '/^check_superpowers() {$/,/^}$/p' "$ISAC_CMD" >> "$_SP_FUNC_FILE"
+SP_MOCK_DIR=$(mktemp -d)
+
+# モックの claude plugin list の出力（$1）と終了コード（$2）で check_superpowers を流し、出力を SP_OUT、終了コードを SP_STATUS に入れる
+run_check_superpowers() {
+    printf '%s\n' "$1" > "$SP_MOCK_DIR/list.txt"
+    cat > "$SP_MOCK_DIR/claude" << MOCK_EOF
+#!/bin/bash
+if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then
+    cat "$SP_MOCK_DIR/list.txt"
+    exit $2
+fi
+exit 0
+MOCK_EOF
+    chmod +x "$SP_MOCK_DIR/claude"
+    SP_STATUS=0
+    SP_OUT=$(bash -c "
+        export PATH=\"$SP_MOCK_DIR:\$PATH\"
+        GREEN='' YELLOW='' NC=''
+        source '$_SP_FUNC_FILE'
+        check_superpowers
+    " 2>&1) || SP_STATUS=$?
+}
+
+# 18.5-1〜2. 入っている（組織から同期・公式のマーケットプレイス）
+for line in '  ❯ superpowers@synced' '  ❯ superpowers@claude-plugins-official'; do
+    run_check_superpowers "$line" 0
+    if [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin: installed" && ! echo "$SP_OUT" | grep -q "not found"; then
+        test_pass "Superpowers が入っていれば installed と出す（$line）"
+    else
+        test_fail "Superpowers の検出（$line）" "Status: $SP_STATUS Output: $SP_OUT"
+    fi
+done
+
+# 18.5-3〜5. 入っていない（ほかのプラグインだけ・似た名前だけ・空）
+for line in '  ❯ frontend-design@synced' '  ❯ my-superpowers@x' ''; do
+    run_check_superpowers "$line" 0
+    if [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin not found" \
+       && echo "$SP_OUT" | grep -qF "/plugin install superpowers@claude-plugins-official" && ! echo "$SP_OUT" | grep -q "installed$" \
+       && ! echo "$SP_OUT" | grep -q "command not found"; then
+        test_pass "Superpowers が無ければ警告と入れ方を出す（'$line'）"
+    else
+        test_fail "Superpowers が無いときの警告（'$line'）" "Status: $SP_STATUS Output: $SP_OUT"
+    fi
+done
+
+# 18.5-6. claude plugin list が失敗したら何も出さず、止めない
+run_check_superpowers '  ❯ superpowers@synced' 1
+if [ "$SP_STATUS" = "0" ] && [ -z "$SP_OUT" ]; then
+    test_pass "claude plugin list が失敗したら何も出さずに続ける"
+else
+    test_fail "claude plugin list の失敗" "Status: $SP_STATUS Output: $SP_OUT"
+fi
+
+# 18.5-7. claude が無ければ何も出さず、止めない（grep だけを置いた PATH で流す）
+SP_NOCLAUDE_DIR=$(mktemp -d)
+ln -s "$(command -v grep)" "$SP_NOCLAUDE_DIR/grep"
+SP_STATUS=0
+SP_OUT=$(PATH="$SP_NOCLAUDE_DIR" "$BASH" -c "
+    GREEN='' YELLOW='' NC=''
+    source '$_SP_FUNC_FILE'
+    check_superpowers
+" 2>&1) || SP_STATUS=$?
+if [ "$SP_STATUS" = "0" ] && [ -z "$SP_OUT" ]; then
+    test_pass "claude が無ければ何も出さずに続ける"
+else
+    test_fail "claude が無いとき" "Status: $SP_STATUS Output: $SP_OUT"
+fi
+
+# 18.5-8. isac init が check_superpowers を呼ぶ（新規の init・再 init の両方）
+if [ "$(grep -c '^[[:space:]]*check_superpowers$' "$ISAC_CMD")" -ge 2 ]; then
+    test_pass "cmd_init が check_superpowers を呼ぶ"
+else
+    test_fail "check_superpowers の呼び出し" "bin/isac に呼び出しが 2 か所無い"
+fi
+
+rm -rf "$SP_MOCK_DIR" "$SP_NOCLAUDE_DIR"
+rm -f "$_SP_FUNC_FILE"
+
+echo ""
+
+# ========================================
 # テスト19: Skills クリーンアップと Git管理スキル保護
 # ========================================
 echo -e "${BLUE}テスト19: Skills クリーンアップと Git管理スキル保護${NC}"

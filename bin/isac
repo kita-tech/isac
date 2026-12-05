@@ -532,8 +532,10 @@ SECRETS_EOF
         else
             setup_mcp_servers "${flag_force}"
         fi
+        check_superpowers
     elif [ "${resync_claude_dir}" = true ]; then
         setup_claude_directory false
+        check_superpowers
     fi
 
     echo ""
@@ -708,6 +710,23 @@ setup_mcp_servers() {
         -e "DEFAULT_MINIMUM_TOKENS=10000" \
         -e "CONTEXT7_API_KEY=${CONTEXT7_API_KEY}" \
         context7 -- npx -y @upstash/context7-mcp
+}
+
+# Superpowers（Claude Code のプラグイン。ISAC では必須）が入っているかを確かめる。
+# 入っていなければ警告と入れ方を出すだけで、自分では入れない（組織の設定から同期される人がいるのと、プラグインの導入は本人が決めるため）。
+# 名前は superpowers@<マーケットプレイス>（例: superpowers@claude-plugins-official、組織からの同期は superpowers@synced）。
+# claude が無い・claude plugin list が失敗したときは何も言わずに進む（init を止めない）。常に 0 を返す
+check_superpowers() {
+    command -v claude &>/dev/null || return 0
+    local list
+    list=$(claude plugin list 2>/dev/null) || return 0
+    if printf '%s\n' "${list}" | grep -Eq '(^|[^[:alnum:]_-])superpowers@'; then
+        echo -e "  ${GREEN}✓${NC} Superpowers plugin: installed"
+    else
+        echo -e "  ${YELLOW}⚠${NC} Superpowers plugin not found (required by ISAC)"
+        echo "    Install it in Claude Code: /plugin install superpowers@claude-plugins-official"
+    fi
+    return 0
 }
 
 # Statusline セットアップ（install/update 共通）
