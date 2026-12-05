@@ -203,7 +203,7 @@ export async function exportMemories(c: Ctx): Promise<Response> {
   await requireProjectAccess(user, projectId);
   const rows = await c.get("db").all<MemoryRow>(
     `SELECT id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at
-     FROM memories WHERE scope_id = ? OR scope = 'global'`, [projectId]);
+     FROM memories WHERE (scope_id = ? OR scope = 'global') AND (deprecated IS NULL OR deprecated = FALSE)`, [projectId]);
   const memories = rows.map((row) => ({
     id: row.id,
     scope: row.scope,

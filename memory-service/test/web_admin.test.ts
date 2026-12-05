@@ -388,3 +388,12 @@ test("今の POST /import は、同じ id の記憶を上書きし、新しい i
   assert.deepEqual((await call("POST", "/import", { key: ADMIN_KEY, json: { memories: [{ ...item, content: "上書き" }] } })).body, { imported: 1 });
   assert.deepEqual(db.raw.prepare("SELECT id, content, source FROM memories").all().map((r: any) => ({ ...r })), [{ id: "same0001", content: "上書き", source: null }]);
 });
+
+test("GET /export: 廃止済みの記憶を含めない", async () => {
+  const db = newDb(); const call = client(db);
+  const [keep, old] = await seedMemories(call, "p1", ["残す記憶", "廃止する記憶"]);
+  await call("PATCH", `/memory/${old}/deprecate`, { key: ADMIN_KEY, json: { deprecated: true } });
+  const r = (await call("GET", "/export/p1", { key: ADMIN_KEY })).body;
+  assert.equal(r.count, 1);
+  assert.deepEqual(r.memories.map((m: any) => m.id), [keep]);
+});
