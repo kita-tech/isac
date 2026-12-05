@@ -5,7 +5,12 @@ import { defineConfig } from 'void/config';
 //   cloudflare: { services: [{ binding: 'MEMORY_SERVICE', service: 'isac-memory' }] },
 export default defineConfig({
   routing: { typedRoutes: true },
-  worker: { compatibility_date: '2026-03-24' },
+  worker: {
+    compatibility_date: '2026-03-24',
+    // 同じアカウントの *.workers.dev（Memory Service）への fetch を、公開のインターネット経由で送る。
+    // 無いと Cloudflare が 404（error 1042）を返し、ログインが「Memory Service から想定外の応答」の 502 になる（本番で確認）
+    compatibility_flags: ['global_fetch_strictly_public'],
+  },
   head: {
     title: 'ISAC 管理画面',
     htmlAttrs: { lang: 'ja' },

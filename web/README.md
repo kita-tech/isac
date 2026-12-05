@@ -109,24 +109,30 @@ bash tests/run_all_tests.sh --web-only    # = bash tests/test_web.sh
 
 ## 本番へのデプロイ
 
-> ⚠️ **この節の手順は実行していない**（Cloudflare のアカウントが要るため）。ビルド（`npx vite build`）が通り、
-> 生成した設定に D1 などの資源が無い（静的ファイルの `ASSETS` だけ）ことまでは確かめた（✅）。
+> ✅ 本番の Cloudflare で確かめた（2026-12-05、WSL）: 下の手順でデプロイし、管理画面から Memory Service に届くことまで確かめた。
 
 前提: Memory Service を Cloudflare にデプロイ済みであること（[docs/TEAM_SHARING.md](../docs/TEAM_SHARING.md) の 6 章）。
 管理画面は **Memory Service と同じ Cloudflare のアカウント**にデプロイする（Service Binding は同じアカウントの Worker にだけ張れる）。
-管理画面は D1 を持たないので、デプロイで D1 は作られない（⚠️ ビルドの生成設定で代用して確かめた）。
+管理画面は D1 を持たないので、デプロイで D1 は作られない。ビルドは Void（vite）で、デプロイと secret は Memory Service のデプロイでログイン済みの wrangler で行う。
 
 ```bash
 cd web
 npm ci --ignore-scripts && npx void prepare
-npx void connect --platform cloudflare     # ブラウザでログインし、Memory Service と同じアカウントを選ぶ
-npx void secret put SESSION_SECRET         # 32 文字以上のランダムな値（例: openssl rand -base64 48）。ファイルには書かない
-npx void secret put MEMORY_SERVICE_URL     # https://isac-memory.<アカウント>.workers.dev（Service Binding を使うなら要らない）
-npx void deploy --platform cloudflare      # 出力に管理画面の URL が出る
+npx vite build                                    # dist/ssr/wrangler.json（Worker の設定。名前は isac-web）と dist/client ができる
+W=../memory-service/node_modules/.bin/wrangler       # Memory Service のデプロイで使った wrangler（ログイン済み）
+$W deploy -c dist/ssr/wrangler.json               # 出力に管理画面の URL が出る
+openssl rand -base64 48 | tr -d '\n' | $W secret put SESSION_SECRET --name isac-web   # 32 文字以上のランダムな値。控えなくてよい
+$W secret put MEMORY_SERVICE_URL --name isac-web  # https://isac-memory.<アカウント>.workers.dev（Service Binding を使うなら要らない）
 ```
 
+- secret は入れたときから効く。更新の後は `npx vite build` と `$W deploy -c dist/ssr/wrangler.json` だけを流す。
+- `npx void connect` / `npx void deploy` は WSL では使えなかった（Void がログイン情報を OS の keyring に置こうとし、`secret-tool` と
+  keyring のサービスが無いと止まる。keyring を使わない設定は無い）。
+- 互換フラグ `global_fetch_strictly_public` を `void.config.ts` に書いてある（ビルドの出力に入る）。無いと、同じアカウントの `*.workers.dev`
+  （Memory Service）への fetch に Cloudflare が 404（error 1042）を返し、ログインが 502（「Memory Service から想定外の応答がありました」）になる（✅ 本番で確認）。
+  手元の dev とテスト（`127.0.0.1` の Memory Service を呼ぶ）は、このフラグがあっても通る（✅ `--web-only` で確認）。
 - `SESSION_SECRET` が無い・32 文字未満だと、ログインと画面の API が 500 になる（既定の値には戻さない）。
-  `env.ts` では Void 1.13.1 の不具合を避けるために任意（`optional()`）にしているので、`void deploy` は設定し忘れを止めない。デプロイの後に必ずログインを試す。
+  `env.ts` では Void 1.13.1 の不具合を避けるために任意（`optional()`）にしているので、デプロイは設定し忘れを止めない。デプロイの後に必ずログインを試す。
   値を変えると、全員のセッションが切れる（ログインし直す）。
 - `env.ts` に書いた値は、平文の `vars` ではなく secret で入れる（Void がそう求める）。`.env` はデプロイされない。
 - **Memory Service の呼び方は 2 つ**（`server/memory.ts`。両方あれば Service Binding を使う）:
@@ -134,9 +140,6 @@ npx void deploy --platform cloudflare      # 出力に管理画面の URL が出
   - Service Binding（`MEMORY_SERVICE`）: `void.config.ts` に `cloudflare: { services: [{ binding: 'MEMORY_SERVICE', service: 'isac-memory' }] }` を足す
     （`service` は Memory Service の Worker の名前。`memory-service/wrangler.prod.toml` の `name`）。Worker の間で直接呼ぶ。
     ⚠️ ローカルの dev では届かず（試作で確認）、本番でも未確認。まず `MEMORY_SERVICE_URL` で動かし、Binding に替えるならその後で確かめる
-- ⚠️ **同じアカウントの `*.workers.dev` 同士の fetch**: 管理画面から `MEMORY_SERVICE_URL`（同じアカウントの `*.workers.dev`）に fetch すると、
-  互換フラグ `global_fetch_strictly_public` が無いと Cloudflare の error 1042 になる、と言われている（未確認）。
-  ログインが 502（「Memory Service から想定外の応答がありました」）になったら、そのフラグ（`compatibility_flags`）を足すか、Service Binding を試す。
 - ログインの試行回数は数えない（Memory Service の Cloudflare 版と同じ）。管理画面の URL は、必要なら Cloudflare Access などで社内の人だけに絞る（⚠️ 未確認）。
 - 確認: 管理画面の URL を開いてログイン画面が出ること、各自の API キーでログインして一覧が出ること、全体の管理者でログインしてナビ（ユーザー・エクスポートとインポート）が出ること。
   共有の管理者キー（`ADMIN_API_KEY`）でログインすると帯が出るので、まず自分の管理者ユーザーを作り、以後はそのキーで使う。

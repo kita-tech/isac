@@ -126,7 +126,8 @@ Docker のサーバーを用意する代わりに、同じソースを Cloudflar
 サーバーの面倒（OS・Docker・TLS・待ち受け）を見なくて済む代わりに、次の前提がある。
 
 > **確かめた範囲**: この節の手順は、Cloudflare のローカル環境（`wrangler dev` と `--local` の D1）で実行して確かめた（✅ の印）。
-> **本番の Cloudflare へのデプロイ（`--remote`・`wrangler deploy`）は、この手順どおりには実行していない**（⚠️ の印）。
+> 6.2 のデプロイ（`wrangler login`・`d1 create`・`d1 migrations apply --remote`・`secret put`・`deploy`）と 6.5 の確認は、本番の Cloudflare でも実行した（2026-12-05）。
+> それ以外の `--remote` の手順（6.3 の移行・6.4 の書き出しと戻し）は、本番では実行していない（⚠️ の印）。
 
 **順序**: 6.2（デプロイ）→ 6.3（Docker 版のデータを移す。移すなら）→ 6.5（確認）→ メンバーの切り替え。管理画面（6.7）を使うなら、その後に。
 データを移すなら、**6.5 の確認より先に移す**（確認で利用者や記憶を作ると、D1 が空でなくなり、取り込みが ID の重なりで失敗する）。
@@ -157,11 +158,13 @@ npm ci
 cp wrangler.toml wrangler.prod.toml
 npx wrangler login                       # ブラウザで Cloudflare にログインする（下の注）
 npx wrangler d1 create isac-memory       # 出力の database_id を wrangler.prod.toml の database_id に書く
-npx wrangler -c wrangler.prod.toml d1 migrations apply DB --remote    # スキーマを作る（✅ --local で確認。⚠️ --remote は未確認）
+npx wrangler -c wrangler.prod.toml d1 migrations apply DB --remote    # スキーマを作る（✅ 本番で確認）
 npx wrangler -c wrangler.prod.toml secret put ADMIN_API_KEY           # 管理者キーを入力する（十分に長いランダムな値。ファイルには書かない）
-npx wrangler -c wrangler.prod.toml deploy                             # 出力に URL（https://isac-memory.<アカウント>.workers.dev）が出る（⚠️ 未確認）
+npx wrangler -c wrangler.prod.toml deploy                             # 出力に URL（https://isac-memory.<アカウント>.workers.dev）が出る（✅ 本番で確認）
 ```
 
+- `deploy` は「`workers_dev` が無いので workers.dev の URL を有効にする」「`preview_urls` が無いのでプレビュー用の URL も有効にする」と警告する。
+  workers.dev の URL は使うのでそのままでよい。バージョンごとのプレビュー用の URL（認証は同じく要る）が要らなければ、`wrangler.prod.toml` に `preview_urls = false` を書く。
 - `wrangler login` は OAuth でログインし、その認証情報を自分のホームディレクトリの設定ファイルに保存する（共用のマシンでは使わない。
   終わったら `npx wrangler logout` で消せる）。長く有効な API トークンを自分で作ってファイルに置くことはしない。
 - コンテナや SSH の先で実行するときは、ブラウザから `localhost:8976` に戻れないので `npx wrangler login --device` を使う
@@ -294,26 +297,32 @@ curl -s -o /dev/null -w '%{http_code}\n' "$URL/search?query=x"   # 401（キー�
 ログインした本人の API キーで呼ぶだけで、D1 を持たず、読める範囲・権限は Memory Service が決める（キーは暗号化した HttpOnly のクッキーに入り、
 ブラウザの JavaScript からは読めない）。画面と手元での起動は [web/README.md](../web/README.md)。
 
-> ⚠️ **この節の手順は実行していない**（Cloudflare のアカウントが要るため）。ビルドが通り、生成した設定に D1 などの資源が無いことと、
-> 手元で Memory Service の Cloudflare 版（`wrangler dev`）に向けて画面を動かすこと（`bash tests/run_all_tests.sh --web-only`）までは確かめた（✅）。
+> ✅ **本番の Cloudflare で確かめた（2026-12-05、WSL）**: 下の手順で、6.2 と同じアカウントにデプロイし、管理画面から Memory Service に届くこと
+> （でたらめなキーのログインが「API キーが正しくありません」になる）まで確かめた。
 
 **Memory Service と同じ Cloudflare のアカウント**に、6.2 の後でデプロイする。**Node 24.22 以上か 26.12 以上**が要る（Void が求める）。
+ビルドは Void（vite）で行い、デプロイと secret は 6.2 でログイン済みの wrangler で行う。
 
 ```bash
 cd web
 npm ci --ignore-scripts && npx void prepare   # Node 26 では better-sqlite3 のビルドを避けるため --ignore-scripts
-npx void connect --platform cloudflare        # ブラウザでログインし、Memory Service と同じアカウントを選ぶ
-npx void secret put SESSION_SECRET            # クッキーを暗号化する鍵。32 文字以上のランダムな値（ファイルには書かない）
-npx void secret put MEMORY_SERVICE_URL        # 6.2 で出た Memory Service の URL（https://isac-memory.<アカウント>.workers.dev）
-npx void deploy --platform cloudflare         # 出力に管理画面の URL が出る
+npx vite build                                # dist/ssr/wrangler.json（Worker の設定。名前は isac-web）と dist/client（画面のファイル）ができる
+W=../memory-service/node_modules/.bin/wrangler   # 6.2 で使った wrangler（ログイン済み）
+$W deploy -c dist/ssr/wrangler.json           # 出力に管理画面の URL（https://isac-web.<アカウント>.workers.dev）が出る
+openssl rand -base64 48 | tr -d '\n' | $W secret put SESSION_SECRET --name isac-web   # クッキーを暗号化する鍵（値は控えなくてよい）
+$W secret put MEMORY_SERVICE_URL --name isac-web   # 6.2 で出た Memory Service の URL（https://isac-memory.<アカウント>.workers.dev）
 ```
 
+- secret は入れたときから効く（デプロイし直さなくてよい）。更新（`git pull`）の後は、`npx vite build` と `$W deploy -c dist/ssr/wrangler.json` だけを流す。
+- Void の `npx void connect` / `npx void deploy` は、WSL では使えなかった（Void がログイン情報を OS の keyring に置こうとし、
+  `secret-tool` と keyring のサービスが無いと止まる。keyring を使わない設定は無い）。そのため wrangler で出す。
+- 管理画面は互換フラグ `global_fetch_strictly_public` を付けてデプロイする（`web/void.config.ts` に書いてあり、ビルドの出力に入る）。
+  無いと、同じアカウントの `*.workers.dev`（Memory Service）への fetch に Cloudflare が 404（error 1042）を返し、
+  ログインが 502（「Memory Service から想定外の応答がありました」）になる（✅ 本番で確認）。
 - `SESSION_SECRET` を設定し忘れても、デプロイは止まらない（ログインが 500 になる）。デプロイの後に必ずログインを試す。値を変えると全員のセッションが切れる。
 - `MEMORY_SERVICE_URL` の代わりに Service Binding（Worker の間で直接呼ぶ）も使える。設定は [web/README.md](../web/README.md) の「本番へのデプロイ」
   （⚠️ 本番でも、手元の dev でも届くことを確かめていない）。
 - 管理者の画面（記憶の作成・編集・削除、ユーザー、エクスポートとインポート）は、全体の管理者にだけ出る。メンバーは、自分が読める記憶の一覧と詳細だけを見られる。
-- ⚠️ 同じアカウントの `*.workers.dev` 同士の fetch は、互換フラグ `global_fetch_strictly_public` が無いと Cloudflare の error 1042 になる、と言われている（未確認）。
-  ログインが 502（「Memory Service から想定外の応答がありました」）になったら、そのフラグか Service Binding を試す（[web/README.md](../web/README.md) の「本番へのデプロイ」）。
 - ログインの試行回数は数えない（Memory Service の Cloudflare 版と同じ）。URL を社内の人だけに絞るなら、Cloudflare Access などを前に置く（⚠️ 未確認）。
 - 確認: 管理画面の URL を開いてログイン画面が出る → 自分の管理者ユーザーのキーでログインして、一覧とナビ（ユーザー・エクスポートとインポート）が出る →
   メンバーのキーでログインして、メンバーのプロジェクトの記憶だけが出る。
