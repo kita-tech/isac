@@ -357,6 +357,8 @@ D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Ser
    対象のアカウントを 6.2 と同じものに絞る（⚠️ この 2 つで足りるかは未確認。足りなければ、失敗したステップのエラーに出る権限を足す）。
    - Account → Workers Scripts → Edit
    - Account → D1 → Edit
+   アカウントが 1 つだけのときは、対象を選ぶ欄が出ず「すべてのアカウント」になる（それでよい。後でほかのアカウントに招待されて加わると、
+   そちらにも効くようになるので、そのときは作り直して対象を絞る）。IP アドレスでは絞らない（GitHub Actions の IP は決まっていない）。
 2. GitHub のリポジトリの Settings → Secrets and variables → Actions に、次の 3 つを入れる（値はリポジトリ・ファイルに書かない）。
    | 名前 | 値 |
    |------|-----|
