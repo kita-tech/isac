@@ -4,7 +4,7 @@ import { cors } from "hono/cors";
 import { type AppEnv, configOf, dbOf } from "./context";
 import { HttpError } from "./core/errors";
 import { candidatePressure, uptimeSeconds } from "./core/state";
-import { cleanupExpired, createTeam, createUser, exportMemories, getAuditLogs, importMemories, listTeams, listUsers, regenerateApiKey } from "./routes/admin";
+import { cleanupExpired, createTeam, createUser, exportMemories, getAuditLogs, importMemories, listTeams, listUsers, regenerateApiKey, updateUser, deleteUser } from "./routes/admin";
 import { auditAutoChange, auditStats, autoChanges, autoChangesSample, autoChangesSummary } from "./routes/auto_changes";
 import { getContext, postContext } from "./routes/context";
 import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, suggestProject } from "./routes/projects";
@@ -67,6 +67,8 @@ export function createApp(): Hono<AppEnv> {
   app.get("/admin/teams", listTeams);
   app.post("/admin/users", createUser);
   app.get("/admin/users", listUsers);
+  app.patch("/admin/users/:user_id", updateUser);
+  app.delete("/admin/users/:user_id", deleteUser);
   app.post("/admin/users/:user_id/regenerate-key", regenerateApiKey);
   app.get("/admin/audit-logs", getAuditLogs);
   app.post("/projects/:project_id/members", addProjectMember);

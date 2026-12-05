@@ -311,3 +311,41 @@ class TestMe:
     def test_me_requires_auth(self, anonymous_client: APIClient):
         """キーなしは 401"""
         assert anonymous_client.get("/me").status_code == 401
+
+
+class TestUserAdmin:
+    """PATCH・DELETE /admin/users/{user_id}（利用者の編集・削除）のテスト"""
+
+    def _make_user(self, admin_client: APIClient, unique_scope_id: str) -> str:
+        """使い捨ての利用者を作って ID を返す"""
+        user_id = f"tmp-{unique_scope_id}"[:60]
+        response = admin_client.post("/admin/users", json={"id": user_id, "role": "member"})
+        assert response.status_code == 200, response.text
+        return user_id
+
+    def test_member_cannot_patch_or_delete(self, user_a_client: APIClient, user_b_client: APIClient, test_users: dict[str, UserInfo]):
+        """member は PATCH・DELETE とも 403"""
+        target = test_users["user_b"].user_id
+        assert user_a_client.patch(f"/admin/users/{target}", json={"role": "viewer"}).status_code == 403
+        assert user_a_client.delete(f"/admin/users/{target}").status_code == 403
+        assert user_b_client.get("/me").json()["role"] == "member"
+
+    def test_admin_can_patch_and_delete(self, admin_client: APIClient, unique_scope_id: str):
+        """管理者は利用者の role・team_id を変え、削除できる。削除後のキーは使えない"""
+        user_id = self._make_user(admin_client, unique_scope_id)
+        patched = admin_client.patch(f"/admin/users/{user_id}", json={"role": "viewer", "team_id": "t-perm"})
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["user"]["role"] == "viewer"
+        assert patched.json()["user"]["team_id"] == "t-perm"
+        assert admin_client.patch(f"/admin/users/{user_id}", json={}).status_code == 422
+        deleted = admin_client.delete(f"/admin/users/{user_id}")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["user_id"] == user_id
+        assert admin_client.delete(f"/admin/users/{user_id}").status_code == 404
+        assert admin_client.patch(f"/admin/users/{user_id}", json={"role": "member"}).status_code == 404
+
+    def test_anonymous_gets_401(self, anonymous_client: APIClient, test_users: dict[str, UserInfo]):
+        """キーなしは 401"""
+        target = test_users["user_a"].user_id
+        assert anonymous_client.patch(f"/admin/users/{target}", json={"role": "viewer"}).status_code == 401
+        assert anonymous_client.delete(f"/admin/users/{target}").status_code == 401

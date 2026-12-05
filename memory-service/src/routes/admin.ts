@@ -18,6 +18,7 @@ const optionalStr = { field: { kind: "str" }, nullable: true } as const;
 const idStr = { field: { kind: "str", max: MAX_ID_LENGTH }, required: true } as const;
 const TeamCreateModel: Model = { id: idStr, name: idStr };
 const UserCreateModel: Model = { id: idStr, team_id: { field: { kind: "str", max: MAX_ID_LENGTH }, nullable: true }, role: { field: { kind: "enum", values: USER_ROLES }, default: () => "member" } };
+const UserUpdateModel: Model = { team_id: { field: { kind: "str", max: MAX_ID_LENGTH }, nullable: true }, role: { field: { kind: "enum", values: USER_ROLES } } };
 const AuditLogsQueryModel: Model = { limit: { field: { kind: "int", ge: 0, le: 1000 }, default: () => 100 }, user_id: optionalStr, action: optionalStr };
 
 /** API キーを作る（isac_ + 32 バイトの乱数の URL 用 Base64。Python 版の secrets.token_urlsafe(32) と同じ形） */
@@ -99,6 +100,64 @@ export async function regenerateApiKey(c: Ctx): Promise<Response> {
   ]);
   if (updated.changes === 0) throw new HttpError(404, "User not found");
   return c.json({ message: "API key regenerated", user_id: userId, api_key: apiKey, warning: "Save this API key - it cannot be retrieved later" });
+}
+
+/** 監査ログの INSERT を、対象の利用者が users にあるときだけ入る形（INSERT ... SELECT ... WHERE EXISTS）にする */
+function auditIfUserExists(audit: Statement, userId: string): Statement {
+  return { sql: audit.sql.replace(/VALUES \((.*)\)$/, "SELECT $1 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)"), params: [...(audit.params ?? []), userId] };
+}
+
+/** PATCH /admin/users/{user_id}（team_id と role を変える。管理者だけ。自分の管理者の権限は外せない） */
+export async function updateUser(c: Ctx): Promise<Response> {
+  const { value: body, fieldsSet } = await readBody<{ team_id: string | null; role: string }>(c, UserUpdateModel);
+  const user = await currentUser(c);
+  requireAdmin(user);
+  const userId = c.req.param("user_id")!;
+  if (!fieldsSet.has("team_id") && !fieldsSet.has("role")) {
+    throw new HttpError(422, [{ type: "value_error", loc: ["body"], msg: "team_id か role のどちらかが要る", input: null }]);
+  }
+  // 共有の管理者キーは users に行が無いので、自分の権限を外す話にならない
+  if (!user.isSharedAdminKey && userId === user.userId && fieldsSet.has("role") && body.role !== "admin") {
+    throw new HttpError(400, "自分の管理者の権限は外せない");
+  }
+  const db = c.get("db");
+  const [current] = await db.all<{ team_id: string | null; role: string }>("SELECT team_id, role FROM users WHERE id = ?", [userId]);
+  if (!current) throw new HttpError(404, "User not found");
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const changes: Record<string, [unknown, unknown]> = {};
+  if (fieldsSet.has("team_id")) {
+    sets.push("team_id = ?"); params.push(body.team_id);
+    if (body.team_id !== current.team_id) changes.team_id = [current.team_id, body.team_id];
+  }
+  if (fieldsSet.has("role")) {
+    sets.push("role = ?"); params.push(body.role);
+    if (body.role !== current.role) changes.role = [current.role, body.role];
+  }
+  // 書き込みと監査ログは 1 つの batch。読んでから書くまでに利用者が消えていたら、UPDATE は 0 行で監査ログも入らない
+  const [updated] = await db.batch([
+    { sql: `UPDATE users SET ${sets.join(", ")} WHERE id = ?`, params: [...params, userId] },
+    auditIfUserExists(auditStatement(user.userId, "update_user", "user", userId, changes, null), userId),
+  ]);
+  if (updated.changes === 0) throw new HttpError(404, "User not found");
+  const [row] = await db.all("SELECT id, team_id, role, created_at, last_accessed_at FROM users WHERE id = ?", [userId]);
+  return c.json({ message: "User updated", user: row });
+}
+
+/** DELETE /admin/users/{user_id}（利用者とプロジェクトのメンバー情報を消す。書いた記憶は残す。自分自身は消せない） */
+export async function deleteUser(c: Ctx): Promise<Response> {
+  const user = await currentUser(c);
+  requireAdmin(user);
+  const userId = c.req.param("user_id")!;
+  if (!user.isSharedAdminKey && userId === user.userId) throw new HttpError(400, "自分自身は削除できない");
+  // 監査ログは、利用者を消す前の users に行があるときだけ入れたいので、消す文より先に置く（同じ batch の中で順に実行される）
+  const [, members, removed] = await c.get("db").batch([
+    auditIfUserExists(auditStatement(user.userId, "delete_user", "user", userId, null, null), userId),
+    { sql: "DELETE FROM project_members WHERE user_id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ?)", params: [userId, userId] },
+    { sql: "DELETE FROM users WHERE id = ?", params: [userId] },
+  ]);
+  if (removed.changes === 0) throw new HttpError(404, "User not found");
+  return c.json({ message: "User deleted", user_id: userId, removed_memberships: members.changes });
 }
 
 /** GET /admin/audit-logs */
