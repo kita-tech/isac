@@ -70,7 +70,7 @@ Superpowers（ISAC で必須のプラグイン）と組み込みの `/code-revie
 - アーキテクチャの決定が必要
 - 「どうすべきか」「どちらがいいか」という質問
 - 複数の選択肢がある
-- 新しい機能を作りたい（設計を人と詰めてから、`superpowers:writing-plans` で計画、`superpowers:subagent-driven-development` などで実装する流れに進む）
+- 新しい機能を作りたい（設計を人と詰めてから、`/superpowers:writing-plans` で計画、`/superpowers:subagent-driven-development` などで実装する流れに進む）
 - Notion などにある概要から設計を起こしたい（概要のページを渡して始める）
 
 **キーワード例**: 設計、アーキテクチャ、選定、方針、どちらが、比較、検討、作りたい、実装したい、Notion、概要から
@@ -292,5 +292,5 @@ Superpowers（ISAC で必須のプラグイン）と組み込みの `/code-revie
 - `/isac-decide` - 決定の記録
 - `/isac-pr-review` - GitHub PRの徹底レビュー
 - `/isac-save-memory` - AI分析による保存形式提案
-- `superpowers:brainstorming`・`superpowers:writing-plans`・`superpowers:subagent-driven-development` - 設計・計画・実装（Superpowers）
+- `/superpowers:brainstorming`・`/superpowers:writing-plans`・`/superpowers:subagent-driven-development` - 設計・計画・実装（Superpowers）
 - `/code-review` - コードのバグ探し（Claude Code の組み込み）

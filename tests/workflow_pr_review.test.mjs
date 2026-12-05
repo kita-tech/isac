@@ -93,7 +93,7 @@ await test('findings ゼロなら検証エージェントを起動しない', as
   assert.equal(calls.length, 5)
   assert.deepEqual(result.counts, { high: 0, med: 0, low: 0 })
   assert.deepEqual(result.lenses, ['リポジトリの決まり/デプロイ', '意図との照合', '経路間の整合/懐疑', 'セキュリティ設計/運用リスク', 'テスト/保守性'])
-  assert.ok(result.lenses.some((l) => l.includes('懐疑')))   // CLAUDE.md 設計原則7: 懐疑的レビュアーを最低1人
+  assert.ok(result.lenses.some((l) => l.includes('懐疑')))   // CLAUDE.md 設計原則7: PR レビューに懐疑的な観点を含める
 })
 await test('全レンズが失敗したら「指摘0件」ではなく error を返す', async () => {
   for (const fail of [() => null, () => { throw new Error('model not available') }]) {
