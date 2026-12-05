@@ -374,3 +374,27 @@ class TestRemoveMember:
         """キーなしは 401"""
         target = test_users["user_a"].user_id
         assert anonymous_client.delete(f"/projects/{project_with_user_a}/members/{target}").status_code == 401
+
+
+class TestListMemories:
+    """GET /memories（記憶の一覧）の権限テスト"""
+
+    def test_user_cannot_see_others_project_memories(self, admin_client: APIClient, user_a_client: APIClient, user_b_client: APIClient, project_with_user_a: str):
+        """メンバーでないプロジェクトの記憶は一覧に出ず、メンバーには出る。タグの絞り込みも同じ"""
+        stored = admin_client.post("/store", json={
+            "content": "一覧の権限テスト", "type": "work", "scope": "project", "scope_id": project_with_user_a,
+            "category": "other", "tags": ["perm-list"],
+        })
+        assert stored.status_code == 200, stored.text
+        memory_id = stored.json()["id"]
+        for qs in (f"?scope_id={project_with_user_a}", f"?scope_id={project_with_user_a}&tag=perm-list"):
+            seen = user_a_client.get(f"/memories{qs}")
+            assert seen.status_code == 200, seen.text
+            assert memory_id in [m["id"] for m in seen.json()["memories"]]
+            hidden = user_b_client.get(f"/memories{qs}")
+            assert hidden.status_code == 200, hidden.text
+            assert hidden.json()["memories"] == [] and hidden.json()["total"] == 0
+
+    def test_anonymous_gets_401(self, anonymous_client: APIClient):
+        """キーなしは 401"""
+        assert anonymous_client.get("/memories").status_code == 401

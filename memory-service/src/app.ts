@@ -10,6 +10,7 @@ import { getContext, postContext } from "./routes/context";
 import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, removeProjectMember, suggestProject } from "./routes/projects";
 import { batchOperations } from "./routes/batch";
 import { getMe } from "./routes/me";
+import { listMemories } from "./routes/list";
 import { getMemory } from "./routes/memory";
 import { deleteMemory, deprecateMemory, getMemoryRevisions, memoryFeedback, updateMemory } from "./routes/update";
 import { searchMemories } from "./routes/search";
@@ -56,6 +57,7 @@ export function createApp(): Hono<AppEnv> {
   app.get("/memory/:id/revisions", getMemoryRevisions);
   app.post("/memory/:id/feedback", memoryFeedback);
   app.get("/search", searchMemories);
+  app.get("/memories", listMemories);
   app.get("/context/:project_id", getContext);
   app.post("/context/:project_id", postContext);
   app.get("/auto-changes/summary", autoChangesSummary);

@@ -195,3 +195,81 @@ test("DELETE /projects/{p}/members/{u}: p1 の admin は外せる、member・ほ
   assert.equal((await call("DELETE", "/projects/p%001/members/alice", { key: ADMIN_KEY })).status, 422);
   assert.equal((await call("DELETE", "/projects/p1/members/a%00b", { key: ADMIN_KEY })).status, 422);
 });
+
+/** 記憶を 1 件保存して id を返す（順に呼べば created_at が増える。同じ時刻になっても rowid の降順で並ぶ） */
+async function store(call: ReturnType<typeof client>, key: string, json: Record<string, unknown>): Promise<string> {
+  const r = await call("POST", "/store", { key, json: { type: "knowledge", scope: "project", scope_id: "p1", ...json } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return r.body.id;
+}
+
+test("GET /memories: 新しい順にページ送りし、total と next_offset を返す", async () => {
+  const db = newDb(); const call = client(db);
+  for (const n of [1, 2, 3, 4, 5]) await store(call, ADMIN_KEY, { content: `c${n}` });
+  const first = (await call("GET", "/memories?scope_id=p1&limit=2", { key: ADMIN_KEY })).body;
+  assert.deepEqual(first.memories.map((m: any) => m.content), ["c5", "c4"]);
+  assert.deepEqual([first.count, first.total, first.next_offset], [2, 5, 2]);
+  const mid = (await call("GET", "/memories?scope_id=p1&limit=2&offset=2", { key: ADMIN_KEY })).body;
+  assert.deepEqual(mid.memories.map((m: any) => m.content), ["c3", "c2"]);
+  assert.equal(mid.next_offset, 4);
+  const last = (await call("GET", "/memories?scope_id=p1&limit=2&offset=4", { key: ADMIN_KEY })).body;
+  assert.deepEqual(last.memories.map((m: any) => m.content), ["c1"]);
+  assert.deepEqual([last.count, last.total, last.next_offset], [1, 5, null]);
+  // 既定の limit は 50。ちょうど最後まで返すときも next_offset は null
+  const all = (await call("GET", "/memories?scope_id=p1&limit=5", { key: ADMIN_KEY })).body;
+  assert.equal(all.next_offset, null);
+  assert.equal(all.memories[0].id !== undefined, true);
+});
+
+test("GET /memories: 読めない記憶は出ない（メンバーでないプロジェクト・ほかのチーム）。廃止済みは include_deprecated のときだけ", async () => {
+  const db = newDb(); const call = client(db);
+  const alice = (await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "alice", team_id: "t1" } })).body.api_key;
+  await call("POST", "/projects/p1/members", { key: ADMIN_KEY, json: { user_id: "alice", role: "member" } });
+  await store(call, ADMIN_KEY, { content: "mine", scope_id: "p1" });
+  await store(call, ADMIN_KEY, { content: "other-project", scope_id: "p2" });
+  await store(call, ADMIN_KEY, { content: "other-team", scope: "team", scope_id: "t2" });
+  await store(call, ADMIN_KEY, { content: "my-team", scope: "team", scope_id: "t1" });
+  await store(call, ADMIN_KEY, { content: "everyone", scope: "global", scope_id: null });
+  const old = await store(call, ADMIN_KEY, { content: "old", scope_id: "p1" });
+  await call("PATCH", `/memory/${old}/deprecate`, { key: ADMIN_KEY, json: { deprecated: true } });
+  const names = async (qs: string) => (await call("GET", `/memories${qs}`, { key: alice })).body.memories.map((m: any) => m.content).sort();
+  assert.deepEqual(await names(""), ["everyone", "mine", "my-team"]);
+  assert.deepEqual(await names("?scope_id=p2"), []);
+  assert.deepEqual(await names("?include_deprecated=true"), ["everyone", "mine", "my-team", "old"]);
+  assert.equal((await call("GET", "/memories")).status, 401);
+});
+
+test("GET /memories: type・category・tag・query で絞る。query の語は本文かタグのどちらかに含めば合う", async () => {
+  const db = newDb(); const call = client(db);
+  await store(call, ADMIN_KEY, { content: "デプロイ 手順 の まとめ", category: "process", tags: ["ops"] });
+  await store(call, ADMIN_KEY, { content: "デプロイ だけ", type: "decision", category: "architecture", tags: ["API", "x"] });
+  await store(call, ADMIN_KEY, { content: "手順 だけ", tags: ["deploy-tag"] });
+  await store(call, ADMIN_KEY, { content: "無関係", tags: ["other"] });
+  const list = async (qs: string) => (await call("GET", `/memories?scope_id=p1&${qs}`, { key: ADMIN_KEY })).body;
+  assert.deepEqual((await list("type=decision")).memories.map((m: any) => m.content), ["デプロイ だけ"]);
+  assert.deepEqual((await list("category=process")).memories.map((m: any) => m.content), ["デプロイ 手順 の まとめ"]);
+  // tag は完全一致（大文字小文字は区別しない）。部分一致はしない
+  assert.deepEqual((await list("tag=api")).memories.map((m: any) => m.content), ["デプロイ だけ"]);
+  assert.deepEqual((await list("tag=API")).memories.map((m: any) => m.content), ["デプロイ だけ"]);
+  assert.equal((await list("tag=ap")).total, 0);
+  // query は語のどれか 1 つでも本文かタグに含めば合う（新しい順のまま）
+  const q = await list(`query=${encodeURIComponent("デプロイ 手順")}`);
+  assert.deepEqual(q.memories.map((m: any) => m.content), ["手順 だけ", "デプロイ だけ", "デプロイ 手順 の まとめ"]);
+  assert.equal(q.total, 3);
+  // タグだけに含む語にも合う
+  assert.deepEqual((await list("query=ops")).memories.map((m: any) => m.content), ["デプロイ 手順 の まとめ"]);
+  // 語が取れない query は絞らない
+  assert.equal((await list(`query=${encodeURIComponent("!!!")}`)).total, 4);
+  // 条件の組み合わせ
+  assert.equal((await list(`type=knowledge&tag=ops&query=${encodeURIComponent("デプロイ")}`)).total, 1);
+});
+
+test("GET /memories: limit は 1〜100、offset は 0 以上。外れたら 422", async () => {
+  const call = client(newDb());
+  for (const qs of ["limit=0", "limit=101", "limit=-1", "offset=-1", "type=nope", "scope=nope"]) {
+    assert.equal((await call("GET", `/memories?${qs}`, { key: ADMIN_KEY })).status, 422, qs);
+  }
+  for (const qs of ["limit=1", "limit=100", "offset=0"]) {
+    assert.equal((await call("GET", `/memories?${qs}`, { key: ADMIN_KEY })).status, 200, qs);
+  }
+});

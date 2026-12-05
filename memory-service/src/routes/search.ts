@@ -3,7 +3,7 @@
 // 照合は「候補を本文ごと全部読んで、アプリの中で照合する」のではなく、DB に「語ごとの一致の印」だけを返させる（§5）。
 // 候補が数千件あっても、DB から受け取るのは 1 件あたり id と短い文字列だけで、本文を読むのは返す記憶だけになる。
 import { type Ctx, currentUser } from "../context";
-import { readableScopeFilter } from "../core/auth";
+import { type CurrentUser, readableScopeFilter } from "../core/auth";
 import { SEARCH_MAX_CANDIDATES } from "../core/constants";
 import { type MemoryResponse, type MemoryRow, rowToMemory } from "../core/memory";
 import { pyStrip } from "../core/py";
@@ -29,6 +29,14 @@ export class Params {
   }
 }
 
+/** 読める記憶だけに絞る条件（" AND ..."）を、番号付きの bind で組み立てる。/search と /memories で共有する */
+export function readableWhere(p: Params, user: CurrentUser): string {
+  const readable = readableScopeFilter(user);
+  // 「?」を番号付き（?N）に置き換える。1 つずつ順に replace すると、2 つ目が、置き換えた後の「?N」の「?」に当たる
+  let nth = 0;
+  return readable.sql.replace(/\?/g, () => p.add(readable.params[nth++]));
+}
+
 /** id の一覧の記憶を読む（渡した順で返す。無い id は飛ばす） */
 export async function fetchMemories(db: Db, ids: string[]): Promise<MemoryRow[]> {
   if (ids.length === 0) return [];
@@ -52,12 +60,7 @@ export async function searchMemories(c: Ctx): Promise<Response> {
   let where = `(expires_at IS NULL OR expires_at > ${p.add(nowIso())})`;
   if (!q.include_deprecated) where += " AND (deprecated IS NULL OR deprecated = FALSE)";
   // 読める記憶だけ（global・自分のチーム・メンバーのプロジェクト）
-  const readable = readableScopeFilter(user);
-  let readableSql = readable.sql;
-  // 「?」を番号付き（?N）に置き換える。1 つずつ順に replace すると、2 つ目が、置き換えた後の「?N」の「?」に当たる
-  let nth = 0;
-  readableSql = readableSql.replace(/\?/g, () => p.add(readable.params[nth++]));
-  where += readableSql;
+  where += readableWhere(p, user);
   if (q.scope) where += ` AND scope = ${p.add(q.scope)}`;
   if (q.scope_id) where += ` AND scope_id = ${p.add(q.scope_id)}`;
   if (q.type) where += ` AND type = ${p.add(q.type)}`;
