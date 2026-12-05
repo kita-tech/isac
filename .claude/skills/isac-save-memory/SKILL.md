@@ -176,7 +176,7 @@ RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
 - **knowledge**: 学習した知見、ベストプラクティス、チームで共有すべき情報
 
 **PRレビュー作業の分類ルール:**
-- /isac-pr-review や /isac-code-review の実施記録 → type: **work**
+- /isac-pr-review や /code-review の実施記録 → type: **work**
 - レビュー結果のスコアや個別の指摘事項 → **保存不要**（PRコメントに残っているため記憶として保存しない）
 - レビュー中に決まったチーム方針・コーディングルール → type: **decision**（/isac-decide で別途記録を推奨）
 
@@ -397,8 +397,7 @@ Memory Service を起動してから再実行してください。
 
 - `/isac-memory` - 記憶の検索・管理
 - `/isac-decide` - 決定の直接記録（レビューなし）
-- `/isac-review` - 設計レビュー（ペルソナ議論）
-- `/isac-code-review` - コードレビュー（品質チェック）
-- `/isac-autopilot` - 設計→実装→テスト→レビュー→Draft PR作成を自動実行
+- `superpowers:brainstorming` - 設計を人と詰める（Superpowers）
+- `/code-review` - コードのバグ探し（Claude Code の組み込み）
 - `/isac-todo` - 個人タスク管理（add/list/done/clear）
 - `/isac-suggest` - 状況に応じたSkill提案

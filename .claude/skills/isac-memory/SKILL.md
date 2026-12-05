@@ -330,9 +330,8 @@ Memory Service を起動してから再実行してください。
 ## 関連スキル
 
 - `/isac-decide` - 決定の記録
-- `/isac-review` - 設計レビュー（方針・アーキテクチャの検討）
-- `/isac-code-review` - コードレビュー（実装の品質チェック）
-- `/isac-autopilot` - 設計→実装→テスト→レビュー→Draft PR作成を自動実行
+- `superpowers:brainstorming` - 設計を人と詰める（Superpowers）
+- `/code-review` - コードのバグ探し（Claude Code の組み込み）
 - `/isac-save-memory` - AI分析による保存形式提案
 - `/isac-todo` - 個人タスク管理（add/list/done/clear）
 - `/isac-suggest` - 状況に応じたSkill提案

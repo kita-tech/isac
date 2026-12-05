@@ -171,7 +171,7 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
 
 **根拠**:
 
-1. **バックグラウンドサブエージェントの制約**: Claude Code 公式ドキュメントに「MCP tools are not available in background subagents」と明記されている。ISAC の `/isac-autopilot` はサブエージェントで Phase 0〜4 を実行するため、MCP 化すると記憶にアクセスできなくなる
+1. **バックグラウンドサブエージェントの制約**: Claude Code 公式ドキュメントに「MCP tools are not available in background subagents」と明記されている。決定した当時、ISAC の `/isac-autopilot` はサブエージェントで Phase 0〜4 を実行していたため、MCP 化すると記憶にアクセスできなくなった（`/isac-autopilot` は 2026-12-05 に廃止。今は Superpowers の subagent-driven-development などがサブエージェントで作業を進めるので、同じ理由が当てはまる）
 2. **Hooks からのアクセス**: `on-prompt.sh`、`post-edit.sh` 等の Hooks はシェルスクリプトで実行される。MCP は LLM のツールコール経由でのみ利用可能なため、Hooks から直接呼べない
 3. **プログラマティックアクセス**: REST API なら `curl` 一つであらゆるコンテキストからアクセスできる。MCP は「LLM がツールとして呼ぶ」ユースケース向けであり、プログラマティックアクセスには不向き
 4. **クラウド移行時の互換性**: 将来クラウド DB に移行する際も、REST API インターフェースを維持すれば既存の Hooks・Skills・CLI はすべてそのまま動作する

@@ -1,5 +1,7 @@
 # 設計書: isac-review エージェントチームモード（`--agents`）
 
+> **廃止済み（2026-12-05）**: `/isac-review` は Superpowers（brainstorming など）と組み込みの `/code-review` に置き換えて廃止した（[docs/superpowers/specs/2026-12-05-skill-cleanup-design.md](../superpowers/specs/2026-12-05-skill-cleanup-design.md)）。この設計書は経緯として残す。今の動きの根拠にしない（§11「AI は推奨する、決定は人間が下す」の考え方だけは CLAUDE.md の設計原則 9 に残っている）。
+
 > ステータス: **実装済（PR#66/#69）＋A/B実測済（§8.1・N=3＋blind-only）**
 > ⚠️ **当初の主目的「アンカリング/収束バイアスの低減」は実測で未達**。`--agents` の実価値は「**実行接地の高厳密レビュー（🔴前面＋provenance）**」だった（§8.1 で再定義）。
 > 目的（当初）: アンカリング・収束バイアスの低減に絞った、ブラインド並列エージェント（Workflow 実装）による設計レビュー方式。← 記録として保持、実測結果は §8.1。

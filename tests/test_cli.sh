@@ -579,14 +579,13 @@ else
 fi
 rm -rf "$SE_DIR"
 
-# PR レビューの「実施側の問題点の保存」の節は、/isac-pr-review と /isac-pr-review-v2 で同じ文（片方だけ直して食い違わないように）
+# PR レビューの「実施側の問題点の保存」の節（/isac-pr-review）
 self_issues_block() { sed -n '/<!-- self-issues:begin/,/<!-- self-issues:end -->/p' "$1"; }
 SI_V1=$(self_issues_block "$SCRIPT_DIR/.claude/skills/isac-pr-review/SKILL.md")
-SI_V2=$(self_issues_block "$SCRIPT_DIR/.claude/skills/isac-pr-review-v2/SKILL.md")
-if [ -n "$SI_V1" ] && [ "$SI_V1" = "$SI_V2" ] && [ "$(printf '%s\n' "$SI_V1" | tail -1)" = "<!-- self-issues:end -->" ]; then
-    test_pass "実施側の問題点の保存の節が /isac-pr-review と /isac-pr-review-v2 で一致する"
+if [ -n "$SI_V1" ] && [ "$(printf '%s\n' "$SI_V1" | tail -1)" = "<!-- self-issues:end -->" ]; then
+    test_pass "実施側の問題点の保存の節が /isac-pr-review にあり、閉じている"
 else
-    test_fail "実施側の問題点の保存の節が食い違っている（または節が無い・閉じていない）" "$(diff <(printf '%s\n' "$SI_V1") <(printf '%s\n' "$SI_V2") | head -5)"
+    test_fail "実施側の問題点の保存の節" "節が無い、または閉じていない"
 fi
 # 保存の例が運用ルールの形になっている（全体共有の知見・分類 process・タグ pr-review と verification）
 if printf '%s\n' "$SI_V1" | grep -q 'scope: "global"' && printf '%s\n' "$SI_V1" | grep -q 'type: "knowledge"' \
@@ -1495,6 +1494,94 @@ rm -f "$_REGISTER_MCP_FUNC_FILE"
 echo ""
 
 # ========================================
+# テスト18.5: check_superpowers（Superpowers のプラグインが入っているかを確かめる）
+# ========================================
+echo -e "${BLUE}テスト18.5: check_superpowers${NC}"
+echo "----------------------------------------"
+
+_SP_FUNC_FILE=$(mktemp)
+sed -n '/^check_superpowers() {$/,/^}$/p' "$ISAC_CMD" >> "$_SP_FUNC_FILE"
+SP_MOCK_DIR=$(mktemp -d)
+
+# モックの claude plugin list の出力（$1）と終了コード（$2）で check_superpowers を流し、出力を SP_OUT、終了コードを SP_STATUS に入れる
+run_check_superpowers() {
+    printf '%s\n' "$1" > "$SP_MOCK_DIR/list.txt"
+    cat > "$SP_MOCK_DIR/claude" << MOCK_EOF
+#!/bin/bash
+if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then
+    cat "$SP_MOCK_DIR/list.txt"
+    exit $2
+fi
+exit 0
+MOCK_EOF
+    chmod +x "$SP_MOCK_DIR/claude"
+    SP_STATUS=0
+    SP_OUT=$(bash -c "
+        export PATH=\"$SP_MOCK_DIR:\$PATH\"
+        GREEN='' YELLOW='' NC=''
+        source '$_SP_FUNC_FILE'
+        check_superpowers
+    " 2>&1) || SP_STATUS=$?
+}
+
+# 18.5-1〜2. 入っている（組織から同期・公式のマーケットプレイス）
+for line in '  ❯ superpowers@synced' '  ❯ superpowers@claude-plugins-official'; do
+    run_check_superpowers "$line" 0
+    if [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin: installed" && ! echo "$SP_OUT" | grep -q "not found"; then
+        test_pass "Superpowers が入っていれば installed と出す（$line）"
+    else
+        test_fail "Superpowers の検出（$line）" "Status: $SP_STATUS Output: $SP_OUT"
+    fi
+done
+
+# 18.5-3〜5. 入っていない（ほかのプラグインだけ・似た名前だけ・空）
+for line in '  ❯ frontend-design@synced' '  ❯ my-superpowers@x' ''; do
+    run_check_superpowers "$line" 0
+    if [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin not found" \
+       && echo "$SP_OUT" | grep -qF "/plugin install superpowers@claude-plugins-official" && ! echo "$SP_OUT" | grep -q "installed$" \
+       && ! echo "$SP_OUT" | grep -q "command not found"; then
+        test_pass "Superpowers が無ければ警告と入れ方を出す（'$line'）"
+    else
+        test_fail "Superpowers が無いときの警告（'$line'）" "Status: $SP_STATUS Output: $SP_OUT"
+    fi
+done
+
+# 18.5-6. claude plugin list が失敗したら何も出さず、止めない
+run_check_superpowers '  ❯ superpowers@synced' 1
+if [ "$SP_STATUS" = "0" ] && [ -z "$SP_OUT" ]; then
+    test_pass "claude plugin list が失敗したら何も出さずに続ける"
+else
+    test_fail "claude plugin list の失敗" "Status: $SP_STATUS Output: $SP_OUT"
+fi
+
+# 18.5-7. claude が無ければ何も出さず、止めない（grep だけを置いた PATH で流す）
+SP_NOCLAUDE_DIR=$(mktemp -d)
+ln -s "$(command -v grep)" "$SP_NOCLAUDE_DIR/grep"
+SP_STATUS=0
+SP_OUT=$(PATH="$SP_NOCLAUDE_DIR" "$BASH" -c "
+    GREEN='' YELLOW='' NC=''
+    source '$_SP_FUNC_FILE'
+    check_superpowers
+" 2>&1) || SP_STATUS=$?
+if [ "$SP_STATUS" = "0" ] && [ -z "$SP_OUT" ]; then
+    test_pass "claude が無ければ何も出さずに続ける"
+else
+    test_fail "claude が無いとき" "Status: $SP_STATUS Output: $SP_OUT"
+fi
+
+# 18.5-8. isac init が check_superpowers を呼ぶ（新規の init・再 init の両方）
+if [ "$(grep -c '^[[:space:]]*check_superpowers$' "$ISAC_CMD")" -ge 2 ]; then
+    test_pass "cmd_init が check_superpowers を呼ぶ"
+else
+    test_fail "check_superpowers の呼び出し" "bin/isac に呼び出しが 2 か所無い"
+fi
+
+rm -rf "$SP_MOCK_DIR" "$SP_NOCLAUDE_DIR"
+rm -f "$_SP_FUNC_FILE"
+
+echo ""
+
+# ========================================
 # テスト19: Skills クリーンアップと Git管理スキル保護
 # ========================================
 echo -e "${BLUE}テスト19: Skills クリーンアップと Git管理スキル保護${NC}"
@@ -1577,10 +1664,10 @@ echo "----------------------------------------"
 
 # 19.5-1. isac install で ~/.isac/workflows/ に配布される
 "$ISAC_CMD" install >/dev/null 2>&1
-if [ -f "$HOME/.isac/workflows/isac-review-agents.js" ]; then
+if [ -f "$HOME/.isac/workflows/isac-pr-review-issues.js" ]; then
     test_pass "isac install で ~/.isac/workflows/ に workflow が配布される"
 else
-    test_fail "Workflows 配布" "~/.isac/workflows/isac-review-agents.js が無い"
+    test_fail "Workflows 配布" "~/.isac/workflows/isac-pr-review-issues.js が無い"
 fi
 
 # 19.5-2. Git管理された workflows は init でシンボリックリンクに置き換えられない

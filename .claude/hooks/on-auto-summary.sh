@@ -13,7 +13,7 @@
 # 何もしない条件:
 #   - 自動要約が無効（~/.isac/config.yaml の auto_summary_enabled が true でない。環境変数 ISAC_AUTO_SUMMARY=1 で有効にもできる）
 #   - ワーカーが動かしている claude -p の中（ISAC_AUTO_SUMMARY_WORKER=1。再帰の防止）
-#   - 対話セッションではない（CLAUDE_CODE_ENTRYPOINT が cli 以外。/isac-pr-review-v2 の /code-review など、
+#   - 対話セッションではない（CLAUDE_CODE_ENTRYPOINT が cli 以外。/isac-pr-review の /code-review など、
 #     ヘッドレスの claude -p まで要約しない。auto_summary_include_headless: true で含める）
 #   - Stop で stop_hook_active が true（Stop フックによる継続中）
 

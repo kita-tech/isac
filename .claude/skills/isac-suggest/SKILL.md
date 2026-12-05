@@ -60,27 +60,30 @@ fi
 
 ## 判断基準
 
-以下の基準で適切なSkillを提案してください：
+以下の基準で適切なSkillを提案してください。設計・計画・実装・コードのレビューは、ISAC のスキルではなく
+Superpowers（ISAC で必須のプラグイン）と組み込みの `/code-review` を提案する（ISAC の同じ役割のスキルは 2026-12-05 に廃止した）。
 
-### /isac-review を提案する場合
+### /superpowers:brainstorming を提案する場合
 
 - 設計方針について相談されている
 - 技術選定で迷っている
 - アーキテクチャの決定が必要
 - 「どうすべきか」「どちらがいいか」という質問
 - 複数の選択肢がある
+- 新しい機能を作りたい（設計を人と詰めてから、`/superpowers:writing-plans` で計画、`/superpowers:subagent-driven-development` などで実装する流れに進む）
+- Notion などにある概要から設計を起こしたい（概要のページを渡して始める）
 
-**キーワード例**: 設計、アーキテクチャ、選定、方針、どちらが、比較、検討
+**キーワード例**: 設計、アーキテクチャ、選定、方針、どちらが、比較、検討、作りたい、実装したい、Notion、概要から
 
-### /isac-code-review を提案する場合
+### /code-review（Claude Code の組み込み）を提案する場合
 
 - コードが提示されている
 - 実装が完了した報告
-- PRを作成する前
+- PRを作成する前（CLAUDE.md の PR 作成前チェックリストでも必須）
 - 「見てほしい」「チェックして」という依頼
 - バグがないか確認したい
 
-**キーワード例**: レビュー、チェック、見て、実装した、コード、PR、プルリクエスト
+**キーワード例**: レビュー、チェック、見て、実装した、コード、バグ
 
 ### /isac-decide を提案する場合
 
@@ -100,19 +103,14 @@ fi
 
 **キーワード例**: 前に、以前、過去、履歴、経緯、なぜ
 
-### /isac-autopilot を提案する場合
-
-- 要件が明確で、設計から実装・テスト・PRまで一気に進めたい
-- 手動の介入を最小限にしたい
-- 中規模の機能追加やバグ修正
-
-**キーワード例**: 自動で、一気に、実装して、PR作って、autopilot
-
 ### /isac-pr-review を提案する場合
 
-- GitHub上のPRに対してレビューコメントを投稿したい
+- GitHub上のPRを徹底的にレビューしたい（`--post` でレビューコメントを投稿）
 - PRのURLが提示されている
 - チームメンバーのPRをレビューしたい
+
+軽い PR は組み込みの `/code-review`（`--comment` で PR に投稿）で足りる。`/isac-pr-review` はエージェントを多く起動するので、
+重要な PR や、決まり・PR の説明との照合・運用まで見たいときに提案する。
 
 **キーワード例**: PR #XX、プルリクエスト、レビューして、PRレビュー
 
@@ -123,14 +121,6 @@ fi
 - 学んだことや発見を保存したい
 
 **キーワード例**: 完了、保存、記録、覚えておいて、メモ
-
-### /isac-notion-design を提案する場合
-
-- Notionに設計ドキュメントや概要がある
-- Notionのページから詳細設計を起こしたい
-- Notion上の仕様をもとに実装方針を検討したい
-
-**キーワード例**: Notion、設計書、概要から、ページ、仕様
 
 ### /isac-todo を提案する場合
 
@@ -202,15 +192,15 @@ fi
 
 ### 推奨Skill
 
-**/isac-code-review** - コードが提示されているため、品質チェックをお勧めします。
+**/code-review** - コードが提示されているため、バグがないかの確認をお勧めします（Claude Code の組み込み）。
 
 ### 他の選択肢
 
-- /isac-review --quick - 設計面も確認したい場合
+- /superpowers:brainstorming - 設計から見直したい場合
 
 ---
 
-実行する場合は `/isac-code-review` と入力してください。
+実行する場合は `/code-review` と入力してください。
 ```
 
 ### 例2: 技術選定の相談
@@ -222,7 +212,7 @@ fi
 
 ### 推奨Skill
 
-**/isac-review** - 技術選定の相談のため、複数のペルソナで検討することをお勧めします。
+**/superpowers:brainstorming** - 技術選定の相談のため、選択肢と目的を整理しながら一緒に詰めることをお勧めします。
 
 ### 他の選択肢
 
@@ -230,7 +220,7 @@ fi
 
 ---
 
-実行する場合は `/isac-review [議題]` と入力してください。
+実行する場合は `/superpowers:brainstorming [議題]` と入力してください。決まったら `/isac-decide` で記録します。
 ```
 
 ### 例3: 決定報告
@@ -264,17 +254,15 @@ fi
 
 | Skill | 用途 |
 |-------|------|
-| /isac-autopilot | 設計→実装→テスト→レビュー→Draft PR作成を自動実行 |
 | /isac-todo | 個人タスク管理（add/list/done/clear） |
 | /isac-later | 「後でやる」タスクを素早く記録 |
 | /isac-memory | 記憶の検索・管理 |
 | /isac-decide | 決定の記録 |
-| /isac-review | 設計レビュー（ペルソナ議論） |
-| /isac-code-review | コードレビュー（品質チェック） |
-| /isac-pr-review | GitHub PRレビュー（PRコメント投稿） |
+| /isac-pr-review | GitHub PRの徹底レビュー（`--post` でPRコメント投稿） |
 | /isac-save-memory | AI分析による保存形式提案 |
-| /isac-notion-design | Notionの概要から設計を実行 |
 | /isac-suggest | Skill提案（このSkill） |
+| /superpowers:brainstorming | 設計を人と詰める（Superpowers） |
+| /code-review | コードのバグ探し（Claude Code の組み込み） |
 ```
 
 ## 複数提案する場合
@@ -288,7 +276,7 @@ fi
 
 ### 推奨ステップ
 
-1. **/isac-code-review** - まずコードの品質をチェック
+1. **/code-review** - まずバグがないかを確認
 2. **/isac-decide** - 問題なければ実装内容を記録
 
 ---
@@ -298,13 +286,11 @@ fi
 
 ## 関連スキル
 
-- `/isac-autopilot` - 設計→実装→テスト→レビュー→Draft PR作成を自動実行
 - `/isac-todo` - 個人タスク管理（add/list/done/clear）
 - `/isac-later` - 「後でやる」タスクを素早く記録
 - `/isac-memory` - 記憶の検索・管理
 - `/isac-decide` - 決定の記録
-- `/isac-review` - 設計レビュー
-- `/isac-code-review` - コードレビュー
-- `/isac-pr-review` - GitHub PRレビュー
+- `/isac-pr-review` - GitHub PRの徹底レビュー
 - `/isac-save-memory` - AI分析による保存形式提案
-- `/isac-notion-design` - Notionの概要から設計を実行
+- `/superpowers:brainstorming`・`/superpowers:writing-plans`・`/superpowers:subagent-driven-development` - 設計・計画・実装（Superpowers）
+- `/code-review` - コードのバグ探し（Claude Code の組み込み）
