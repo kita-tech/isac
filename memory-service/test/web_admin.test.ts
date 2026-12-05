@@ -480,3 +480,64 @@ test("GET /export: 期限切れの記憶と暫定（provisional）の記憶を�
   assert.deepEqual(r.memories.map((m: any) => m.id).sort(), [keep, future].sort());
   assert.equal(r.count, 2);
 });
+
+test("取り込み: 同じファイルを別々のプロジェクトに取り込むと、どちらにも全件が入る（重複はプロジェクトごとに見る）", async () => {
+  const db = newDb(); const call = client(db);
+  await seedMemories(call, "p1", ["x1", "x2", "x3"]);
+  const file = await exportOf(call, "p1");
+  const toP2 = (await importTo(call, "p2", file)).body;
+  assert.deepEqual([toP2.imported, toP2.skipped_duplicate], [3, 0]);
+  const toP3 = (await importTo(call, "p3", file)).body;
+  assert.deepEqual([toP3.imported, toP3.skipped_duplicate], [3, 0]);
+  assert.equal((db.raw.prepare("SELECT count(*) AS n FROM memories WHERE scope_id = 'p3' AND source = 'import'").get() as any).n, 3);
+});
+
+test("GET /memories: 期限切れの記憶は出ない（期限が先の記憶は出る）", async () => {
+  const db = newDb(); const call = client(db);
+  const [, expired, future] = await seedMemories(call, "p1", ["残す", "期限切れ", "期限はまだ先"]);
+  db.raw.prepare("UPDATE memories SET expires_at = '2000-01-01T00:00:00' WHERE id = ?").run(expired);
+  db.raw.prepare("UPDATE memories SET expires_at = '2999-01-01T00:00:00' WHERE id = ?").run(future);
+  const r = (await call("GET", "/memories?scope_id=p1", { key: ADMIN_KEY })).body;
+  assert.deepEqual(r.memories.map((m: any) => m.content).sort(), ["期限はまだ先", "残す"].sort());
+  assert.equal(r.total, 2);
+});
+
+test("GET /memories?scope=team: team・project・global を読める人でも、team の記憶だけを返す", async () => {
+  const db = newDb(); const call = client(db);
+  const alice = (await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "alice", team_id: "t1" } })).body.api_key;
+  await call("POST", "/projects/p1/members", { key: ADMIN_KEY, json: { user_id: "alice", role: "member" } });
+  await store(call, ADMIN_KEY, { content: "mine", scope_id: "p1" });
+  await store(call, ADMIN_KEY, { content: "my-team", scope: "team", scope_id: "t1" });
+  await store(call, ADMIN_KEY, { content: "everyone", scope: "global", scope_id: null });
+  const list = async (qs: string) => (await call("GET", `/memories${qs}`, { key: alice })).body;
+  // 絞らなければ 3 つとも読める（前提）
+  assert.deepEqual((await list("")).memories.map((m: any) => m.content).sort(), ["everyone", "mine", "my-team"]);
+  const team = await list("?scope=team");
+  assert.deepEqual(team.memories.map((m: any) => m.content), ["my-team"]);
+  assert.equal(team.total, 1);
+  assert.ok(team.memories.every((m: any) => m.scope === "team"));
+});
+
+test("取り込み: work と完了した todo には既定の有効期限（30 日後）を付け、未完了の todo と decision は期限なし", async () => {
+  const db = newDb(); const call = client(db);
+  const add = (content: string, type: string, metadata: Record<string, unknown> = {}) =>
+    call("POST", "/store", { key: ADMIN_KEY, json: { content, type, scope: "project", scope_id: "p1", category: "other", tags: ["t"], metadata } });
+  await add("作業の記録", "work");
+  await add("終わった todo", "todo", { owner: "bob", status: "done" });
+  await add("未完了の todo", "todo", { owner: "bob", status: "pending" });
+  await add("決めたこと", "decision");
+  const file = await exportOf(call, "p1");
+  assert.equal(file.length, 4);
+  const lo = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 19);
+  const r = (await importTo(call, "p2", file)).body;
+  const hi = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 19);
+  assert.equal(r.imported, 4);
+  const expiry = (content: string) => (db.raw.prepare("SELECT expires_at FROM memories WHERE scope_id = 'p2' AND content = ?").get(content) as any).expires_at;
+  for (const content of ["作業の記録", "終わった todo"]) {
+    const e = expiry(content);
+    assert.notEqual(e, null, content);
+    assert.ok(e.slice(0, 19) >= lo && e.slice(0, 19) <= hi, `${content}: ${e}`);
+  }
+  assert.equal(expiry("未完了の todo"), null);
+  assert.equal(expiry("決めたこと"), null);
+});

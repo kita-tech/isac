@@ -77,6 +77,11 @@ describe('validateMemoryForm', () => {
     expect(validateMemoryForm({ ...valid, scopeId: '' }, 'edit')).toEqual([]);
   });
 
+  test('本文の文字数は絵文字（サロゲートペア）も 1 文字と数える。10,000 個は通り、10,001 個は上限超え', () => {
+    expect(validateMemoryForm({ ...valid, content: '😀'.repeat(10000) }, 'create')).toEqual([]);
+    expect(validateMemoryForm({ ...valid, content: '😀'.repeat(10001) }, 'create')).toEqual(['本文は 10000 文字までです']);
+  });
+
   test('長さの上限（本文 10,000・要約 500・タグ 10 個・1 個 50 文字・ID 128）の境界', () => {
     expect(validateMemoryForm({ ...valid, content: 'あ'.repeat(10000) }, 'create')).toEqual([]);
     expect(validateMemoryForm({ ...valid, content: 'あ'.repeat(10001) }, 'create')).toEqual(['本文は 10000 文字までです']);
