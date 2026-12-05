@@ -92,6 +92,7 @@ bash tests/test_web.sh
 | resolve-project.sh | ローカル設定読み込み、Team ID取得、デフォルト動作、Typo検出 |
 | sensitive-filter.sh | APIキー検出、パスワード検出、AWS認証情報、DB URL、安全なテキスト |
 | on-prompt.sh | コンテキスト出力、警告表示 |
+| 注入の覚え書き（`_injected.sh`） | 同じセッションで同じ記憶を繰り返さない、危険・壊れた・読めない状態ファイル、古いサーバー、POST が失敗して GET に戻るときの `exclude_ids`、一部だけ見せた記憶（本文が長い・要約・`abridged`）への ID と全文の読み方の添え書き、compact/clear/startup での数え直し（resume は残す）、最後の書き換えから 7 日を超えたファイル（`find -mtime +7`）の掃除、stdin の扱い |
 | post-edit.sh | メモリ記録、機密ファイルスキップ、エラーハンドリング |
 | isac CLI | help, version, status, projects, init |
 
@@ -157,7 +158,7 @@ bash tests/test_web.sh
 | TestAutoChangesAudit | 自動の変更の一覧（種類・関係する記憶）、抜き取り（置き換え・印付け・全体共有への保存だけ・中身つき・監査済みは除く）、全体共有への保存は global_stored として分けて数える、監査の記録と集計、不正な change_id、要確認の絞り込み |
 | TestPatchMetadataIgnored | PATCH の metadata で更新できないキー（owner・未知のキー）を ignored_fields で知らせる、全部反映できなければ 400 で版も増えない、todo の status の検証 |
 | TestContextExcludesEditLogs | 編集の自動記録（source あり・なし）を /context の最近の作業に入れない、include_edit_logs で含める、検索では引ける、ほかの action の work は入れる |
-| TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）と、合成した評価用データでの上位3件の的中 |
+| TestJapaneseSearch | 日本語のクエリでの検索（2文字の語、空白の無い文、重要度の低い一致の見落とし防止、一致なしのフォールバック）、`/context` は一致が無い層を空にする（カテゴリ指定は今どおり入る）、合成した評価用データでの上位3件の的中 |
 
 ### 権限テスト (`test_permission.py`)
 
@@ -175,6 +176,7 @@ bash tests/test_web.sh
 | `golden.test.ts` | 純粋な関数の出力が、正解データ（`fixtures/golden.json`）と一致する。正規化・検索語の取り出し・順位とスコア・トークン数・カテゴリとタグの推定・要約・制御文字の除去・切り詰め・予算内の選択・入力の検証（通る／断る と、エラーの種類と場所） |
 | `text_match.test.ts` | 検索の照合（語の取り出しと順位付け）、Python 版が作った DB を初めて開くときのデータの修正（未完了の todo・決定・知見の期限を外す）、1 年たった記憶への印付け、検索用の列の作り直し |
 | `app.test.ts` | メモリ上の SQLite でアプリを動かす。認証（キーなし・誤ったキー・Bearer）、権限（メンバーでないプロジェクト・viewer・チーム・他人の記憶）、todo の owner の補完、同じ key への同時の保存、やり直しの上限で 409、DB の差し込み口のエラーの種類と取り消し、Python 版が作った DB へのマイグレーション、回数制限 |
+| `context.test.ts` | `/context` の層の選び方。一致しない層は空（埋め合わせない）、カテゴリ指定、`exclude_ids`（POST と GET・外した分の予算が次に回る・存在しない ID・500 件と 128 文字の境界・特殊文字）、`record_access`、しきい値（`min_score`・`min_ratio`・`min_weight` のちょうどの値、既定の `min_weight` 1、`0` で当てない、`my_todos` とカテゴリ一致には当てない、層ごとの判定、範囲の外は 422） |
 | `tokens.test.ts` | トークン数の計算（区切りの無い長い本文も、実用的な時間で正しく数えられる） |
 | `write.test.ts` | 書き込みの操作。同時の PATCH・`/batch` と `/store` の競合で版と履歴が欠けない、`/batch` は失敗したら何も書かない、同じ `/batch` の中で前の操作の結果を後の操作が使う、他人の記憶への操作の拒否、本文・タグを変えたときの検索用の列 |
 | `review.test.ts` | テストケースのレビュー（設計書 §21）で足したもの。監査ログの絞り込み、`/import` のタグの文字列と辞書でない本文、`/batch` の自動の変更の一覧と回数制限、メンバーの重複、マイグレーションの失敗の取り消し、時刻の繰り上がりと週の形式、真偽値・小数の変換 |
@@ -315,9 +317,16 @@ Memory Service 用（`ADMIN_API_KEY`）と管理画面用（`SESSION_SECRET`・`
 
 ### 注入の評価の道具のテスト (`test_eval_context.py`)
 
-`scripts/eval-context.py` を確かめる（`--api-only` でも一緒に流れる）。単体: 注入された記憶の並べ方・率の計算（古い・暫定の
-ケースを外す）・前回との比較・表の出力。結合: テスト用の Memory Service に記憶を入れ、注入・見落とし・古い・暫定を正しく数えるか、
-セッションの目で測ると自分の暫定の記憶が入るか、結果の保存（サービスに繋がらなければ飛ばす）。
+`scripts/eval-context.py`・`eval-context-cases.py`・`eval-context-judge.py` を確かめる（`--api-only` でも一緒に流れる）。単体: 注入された記憶の並べ方・率の計算（古い・暫定の
+ケースを外す）・前回との比較・表の出力・`/context` に送る本文（常に `record_access: false`、除く ID は新しい方から 500 件、指定の無いしきい値は送らない）。
+ケースの作成: 人が打ったプロンプトだけを取り出す（ツールの結果・`isMeta`・`isCompactSummary`・`<` で始まる通知・`entrypoint` が `cli` でなく `origin` も無い headless の指示を除き、`origin` の有る `sdk-cli` は入れる）、会話の順、壊れた行、特殊文字、
+セッションを丸ごと上限内で選ぶ、出力の権限（700・600）。AI の判定（`claude -p` はスタブ。本物の呼び出しは偽の `claude` で環境変数と標準入力を確かめる）:
+判定の鍵、判定済みの組を 2 回判定しない、答えの読み取り（読めない・知らない判定・ID の欠けや余りは保存しない）、人の判定を上書きしない、見直しの一覧、`--set`。
+集計: 出てほしい記憶は版と検索の和、要らない記憶の割合は `unsure` を数えない、繰り返しはセッションごと、何も入らない割合、未判定の組・同じ label の版・古い形（`prompt_key` の無い）の結果があれば断る、
+しきい値の選び方（ちょうど 5 ポイントは合格・5.1 ポイントは不合格、候補なし、同点の決め方、基準と `before` と `--sequence` の版は候補にしない）、埋め合わせで落ちる分。
+結合: テスト用の Memory Service に記憶を入れ、注入・見落とし・古い・暫定を正しく数えるか、セッションの目で測ると自分の暫定の記憶が入るか、結果の保存、
+評価の前後で `access_count` が変わらない（`run_all_tests.sh` と同じ compose のプロジェクト名とファイルでテスト用のコンテナを探し、DB を `docker exec` で読む。サービスが動いているのにコンテナが見つからなければ失敗）、`--sequence` で前に注入した記憶が出ない、しきい値が要求に入る
+（サービスに繋がらなければ飛ばす）。
 
 ### Workflowテスト (`test_workflows.sh` → `workflow_*.test.mjs`)
 

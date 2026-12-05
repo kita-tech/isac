@@ -104,8 +104,9 @@ export function maskOf(terms: [string, number][], text: string, tags: string[]):
 /**
  * 印から、各候補のスコアと一致した語を計算する（rankDetailed と同じ計算。候補の本文を読まずに済ませるためのもの）。
  * 戻り値は候補と同じ順・同じ長さで、一致しない候補は score が 0。
+ * weight は一致した語の重みの合計（部品の語は 0.5。多くの記憶に出るため数えない語は入れない）。/context の min_weight が使う。
  */
-export function scoreMasks(terms: [string, number][], masks: TermMask[]): { score: number; matched: string[] }[] {
+export function scoreMasks(terms: [string, number][], masks: TermMask[]): { score: number; matched: string[]; weight: number }[] {
   const n = masks.length;
   const df = terms.map((_, t) => {
     let c = 0;
@@ -115,12 +116,14 @@ export function scoreMasks(terms: [string, number][], masks: TermMask[]): { scor
   const idf = df.map((d) => (d === 0 ? 0 : Math.log(1.0 + n / d)));
   return masks.map((m) => {
     let score = 0;
+    let weight = 0;
     const matched: string[] = [];
     for (let t = 0; t < terms.length; t++) {
       if (df[t] === 0 || m[t] === "0") continue;
       score += terms[t][1] * idf[t] * (m[t] === "2" ? TAG_BONUS : 1);
+      weight += terms[t][1];
       matched.push(terms[t][0]);
     }
-    return { score, matched };
+    return { score, matched, weight };
   });
 }

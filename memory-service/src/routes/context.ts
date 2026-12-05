@@ -1,18 +1,20 @@
 // GET / POST /context/{project_id}（Python 版だった頃の main.py の build_context の移植）。
 //
 // 層ごとの候補は、id・トークン数・カテゴリ・「語ごとの一致の印」だけを DB から受け取る（本文は読まない）。
-// 順位と予算内の選択をアプリの中で行い、選ばれた記憶と、短くするために中身が要る記憶だけ本文を読む（§5）。
+// クエリに一致した記憶（カテゴリ指定のときはそのカテゴリの記憶も）だけを入れ、一致が無い層は空にする（埋め合わせはしない）。
+// 順位を付けた後、しきい値（min_score・min_ratio・min_weight。自分の todo の層とカテゴリが一致した記憶には当てない）で弱い一致を落とし、
+// exclude_ids の記憶を外し、予算内の選択をアプリの中で行い、選ばれた記憶と、短くするために中身が要る記憶だけ本文を読む（§5）。
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
 import { type BudgetPick, perItemLimit, planWithinBudget } from "../core/budget";
-import { CONTEXT_CATEGORY_BONUS, CONTEXT_MAX_CANDIDATES } from "../core/constants";
-import { HttpError } from "../core/errors";
+import { CONTEXT_CATEGORY_BONUS, CONTEXT_MAX_CANDIDATES, CONTEXT_MIN_RATIO, CONTEXT_MIN_SCORE, CONTEXT_MIN_WEIGHT } from "../core/constants";
+import { HttpError, validationError } from "../core/errors";
 import { type MemoryResponse, type MemoryRow, rowToMemory } from "../core/memory";
 import { pyRound } from "../core/py";
 import { noteCandidates } from "../core/state";
 import { extractTerms, maskSql, scoreMasks } from "../core/text_match";
 import { daysFromNow, nowIso } from "../core/time";
 import { countTokens } from "../core/tokens";
-import { ContextQueryModel, type ContextRequest, ContextRequestModel } from "../core/validate";
+import { ContextQueryModel, type ContextRequest, ContextRequestModel, parseExcludeIdsQuery } from "../core/validate";
 import { type Db, type Statement, chunks } from "../db/types";
 import { Params, fetchMemories } from "./search";
 
@@ -28,6 +30,7 @@ interface Ranked {
   tokens: number | null;
   score: number;
   matched: string[];
+  weight: number;
 }
 
 interface Layer {
@@ -35,8 +38,6 @@ interface Layer {
   kind: string;
   detail: string;
   budget: number;
-  /** クエリに一致する記憶が無いとき、候補の先頭 5 件を返すか */
-  fallback: boolean;
   statement: Statement;
 }
 
@@ -79,7 +80,10 @@ export function resetAgedCheckForTest(): void {
 /** GET /context/{project_id} */
 export async function getContext(c: Ctx): Promise<Response> {
   const user = await currentUser(c);
-  return buildContext(c, readQuery<ContextRequest>(c, ContextQueryModel), user);
+  const query = readQuery<Omit<ContextRequest, "exclude_ids"> & { exclude_ids: string | null }>(c, ContextQueryModel);
+  const excluded = parseExcludeIdsQuery(query.exclude_ids);
+  if (!excluded.ok) throw validationError("query", excluded.errors);
+  return buildContext(c, { ...query, exclude_ids: excluded.value }, user);
 }
 
 /** POST /context/{project_id}（プロンプト全文を URL に載せないための、本文で受け取る版） */
@@ -100,6 +104,11 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
   const now = nowIso();
   const terms = extractTerms(req.query);
   const mask = maskSql(terms.length);
+  const excluded = new Set(req.exclude_ids);
+  // しきい値（要求 → サーバーの既定の順。要求が null・省略ならサーバーの既定。既定も null か、値が 0 なら当てない）
+  const minScore = req.min_score ?? CONTEXT_MIN_SCORE ?? 0;
+  const minRatio = req.min_ratio ?? CONTEXT_MIN_RATIO ?? 0;
+  const minWeight = req.min_weight ?? CONTEXT_MIN_WEIGHT ?? 0;
 
   const layerStatement = (where: (p: Params) => string, order: string): Statement => {
     const p = new Params(terms);
@@ -113,17 +122,17 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
   const byImportance = "importance DESC, created_at DESC";
 
   const layers: Layer[] = [{
-    name: "global_knowledge", kind: "context:global", detail: "", budget: budget(0.15), fallback: true,
+    name: "global_knowledge", kind: "context:global", detail: "", budget: budget(0.15),
     statement: layerStatement((p) => `scope = 'global' AND ${settled(p)}`, byImportance),
   }];
   if (user.teamId) {
     layers.push({
-      name: "team_knowledge", kind: "context:team", detail: user.teamId, budget: budget(0.15), fallback: true,
+      name: "team_knowledge", kind: "context:team", detail: user.teamId, budget: budget(0.15),
       statement: layerStatement((p) => `scope = 'team' AND scope_id = ${p.add(user.teamId)} AND ${settled(p)}`, byImportance),
     });
   }
   layers.push({
-    name: "project_decisions", kind: "context:project_decisions", detail: projectId, budget: budget(0.3), fallback: true,
+    name: "project_decisions", kind: "context:project_decisions", detail: projectId, budget: budget(0.3),
     statement: layerStatement((p) => `scope = 'project' AND scope_id = ${p.add(projectId)} AND type = 'decision' AND ${settled(p)}`, byImportance),
   });
   // 編集の自動記録（post-edit の「X を編集」）は注入しない。中身が薄く、注入の枠を占めていたため（検索では引ける）。
@@ -131,14 +140,14 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
   const editLogs = req.include_edit_logs ? "" :
     " AND NOT (COALESCE(source, '') = 'hook:post-edit' OR (type = 'work' AND COALESCE(json_extract(metadata, '$.action'), '') = 'edit'))";
   layers.push({
-    name: "project_recent", kind: "context:project_recent", detail: projectId, budget: budget(req.owner ? 0.3 : 0.4), fallback: true,
+    name: "project_recent", kind: "context:project_recent", detail: projectId, budget: budget(req.owner ? 0.3 : 0.4),
     statement: layerStatement((p) =>
       `scope = 'project' AND scope_id = ${p.add(projectId)} AND type IN ('work', 'knowledge') AND ${settled(p)}${editLogs}`, "created_at DESC"),
   });
   if (req.owner) {
     // 自分の未完了の todo（クエリに一致したものだけ。一致が無ければ入れない）
     layers.push({
-      name: "my_todos", kind: "context:my_todos", detail: projectId, budget: budget(0.1), fallback: false,
+      name: "my_todos", kind: "context:my_todos", detail: projectId, budget: budget(0.1),
       statement: layerStatement((p) =>
         `scope = 'project' AND scope_id = ${p.add(projectId)} AND type = 'todo' AND json_extract(metadata, '$.owner') = ${p.add(req.owner)}` +
         " AND COALESCE(json_extract(metadata, '$.status'), 'pending') = 'pending'", byImportance),
@@ -155,18 +164,25 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
     const scores = scoreMasks(terms, candidates.map((row) => row.m));
     // カテゴリが指定されていれば、そのカテゴリの記憶を優先する（一致の有無にかかわらず）
     const scored = candidates
-      .map((row, order) => ({
-        row, order, matched: scores[order].matched,
-        score: scores[order].score + (req.category && row.category === req.category ? CONTEXT_CATEGORY_BONUS : 0),
-        hit: scores[order].score > 0 || (!!req.category && row.category === req.category),
-      }))
+      .map((row, order) => {
+        const byCategory = !!req.category && row.category === req.category;
+        return {
+          row, order, matched: scores[order].matched, weight: scores[order].weight, byCategory,
+          termScore: scores[order].score, // カテゴリの加点を除いた点数（しきい値の判定に使う）
+          score: scores[order].score + (byCategory ? CONTEXT_CATEGORY_BONUS : 0),
+          hit: scores[order].score > 0 || byCategory,
+        };
+      })
       .filter((s) => s.hit);
-    if (scored.length === 0) {
-      // 一致が無ければ、候補の並び（重要度順・新しい順）の先頭 5 件
-      return layer.fallback ? candidates.slice(0, 5).map((row) => ({ id: row.id, tokens: row.tokens, score: 0, matched: [] })) : [];
-    }
-    scored.sort((a, b) => b.score - a.score || a.order - b.order);
-    return scored.map((s) => ({ id: s.row.id, tokens: s.row.tokens, score: s.score, matched: s.matched }));
+    // 弱い一致を落とす。基準の最上位は、語に一致した記憶の最高点（exclude_ids で外す前）。
+    // 自分の todo の層と、カテゴリが一致した記憶には当てない（呼び出し側が明示した・自分の作業のため）
+    const top = Math.max(0, ...scored.map((s) => s.termScore));
+    const kept = layer.name === "my_todos" ? scored : scored.filter((s) =>
+      s.byCategory || (s.termScore >= minScore && s.termScore >= top * minRatio && s.weight >= minWeight));
+    // 一致が無い層は空（候補の先頭を埋め合わせに入れない）
+    kept.sort((a, b) => b.score - a.score || a.order - b.order);
+    // しきい値の次に、exclude_ids を外す（点数は外す前の候補で計算したまま。ID は SQL に入れない）
+    return kept.filter((s) => !excluded.has(s.row.id)).map((s) => ({ id: s.row.id, tokens: s.row.tokens, score: s.score, matched: s.matched, weight: s.weight }));
   });
 
   // 予算内の選択。短くする記憶（1 件が層の予算の半分を超える・残りの予算を超える）は中身が要るので、要るものだけ読む
@@ -228,6 +244,7 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
       if (req.debug) {
         memory.score = pyRound(info.get(pick.id)!.score, 4);
         memory.matched_terms = info.get(pick.id)!.matched;
+        memory.weight = pyRound(info.get(pick.id)!.weight, 4);
       }
       memories.push(memory);
       selectedIds.push(pick.id);
@@ -237,8 +254,8 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
   });
   body.total_tokens = totalTokens;
 
-  // アクセスの記録
-  if (selectedIds.length) {
+  // アクセスの記録（record_access が false なら記録しない）
+  if (req.record_access && selectedIds.length) {
     await db.batch(chunks(selectedIds).map((ids) => ({
       sql: `UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id IN (${ids.map(() => "?").join(",")})`,
       params: [now, ...ids],

@@ -3770,13 +3770,14 @@ class TestJapaneseSearch:
         r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "ワークツリーでレビューしたい"})
         assert [m["id"] for m in r.json()["project_recent"]] == [target]
 
-    def test_context_no_match_falls_back_to_top5(self):
-        """/context: 一致が無いときは従来どおり各層の先頭 5 件"""
+    def test_context_no_match_returns_empty_layers(self):
+        """/context: 一致が無いときは、各層の先頭を埋め合わせに入れず空にする（/search の fallback は別）"""
         pid = f"ja-context-{uuid.uuid4().hex[:8]}"
         for i in range(7):
             _store(pid, f"作業記録 {i}")
         r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "zzzqqqないことば", "max_tokens": 100000})
-        assert len(r.json()["project_recent"]) == 5
+        assert r.json()["project_recent"] == []
+        assert r.json()["total_tokens"] == 0
 
     def test_context_category_still_prioritized(self):
         """/context: category 指定のカテゴリ優先は維持（一致が無くてもそのカテゴリの記憶が入る）"""
@@ -4157,10 +4158,16 @@ class TestContextPost:
         plain = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "署名付きクッキー"}).json()["project_decisions"][0]
         assert plain["score"] is None and plain["matched_terms"] is None
 
-    def test_debug_fallback_has_zero_score(self):
+    def test_debug_no_match_is_empty_and_category_hit_has_bonus_score(self):
+        """一致が無ければ空（埋め合わせの score 0 は無くなった）。カテゴリだけ一致した記憶は、一致した語なしでカテゴリの加点だけが付く"""
         pid, _ = self._seed()
-        m = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "zzzqqq", "debug": "true"}).json()["project_decisions"][0]
-        assert (m["score"], m["matched_terms"]) == (0.0, [])
+        r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "zzzqqq", "debug": "true"}).json()
+        assert r["project_decisions"] == []
+        sec = requests.post(f"{BASE_URL}/store", json={"content": "認証の話", "type": "decision", "scope": "project", "scope_id": pid,
+                                                      "category": "security", "tags": ["auth"]}).json()["id"]
+        r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "zzzqqq", "category": "security", "debug": "true"}).json()
+        m = r["project_decisions"][0]
+        assert (m["id"], m["score"], m["matched_terms"]) == (sec, 5.0, [])
 
 
 class TestContextMyTodos:

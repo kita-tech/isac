@@ -29,9 +29,19 @@ export const MAX_DATETIME_LENGTH = 64;
 export const BATCH_MAX_OPERATIONS = 50;
 export const SEARCH_MAX_CANDIDATES = 5000;
 export const CONTEXT_MAX_CANDIDATES = 2000;
+/** /context の exclude_ids の件数の上限（1 つは MAX_ID_LENGTH 文字まで）。ID を SQL に入れず、アプリの中で外すので D1 のバインドの上限には当たらない */
+export const CONTEXT_MAX_EXCLUDE_IDS = 500;
 export const CONTEXT_MAX_QUERY_LENGTH = 20000;
 export const CONTEXT_CATEGORY_BONUS = 5.0;
 export const BUDGET_PER_ITEM_RATIO = 0.5;
 export const BUDGET_MIN_TRUNCATED_TOKENS = 40;
 export const TRUNCATION_MARK = "…（以下略。全文は GET /memory/{id}）";
 export const SUMMARY_MARK = "（要約。全文は GET /memory/{id}）";
+/**
+ * /context が弱い一致を落とすしきい値の既定（null = 当てない。値は評価で決めた。docs/EVAL_context.md「2 回目の測定」。min_weight だけ 1 で、
+ * 一致した語の重みの合計が 1 未満（部品の語 1 つだけの一致。0.5）の記憶を既定で落とす。部品の語 2 つなら 0.5 + 0.5 = 1 で通る）。
+ * 要求の min_score / min_ratio / min_weight で上書きできる（0 なら当てない）。
+ */
+export const CONTEXT_MIN_SCORE: number | null = null;
+export const CONTEXT_MIN_RATIO: number | null = null;
+export const CONTEXT_MIN_WEIGHT: number | null = 1;

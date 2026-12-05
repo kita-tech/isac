@@ -113,8 +113,9 @@ isac/
 │   ├── hooks/
 │   │   ├── _log.sh                  # 共有ログ関数
 │   │   ├── _memory.sh               # Memory Service を呼ぶ共通関数（isac_curl。API キーを付ける）
-│   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示
-│   │   ├── on-prompt.sh         # 記憶検索
+│   │   ├── _injected.sh             # 注入した記憶の ID をセッションごとに手元のファイルへ覚える関数（on-prompt.sh が同じ記憶を繰り返さないため。~/.isac/state/context-injected/）
+│   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示（と、compact/clear/startup での注入の覚え書きの数え直し・古い覚え書きの掃除）
+│   │   ├── on-prompt.sh         # 記憶検索（同じセッションで注入済みの記憶は exclude_ids で外す。一部だけ見せた記憶には ID を添える）
 │   │   ├── on-auto-summary.sh   # 自動要約のきっかけ（Stop/PreCompact/SessionEnd/SessionStart。ワーカーを裏で起動するだけ）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー（会話の記録を別の Claude に要約させて記憶に保存）
 │   │   ├── memory-backup.py     # 記憶のデータベースのバックアップ（isac backup とセッション開始時の自動バックアップ）
@@ -130,7 +131,7 @@ isac/
 ├── templates/             # プロジェクトテンプレート
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
 ├── tests/                 # テストスイート
-└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定
@@ -611,6 +612,7 @@ bash tests/run_all_tests.sh --unit-only --coverage
 - `isac init` はプロジェクトの `.claude/settings.json` に **ISAC スキル用のコマンド許可（`permissions.allow`）** を配布する（他プロジェクトで `curl`/`jq`/`git`/`gh` 等の実行確認が多発する問題への対策）。許可は `bin/isac` の `isac_permissions_json()` が単一定義。`git push --force` 等とルート全削除（`rm -rf /`・`rm -rf / *`）は `deny` で保護（Bash ルールの `*` は任意の文字列に当たるため、`rm -rf /*` と書くと絶対パス指定の削除がすべて拒否される。この旧ルールは再 init で取り除く。deny はセキュリティ境界ではない）。`defaultMode` は `acceptEdits`。既存の `settings.json` には**非破壊マージ**（`allow`/`deny` は既存の並び順を保ったまま、足りない ISAC の項目だけを末尾に追加。`defaultMode` は未設定時のみ付与、ユーザー独自キーは保持。追加が無ければファイルを書き換えない。冪等）するため、**既存プロジェクトは `isac init` を再実行すれば治癒**する。`.claude/settings.json` が git で管理されている（チームで共有）リポジトリでは、本人だけに効く `.claude/settings.local.json` に書き、`settings.local.json` と `.isac.secrets.yaml` は `.git/info/exclude` で git から外す（共有のファイルを変えない。ISAC のフックは本人の `~/.isac` へのリンクを呼ぶので、共有の settings.json にコミットすると ISAC の無いメンバーでエラーになる）。
 
 - 記憶には出どころ（`source` / `session_id` / `source_ref`）と暫定フラグ（`provisional`）を持たせ、上書き（`PATCH`）の前の版を `memory_revisions` に残す。暫定の記憶は、書いたセッション以外の `/context` に入れない。`key` を指定した保存は、同じスコープで key が同じ有効な記憶を上書きする（upsert）。複数の保存と廃止は `POST /batch` で1つのトランザクションにまとめる。`/context` は予算を超える記憶で層を打ち切らず、書き手の要約に置き換えるか先頭から切り詰める。自動要約の受け皿としての設計は [docs/DESIGN_memory_api_v2.md](docs/DESIGN_memory_api_v2.md)
+- `/context` は一致しない層を埋め合わせない。弱い一致はしきい値で落とし（既定は `min_weight` 1。部品の語 1 つだけの一致を落とす）、同じセッションで入れた記憶はフックが `exclude_ids` で外す（2026-12-05。設計は [docs/superpowers/specs/2026-12-05-context-precision-design.md](docs/superpowers/specs/2026-12-05-context-precision-design.md)、しきい値の決め方は [docs/EVAL_context.md](docs/EVAL_context.md)）
 - 記憶のタグは、書き手が `tags` を指定したらそれだけを使う（Memory Service は本文から拾ったタグを足さない。省略時だけ自動抽出）。カテゴリも、主題が分かっている書き手（スキル・自動要約）が指定する。自動要約は一覧から必ず 1 つを送る（決められなければ `other`）。本文の語からの自動推定は「出てくる語」と「主題」を区別できず、環境の説明に出てくるだけの語でカテゴリ・タグがずれて、検索で関係の薄い記憶が上に来ていたため。カテゴリの一覧は `memory-service/src/core/constants.ts` の `MEMORY_CATEGORIES` が元で、自動要約のワーカー（`CATEGORIES`）と一致することをテストが確かめる。既存の記憶は `scripts/retag-memories.py` で付け直す（案を作る plan と反映する apply の 2 段階。人が書いた記憶は 1 件ずつ指定し、案を人が確かめてから反映する）。一覧を変えるときは `/isac-save-memory`・`/isac-decide`・`memory-classifier`・`memory-searcher`・[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) の表も合わせる
 - 記憶の本文は 10,000 文字まで（以前は 65,536 文字。2026-12-04 に決定）。Cloudflare D1 は SQL 文 1 つが 99,999 バイトまでで、これより長い記憶があると D1 の書き出し（バックアップ）を戻せず、Docker 版からの移行もできないため。Docker 版と Cloudflare 版で同じ値にし、書き込むすべての経路（`/store`・`/batch`・`PATCH`・`/import`）で、検索用に正規化した後の長さも同じ上限で見る（`memory-service/src/core/memory.ts` の `contentTooLong`）。上限を変えるときは、上限ちょうどの記憶を書き出して戻せることを確かめる（[docs/TEAM_SHARING.md](docs/TEAM_SHARING.md) 6.4）。以前の上限で保存された長い記憶は読めるが、同じ本文での作り直し（スコープの昇格など）はできないので、先に短くする
 - 本文のほかの項目にも長さの上限がある: 要約 500 文字、タグ 1 個 50 文字（10 個まで）、メタデータは JSON にして 2,048 バイト、ID の類（`scope_id`・利用者やチームの ID など）128 文字、`expires_at` 64 文字（2026-12-04）。1 つの記憶の行が、どの項目を上限まで使っても D1 の SQL 文の上限に収まるように決めた値で、全項目を上限まで使った記憶を書き出して空の D1 に戻せることを `tests/test_service_worker.sh` が確かめる（95,502 バイト）。記憶に列を足す・上限を上げるときは、このテストの記憶にもその項目を上限まで入れて通ることを確かめる。一覧は [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「項目の長さの上限」

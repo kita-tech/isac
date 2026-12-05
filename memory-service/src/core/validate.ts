@@ -1,7 +1,7 @@
 // 入力の検証（Python 版の pydantic のモデルと同じ規則・同じエラーの種類と場所。test/golden.test.ts が正解データと突き合わせる）。
 // 検証ライブラリを使わないのは、エラーの形を今の API（422 の detail）に合わせるため。
 import {
-  BATCH_MAX_OPERATIONS, CONTEXT_MAX_QUERY_LENGTH, MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES,
+  BATCH_MAX_OPERATIONS, CONTEXT_MAX_EXCLUDE_IDS, CONTEXT_MAX_QUERY_LENGTH, MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES,
 } from "./constants";
 import { pyLen } from "./py";
 
@@ -19,7 +19,7 @@ type Field =
   | { kind: "float"; ge?: number; le?: number }
   | { kind: "int"; ge?: number; le?: number }
   | { kind: "bool" }
-  | { kind: "strList" }
+  | { kind: "strList"; max?: number; itemMax?: number }
   | { kind: "dict" }
   | { kind: "model"; model: Model }
   | { kind: "modelList"; model: Model; min?: number; max?: number };
@@ -128,7 +128,11 @@ function checkField(field: Field, input: unknown, loc: (string | number)[], erro
     }
     case "strList": {
       if (!Array.isArray(input)) return fail("list_type", "Input should be a valid list");
-      return input.map((item, i) => checkField({ kind: "str" }, item, [...loc, i], errors));
+      if (field.max !== undefined && input.length > field.max) {
+        return fail("too_long", `List should have at most ${plural(field.max, "item")} after validation, not ${input.length}`,
+          { field_type: "List", max_length: field.max, actual_length: input.length });
+      }
+      return input.map((item, i) => checkField({ kind: "str", max: field.itemMax }, item, [...loc, i], errors));
     }
     case "dict":
       if (input === null || typeof input !== "object" || Array.isArray(input)) return fail("dict_type", "Input should be a valid dictionary");
@@ -186,6 +190,21 @@ const optStr = (max?: number, extra: Partial<{ min: number; pattern: string }> =
   ({ field: { kind: "str", max, ...extra }, nullable: true });
 const optCategory: FieldSpec = { field: { kind: "enum", values: MEMORY_CATEGORIES }, nullable: true };
 const flag: FieldSpec = { field: { kind: "bool" }, default: () => false };
+
+/** /context の exclude_ids の検査（件数と 1 つの長さの上限。POST の本文と、GET のカンマ区切りを分けた後の両方で使う） */
+const excludeIds: FieldSpec = { field: { kind: "strList", max: CONTEXT_MAX_EXCLUDE_IDS, itemMax: MAX_ID_LENGTH }, default: () => [] };
+const recordAccess: FieldSpec = { field: { kind: "bool" }, default: () => true };
+/** /context のしきい値（省略・null ならサーバーの既定、0 なら当てない） */
+const minScore: FieldSpec = { field: { kind: "float", ge: 0 }, nullable: true };
+const minRatio: FieldSpec = { field: { kind: "float", ge: 0, le: 1 }, nullable: true };
+const minWeight: FieldSpec = { field: { kind: "float", ge: 0 }, nullable: true };
+
+/** GET /context の exclude_ids（カンマ区切りの文字列）を ID の並びにして検査する。各要素の前後の空白を落とし、空の要素は捨てる。エラーの loc は ["exclude_ids"(, 位置)] */
+export function parseExcludeIdsQuery(raw: string | null): Validated<string[]> {
+  const parts = (raw ?? "").split(",").map((part) => part.trim()).filter((part) => part !== "");
+  const result = validate<{ exclude_ids: string[] }>({ exclude_ids: excludeIds }, { exclude_ids: parts });
+  return result.ok ? { ok: true, value: result.value.exclude_ids, fieldsSet: result.fieldsSet } : result;
+}
 
 export const MemoryEntryModel: Model = {
   content: { field: { kind: "str" }, required: true },
@@ -249,6 +268,11 @@ export const ContextRequestModel: Model = {
   owner: optStr(320),
   debug: flag,
   include_edit_logs: flag,
+  exclude_ids: excludeIds,
+  record_access: recordAccess,
+  min_score: minScore,
+  min_ratio: minRatio,
+  min_weight: minWeight,
 };
 
 export interface ContextRequest {
@@ -260,6 +284,16 @@ export interface ContextRequest {
   owner: string | null;
   debug: boolean;
   include_edit_logs: boolean;
+  /** 注入から外す記憶の ID（すべての層の候補から外してから予算内の選択をする。存在しない ID は無視） */
+  exclude_ids: string[];
+  /** false なら、選んだ記憶の access_count / last_accessed_at を増やさない（評価用） */
+  record_access: boolean;
+  /** 語に一致した記憶のうち、点数（カテゴリの加点を除く）がこれ未満のものを入れない（null = サーバーの既定、0 = 当てない） */
+  min_score: number | null;
+  /** 層の最上位の点数（外す前）に対する割合がこれ未満のものを入れない（0〜1） */
+  min_ratio: number | null;
+  /** 一致した語の重みの合計（部品の語は 0.5）がこれ未満のものを入れない */
+  min_weight: number | null;
 }
 
 export const BatchOperationModel: Model = {
@@ -301,6 +335,12 @@ export const ContextQueryModel: Model = {
   owner: optStr(),
   debug: flag,
   include_edit_logs: flag,
+  // カンマ区切りの文字列で届く。getContext が parseExcludeIdsQuery で ID の並びにして検査する
+  exclude_ids: optStr(),
+  record_access: recordAccess,
+  min_score: minScore,
+  min_ratio: minRatio,
+  min_weight: minWeight,
 };
 
 export const SearchQueryModel: Model = {

@@ -528,7 +528,7 @@ echo "project_id: test-on-prompt-todo" > "$TEST_DIR/.isac.yaml"
 printf '[user]\n\temail = hook-tester@example.com\n' > "$TEST_DIR/gitconfig"
 curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"署名付きクッキーの有効期限を見直す","type":"todo","scope":"project","scope_id":"test-on-prompt-todo","metadata":{"owner":"hook-tester@example.com"}}' > /dev/null
 curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"関係のないタスク","type":"todo","scope":"project","scope_id":"test-on-prompt-todo","metadata":{"owner":"hook-tester@example.com"}}' > /dev/null
-OUTPUT=$(echo '{"prompt":"署名付きクッキーの件を進めたい","session_id":"hook-sess"}' | GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+OUTPUT=$(echo '{"prompt":"署名付きクッキーの件を進めたい","session_id":"hook-sess"}' | GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" ISAC_GLOBAL_DIR="$TEST_DIR/no-global" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "関連する自分の未完了タスク" "on-prompt.shが関係する自分のtodoを出力"
 assert_contains "$OUTPUT" "署名付きクッキーの有効期限を見直す" "関係するtodoの本文が出る"
 assert_not_contains "$OUTPUT" "関係のないタスク" "関係しないtodoは出ない"
@@ -1007,6 +1007,339 @@ for H in on-session-start.sh on-prompt.sh post-edit.sh; do
     OUT=$(echo '{"prompt":"テスト","tool_input":{"file_path":"/tmp/x.py"}}' | ISAC_AUTO_SUMMARY_WORKER=1 bash "$HOOKS_DIR/$H" 2>&1)
     assert_empty "$OUT" "$H はワーカーの中では何も出力しない"
 done
+
+echo ""
+
+# ========================================
+# 注入の覚え書き（_injected.sh。同じセッションで注入した記憶を繰り返さない）のテスト
+# ========================================
+echo "----------------------------------------"
+echo "注入の覚え書き テスト"
+echo "----------------------------------------"
+
+INJ_HOME="$TEST_DIR/inj-isac"
+INJ_STATE="$INJ_HOME/state/context-injected"
+INJ_TOKEN="ミズナラ橋の補修方針"
+echo "project_id: test-injected" > "$TEST_DIR/.isac.yaml"
+curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" \
+    -d "{\"content\":\"${INJ_TOKEN}は年内に決める\",\"type\":\"decision\",\"scope\":\"project\",\"scope_id\":\"test-injected\",\"category\":\"other\",\"tags\":[\"inj-test\"]}" > /dev/null
+
+# 指定したセッション ID（空なら無し）でプロンプトを 1 回送る。標準出力は注入の本文
+inj_run() {
+    local sid="$1" extra_env="${2:-}"
+    local body
+    if [ -n "$sid" ]; then
+        body=$(jq -n --arg p "${INJ_TOKEN}について" --arg s "$sid" '{prompt: $p, session_id: $s}')
+    else
+        body=$(jq -n --arg p "${INJ_TOKEN}について" '{prompt: $p}')
+    fi
+    (cd "$TEST_DIR" && printf '%s' "$body" | env ISAC_GLOBAL_DIR="$INJ_HOME" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+}
+
+# テスト1: 同じセッションでは 2 回目に出ない。別のセッションでは出る
+OUTPUT=$(inj_run "inj-sess-1")
+assert_contains "$OUTPUT" "$INJ_TOKEN" "同じ記憶: 1 回目は注入される"
+OUTPUT=$(inj_run "inj-sess-1")
+assert_not_contains "$OUTPUT" "$INJ_TOKEN" "同じセッションの 2 回目は同じ記憶を注入しない"
+OUTPUT=$(inj_run "inj-sess-2")
+assert_contains "$OUTPUT" "$INJ_TOKEN" "別のセッションでは同じ記憶がまた注入される"
+assert_equals "1" "$(ls "$INJ_STATE" | grep -c '^inj-sess-1$')" "セッションごとのファイルができる"
+PERM=$(stat -c '%a' "$INJ_STATE" 2>/dev/null || stat -f '%Lp' "$INJ_STATE")
+assert_equals "700" "$PERM" "覚え書きのディレクトリは本人だけが読める（umask 077）"
+
+# テスト2: セッション ID が無い入力では、ファイルを作らず、毎回注入される
+rm -rf "$INJ_HOME/state"
+OUTPUT=$(inj_run "")
+assert_contains "$OUTPUT" "$INJ_TOKEN" "セッション ID なし: 1 回目は注入される"
+OUTPUT=$(inj_run "")
+assert_contains "$OUTPUT" "$INJ_TOKEN" "セッション ID なし: 2 回目も注入される"
+assert_file_not_exists "$INJ_HOME/state" "セッション ID なしでは状態を作らない"
+
+# テスト3: 危険なセッション ID（パスの形・長すぎ・空白入り・.）は覚えない。注入は出る
+BAD_SIDS=("../x" "a/b" "$(printf 'a%.0s' $(seq 1 129))" "a b" ".." "." "a;b" "x"$'\n'"y")
+for BAD in "${BAD_SIDS[@]}"; do
+    rm -rf "$INJ_HOME/state" "$TEST_DIR/x"
+    OUTPUT=$(inj_run "$BAD"); OUTPUT2=$(inj_run "$BAD")
+    LABEL=$(printf '%s' "$BAD" | head -c 20 | tr '\n' '_')
+    assert_contains "$OUTPUT2" "$INJ_TOKEN" "危険なセッション ID（${LABEL}）でも注入は出る"
+    assert_file_not_exists "$INJ_HOME/state" "危険なセッション ID（${LABEL}）では状態を作らない"
+    # ../x は状態のディレクトリ（$INJ_STATE）から見て $INJ_HOME/state/x を指す
+    assert_file_not_exists "$INJ_HOME/state/x" "危険なセッション ID（${LABEL}）で状態のディレクトリの外に書かない"
+done
+# 境界: 128 文字は覚える
+SID128=$(printf 'a%.0s' $(seq 1 128))
+rm -rf "$INJ_HOME/state"
+inj_run "$SID128" > /dev/null
+OUTPUT=$(inj_run "$SID128")
+assert_not_contains "$OUTPUT" "$INJ_TOKEN" "128 文字のセッション ID は覚える"
+
+# テスト4: 壊れた状態のファイルは無いものとして続ける
+rm -rf "$INJ_HOME/state"; mkdir -p "$INJ_STATE"
+{
+    printf '\000\377\376\200\001\n\n'
+    printf "'; DROP TABLE memories; --\n"
+    printf 'b%.0s' $(seq 1 130); printf '\n'
+    printf '"],"x":["\n'
+} > "$INJ_STATE/inj-broken"
+# 読む側が形に合わない行を捨てることは _injected.sh を直接呼んで確かめる
+IDS=$(ISAC_GLOBAL_DIR="$INJ_HOME" bash -c 'source "'"$HOOKS_DIR"'/_injected.sh"; isac_injected_ids inj-broken')
+assert_equals "[]" "$IDS" "ID の形に合わない行は、すべて捨てて []"
+OUTPUT=$(inj_run "inj-broken"); RC=$?
+assert_contains "$OUTPUT" "$INJ_TOKEN" "壊れた状態ファイルでも注入は出る"
+assert_equals "0" "$RC" "壊れた状態ファイルでも終了コードは 0"
+
+# テスト5: 読めない状態ファイルでも注入は出る
+rm -rf "$INJ_HOME/state"; mkdir -p "$INJ_STATE"
+if [ "$(id -u)" = "0" ]; then
+    mkdir "$INJ_STATE/inj-unreadable"   # root は chmod 000 でも読めるので、ファイルの代わりにディレクトリを置く
+else
+    echo "someid" > "$INJ_STATE/inj-unreadable"; chmod 000 "$INJ_STATE/inj-unreadable"
+fi
+OUTPUT=$(inj_run "inj-unreadable"); RC=$?
+assert_contains "$OUTPUT" "$INJ_TOKEN" "読めない状態ファイルでも注入は出る"
+assert_equals "0" "$RC" "読めない状態ファイルでも終了コードは 0"
+chmod 600 "$INJ_STATE/inj-unreadable" 2>/dev/null || true
+
+# テスト6: 古いサーバー（exclude_ids を無視して、常に同じ記憶を返す）でも注入は止まらない
+STUB_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+cat > "$TEST_DIR/old_server.py" <<'PYEOF'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class H(BaseHTTPRequestHandler):
+    def _send(self, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        if self.path.startswith("/health"):
+            return self._send({"status": "ok"})
+        return self._send({"project_decisions": [{"id": "old-1", "content": "古いサーバーの記憶", "importance": 0.9}], "total_tokens": 10})
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0")); self.rfile.read(n)
+        return self._send({"project_decisions": [{"id": "old-1", "content": "古いサーバーの記憶", "importance": 0.9}], "total_tokens": 10})
+    def log_message(self, *a): pass
+
+HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PYEOF
+python3 "$TEST_DIR/old_server.py" "$STUB_PORT" &
+STUB_PID=$!
+sleep 1
+rm -rf "$INJ_HOME/state"
+OUTPUT=$(inj_run "inj-old" "MEMORY_SERVICE_URL=http://127.0.0.1:${STUB_PORT}"); RC1=$?
+OUTPUT2=$(inj_run "inj-old" "MEMORY_SERVICE_URL=http://127.0.0.1:${STUB_PORT}"); RC2=$?
+kill "$STUB_PID" 2>/dev/null; wait "$STUB_PID" 2>/dev/null
+assert_contains "$OUTPUT" "古いサーバーの記憶" "古いサーバー: 1 回目は注入される"
+assert_contains "$OUTPUT2" "古いサーバーの記憶" "古いサーバー: exclude_ids を無視されても 2 回目も注入される（止まらない）"
+assert_equals "00" "$RC1$RC2" "古いサーバーでも終了コードは 0"
+
+# テスト6b: POST が失敗して GET に戻るときも、注入済みの ID を exclude_ids（カンマ区切り）で送る
+STUB_PORT2=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+GET_LOG="$TEST_DIR/get-fallback.log"; : > "$GET_LOG"
+cat > "$TEST_DIR/get_only_server.py" <<'PYEOF'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse, parse_qs
+
+class H(BaseHTTPRequestHandler):
+    def _send(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        if self.path.startswith("/health"):
+            return self._send(200, {"status": "ok"})
+        q = parse_qs(urlparse(self.path).query)
+        if not urlparse(self.path).path.startswith("/context/"):
+            return self._send(200, {})
+        with open(sys.argv[2], "a") as f:
+            f.write("exclude_ids=" + ",".join(q.get("exclude_ids", [""])) + "\n")
+        return self._send(200, {"project_decisions": [{"id": "get-1", "content": "GETの記憶", "importance": 0.9}], "total_tokens": 10})
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0")); self.rfile.read(n)
+        return self._send(500, {"detail": "boom"})
+    def log_message(self, *a): pass
+
+HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PYEOF
+python3 "$TEST_DIR/get_only_server.py" "$STUB_PORT2" "$GET_LOG" &
+STUB_PID2=$!
+sleep 1
+rm -rf "$INJ_HOME/state"
+inj_run "inj-get" "MEMORY_SERVICE_URL=http://127.0.0.1:${STUB_PORT2}" > /dev/null
+inj_run "inj-get" "MEMORY_SERVICE_URL=http://127.0.0.1:${STUB_PORT2}" > /dev/null
+kill "$STUB_PID2" 2>/dev/null; wait "$STUB_PID2" 2>/dev/null
+assert_equals "exclude_ids=" "$(sed -n 1p "$GET_LOG")" "GET に戻る: 1 回目は注入済みが無いので exclude_ids を送らない"
+assert_equals "exclude_ids=get-1" "$(sed -n 2p "$GET_LOG")" "GET に戻る: 2 回目は注入済みの ID を exclude_ids で送る"
+
+# テスト7: 時間（1 回が 5 秒より十分短い）
+T0=$(date +%s)
+inj_run "inj-time" > /dev/null; inj_run "inj-time" > /dev/null
+T1=$(date +%s)
+if [ $((T1 - T0)) -lt 4 ]; then
+    echo -e "${GREEN}✓ PASS${NC}: on-prompt.sh 2 回で $((T1 - T0)) 秒（4 秒未満）"; PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: on-prompt.sh が遅い（2 回で $((T1 - T0)) 秒）"; FAILED=$((FAILED + 1))
+fi
+
+# テスト8: _injected.sh の関数（境界・特殊文字）
+inj_fn() { ISAC_GLOBAL_DIR="$INJ_HOME" bash -c 'source "'"$HOOKS_DIR"'/_injected.sh"; "$@"' _ "$@"; }
+rm -rf "$INJ_HOME/state"
+# 500 件 / 501 件: 新しい 500 件だけ返す
+mkdir -p "$INJ_STATE"; seq 1 500 | sed 's/^/id/' > "$INJ_STATE/s500"
+assert_equals "500" "$(inj_fn isac_injected_ids s500 | jq 'length')" "覚えた ID が 500 件なら 500 件返す"
+seq 1 501 | sed 's/^/id/' > "$INJ_STATE/s501"
+OUT501=$(inj_fn isac_injected_ids s501)
+assert_equals "500" "$(printf '%s\n' "$OUT501" | jq 'length')" "覚えた ID が 501 件でも 500 件に絞る"
+assert_equals "true" "$(printf '%s\n' "$OUT501" | jq 'any(. == "id501") and (any(. == "id1") | not)')" "501 件のとき、古い方（先頭）を捨てて新しい 500 件を残す"
+# 重複なし・形の検査（128 / 129 文字・記号）
+{ printf 'dup\ndup\n'; printf 'c%.0s' $(seq 1 128); printf '\n'; printf 'c%.0s' $(seq 1 129); printf '\n'; printf 'a b\nx/y\n$(id)\n'; } > "$INJ_STATE/sform"
+OUTF=$(inj_fn isac_injected_ids sform)
+assert_equals "2" "$(printf '%s\n' "$OUTF" | jq 'length')" "重複を除き、128 文字までの ID だけ残す（129 文字・記号は捨てる）"
+# add は形に合わない ID を書かない
+inj_fn isac_injected_add sadd good_1 'bad id' '../x' 'ok-2' > /dev/null
+assert_equals "good_1,ok-2" "$(paste -sd, "$INJ_STATE/sadd")" "isac_injected_add は形に合う ID だけ 1 行ずつ書く"
+inj_fn isac_injected_add '../x' good > /dev/null
+assert_file_not_exists "$INJ_HOME/state/x" "危険なセッション ID への add は何も書かない"
+# reset
+inj_fn isac_injected_reset sadd > /dev/null
+assert_file_not_exists "$INJ_STATE/sadd" "isac_injected_reset はファイルを消す"
+RC=$(inj_fn isac_injected_reset 'a/../b' > /dev/null; echo $?)
+assert_equals "0" "$RC" "危険なセッション ID の reset も 0 で終わる"
+# file: 危険なら 1
+RC=$(inj_fn isac_injected_file '../x' > /dev/null; echo $?)
+assert_equals "1" "$RC" "isac_injected_file は危険な ID で 1 を返す"
+
+# テスト9: on-session-start.sh の数え直しと古いファイルの片付け
+inj_start() {
+    # $1: stdin に渡す文字列（"-" なら /dev/null）
+    if [ "$1" = "-" ]; then
+        (cd "$TEST_DIR" && ISAC_GLOBAL_DIR="$INJ_HOME" ISAC_SKIP_UPDATE_CHECK=1 bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>&1)
+    else
+        (cd "$TEST_DIR" && printf '%s' "$1" | ISAC_GLOBAL_DIR="$INJ_HOME" ISAC_SKIP_UPDATE_CHECK=1 bash "$HOOKS_DIR/on-session-start.sh" 2>&1)
+    fi
+}
+for SRC in compact clear startup; do
+    rm -rf "$INJ_HOME/state"; mkdir -p "$INJ_STATE"; echo "x1" > "$INJ_STATE/s1"; echo "x2" > "$INJ_STATE/s2"
+    inj_start "{\"session_id\":\"s1\",\"source\":\"${SRC}\"}" > /dev/null
+    assert_file_not_exists "$INJ_STATE/s1" "source=${SRC} で、そのセッションの覚え書きを消す"
+    assert_file_grep "$INJ_STATE/s2" "x2" "source=${SRC} でも、ほかのセッションの覚え書きは残る"
+done
+rm -rf "$INJ_HOME/state"; mkdir -p "$INJ_STATE"; echo "x1" > "$INJ_STATE/s1"
+inj_start '{"session_id":"s1","source":"resume"}' > /dev/null
+assert_file_grep "$INJ_STATE/s1" "x1" "source=resume では覚え書きを消さない"
+inj_start '{"session_id":"s1"}' > /dev/null
+assert_file_grep "$INJ_STATE/s1" "x1" "source が無い入力では消さない"
+inj_start '' > /dev/null; RC=$?
+assert_file_grep "$INJ_STATE/s1" "x1" "stdin が空なら消さない"
+inj_start 'not json {' > /dev/null
+assert_file_grep "$INJ_STATE/s1" "x1" "JSON でない入力でも消さない"
+inj_start '{"source":"clear"}' > /dev/null
+assert_file_grep "$INJ_STATE/s1" "x1" "session_id が無ければ何も消さない"
+inj_start '{"session_id":"../s1","source":"clear"}' > /dev/null
+assert_file_grep "$INJ_STATE/s1" "x1" "危険な session_id では何も消さない"
+# 8 日前は消え、6 日前は残る。ほかの場所のファイルは触らない
+touch -d '8 days ago' "$INJ_STATE/old8"; touch -d '6 days ago' "$INJ_STATE/old6"
+echo "keep" > "$INJ_HOME/state/other-keep"; touch -d '30 days ago' "$INJ_HOME/state/other-keep"
+inj_start '{"session_id":"zz","source":"resume"}' > /dev/null
+assert_file_not_exists "$INJ_STATE/old8" "8 日前の覚え書きは消える"
+[ -e "$INJ_STATE/old6" ] && { echo -e "${GREEN}✓ PASS${NC}: 6 日前の覚え書きは残る"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: 6 日前の覚え書きが消えた"; FAILED=$((FAILED + 1)); }
+[ -e "$INJ_HOME/state/other-keep" ] && { echo -e "${GREEN}✓ PASS${NC}: context-injected の外のファイルは消さない"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: 外のファイルが消えた"; FAILED=$((FAILED + 1)); }
+# stdin なしでも今までの表示が出て、止まらない
+OUTPUT=$(inj_start "-")
+assert_contains "$OUTPUT" "ISAC" "on-session-start.sh は stdin なし（/dev/null）でも今までの表示が出る"
+# 閉じない stdin（6 秒たつまで閉じない）でも、フックは 1 秒ほどで読みを諦める。時間は、フックだけを測る
+# （パイプの前の sleep が終わるまでの時間を含めない。含めると、素の cat に戻しても全体は同じ時間になり、何も確かめられない）。
+# 秒単位の丸めで最大 2 秒の誤差が出ても、素の cat（6 秒）とは区別できるよう、4 秒未満を合格にする
+OUTPUT=$(sleep 6 | (cd "$TEST_DIR" && S=$(date +%s) && ISAC_GLOBAL_DIR="$INJ_HOME" ISAC_SKIP_UPDATE_CHECK=1 bash "$HOOKS_DIR/on-session-start.sh" 2>&1; echo "ELAPSED=$(( $(date +%s) - S ))"))
+ELAPSED=$(printf '%s\n' "$OUTPUT" | sed -n 's/^ELAPSED=//p' | tail -1)
+assert_contains "$OUTPUT" "ISAC" "閉じない stdin でも表示が出る"
+if [ -n "$ELAPSED" ] && [ "$ELAPSED" -lt 4 ]; then
+    echo -e "${GREEN}✓ PASS${NC}: 閉じない stdin でも読みは 1 秒で諦める（フックだけで ${ELAPSED} 秒）"; PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: 閉じない stdin でフックが ${ELAPSED:-?} 秒かかった"; FAILED=$((FAILED + 1))
+fi
+
+# テスト10: _injected.sh が無い環境（isac update のあと isac init 前）でも、フックは動く
+NOINJ=$(mktemp -d)
+cp "$HOOKS_DIR/on-prompt.sh" "$HOOKS_DIR/on-session-start.sh" "$HOOKS_DIR/_log.sh" "$HOOKS_DIR/_memory.sh" "$HOOKS_DIR/resolve-project.sh" "$NOINJ/"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${INJ_TOKEN}について" '{prompt:$p,session_id:"noinj"}' | ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" bash "$NOINJ/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "$INJ_TOKEN" "_injected.sh が無くても on-prompt.sh は注入する"
+OUTPUT=$(cd "$TEST_DIR" && echo '{"session_id":"s","source":"clear"}' | ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" ISAC_SKIP_UPDATE_CHECK=1 bash "$NOINJ/on-session-start.sh" 2>&1)
+assert_contains "$OUTPUT" "ISAC" "_injected.sh が無くても on-session-start.sh は動く"
+rm -rf "$NOINJ"
+
+# テスト11: 一部だけ見せた記憶（本文が長い・要約で見せた）には ID を添え、全文の読み方を 1 行添える。全部見せた記憶には添えない
+echo "project_id: test-injected-id" > "$TEST_DIR/.isac.yaml"
+CUT_TOKEN="ハルニレ水門の点検"
+CUT_LONG="${CUT_TOKEN}の長い決定。$(printf 'あ%.0s' $(seq 1 120))末尾の例外"
+CUT_LONG_ID=$(jq -n --arg c "$CUT_LONG" '{content:$c,type:"decision",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
+    | curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id')
+CUT_SUM_ID=$(jq -n --arg c "${CUT_TOKEN}の要約つきの記憶の本文" '{content:$c,summary:"ハルニレ水門の要約",type:"knowledge",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
+    | curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id')
+CUT_SHORT_ID=$(jq -n --arg c "${CUT_TOKEN}の短い決定" '{content:$c,type:"decision",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
+    | curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id')
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${CUT_TOKEN}について" '{prompt:$p}' | ISAC_GLOBAL_DIR="$INJ_HOME" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "(id: ${CUT_LONG_ID})" "本文の先頭だけ見せた記憶には ID を添える"
+assert_contains "$OUTPUT" "(id: ${CUT_SUM_ID})" "要約で見せた記憶には ID を添える"
+assert_not_contains "$OUTPUT" "(id: ${CUT_SHORT_ID})" "全文を見せた記憶には ID を添えない"
+assert_contains "$OUTPUT" "${CUT_TOKEN}の短い決定" "短い記憶は全文が出る"
+assert_not_contains "$OUTPUT" "末尾の例外" "長い記憶は先頭だけが出る"
+assert_contains "$OUTPUT" "/memory/{id}" "一部だけ見せた記憶があれば、全文の読み方を添える"
+echo "project_id: test-injected" > "$TEST_DIR/.isac.yaml"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${INJ_TOKEN}について" '{prompt:$p}' | ISAC_GLOBAL_DIR="$INJ_HOME" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "$INJ_TOKEN" "（前提）全文を見せた記憶だけのとき"
+assert_not_contains "$OUTPUT" "/memory/{id}" "全文を見せた記憶だけなら、全文の読み方を添えない"
+# /context が本文を短くした記憶（abridged）は、見せた文が短くても ID を添える
+STUB_PORT3=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+cat > "$TEST_DIR/abridged_server.py" <<'PYEOF'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+BODY = {"project_decisions": [
+    {"id": "abr-1", "content": "短くされた本文", "abridged": "truncated", "importance": 0.9},
+    {"id": "full-1", "content": "全部の本文", "importance": 0.9},
+    {"id": "ws-1", "content": "  前後に空白の本文\n", "summary": "前後に空白の本文", "importance": 0.9}],
+    "project_recent": [{"content": "IDの無い長い記憶" + "い" * 100, "importance": 0.5}], "total_tokens": 10}
+
+class H(BaseHTTPRequestHandler):
+    def _send(self, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        return self._send({"status": "ok"} if self.path.startswith("/health") else BODY)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0")); req = self.rfile.read(n)
+        # クエリに NOID を含むときは、ID の無い長い記憶だけを返す
+        if b"NOID" in req:
+            return self._send({"project_recent": BODY["project_recent"], "total_tokens": 10})
+        return self._send(BODY)
+    def log_message(self, *a): pass
+
+HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PYEOF
+python3 "$TEST_DIR/abridged_server.py" "$STUB_PORT3" &
+STUB_PID3=$!
+sleep 1
+OUTPUT=$(inj_run "" "MEMORY_SERVICE_URL=http://127.0.0.1:${STUB_PORT3}")
+NOID_OUTPUT=$(cd "$TEST_DIR" && echo '{"prompt":"NOID の確認"}' | ISAC_GLOBAL_DIR="$INJ_HOME" MEMORY_SERVICE_URL="http://127.0.0.1:${STUB_PORT3}" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+kill "$STUB_PID3" 2>/dev/null; wait "$STUB_PID3" 2>/dev/null
+assert_contains "$OUTPUT" "短くされた本文 (id: abr-1)" "/context が短くした記憶には ID を添える"
+assert_not_contains "$OUTPUT" "(id: full-1)" "/context が短くしていない短い記憶には ID を添えない"
+assert_not_contains "$OUTPUT" "(id: ws-1)" "前後の空白だけが違う記憶は、全部見せたものとして ID を添えない"
+# 一部だけ見せた記憶に ID が無いなら、全文の読み方は添えない（読む ID が無い）
+assert_contains "$NOID_OUTPUT" "IDの無い長い記憶" "（前提）ID の無い長い記憶は表示される"
+assert_not_contains "$NOID_OUTPUT" "/memory/{id}" "ID の無い記憶だけなら、全文の読み方を添えない"
 
 echo ""
 

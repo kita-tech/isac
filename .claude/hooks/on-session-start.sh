@@ -7,6 +7,11 @@
 #   2. ISACアップデート通知（キャッシュのみ参照、git fetch禁止）
 #   3. 現在のプロジェクトID
 #
+# あと片付け（表示はしない）:
+#   - 入力（stdin の JSON）の source が compact・clear・startup のとき、そのセッションの「注入済みの記憶の覚え書き」
+#     （~/.isac/state/context-injected/<session_id>。on-prompt.sh が書く）を消して、数え直す。resume は消さない
+#   - 最後に書き換えてから 7 日を超えた覚え書きを消す（find -mtime +7。実際には 8 日以上たったもの）
+#
 # パフォーマンス制約:
 #   - git fetch は絶対に実行しない
 #   - 全体で2秒以内に完了
@@ -31,7 +36,25 @@ elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh" ]; then
 else
     isac_curl() { curl "$@"; }
 fi
+if [ -f "${_ISAC_HOOK_DIR}/_injected.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_injected.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_injected.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_injected.sh"
+else
+    isac_injected_reset() { return 0; }
+    isac_injected_prune() { return 0; }
+fi
 source "${SCRIPT_DIR}/_log.sh"
+
+# 入力（SessionStart の JSON）を読む。端末でなければ読むが、閉じない入力でも 1 秒で諦める（フックを止めない）
+INPUT=""
+[ -t 0 ] || IFS= read -r -d '' -t 1 INPUT || true
+SESSION_ID=$(printf '%s\n' "${INPUT}" | jq -r '.session_id // ""' 2>/dev/null || true)
+SESSION_SOURCE=$(printf '%s\n' "${INPUT}" | jq -r '.source // ""' 2>/dev/null || true)
+case "${SESSION_SOURCE}" in
+    compact|clear|startup) isac_injected_reset "${SESSION_ID}" || true ;;
+esac
+isac_injected_prune || true
 
 # グローバル設定からMemory URLを取得
 if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then

@@ -38,6 +38,16 @@ elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh" ]; then
 else
     isac_curl() { curl "$@"; }
 fi
+# 同じセッションで注入した記憶を覚える共通関数（_injected.sh）。無ければ（isac update のあと isac init をまだ流していない）
+# 何もしない関数で動く（毎回同じ記憶が入るだけで、注入は止まらない）
+if [ -f "${_ISAC_HOOK_DIR}/_injected.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_injected.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_injected.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_injected.sh"
+else
+    isac_injected_ids() { printf '[]'; }
+    isac_injected_add() { return 0; }
+fi
 source "${SCRIPT_DIR}/_log.sh"
 
 # グローバル設定からMemory URLを取得
@@ -116,16 +126,23 @@ ENCODED_PROJECT_ID=$(printf '%s' "$PROJECT_ID" | jq -sRr @uri 2>/dev/null || pri
 
 # POST で取得する（プロンプト全文を URL に載せない）。セッション ID を渡すと自分の暫定の記憶も入り、
 # owner を渡すと自分の未完了の todo のうちプロンプトに関係するものが入る。古いサーバー（POST 非対応）なら GET に戻す。
-SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null || echo "")
+SESSION_ID=$(echo "${INPUT}" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 OWNER=$(git config user.email 2>/dev/null || echo "")
+# このセッションで注入済みの記憶の ID（手元のファイル。無い・壊れている・セッション ID が危険なら []）。/context が候補から外す
+EXCLUDE_IDS=$(isac_injected_ids "${SESSION_ID}" 2>/dev/null || echo "[]")
+if ! printf '%s\n' "${EXCLUDE_IDS}" | jq -e 'type == "array"' > /dev/null 2>&1; then EXCLUDE_IDS="[]"; fi
+# GET に戻すときに渡すカンマ区切りの形（空なら送らない。古いサーバーは知らない項目を無視する）
+EXCLUDE_IDS_CSV=$(printf '%s\n' "${EXCLUDE_IDS}" | jq -r 'join(",")' 2>/dev/null || echo "")
 CONTEXT_BODY=$(jq -n \
     --arg query "$QUERY" \
+    --argjson exclude_ids "${EXCLUDE_IDS}" \
     --argjson max_tokens "${MAX_TOKENS:-2000}" \
     --arg session_id "$SESSION_ID" \
     --arg owner "$OWNER" \
     '{query: $query[0:20000], max_tokens: $max_tokens}
      + (if $session_id == "" then {} else {session_id: $session_id} end)
-     + (if $owner == "" then {} else {owner: $owner} end)' 2>/dev/null || echo "")
+     + (if $owner == "" then {} else {owner: $owner} end)
+     + (if ($exclude_ids | length) == 0 then {} else {exclude_ids: $exclude_ids} end)' 2>/dev/null || echo "")
 
 CONTEXT=""
 if [ -n "$CONTEXT_BODY" ]; then
@@ -145,6 +162,7 @@ if [ -z "$CONTEXT" ]; then
             --get \
             --data-urlencode "query=$QUERY" \
             --data-urlencode "max_tokens=$MAX_TOKENS" \
+            ${EXCLUDE_IDS_CSV:+--data-urlencode "exclude_ids=${EXCLUDE_IDS_CSV}"} \
             -H "X-Team-Id: $TEAM_ID" \
             2>/dev/null || echo "")
     else
@@ -152,6 +170,7 @@ if [ -z "$CONTEXT" ]; then
             --get \
             --data-urlencode "query=$QUERY" \
             --data-urlencode "max_tokens=$MAX_TOKENS" \
+            ${EXCLUDE_IDS_CSV:+--data-urlencode "exclude_ids=${EXCLUDE_IDS_CSV}"} \
             2>/dev/null || echo "")
     fi
 fi
@@ -168,11 +187,29 @@ if ! echo "$CONTEXT" | jq empty 2>/dev/null; then
     exit 0
 fi
 
+# 今回注入する記憶の ID を覚える（次のプロンプトで exclude_ids に渡す。セッション ID が無い・危険なら書かれない）
+INJECTED_NOW=$(printf '%s\n' "$CONTEXT" | jq -r '[.global_knowledge[]?, .team_knowledge[]?, .project_decisions[]?, .project_recent[]?, .my_todos[]?] | .[] | .id // empty | strings' 2>/dev/null || true)
+if [ -n "$INJECTED_NOW" ]; then
+    set -f  # ID に * などがあっても展開しない
+    # shellcheck disable=SC2086
+    isac_injected_add "${SESSION_ID}" ${INJECTED_NOW} 2>/dev/null || true
+    set +f
+fi
+
+# 記憶 1 件の表示に使う jq の定義。mark: AI の要約・要確認の印。shown(n): 要約（無ければ本文の先頭 n 文字）。
+# 一部だけ見せた記憶（見せた文が本文の全部でない（前後の空白は見ない）・/context が本文を短くした。ID のあるもの）には ID を添える
+# （同じセッションでは二度と注入しないので、全文が要るときに読めるように）
+JQ_DEFS='def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end);
+def base(n): if (.summary // "") != "" then .summary else (.content // "")[0:n] end;
+def trim: gsub("^[[:space:]]+|[[:space:]]+$"; "");
+def partial(n): ((base(n) | trim) != ((.content // "") | trim) or .abridged != null) and (.id | type) == "string";
+def shown(n): base(n) + (if partial(n) then " (id: \(.id))" else "" end);'
+
 # ヘッダー出力（コンテキストがある場合のみ）
 HAS_CONTENT="false"
 
 # グローバルナレッジを出力
-GLOBAL=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .global_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
+GLOBAL=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .global_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(shown(100))\(mark)"' 2>/dev/null)
 if [ -n "$GLOBAL" ] && [ "$GLOBAL" != "null" ]; then
     echo ""
     echo "## 🌍 グローバルナレッジ"
@@ -181,7 +218,7 @@ if [ -n "$GLOBAL" ] && [ "$GLOBAL" != "null" ]; then
 fi
 
 # チームナレッジを出力
-TEAM=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .team_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
+TEAM=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .team_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(shown(100))\(mark)"' 2>/dev/null)
 if [ -n "$TEAM" ] && [ "$TEAM" != "null" ]; then
     echo ""
     echo "## 👥 チームナレッジ"
@@ -190,7 +227,7 @@ if [ -n "$TEAM" ] && [ "$TEAM" != "null" ]; then
 fi
 
 # プロジェクト決定事項を出力
-DECISIONS=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .project_decisions[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
+DECISIONS=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .project_decisions[]? | "- [\(.importance | tostring | .[0:3])] \(shown(100))\(mark)"' 2>/dev/null)
 if [ -n "$DECISIONS" ] && [ "$DECISIONS" != "null" ]; then
     echo ""
     echo "## 📋 プロジェクト決定事項"
@@ -199,7 +236,7 @@ if [ -n "$DECISIONS" ] && [ "$DECISIONS" != "null" ]; then
 fi
 
 # 最近の作業を出力
-RECENT=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .project_recent[]? | "- \(.summary // .content[0:80]) (\(.created_by // "unknown"))\(mark)"' 2>/dev/null)
+RECENT=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .project_recent[]? | "- \(shown(80)) (\(.created_by // "unknown"))\(mark)"' 2>/dev/null)
 if [ -n "$RECENT" ] && [ "$RECENT" != "null" ]; then
     echo ""
     echo "## 📝 最近の関連作業"
@@ -208,12 +245,18 @@ if [ -n "$RECENT" ] && [ "$RECENT" != "null" ]; then
 fi
 
 # 自分の未完了のタスク（プロンプトに関係するもの）を出力
-MY_TODOS=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .my_todos[]? | "- \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
+MY_TODOS=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .my_todos[]? | "- \(shown(100))\(mark)"' 2>/dev/null)
 if [ -n "$MY_TODOS" ] && [ "$MY_TODOS" != "null" ]; then
     echo ""
     echo "## ✅ 関連する自分の未完了タスク"
     echo "$MY_TODOS"
     HAS_CONTENT="true"
+fi
+
+# 一部だけ見せた記憶があれば、全文の読み方を添える
+if echo "$CONTEXT" | jq -e "${JQ_DEFS}"' [(.global_knowledge[]?, .team_knowledge[]?, .project_decisions[]?, .my_todos[]? | partial(100)), (.project_recent[]? | partial(80))] | any' > /dev/null 2>&1; then
+    echo ""
+    echo "（(id: …) を添えた記憶は一部だけを見せている。同じセッションでは二度と注入しないので、全文が要るときは isac-curl \"${MEMORY_URL}/memory/{id}\" で読む）"
 fi
 
 # 「要確認」の印が付いた記憶があれば、確認のしかたを添える（その話題で作業する人が、ついでに判断する）
