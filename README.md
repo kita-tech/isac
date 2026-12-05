@@ -342,11 +342,11 @@ environment:
 ```bash
 # 1. ユーザーを作り、API キーを受け取る（キーはこのときだけ表示される）
 curl -X POST http://shared-server:8100/admin/users -H "X-API-Key: your-admin-key" \
-  -H "Content-Type: application/json" -d '{"id": "alice", "team_id": "my-team"}'
+  -H "Content-Type: application/json" -d '{"id": "alice@example.com", "team_id": "my-team"}'   # ID はメールアドレスの形
 
 # 2. 書き込むプロジェクトのメンバーにする（メンバーでないプロジェクトには書けない）
 curl -X POST http://shared-server:8100/projects/shared-project/members -H "X-API-Key: your-admin-key" \
-  -H "Content-Type: application/json" -d '{"user_id": "alice", "role": "member"}'
+  -H "Content-Type: application/json" -d '{"user_id": "alice@example.com", "role": "member"}'
 ```
 
 3. 本人の `~/.isac/config.yaml` に `memory_api_key: <受け取ったキー>` を書き、`chmod 600 ~/.isac/config.yaml` にする

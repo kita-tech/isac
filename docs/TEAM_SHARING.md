@@ -74,13 +74,17 @@
 
 ```bash
 # ユーザーを作り、API キーを受け取る（キーはこのときだけ表示される。再発行は /admin/users/{id}/regenerate-key）
+# ID はメールアドレスの形（小文字にそろえて保存する）
 curl -X POST http://<サーバー>:8100/admin/users -H "X-API-Key: $ADMIN_API_KEY" \
-  -H "Content-Type: application/json" -d '{"id": "alice", "team_id": "my-team"}'
+  -H "Content-Type: application/json" -d '{"id": "alice@example.com", "team_id": "my-team"}'
 
 # 書き込むプロジェクトのメンバーにする（project_id は各リポジトリの .isac.yaml の値）
 curl -X POST http://<サーバー>:8100/projects/<project_id>/members -H "X-API-Key: $ADMIN_API_KEY" \
-  -H "Content-Type: application/json" -d '{"user_id": "alice", "role": "member"}'
+  -H "Content-Type: application/json" -d '{"user_id": "alice@example.com", "role": "member"}'
 ```
+
+ユーザーの ID はメールアドレスの形にする（2026-12-05 から。後でメールの疎通確認を入れるための準備）。メールアドレスの形でなければ 422 で断られる。
+それより前に作った、メールアドレスの形でない ID のユーザーは、そのまま使える（ID を変える方法は無い）。
 
 キーは本人にだけ、チャットの履歴に残らない方法で渡す。
 

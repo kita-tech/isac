@@ -1071,7 +1071,7 @@ Claudeが今回の作業を分析して出力:
 | GET | /projects/{project_id}/members | プロジェクトメンバー一覧 | オプション |
 | POST | /admin/teams | チーム作成 | 管理者 |
 | GET | /admin/teams | チーム一覧 | 管理者 |
-| POST | /admin/users | ユーザー作成 | 管理者 |
+| POST | /admin/users | ユーザー作成（ID はメールアドレスの形。小文字にそろえる） | 管理者 |
 | GET | /admin/users | ユーザー一覧 | 管理者 |
 | PATCH | /admin/users/{user_id} | ユーザーのチーム・ロールを変更 | 管理者 |
 | DELETE | /admin/users/{user_id} | ユーザーを削除（書いた記憶は残す） | 管理者 |
@@ -1407,7 +1407,7 @@ POST /memory/{id}/feedback
 
 ```json
 {
-  "user_id": "alice",
+  "user_id": "alice@example.com",
   "team_id": "t1",
   "role": "member",
   "is_admin": false,
@@ -1446,6 +1446,26 @@ POST /memory/{id}/feedback
 - `total`: 条件に合う記憶の総数（ページ送りの全体の件数）
 - `next_offset`: 次のページの `offset`。最後のページなら `null`
 
+#### POST /admin/users - ユーザーの作成
+
+管理者だけ。ユーザーを作り、API キーを返す（キーはこの応答でだけ返し、DB にはハッシュだけを置く）。同じ ID のユーザーがいれば 409。
+
+```json
+{"id": "alice@example.com", "team_id": "backend-team", "role": "member"}
+```
+
+- **ID はメールアドレスの形**（2026-12-05 から）。前後の空白を除き、全体を小文字にしてから検査・保存する（`Alice@Example.com` で作ると
+  `alice@example.com` になり、大文字違いで別の利用者は作れない）。形は緩く見る: ローカル部に空白と `@` が無く、ドメインは `.` で区切った
+  2 つ以上の空でないラベル（`a.b+tag@sub.example.co.jp` は通り、`alice`・`alice@example`・`alice@.com`・`a@b@example.com` は断る）。
+  長さは小文字にした後で 128 文字まで。合わなければ 422（`detail[0].msg` が `ID はメールアドレスの形（例: alice@example.com）で指定する`）。
+  実装は `memory-service/src/core/user_id.ts`（管理画面の `web/src/lib/users.ts` に同じ検査がある）
+- 理由: 後でメールの疎通確認（確認のメールを送る等）を入れるときに、ID をそのまま宛先に使えるようにする準備。
+  todo の `owner`（`git config user.email`）とも同じ形になり、ID から owner を補うとき（`POST /store`）にそろう
+- **検査するのは作るときだけ**。以前に作った、メールアドレスの形でない ID のユーザー（`alice` など）は、そのまま使える
+  （ログイン・読み書き・更新・削除・キーの再発行・プロジェクトのメンバーへの追加）。ID を変える API は無い
+- `admin`・`anonymous`（共有の管理者キーとキーなしの呼び出しが記録に使う名前）は、メールアドレスの形でないので作れない
+- レスポンス: `{"message": "User created", "user_id": "alice@example.com", "api_key": "isac_...", "warning": "Save this API key - it cannot be retrieved later"}`
+
 #### PATCH /admin/users/{user_id} - ユーザーの更新
 
 管理者だけ。ユーザーの `team_id` と `role`（`admin` / `member` / `viewer`）を変える。どちらか一方だけを送ってもよい（両方とも無ければ 422）。
@@ -1467,7 +1487,7 @@ POST /memory/{id}/feedback
 （記憶は ID だけで作成者・持ち主を見るため。前の人の記憶を編集・削除できる）。別の人には別の ID を使う。
 
 - **自分自身は削除できない**: 自分のユーザー ID を指定すると 400。共有の `ADMIN_API_KEY` は対象外（`users` に行が無い）
-- レスポンス: `{"message": "User deleted", "user_id": "alice", "removed_memberships": 2}`（`removed_memberships` はメンバーから外れたプロジェクトの数）
+- レスポンス: `{"message": "User deleted", "user_id": "alice@example.com", "removed_memberships": 2}`（`removed_memberships` はメンバーから外れたプロジェクトの数）
 
 #### DELETE /projects/{project_id}/members/{user_id} - プロジェクトのメンバーから外す
 
@@ -1476,7 +1496,7 @@ POST /memory/{id}/feedback
 - **プロジェクトの admin は、自分自身もメンバーから外せる**。最後の admin を守る制限は無い（全体の管理者は、プロジェクトの
   admin がいなくなっても操作できるため）。外すと、そのプロジェクトの記憶は読めなくなる（admin のロールが無いので、メンバーを
   戻せるのは全体の管理者だけ）
-- レスポンス: `{"message": "Member removed", "project_id": "my-project", "user_id": "alice"}`
+- レスポンス: `{"message": "Member removed", "project_id": "my-project", "user_id": "alice@example.com"}`
 
 #### GET /export/{project_id} - エクスポート
 

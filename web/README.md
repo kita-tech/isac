@@ -24,11 +24,11 @@ docker run -d --name isac-memory-local -p 127.0.0.1:8231:8787 \
 curl -s http://127.0.0.1:8231/health    # "auth_required":true が出れば起動済み
 ```
 
-メンバーのユーザーを作る（キーは一度だけ表示される）:
+メンバーのユーザーを作る（キーは一度だけ表示される。ID はメールアドレスの形）:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8231/admin/users -H 'X-API-Key: local-admin-key-0123456789' \
-  -H 'Content-Type: application/json' -d '{"id":"alice","role":"member"}'
+  -H 'Content-Type: application/json' -d '{"id":"alice@example.com","role":"member"}'
 ```
 
 ### 2. 管理画面を起動する
@@ -55,13 +55,15 @@ http://localhost:5299/ を開き、API キーでログインする。共有の�
 | `/memories/{id}` | 記憶の詳細（本文・要約・分類・出どころ・メタデータ・上書き前の版）。管理者には編集・廃止／復元・削除のボタン |
 | `/admin/memories/new` | 記憶の作成（管理者。カテゴリは `/categories` から選ぶ、タグは必須） |
 | `/admin/memories/{id}/edit` | 記憶の編集（管理者。本文・要約・カテゴリ・タグ・重要度。スコープ・種類は変えられない） |
-| `/admin/users` | ユーザー（管理者）: 一覧・作成（キーを一度だけ表示）・編集・削除・キーの再発行・プロジェクトのメンバーにする／外す |
+| `/admin/users` | ユーザー（管理者）: 一覧・作成（ID はメールアドレス。キーを一度だけ表示）・編集・削除・キーの再発行・プロジェクトのメンバーにする／外す |
 | `/admin/transfer` | エクスポート・インポート（管理者）。インポートは 200 件ずつ送り、途中で失敗したら同じファイルをもう一度取り込めば続きから入る |
 
 管理者の画面とメニューは、全体の管理者（ログインしたときの `GET /me` の `is_admin`）だけに出す。管理者でない人が URL を直接開くと「権限がありません」。
 ログインの後に降格された人は、操作したときに Memory Service の 403 がそのまま文で出る。
 自分の行にはキーの再発行・削除を出さない（再発行すると今のセッションがすぐ切れ、削除は Memory Service が断るため）。
 新しいキーは画面の状態にだけ置き、ダイアログを閉じると消える（保存しない・URL に載せない）。ダイアログは「閉じる」ボタンでだけ閉じる（Esc・背景のクリックでは閉じない）。
+ユーザーを作るときの ID はメールアドレスの形に限る（小文字にそろえて送る。形が違えば送らずにエラーを出す。Memory Service も同じ検査をする）。
+以前に作った、メールアドレスの形でない ID のユーザーは、一覧・編集・削除・キーの再発行・メンバーへの追加がそのままできる。
 共有の管理者キーで入っているときは、どの行も「自分」にしない（ID が `admin` の利用者がいても、その人のキーで入っているわけではないため）。
 記憶の編集では、変えた項目だけを今の長さの上限で見る（以前の上限で保存された長い記憶でも、ほかの項目だけを変えられる）。要約は空にできない。
 インポートの途中でログインが切れても、ログイン画面へは移らず、何件目まで入ったかとログインし直す案内を出す。
@@ -101,7 +103,7 @@ bash tests/run_all_tests.sh --web-only    # = bash tests/test_web.sh
 ```
 
 `tests/test_web.sh` は、上の単体テストと型検査を流した後、Memory Service の Cloudflare 版を認証ありで起動し（ポート 8220）、
-テスト用の利用者（`boss`・`alice`・`carol`・`dave`）と記憶を置き、管理画面を起動して（ポート 5320。`SESSION_SECRET` は起動のたびに作り、
+テスト用の利用者（`boss@example.com`・`alice@example.com`・`carol@example.com`・`dave@example.com`）と記憶を置き、管理画面を起動して（ポート 5320。`SESSION_SECRET` は起動のたびに作り、
 環境変数で渡すので `.env` は使わず変えない）、Playwright を公式のイメージ（`mcr.microsoft.com/playwright`。版は `package.json` の
 `@playwright/test` と同じ）の中で流し、最後に両方を止める。テストの中身は [tests/README.md](../tests/README.md) の「管理画面のテスト」。
 `e2e/` は Vitest では流さない（`vite.config.ts` の `test.exclude`）。`@playwright/test` の版を上げるときは、イメージも同じ版のものが使われる
