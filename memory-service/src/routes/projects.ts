@@ -8,6 +8,7 @@ import { pyLen, pyRound } from "../core/py";
 import { nowIso } from "../core/time";
 import type { Model } from "../core/validate";
 import { DbError } from "../db/types";
+import { auditStatement } from "./store";
 
 const requiredStr = { field: { kind: "str" }, required: true } as const;
 const ProjectMemberAddModel: Model = {
@@ -35,6 +36,26 @@ export async function addProjectMember(c: Ctx): Promise<Response> {
     throw e;
   }
   return c.json({ message: "Member added", project_id: projectId, user_id: member.user_id });
+}
+
+/** DELETE /projects/{project_id}/members/{user_id}（管理者か、そのプロジェクトの管理者だけ。メンバーでなければ 404） */
+export async function removeProjectMember(c: Ctx): Promise<Response> {
+  const user = await currentUser(c);
+  const projectId = c.req.param("project_id")!;
+  const userId = c.req.param("user_id")!;
+  if (!user.isAdmin && (await user.projectRole(projectId)) !== "admin") throw new HttpError(403, "Project admin access required");
+  if (pyLen(projectId) > MAX_ID_LENGTH) throw new HttpError(422, `project_id は ${MAX_ID_LENGTH} 文字まで`);
+  // URL の中の値は readBody を通らないので、NUL 文字はここで断る（D1 の書き出しを壊すため）
+  if (projectId.includes("\0")) throw new HttpError(422, "project_id に NUL 文字は使えない");
+  if (userId.includes("\0")) throw new HttpError(422, "user_id に NUL 文字は使えない");
+  // 監査ログは、メンバーがいるときだけ入れたいので、消す文より先に置く（同じ batch の中で順に実行される）
+  const audit = auditStatement(user.userId, "remove_project_member", "project", projectId, { user_id: userId }, null);
+  const [, removed] = await c.get("db").batch([
+    { sql: audit.sql.replace(/VALUES \((.*)\)$/, "SELECT $1 WHERE EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)"), params: [...(audit.params ?? []), projectId, userId] },
+    { sql: "DELETE FROM project_members WHERE project_id = ? AND user_id = ?", params: [projectId, userId] },
+  ]);
+  if (removed.changes === 0) throw new HttpError(404, "Member not found");
+  return c.json({ message: "Member removed", project_id: projectId, user_id: userId });
 }
 
 /** GET /projects/{project_id}/members */

@@ -7,7 +7,7 @@ import { candidatePressure, uptimeSeconds } from "./core/state";
 import { cleanupExpired, createTeam, createUser, exportMemories, getAuditLogs, importMemories, listTeams, listUsers, regenerateApiKey, updateUser, deleteUser } from "./routes/admin";
 import { auditAutoChange, auditStats, autoChanges, autoChangesSample, autoChangesSummary } from "./routes/auto_changes";
 import { getContext, postContext } from "./routes/context";
-import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, suggestProject } from "./routes/projects";
+import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, removeProjectMember, suggestProject } from "./routes/projects";
 import { batchOperations } from "./routes/batch";
 import { getMe } from "./routes/me";
 import { getMemory } from "./routes/memory";
@@ -72,6 +72,7 @@ export function createApp(): Hono<AppEnv> {
   app.post("/admin/users/:user_id/regenerate-key", regenerateApiKey);
   app.get("/admin/audit-logs", getAuditLogs);
   app.post("/projects/:project_id/members", addProjectMember);
+  app.delete("/projects/:project_id/members/:user_id", removeProjectMember);
   app.get("/projects/:project_id/members", listProjectMembers);
   app.get("/categories", listCategories);
   app.get("/tags/:scope_id", listTags);

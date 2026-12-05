@@ -145,3 +145,53 @@ test("PATCH・DELETE /admin/users: 管理者でなければ 403", async () => {
   assert.equal((await call("DELETE", "/admin/users/boss", {})).status, 401);
   assert.equal((await db.all<any>("SELECT role FROM users WHERE id = 'boss'"))[0].role, "admin");
 });
+
+test("DELETE /projects/{p}/members/{u}: 外すと、その人はプロジェクトの記憶を読めなくなる", async () => {
+  const db = newDb(); const call = client(db);
+  const { alice } = await setupBossAndAlice(call);
+  await call("POST", "/projects/p1/members", { key: ADMIN_KEY, json: { user_id: "alice", role: "member" } });
+  const saved = await call("POST", "/store", { key: ADMIN_KEY, json: { content: "p1の記憶", scope: "project", scope_id: "p1", category: "other", tags: ["t"] } });
+  assert.equal(saved.status, 200);
+  const id = saved.body.id;
+  assert.equal((await call("GET", `/memory/${id}`, { key: alice })).status, 200);
+  assert.equal((await call("GET", "/me", { key: alice })).body.projects.length, 1);
+  const r = await call("DELETE", "/projects/p1/members/alice", { key: ADMIN_KEY });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { message: "Member removed", project_id: "p1", user_id: "alice" });
+  assert.equal((await call("GET", `/memory/${id}`, { key: alice })).status, 404);
+  assert.deepEqual((await call("GET", "/me", { key: alice })).body.projects, []);
+  assert.equal((await db.all("SELECT 1 FROM project_members WHERE user_id = 'alice'")).length, 0);
+  const logs = (await call("GET", "/admin/audit-logs", { key: ADMIN_KEY })).body.logs.filter((l: any) => l.action === "remove_project_member");
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].resource_type, "project"); assert.equal(logs[0].resource_id, "p1");
+  assert.equal(logs[0].user_id, "admin");
+  assert.deepEqual(logs[0].details, { user_id: "alice" });
+  // 2 回目は 404 で、監査ログは増えない
+  assert.equal((await call("DELETE", "/projects/p1/members/alice", { key: ADMIN_KEY })).status, 404);
+  assert.equal((await call("DELETE", "/projects/p1/members/nobody", { key: ADMIN_KEY })).status, 404);
+  assert.equal((await call("GET", "/admin/audit-logs", { key: ADMIN_KEY })).body.logs.filter((l: any) => l.action === "remove_project_member").length, 1);
+});
+
+test("DELETE /projects/{p}/members/{u}: p1 の admin は外せる、member・ほかのプロジェクトの admin・キーなしは拒否", async () => {
+  const db = newDb(); const call = client(db);
+  const { alice } = await setupBossAndAlice(call);
+  const mk = async (id: string) => (await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id } })).body.api_key;
+  const padmin = await mk("padmin"); const other = await mk("other"); const mem = await mk("mem");
+  await call("POST", "/projects/p1/members", { key: ADMIN_KEY, json: { user_id: "padmin", role: "admin" } });
+  await call("POST", "/projects/p2/members", { key: ADMIN_KEY, json: { user_id: "other", role: "admin" } });
+  await call("POST", "/projects/p1/members", { key: ADMIN_KEY, json: { user_id: "mem", role: "member" } });
+  await call("POST", "/projects/p1/members", { key: ADMIN_KEY, json: { user_id: "alice", role: "member" } });
+  assert.equal((await call("DELETE", "/projects/p1/members/alice", { key: mem })).status, 403);
+  assert.equal((await call("DELETE", "/projects/p1/members/alice", { key: other })).status, 403);
+  assert.equal((await call("DELETE", "/projects/p1/members/alice", { key: alice })).status, 403);
+  assert.equal((await call("DELETE", "/projects/p1/members/alice", {})).status, 401);
+  assert.equal((await db.all("SELECT 1 FROM project_members WHERE user_id = 'alice'")).length, 1);
+  assert.equal((await call("DELETE", "/projects/p1/members/alice", { key: padmin })).status, 200);
+  // 全体の管理者（role=admin の利用者）は、どのプロジェクトのメンバーも外せる
+  const boss = (await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "boss2", role: "admin" } })).body.api_key;
+  assert.equal((await call("DELETE", "/projects/p1/members/mem", { key: boss })).status, 200);
+  // project_id の長さと NUL の検査
+  assert.equal((await call("DELETE", `/projects/${"x".repeat(129)}/members/alice`, { key: ADMIN_KEY })).status, 422);
+  assert.equal((await call("DELETE", "/projects/p%001/members/alice", { key: ADMIN_KEY })).status, 422);
+  assert.equal((await call("DELETE", "/projects/p1/members/a%00b", { key: ADMIN_KEY })).status, 422);
+});

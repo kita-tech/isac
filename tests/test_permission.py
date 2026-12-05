@@ -349,3 +349,28 @@ class TestUserAdmin:
         target = test_users["user_a"].user_id
         assert anonymous_client.patch(f"/admin/users/{target}", json={"role": "viewer"}).status_code == 401
         assert anonymous_client.delete(f"/admin/users/{target}").status_code == 401
+
+
+class TestRemoveMember:
+    """DELETE /projects/{project_id}/members/{user_id}（メンバーから外す）のテスト"""
+
+    def test_member_cannot_remove(self, admin_client: APIClient, user_a_client: APIClient, test_users: dict[str, UserInfo], project_with_both_users: str):
+        """プロジェクトの member は外せず 403。メンバーのまま"""
+        target = test_users["user_b"].user_id
+        assert user_a_client.delete(f"/projects/{project_with_both_users}/members/{target}").status_code == 403
+        members = admin_client.get(f"/projects/{project_with_both_users}/members").json()["members"]
+        assert target in [m["user_id"] for m in members]
+
+    def test_admin_can_remove_and_twice_is_404(self, admin_client: APIClient, user_b_client: APIClient, test_users: dict[str, UserInfo], project_with_both_users: str):
+        """管理者は外せる。外された人は記憶を読めず、もう一度外すと 404"""
+        target = test_users["user_b"].user_id
+        response = admin_client.delete(f"/projects/{project_with_both_users}/members/{target}")
+        assert response.status_code == 200, response.text
+        assert response.json() == {"message": "Member removed", "project_id": project_with_both_users, "user_id": target}
+        assert project_with_both_users not in [p["project_id"] for p in user_b_client.get("/me").json()["projects"]]
+        assert admin_client.delete(f"/projects/{project_with_both_users}/members/{target}").status_code == 404
+
+    def test_anonymous_gets_401(self, anonymous_client: APIClient, test_users: dict[str, UserInfo], project_with_user_a: str):
+        """キーなしは 401"""
+        target = test_users["user_a"].user_id
+        assert anonymous_client.delete(f"/projects/{project_with_user_a}/members/{target}").status_code == 401
