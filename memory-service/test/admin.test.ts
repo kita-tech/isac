@@ -40,25 +40,25 @@ const count = (db: SqliteDb, sql: string) => (db.raw.prepare(sql).get() as { n: 
 test("利用者の作成: API キーは応答でだけ返し、DB にはハッシュだけを置く。再発行すると古いキーは使えない", async () => {
   const db = newDb();
   const call = client(db);
-  const created = await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "alice" } });
+  const created = await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "alice@example.com" } });
   assert.equal(created.status, 200);
   const key: string = created.body.api_key;
   assert.match(key, /^isac_[A-Za-z0-9_-]{43}$/, "32 バイトの乱数の URL 用 Base64（Python 版と同じ形）");
-  const row = db.raw.prepare("SELECT api_key_hash, role, team_id FROM users WHERE id = 'alice'").get() as { api_key_hash: string; role: string; team_id: string | null };
+  const row = db.raw.prepare("SELECT api_key_hash, role, team_id FROM users WHERE id = 'alice@example.com'").get() as { api_key_hash: string; role: string; team_id: string | null };
   assert.deepEqual([row.api_key_hash, row.role, row.team_id], [await hashApiKey(key), "member", null]);
   assert.ok(!JSON.stringify(db.raw.prepare("SELECT * FROM users").all()).includes(key), "キーそのものは DB に無い");
   assert.ok(!JSON.stringify(db.raw.prepare("SELECT * FROM audit_logs").all()).includes(key), "監査ログにも無い");
   assert.ok(!JSON.stringify((await call("GET", "/admin/users", { key: ADMIN_KEY })).body).includes("api_key"), "一覧にハッシュを出さない");
   assert.equal((await call("GET", "/projects", { key })).status, 200);
 
-  const again = await call("POST", "/admin/users/alice/regenerate-key", { key: ADMIN_KEY });
+  const again = await call("POST", "/admin/users/alice@example.com/regenerate-key", { key: ADMIN_KEY });
   assert.notEqual(again.body.api_key, key);
   assert.equal((await call("GET", "/projects", { key })).status, 401);
   assert.equal((await call("GET", "/projects", { key: again.body.api_key })).status, 200);
   assert.deepEqual((db.raw.prepare("SELECT action, resource_id, user_id FROM audit_logs ORDER BY created_at").all() as any[]).map((r) => [r.action, r.resource_id, r.user_id]),
-    [["create_user", "alice", "admin"], ["regenerate_api_key", "alice", "admin"]]);
+    [["create_user", "alice@example.com", "admin"], ["regenerate_api_key", "alice@example.com", "admin"]]);
   // 重複は 409 で、監査ログも増えない
-  assert.equal((await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "alice" } })).status, 409);
+  assert.equal((await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "alice@example.com" } })).status, 409);
   assert.equal(count(db, "SELECT COUNT(*) AS n FROM audit_logs"), 2);
   assert.equal((await call("POST", "/admin/users/nobody/regenerate-key", { key: ADMIN_KEY })).status, 404);
   assert.equal(count(db, "SELECT COUNT(*) AS n FROM audit_logs"), 2);
@@ -84,7 +84,7 @@ test("外部キーは確かめない（Python 版と同じ）: 無いチーム�
     }
     applyMigrations(db, MIGRATIONS);
     const call = client(db);
-    assert.equal((await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "u", team_id: "no-such-team" } })).status, 200, `legacy=${legacy}`);
+    assert.equal((await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "u@example.com", team_id: "no-such-team" } })).status, 200, `legacy=${legacy}`);
     assert.equal((await call("POST", "/projects/p/members", { key: ADMIN_KEY, json: { user_id: "ghost" } })).status, 200, `legacy=${legacy}`);
     // 利用者の表に無いメンバーは、一覧（利用者と結合する）には出ない
     assert.deepEqual((await call("GET", "/projects/p/members", { key: ADMIN_KEY })).body, { project_id: "p", members: [] });
@@ -94,7 +94,7 @@ test("外部キーは確かめない（Python 版と同じ）: 無いチーム�
 test("取り込み: 形の合わない項目は飛ばし、残りを入れる。入れた記憶は検索に当たる（検索用の列を作る）。管理者だけ", async () => {
   const db = newDb();
   const call = client(db);
-  const member = (await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "m" } })).body.api_key;
+  const member = (await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "m@example.com" } })).body.api_key;
   assert.equal((await call("POST", "/import", { key: member, json: { memories: [] } })).status, 403);
 
   const good = { id: "keep0001", scope: "project", scope_id: "p", type: "decision", content: "インポートした決定", importance: 0.9, tags: ["imported"], metadata: { a: 1 }, created_by: "someone", created_at: "2025-01-02T03:04:05" };
@@ -149,8 +149,8 @@ test("自動の変更の抜き取り: 無作為に n 件。監査した変更は
     await call("POST", `/projects/${project}/members`, { key: ADMIN_KEY, json: { user_id: id } });
     return k;
   };
-  const alice = await key("alice", "p1");
-  const bob = await key("bob", "p2");
+  const alice = await key("alice@example.com", "p1");
+  const bob = await key("bob@example.com", "p2");
   for (let i = 0; i < 12; i++) assert.equal((await call("POST", "/store", { key: alice, actor: "auto", json: entry("p1", `記憶 ${i}`) })).status, 200);
   const q = "since=2020-01-01T00:00:00&actor=auto&kind=stored";
   assert.equal((await call("GET", `/auto-changes/sample?${q}&n=50`, { key: bob })).body.count, 0);
@@ -173,7 +173,7 @@ test("自動の変更の抜き取り: 無作為に n 件。監査した変更は
   assert.deepEqual([rest.count, rest.remaining_unaudited, rest.changes.some((ch: any) => ch.change_id === first)], [11, 0, false]);
   assert.deepEqual((await call("GET", "/auto-changes/audit-stats", { key: alice })).body,
     { audited: 1, correct: 0, wrong: 1, error_rate: 1, by_kind: { stored: { correct: 0, wrong: 1, error_rate: 1 } } });
-  assert.deepEqual(db.raw.prepare("SELECT kind, verdict, note, audited_by FROM auto_change_audits").all().map((r) => ({ ...r })), [{ kind: "stored", verdict: "wrong", note: "誤り", audited_by: "alice" }]);
+  assert.deepEqual(db.raw.prepare("SELECT kind, verdict, note, audited_by FROM auto_change_audits").all().map((r) => ({ ...r })), [{ kind: "stored", verdict: "wrong", note: "誤り", audited_by: "alice@example.com" }]);
 });
 
 test("期限切れの掃除: 期限の切れた記憶だけを消し、件数を監査ログに残す。認証なしの一覧（/categories）は鍵なしで読める", async () => {
@@ -191,4 +191,39 @@ test("期限切れの掃除: 期限の切れた記憶だけを消し、件数を
   const categories = await call("GET", "/categories");
   assert.equal(categories.status, 200);
   assert.ok(categories.body.categories.includes("operations"));
+});
+
+test("利用者の作成: ID はメールアドレスの形だけ。前後の空白を除き小文字にそろえる", async () => {
+  const call = client(newDb());
+  const post = (id: unknown) => call("POST", "/admin/users", { key: ADMIN_KEY, json: { id } });
+  const ok = await post(" Alice@Example.COM ");
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.user_id, "alice@example.com");
+  assert.equal((await post("alice@example.com")).status, 409, "大文字違いは同じ利用者");
+  assert.equal((await post("a.b+tag@sub.example.co.jp")).body.user_id, "a.b+tag@sub.example.co.jp");
+  for (const bad of ["alice", "alice@", "@example.com", "alice@example", "alice@.com", "alice@example.", "alice@ex..com",
+                     "a@b@example.com", "bob @example.com", "", "   ", "admin", "anonymous"]) {
+    const r = await post(bad);
+    assert.equal(r.status, 422, bad);
+    assert.equal(r.body.detail[0].msg, "ID はメールアドレスの形（例: alice@example.com）で指定する", bad);
+    assert.deepEqual(r.body.detail[0].loc, ["body", "id"], bad);
+  }
+  const local = (n: number) => "a".repeat(n - "@example.com".length) + "@example.com";
+  assert.equal((await post(local(128))).status, 200);
+  assert.equal((await post(local(129))).status, 422);
+  assert.equal((await post("İ" + local(127))).status, 422, "小文字にして 129 文字になる");
+});
+
+test("非メールの ID の既存ユーザーは、メンバーへの追加・編集・キーの再発行・削除ができる", async () => {
+  const db = newDb();
+  const call = client(db);
+  db.raw.prepare("INSERT INTO users (id, team_id, api_key_hash, role, created_at) VALUES (?, NULL, ?, 'member', ?)")
+    .run("legacy", await hashApiKey("key-legacy"), "2026-01-01T00:00:00");
+  assert.equal((await call("GET", "/projects", { key: "key-legacy" })).status, 200);
+  assert.equal((await call("POST", "/projects/p/members", { key: ADMIN_KEY, json: { user_id: "legacy" } })).status, 200);
+  assert.equal((await call("PATCH", "/admin/users/legacy", { key: ADMIN_KEY, json: { role: "viewer" } })).status, 200);
+  const regen = await call("POST", "/admin/users/legacy/regenerate-key", { key: ADMIN_KEY });
+  assert.equal(regen.status, 200);
+  assert.equal((await call("GET", "/projects", { key: regen.body.api_key })).status, 200);
+  assert.equal((await call("DELETE", "/admin/users/legacy", { key: ADMIN_KEY })).status, 200);
 });
