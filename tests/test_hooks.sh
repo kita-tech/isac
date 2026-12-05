@@ -1156,6 +1156,8 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/health"):
             return self._send(200, {"status": "ok"})
         q = parse_qs(urlparse(self.path).query)
+        if not urlparse(self.path).path.startswith("/context/"):
+            return self._send(200, {})
         with open(sys.argv[2], "a") as f:
             f.write("exclude_ids=" + ",".join(q.get("exclude_ids", [""])) + "\n")
         return self._send(200, {"project_decisions": [{"id": "get-1", "content": "GETの記憶", "importance": 0.9}], "total_tokens": 10})
