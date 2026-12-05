@@ -273,3 +273,118 @@ test("GET /memories: limit は 1〜100、offset は 0 以上。外れたら 422"
     assert.equal((await call("GET", `/memories?${qs}`, { key: ADMIN_KEY })).status, 200, qs);
   }
 });
+
+/** p1 に project の記憶を n 件入れる（/store）。入れた記憶の id を返す */
+async function seedMemories(call: ReturnType<typeof client>, project: string, contents: string[]): Promise<string[]> {
+  const ids: string[] = [];
+  for (const content of contents) {
+    const r = await call("POST", "/store", { key: ADMIN_KEY, json: { content, type: "decision", scope: "project", scope_id: project, category: "other", tags: ["t"] } });
+    ids.push(r.body.id);
+  }
+  return ids;
+}
+const exportOf = async (call: ReturnType<typeof client>, project: string) => (await call("GET", `/export/${project}`, { key: ADMIN_KEY })).body.memories as any[];
+const importTo = (call: ReturnType<typeof client>, project: string, memories: unknown, key = ADMIN_KEY) =>
+  call("POST", `/projects/${project}/import`, { key, json: { memories } });
+
+test("取り込み: 別のプロジェクトに新しい id で追加し、元の記憶は変えない", async () => {
+  const db = newDb(); const call = client(db);
+  const ids = await seedMemories(call, "p1", ["一つ目の決定", "二つ目の決定"]);
+  const before = db.raw.prepare("SELECT * FROM memories WHERE scope_id = 'p1' ORDER BY id").all();
+  const exported = await exportOf(call, "p1");
+  const r = await importTo(call, "p2", exported);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { imported: 2, skipped_duplicate: 0, skipped_scope: 0, skipped_invalid: 0, skipped_too_long: [] });
+  const rows = db.raw.prepare("SELECT * FROM memories WHERE scope_id = 'p2' ORDER BY content").all() as any[];
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    const src = exported.find((m) => m.content === row.content);
+    assert.ok(!ids.includes(row.id));
+    assert.deepEqual([row.scope, row.source, row.source_ref, row.created_by, row.created_at], ["project", "import", src.id, src.created_by, src.created_at]);
+    assert.equal(row.expires_at, null); // decision は期限なし
+    assert.ok(row.content_norm && row.tokens > 0);
+  }
+  assert.deepEqual(db.raw.prepare("SELECT * FROM memories WHERE scope_id = 'p1' ORDER BY id").all(), before);
+  const audit = JSON.parse((db.raw.prepare("SELECT details, resource_id FROM audit_logs WHERE action = 'import_memories_as_new'").get() as any).details);
+  assert.equal(audit.imported, 2); assert.equal(audit.project_id, "p2");
+});
+
+test("取り込み: 同じファイルを 2 回取り込むと、2 回目は全件が重複で飛ぶ。途中まで入った状態からは残りだけ入る", async () => {
+  const db = newDb(); const call = client(db);
+  await seedMemories(call, "p1", ["a1", "a2", "a3"]);
+  const file = await exportOf(call, "p1");
+  assert.equal((await importTo(call, "p2", file)).body.imported, 3);
+  const second = (await importTo(call, "p2", file)).body;
+  assert.deepEqual([second.imported, second.skipped_duplicate], [0, 3]);
+  assert.equal((db.raw.prepare("SELECT count(*) AS n FROM memories WHERE scope_id = 'p2'").get() as any).n, 3);
+  await seedMemories(call, "p3", ["b1", "b2", "b3"]);
+  const file2 = await exportOf(call, "p3");
+  assert.equal((await importTo(call, "p2", [file2[0]])).body.imported, 1);
+  const rest = (await importTo(call, "p2", file2)).body;
+  assert.deepEqual([rest.imported, rest.skipped_duplicate], [2, 1]);
+});
+
+test("取り込み: 同じ本文の中に同じ元の id が 2 回あれば 1 件だけ入る", async () => {
+  const db = newDb(); const call = client(db);
+  await seedMemories(call, "p1", ["重複"]);
+  const [m] = await exportOf(call, "p1");
+  const r = (await importTo(call, "p2", [m, m])).body;
+  assert.deepEqual([r.imported, r.skipped_duplicate], [1, 1]);
+  assert.equal((db.raw.prepare("SELECT count(*) AS n FROM memories WHERE scope_id = 'p2'").get() as any).n, 1);
+});
+
+test("取り込み: global・team の記憶は skipped_scope、形の合わない項目は skipped_invalid、長すぎる項目は skipped_too_long", async () => {
+  const db = newDb(); const call = client(db);
+  const base = { scope: "project", scope_id: "p1", type: "work", content: "本文", created_by: "x", created_at: "2025-01-01T00:00:00" };
+  const r = await importTo(call, "p2", [
+    { ...base, id: "g1", scope: "global", scope_id: null },
+    { ...base, id: "t1", scope: "team", scope_id: "team1" },
+    { ...base, id: "bad", content: 1 },
+    "文字列",
+    { ...base, id: "long", content: "あ".repeat(10001) },
+    { ...base, id: "ok" },
+  ]);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { imported: 1, skipped_duplicate: 0, skipped_scope: 2, skipped_invalid: 2, skipped_too_long: ["long"] });
+  assert.equal((db.raw.prepare("SELECT source_ref FROM memories WHERE scope_id = 'p2'").get() as any).source_ref, "ok");
+});
+
+test("取り込み: 廃止済みの同じ元の id の記憶しか無ければ、重複とみなさず入れる", async () => {
+  const db = newDb(); const call = client(db);
+  await seedMemories(call, "p1", ["廃止される"]);
+  const file = await exportOf(call, "p1");
+  await importTo(call, "p2", file);
+  db.raw.prepare("UPDATE memories SET deprecated = 1 WHERE scope_id = 'p2'").run();
+  const r = (await importTo(call, "p2", file)).body;
+  assert.deepEqual([r.imported, r.skipped_duplicate], [1, 0]);
+});
+
+test("取り込み: 全体の管理者だけ。プロジェクトの admin・member は 403。memories が配列でなければ 422。project_id の検査", async () => {
+  const db = newDb(); const call = client(db);
+  const { alice } = await setupBossAndAlice(call);
+  const pa = (await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "padmin" } })).body.api_key;
+  await call("POST", "/projects/p2/members", { key: ADMIN_KEY, json: { user_id: "padmin", role: "admin" } });
+  await call("POST", "/projects/p2/members", { key: ADMIN_KEY, json: { user_id: "alice", role: "member" } });
+  assert.equal((await importTo(call, "p2", [], alice)).status, 403);
+  assert.equal((await importTo(call, "p2", [], pa)).status, 403);
+  assert.equal((await call("POST", "/projects/p2/import", { json: { memories: [] } })).status, 401);
+  assert.equal((await importTo(call, "p2", "配列でない")).status, 422);
+  assert.equal((await call("POST", "/projects/p2/import", { key: ADMIN_KEY, json: {} })).status, 422);
+  assert.equal((await importTo(call, "p".repeat(129), [])).status, 422);
+  assert.equal((await importTo(call, "p%00x", [])).status, 422);
+  assert.equal((await importTo(call, "p2", [])).status, 200);
+});
+
+test("取り込み: 51 件以上でも全部入る（50 件ずつ書く）", async () => {
+  const db = newDb(); const call = client(db);
+  const items = Array.from({ length: 120 }, (_, i) => ({ id: `src${i}`, scope: "project", scope_id: "p1", type: "work", content: `記憶 ${i}` }));
+  assert.equal((await importTo(call, "p2", items)).body.imported, 120);
+});
+
+test("今の POST /import は、同じ id の記憶を上書きし、新しい id を作らない", async () => {
+  const db = newDb(); const call = client(db);
+  const item = { id: "same0001", scope: "project", scope_id: "p1", type: "work", content: "最初" };
+  await call("POST", "/import", { key: ADMIN_KEY, json: { memories: [item] } });
+  assert.deepEqual((await call("POST", "/import", { key: ADMIN_KEY, json: { memories: [{ ...item, content: "上書き" }] } })).body, { imported: 1 });
+  assert.deepEqual(db.raw.prepare("SELECT id, content, source FROM memories").all().map((r: any) => ({ ...r })), [{ id: "same0001", content: "上書き", source: null }]);
+});

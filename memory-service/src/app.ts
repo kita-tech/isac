@@ -9,6 +9,7 @@ import { auditAutoChange, auditStats, autoChanges, autoChangesSample, autoChange
 import { getContext, postContext } from "./routes/context";
 import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, removeProjectMember, suggestProject } from "./routes/projects";
 import { batchOperations } from "./routes/batch";
+import { importAsNew } from "./routes/import_new";
 import { getMe } from "./routes/me";
 import { listMemories } from "./routes/list";
 import { getMemory } from "./routes/memory";
@@ -85,6 +86,7 @@ export function createApp(): Hono<AppEnv> {
   app.post("/cleanup", cleanupExpired);
   app.get("/export/:project_id", exportMemories);
   app.post("/import", importMemories);
+  app.post("/projects/:project_id/import", importAsNew);
 
   // 登録してある経路に、違うメソッドで来たら 405、末尾に / を付けて来たら 307（FastAPI と同じ）。Hono はどちらも「無い経路」として扱う
   const registered = app.routes.filter((r) => r.method !== "ALL").map((r) => ({

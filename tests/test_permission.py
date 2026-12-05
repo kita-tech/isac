@@ -376,6 +376,26 @@ class TestRemoveMember:
         assert anonymous_client.delete(f"/projects/{project_with_user_a}/members/{target}").status_code == 401
 
 
+class TestImportAsNew:
+    """POST /projects/{project_id}/import（新しい記憶として取り込む）の権限テスト"""
+
+    def test_member_and_project_admin_get_403(self, admin_client: APIClient, user_a_client: APIClient, test_users: dict[str, UserInfo], project_with_user_a: str):
+        """プロジェクトの member も admin も 403。全体の管理者は 200"""
+        body = {"memories": []}
+        assert user_a_client.post(f"/projects/{project_with_user_a}/import", json=body).status_code == 403
+        # プロジェクトの admin にしても、取り込みは全体の管理者だけ
+        admin_client.delete(f"/projects/{project_with_user_a}/members/{test_users['user_a'].user_id}")
+        admin_client.post(f"/projects/{project_with_user_a}/members", json={"user_id": test_users["user_a"].user_id, "role": "admin"})
+        assert user_a_client.post(f"/projects/{project_with_user_a}/import", json=body).status_code == 403
+        response = admin_client.post(f"/projects/{project_with_user_a}/import", json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["imported"] == 0
+
+    def test_anonymous_gets_401(self, anonymous_client: APIClient, project_with_user_a: str):
+        """キーなしは 401"""
+        assert anonymous_client.post(f"/projects/{project_with_user_a}/import", json={"memories": []}).status_code == 401
+
+
 class TestListMemories:
     """GET /memories（記憶の一覧）の権限テスト"""
 

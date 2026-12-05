@@ -222,15 +222,32 @@ export async function exportMemories(c: Ctx): Promise<Response> {
 }
 
 /** 1 回の batch に入れる取り込みの件数（D1 は 1 回の batch の大きさに限りがある） */
-const IMPORT_CHUNK = 50;
+export const IMPORT_CHUNK = 50;
 const isStringOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
-const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+export const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** 取り込む 1 件を検査して値にしたもの（GET /export の memories の 1 件と同じ形） */
+export interface ImportItem {
+  id: string;
+  scope: string;
+  scope_id: string | null;
+  type: string;
+  content: string;
+  summary: string | null;
+  importance: number;
+  metadata: Record<string, unknown>;
+  category: string | null;
+  tags: string[];
+  created_by: string | null;
+  created_at: string;
+}
 
 /**
- * 取り込む 1 件を、書き込む文にする。形の合わない項目は null を返して飛ばす（Python 版は、型の合わない値もそのまま
- * 書き込んでいた。読むときに 500 になる記憶ができるので、ここで断る。§13）。
+ * 取り込む 1 件を検査して値にする。形の合わない項目は null を返して飛ばす（Python 版は、型の合わない値もそのまま
+ * 書き込んでいた。読むときに 500 になる記憶ができるので、ここで断る。§13）。長さの上限を超える項目も null
+ * （超えたことは importTooLong で別に数える）。
  */
-function importStatement(m: unknown, userId: string): Statement | null {
+export function parseImportItem(m: unknown, userId: string): ImportItem | null {
   if (!isPlainObject(m)) return null;
   const get = (key: string, fallback: unknown) => (Object.prototype.hasOwnProperty.call(m, key) ? m[key] : fallback);
   const id = get("id", generateId());
@@ -263,13 +280,21 @@ function importStatement(m: unknown, userId: string): Statement | null {
   if (!Array.isArray(tags) || !tags.every((t) => typeof t === "string")) return null;
   // タグは先頭の 10 個まで（/store・PATCH と同じ。11 個以上あっても、記憶ごと飛ばさない）
   tags = tags.slice(0, MAX_TAGS);
-  const derived = derivedColumns(content, tags as string[]);
+  return { id, scope: scope as string, scope_id: scopeId, type: type as string, content, summary, importance, metadata,
+    category: category as string | null, tags: tags as string[], created_by: createdBy, created_at: createdAt };
+}
+
+/** 取り込む 1 件を、同じ id を置き換える書き込みの文にする（形が合わない・長すぎる項目は null） */
+function importStatement(m: unknown, userId: string): Statement | null {
+  const item = parseImportItem(m, userId);
+  if (!item) return null;
+  const derived = derivedColumns(item.content, item.tags);
   return {
     sql: `INSERT OR REPLACE INTO memories
           (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at, tokens, content_norm, tags_norm)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    params: [id, scope, scopeId, type, content, summary, importance, JSON.stringify(metadata), category, JSON.stringify(tags), createdBy, createdAt,
-      defaultExpiresAt(type as string, metadata), derived.tokens, derived.content_norm, derived.tags_norm],
+    params: [item.id, item.scope, item.scope_id, item.type, item.content, item.summary, item.importance, JSON.stringify(item.metadata), item.category,
+      JSON.stringify(item.tags), item.created_by, item.created_at, defaultExpiresAt(item.type, item.metadata), derived.tokens, derived.content_norm, derived.tags_norm],
   };
 }
 
@@ -277,7 +302,7 @@ function importStatement(m: unknown, userId: string): Statement | null {
  * 取り込む項目のどれかが、保存（/store・PATCH）と同じ長さの上限を超えているか。超えた項目は入れない
  * （入れると、その記憶の行が D1 の SQL 文の大きさの上限を超えて、書き出しを戻せなくなる）。
  */
-function importTooLong(m: Record<string, unknown>): boolean {
+export function importTooLong(m: Record<string, unknown>): boolean {
   const longer = (value: unknown, max: number) => typeof value === "string" && pyLen(value) > max;
   if (typeof m.content === "string" && contentTooLong(m.content)) return true;
   if (longer(m.id, MAX_ID_LENGTH) || longer(m.scope_id, MAX_ID_LENGTH) || longer(m.created_by, MAX_ID_LENGTH)) return true;
