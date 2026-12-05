@@ -712,20 +712,56 @@ setup_mcp_servers() {
         context7 -- npx -y @upstash/context7-mcp
 }
 
-# Superpowers（Claude Code のプラグイン。ISAC では必須）が入っているかを確かめる。
-# 入っていなければ警告と入れ方を出すだけで、自分では入れない（組織の設定から同期される人がいるのと、プラグインの導入は本人が決めるため）。
+# Superpowers（Claude Code のプラグイン。ISAC では必須）が入っていて、有効になっているかを確かめる。
+# 入っていなければ警告と入れ方、無効なら警告と有効にするコマンドを出すだけで、自分では変えない（組織の設定から同期される人がいるのと、プラグインの導入は本人が決めるため）。
 # 名前は superpowers@<マーケットプレイス>（例: superpowers@claude-plugins-official、組織からの同期は superpowers@synced）。
+# claude plugin list --json の enabled を見る（欄が無ければ有効とみなす。別のプロジェクトにだけ入れたもの＝projectPath が今のディレクトリと違うものは数えない）。
+# jq が無い・--json が使えない（古い CLI）・JSON の配列 1 つとして読めないときは、文字の一覧の見出し（❯ <名前>）と Status の行で見る。
 # claude が無い・claude plugin list が失敗したときは何も言わずに進む（init を止めない）。常に 0 を返す
 check_superpowers() {
     command -v claude &>/dev/null || return 0
-    local list
-    list=$(claude plugin list 2>/dev/null) || return 0
-    if printf '%s\n' "${list}" | grep -Eq '(^|[^[:alnum:]_-])superpowers@'; then
-        echo -e "  ${GREEN}✓${NC} Superpowers plugin: installed"
-    else
-        echo -e "  ${YELLOW}⚠${NC} Superpowers plugin not found (required by ISAC)"
-        echo "    Install it in Claude Code: /plugin install superpowers@claude-plugins-official"
+    local list state=""
+    if command -v jq &>/dev/null && list=$(claude plugin list --json 2>/dev/null); then
+        # enabled ＝有効なものがある、disabled:<id> ＝入っているが全部無効、missing ＝無い。配列 1 つでなければ空（文字の一覧で判定する）
+        state=$(printf '%s\n' "${list}" | jq -rs --arg here "${PWD}" --arg here_p "$(pwd -P)" '
+            if length != 1 or (.[0] | type) != "array" then empty else
+              [.[0][] | select(type == "object" and ((.id // "") | type == "string") and ((.id // "") | startswith("superpowers@")))
+                      | select(.projectPath == null or .projectPath == $here or .projectPath == $here_p)] as $sp
+              | if ($sp | length) == 0 then "missing"
+                elif any($sp[]; .enabled != false) then "enabled"
+                else "disabled:" + $sp[0].id end
+            end' 2>/dev/null) || state=""
     fi
+    if [ -z "${state}" ]; then
+        list=$(claude plugin list 2>/dev/null) || return 0
+        # 見出しの行（先頭の記号を除くと <名前>@<場所> だけ）ごとに区切り、superpowers@ の見出しの下の Status に disabled があれば無効
+        state=$(printf '%s\n' "${list}" | awk '
+            { line = $0; sub(/^[^[:alnum:]]*/, "", line); sub(/[[:space:]]+$/, "", line) }
+            line ~ /^[^[:space:]]+@[^[:space:]]+$/ {
+                cur = (line ~ /^superpowers@/) ? line : ""
+                if (cur != "") { n++; id[n] = cur; st[n] = "enabled" }
+                next
+            }
+            cur != "" && line ~ /^Status:/ && line ~ /disabled/ { st[n] = "disabled" }
+            END {
+                if (n == 0) { print "missing"; exit }
+                for (i = 1; i <= n; i++) if (st[i] == "enabled") { print "enabled"; exit }
+                print "disabled:" id[1]
+            }')
+    fi
+    case "${state}" in
+        enabled)
+            echo -e "  ${GREEN}✓${NC} Superpowers plugin: installed"
+            ;;
+        disabled:*)
+            echo -e "  ${YELLOW}⚠${NC} Superpowers plugin is disabled (required by ISAC)"
+            echo "    Enable it: claude plugin enable ${state#disabled:}"
+            ;;
+        *)
+            echo -e "  ${YELLOW}⚠${NC} Superpowers plugin not found (required by ISAC)"
+            echo "    Install it in Claude Code: /plugin install superpowers@claude-plugins-official"
+            ;;
+    esac
     return 0
 }
 

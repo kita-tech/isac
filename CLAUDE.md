@@ -14,7 +14,7 @@ Claude Code CLI + Memory Service による軽量開発支援システム
 - **フレームワーク**: Hono（Memory Service。Node 24 + Node 標準の `node:sqlite`）
 - **データベース**: SQLite（Cloudflare で動かす場合は D1）
 - **コンテナ**: Docker
-- **Superpowers**（Claude Code のプラグイン。**必須**）: 設計（brainstorming）→ 計画（writing-plans）→ 実装（subagent-driven-development / executing-plans）→ レビュー（requesting-code-review）の流れに使う。入れ方は Claude Code の中で `/plugin install superpowers@claude-plugins-official`（claude.ai の組織から同期される場合は `superpowers@synced` の名前で入っている）。`isac init` は `.claude/` を作る・再同期するときに入っているかを確かめ、無ければ入れ方を出す（`claude` が無いときは確かめない）
+- **Superpowers**（Claude Code のプラグイン。**必須**）: 設計（brainstorming）→ 計画（writing-plans）→ 実装（subagent-driven-development / executing-plans）→ レビュー（requesting-code-review）の流れに使う。入れ方は Claude Code の中で `/plugin install superpowers@claude-plugins-official`（claude.ai の組織から同期される場合は `superpowers@synced` の名前で入っている）。`isac init` は `.claude/` を作る・再同期するときに入っていて有効かを確かめ（`claude plugin list --json` の `enabled`）、無ければ入れ方、無効なら有効にするコマンド（`claude plugin enable superpowers@…`）を出す（`claude` が無いときは確かめない）
 
 ### MCP サーバー
 
