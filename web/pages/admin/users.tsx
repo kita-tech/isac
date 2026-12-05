@@ -273,13 +273,15 @@ function CreateUserCard({ teams, onCreated }: { teams: Team[]; onCreated: (userI
         <CardDescription>API キーは作ったときに一度だけ表示されます。</CardDescription>
       </CardHeader>
       <CardContent>
-        {/* noValidate: ブラウザの email の検査で送信を止めず、エラーは画面の文で出す */}
-        <form noValidate onSubmit={onSubmit} className="grid grid-cols-1 items-end gap-4 md:grid-cols-4">
+        <form onSubmit={onSubmit} className="grid grid-cols-1 items-end gap-4 md:grid-cols-4">
           <div className="flex flex-col gap-2">
             <Label htmlFor="new-user-id">ID（メールアドレス）</Label>
             <Input
               id="new-user-id"
-              type="email"
+              // type="email" にしない（ブラウザが国際化ドメインを punycode に変えたり、入力中の空白を消したりするため）。形の検査は onSubmit で行う
+              type="text"
+              inputMode="email"
+              autoComplete="off"
               value={id}
               disabled={busy}
               onChange={(e) => setId(e.target.value)}
