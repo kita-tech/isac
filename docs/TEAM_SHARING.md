@@ -340,8 +340,10 @@ $W secret put MEMORY_SERVICE_URL --name isac-web   # 6.2 で出た Memory Servic
 D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Service のデプロイ → 管理画面のビルドとデプロイを順に流す。
 途中で失敗したら、その後ろは流さない（スキーマの更新に失敗したら、新しいコードは出ない）。
 
-> ⚠️ **未確認**: ワークフローは、本番では一度も流していない（2026-12-05 時点）。手元で確かめたのは、本番用の設定を作るスクリプトのテスト
-> （`tests/test_make_prod_wrangler.py`）と、「main に入っているか」の判定のコマンドだけ。最初のタグで、Actions の画面と 6.5・6.7 の確認をすること。
+> ✅ **本番で確かめた（2026-12-05）**: タグ `v2026.12.05` で、すべてのステップが通った（スキーマの更新は「当てるものが無い」で終わり、
+> Memory Service と管理画面の新しい版が出た）。その後、`/health` が `healthy`・`auth_required: true`、キーなしの検索が 401、管理画面のログイン画面が 200、
+> でたらめなキーのログインが 401（管理画面から Memory Service に届いている）ことを確かめた。権限は下の 2 つで足りた。
+> ⚠️ まだ確かめていないこと: 増えたマイグレーションを当てる場合、`main` に入っていないコミットのタグで止まること（手元の git では判定を確認済み）、Actions の画面からの手動の実行。
 
 - **main に入っていないコミットは出さない**: タグを打ったコミットが `main` に含まれていなければ、何もせずに失敗する（作業ブランチに誤って打ったタグを出さない）。
 - **テストは流さない**（個人で使う前提。`main` に入れる前に手元で `bash tests/run_all_tests.sh` を通しておく）。
@@ -354,17 +356,18 @@ D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Ser
 **最初に 1 回やること**:
 
 1. Cloudflare のダッシュボードで API トークンを作る（My Profile → API Tokens → Create Token → Custom token）。権限は次の 2 つだけにし、
-   対象のアカウントを 6.2 と同じものに絞る（⚠️ この 2 つで足りるかは未確認。足りなければ、失敗したステップのエラーに出る権限を足す）。
+   対象のアカウントを 6.2 と同じものに絞る（✅ この 2 つで足りることを本番で確認）。
    - Account → Workers Scripts → Edit
    - Account → D1 → Edit
    アカウントが 1 つだけのときは、対象を選ぶ欄が出ず「すべてのアカウント」になる（それでよい。後でほかのアカウントに招待されて加わると、
    そちらにも効くようになるので、そのときは作り直して対象を絞る）。IP アドレスでは絞らない（GitHub Actions の IP は決まっていない）。
-2. GitHub のリポジトリの Settings → Secrets and variables → Actions に、次の 3 つを入れる（値はリポジトリ・ファイルに書かない）。
+2. GitHub のリポジトリの Settings → Secrets and variables → Actions の **Secrets** の Repository secrets に、次の 3 つを入れる
+   （Variables ではない。ワークフローは `secrets.…` で読む。値はリポジトリ・ファイルに書かない）。
    | 名前 | 値 |
    |------|-----|
    | `CLOUDFLARE_API_TOKEN` | 1. で作ったトークン |
-   | `CLOUDFLARE_ACCOUNT_ID` | ダッシュボードの Workers & Pages の画面の右に出る Account ID |
-   | `D1_DATABASE_ID` | 手元の `memory-service/wrangler.prod.toml` の `database_id`（UUID の形でなければ、ワークフローが止まる） |
+   | `CLOUDFLARE_ACCOUNT_ID` | ダッシュボードの Workers & Pages の画面の右に出る Account ID（`npx wrangler whoami` でも出る） |
+   | `D1_DATABASE_ID` | 手元の `memory-service/wrangler.prod.toml` の `database_id`。ダッシュボードの「ストレージとデータベース」→「D1 SQL データベース」→ `isac-memory` にも出る（UUID の形でなければ、ワークフローが止まる） |
 
 **デプロイする**:
 
