@@ -426,9 +426,10 @@ test("保存から 1 年たった決定・知見に「要確認」の印を付�
   insert("dec", "decision"); insert("know", "knowledge"); insert("work", "work"); insert("dep", "decision", "deprecated=1");
   insert("checked", "decision", `review_checked_at='${new Date().toISOString().slice(0, 19)}'`);
   db.execScript(`INSERT INTO memories (id, scope, scope_id, type, content, created_at) VALUES ('new', 'project', 'aged', 'decision', '新しい決定', '${new Date().toISOString().slice(0, 19)}')`);
+  backfillDerivedColumns(db); // 直接入れた行には検索用の列が無い。一致する記憶だけが入るので、埋めておく
   resetAgedCheckForTest();
   const call = client(db, { REQUIRE_AUTH: "false" });
-  const context = await call("GET", "/context/aged?query=x");
+  const context = await call("GET", "/context/aged?query=dec");
   assert.equal(context.status, 200);
   const flags = () => Object.fromEntries((db.raw.prepare("SELECT id, review_flag FROM memories").all() as { id: string; review_flag: string | null }[]).map((r) => [r.id, r.review_flag]));
   assert.deepEqual(flags(), { dec: "needs_review", know: "needs_review", work: null, dep: null, checked: null, new: null });

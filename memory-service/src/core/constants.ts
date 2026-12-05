@@ -29,6 +29,8 @@ export const MAX_DATETIME_LENGTH = 64;
 export const BATCH_MAX_OPERATIONS = 50;
 export const SEARCH_MAX_CANDIDATES = 5000;
 export const CONTEXT_MAX_CANDIDATES = 2000;
+/** /context の exclude_ids の件数の上限（1 つは MAX_ID_LENGTH 文字まで）。ID を SQL に入れず、アプリの中で外すので D1 のバインドの上限には当たらない */
+export const CONTEXT_MAX_EXCLUDE_IDS = 500;
 export const CONTEXT_MAX_QUERY_LENGTH = 20000;
 export const CONTEXT_CATEGORY_BONUS = 5.0;
 export const BUDGET_PER_ITEM_RATIO = 0.5;

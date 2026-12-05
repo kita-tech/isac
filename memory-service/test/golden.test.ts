@@ -75,6 +75,8 @@ const MODELS: Record<string, V.Model> = {
 for (const [name, model] of Object.entries(MODELS)) {
   each(`validate ${name}`, inputs.validate_cases[name], golden.validate[name], (input: unknown) => {
     const r = V.validate<Record<string, unknown>>(model, input);
+    // ContextRequest の exclude_ids・record_access は、Python 版の後で足した項目（正解データに無い）。test/context.test.ts が確かめる
+    if (r.ok && name === "ContextRequest") { delete r.value.exclude_ids; delete r.value.record_access; }
     return r.ok ? { ok: true, value: r.value } : { ok: false, errors: r.errors.map((e) => ({ type: e.type, loc: e.loc, msg: e.msg })) };
   });
 }
