@@ -351,7 +351,7 @@ D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Ser
 - **1 本ずつ流す**（続けてタグを打っても、前のデプロイが終わってから次が始まる）。
 - **Worker の secret（`ADMIN_API_KEY`・`SESSION_SECRET`・`MEMORY_SERVICE_URL`）も、デプロイのたびに GitHub の値で入れる**（`wrangler deploy --secrets-file`）。
   手で `secret put` する手順は要らない。D1 のスキーマ更新より前に値を確かめ（`scripts/make-worker-secrets.py`）、無い・空、前後に空白や改行がある、
-  `SESSION_SECRET` が 32 文字未満、`MEMORY_SERVICE_URL` が `https://` で始まらない、のどれかなら、D1 も Worker も変えずに止まる（エラーには名前だけが出て、値は出ない）。
+  `SESSION_SECRET` が 32 文字未満、`MEMORY_SERVICE_URL` が `https://` で始まらない・空白や `?`・`#` を含む・ポートが正しくない、のどれかなら、D1 も Worker も変えずに止まる（エラーには名前だけが出て、値は出ない）。
   GitHub の `SESSION_SECRET` を変えると、次のデプロイで全員のログインが切れる（値はめったに変えない前提）。
   ⚠️ `--secrets-file` で既存の同じ名前の secret が上書きされることは、最初のタグで確かめる（`wrangler deploy --dry-run` で、2 つの Worker とも secret として渡ることは確認した）。
 - 本番用の設定（`wrangler.prod.toml`）は、ワークフローの中で、リポジトリの `wrangler.toml` の `database_id` だけを置き換えて作る
@@ -366,8 +366,9 @@ D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Ser
    - Account → D1 → Edit
    アカウントが 1 つだけのときは、対象を選ぶ欄が出ず「すべてのアカウント」になる（それでよい。後でほかのアカウントに招待されて加わると、
    そちらにも効くようになるので、そのときは作り直して対象を絞る）。IP アドレスでは絞らない（GitHub Actions の IP は決まっていない）。
-2. GitHub のリポジトリの Settings → Secrets and variables → Actions の **Secrets** の Repository secrets に、次の 3 つを入れる
-   （Variables ではない。ワークフローは `secrets.…` で読む。値はリポジトリ・ファイルに書かない）。`MEMORY_SERVICE_URL` だけは **Variables** に入れる（秘密ではない。ワークフローは `vars.…` で読む）。
+2. GitHub のリポジトリの Settings → Secrets and variables → Actions に、次の 6 つを入れる。種類が「Secrets」の 5 つは **Secrets** タブの Repository secrets に
+   （ワークフローは `secrets.…` で読む。値はリポジトリ・ファイルに書かない）、`MEMORY_SERVICE_URL` だけは **Variables** タブの Repository variables に入れる
+   （秘密ではない。ワークフローは `vars.…` で読む。Secrets に入れると読めず、ワークフローが「MEMORY_SERVICE_URL がありません」で止まる）。
    | 名前 | 種類 | 値 |
    |------|------|-----|
    | `CLOUDFLARE_API_TOKEN` | Secrets | 1. で作ったトークン |

@@ -61,6 +61,20 @@ def test_rejects_bad_url(M, url):
         M.build_secrets({**GOOD, "MEMORY_SERVICE_URL": url})
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["https://exa mple.com", "https://x.dev:99999", "https://x.dev?a=1", "https://x.dev#f", "https://x.dev/?a=1#f"],
+)
+def test_rejects_url_that_breaks_path_join(M, url):
+    # 管理画面は「URL + パス」で呼ぶので、途中の空白・不正なポート・クエリ・フラグメントがあるとデプロイは通ってもログインが 502 になる
+    with pytest.raises(ValueError, match="MEMORY_SERVICE_URL"):
+        M.build_secrets({**GOOD, "MEMORY_SERVICE_URL": url})
+
+
+def test_accepts_url_with_valid_port(M):
+    M.build_secrets({**GOOD, "MEMORY_SERVICE_URL": "https://x.dev:8443"})
+
+
 def test_accepts_url_with_path_and_trailing_slash(M):
     _, web = M.build_secrets({**GOOD, "MEMORY_SERVICE_URL": "https://x.example/base/"})
     assert web["MEMORY_SERVICE_URL"] == "https://x.example/base/"

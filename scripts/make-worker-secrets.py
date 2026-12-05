@@ -39,9 +39,17 @@ def build_secrets(env: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str
     values = {name: _check_common(name, env.get(name)) for name in MEMORY_NAMES + WEB_NAMES}
     if len(values["SESSION_SECRET"]) < SESSION_SECRET_MIN_LENGTH:
         raise ValueError(f"SESSION_SECRET は {SESSION_SECRET_MIN_LENGTH} 文字以上にしてください")
-    url = urlsplit(values["MEMORY_SERVICE_URL"])
+    raw_url = values["MEMORY_SERVICE_URL"]
+    url = urlsplit(raw_url)
+    try:
+        url.port  # 範囲外・数字でないポートは ValueError
+    except ValueError:
+        raise ValueError("MEMORY_SERVICE_URL のポートが正しくありません") from None
     if url.scheme != "https" or not url.hostname:
         raise ValueError("MEMORY_SERVICE_URL は https:// で始まる URL にしてください")
+    # 管理画面は「URL + パス」で呼ぶので、空白・クエリ・フラグメントがあると呼び出し先が壊れる
+    if any(c.isspace() for c in raw_url) or url.query or url.fragment or "?" in raw_url or "#" in raw_url:
+        raise ValueError("MEMORY_SERVICE_URL に空白・? ・# を入れないでください")
     return {n: values[n] for n in MEMORY_NAMES}, {n: values[n] for n in WEB_NAMES}
 
 
