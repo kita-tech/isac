@@ -14,7 +14,7 @@ Claude Code CLI + Memory Service による軽量開発支援システム
 - **フレームワーク**: Hono（Memory Service。Node 24 + Node 標準の `node:sqlite`）
 - **データベース**: SQLite（Cloudflare で動かす場合は D1）
 - **コンテナ**: Docker
-- **Superpowers**（Claude Code のプラグイン。**必須**）: 設計（brainstorming）→ 計画（writing-plans）→ 実装（subagent-driven-development / executing-plans）→ レビュー（requesting-code-review）の流れに使う。入れ方は Claude Code の中で `/plugin install superpowers@claude-plugins-official`（claude.ai の組織から同期される場合は `superpowers@synced` の名前で入っている）。`isac init` は入っているかを確かめ、無ければ入れ方を出す
+- **Superpowers**（Claude Code のプラグイン。**必須**）: 設計（brainstorming）→ 計画（writing-plans）→ 実装（subagent-driven-development / executing-plans）→ レビュー（requesting-code-review）の流れに使う。入れ方は Claude Code の中で `/plugin install superpowers@claude-plugins-official`（claude.ai の組織から同期される場合は `superpowers@synced` の名前で入っている）。`isac init` は `.claude/` を作る・再同期するときに入っているかを確かめ、無ければ入れ方を出す（`claude` が無いときは確かめない）
 
 ### MCP サーバー
 
@@ -269,7 +269,7 @@ Memory Service で認証を有効にしても動く。フックは `.claude/hook
 
 ISACのスキルは必ず `isac-` プレフィックスを付けること（他のコマンドとの競合回避）。
 
-設計・計画・実装・コードレビューは ISAC のスキルではなく、Superpowers（brainstorming・writing-plans・subagent-driven-development・requesting-code-review など）と組み込みの `/code-review` を使う（2026-12-05 に、これらと重なっていた `/isac-autopilot`・`/isac-review`・`/isac-code-review`・旧 `/isac-pr-review`・`/isac-notion-design` を廃止し、`/isac-pr-review-v2` を `/isac-pr-review` に改名した。設計は [docs/superpowers/specs/2026-12-05-skill-cleanup-design.md](docs/superpowers/specs/2026-12-05-skill-cleanup-design.md)）。
+設計・計画・実装・コードレビューは ISAC のスキルではなく（PR の徹底レビューだけは `/isac-pr-review`）、Superpowers（brainstorming・writing-plans・subagent-driven-development・requesting-code-review など）と組み込みの `/code-review` を使う（2026-12-05 に、これらと重なっていた `/isac-autopilot`・`/isac-review`・`/isac-code-review`・旧 `/isac-pr-review`・`/isac-notion-design` を廃止し、`/isac-pr-review-v2` を `/isac-pr-review` に改名した。設計は [docs/superpowers/specs/2026-12-05-skill-cleanup-design.md](docs/superpowers/specs/2026-12-05-skill-cleanup-design.md)）。
 
 | スキル名 | 用途 |
 |---------|------|
@@ -461,8 +461,8 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 4. **Claude Code CLI ファースト**: CLI の機能を最大限活用
 5. **セキュリティ**: 機密情報は自動フィルタリング
 6. **CLAUDE.mdを必ずコンテキストに含める**: ルール、規約、決定事項が集約されている
-7. **懐疑的な観点を含める**: PR レビュー（`/isac-pr-review`）には、懐疑的な観点を必ず含めること（お勧め）
-8. **correctness は実行で確かめ、設計判断は brainstorming で人と詰める**: 後述「レビューの限界と実行検証」を守ること（お勧め）
+7. **懐疑的な観点を含める**: PR レビュー（`/isac-pr-review`）には、懐疑的な観点を含める（お勧め）
+8. **correctness は実行で確かめ、設計判断は brainstorming で人と詰める**: 後述「レビューの限界と実行検証」に沿う（お勧め）
 9. **AI は推奨する、決定は人間が下す**: レビューや設計の相談（`/isac-pr-review`・Superpowers の brainstorming 等）での AI の結論は *推奨* であって *チームの決定* ではない。AI の推奨を `type=decision` として自動保存しない（人間が決めていないものが「決定事項」として権威を持って想起されるのを防ぐ）。決定として残すのは人間が明示的に `/isac-decide` で確定した時のみ（＝記憶に "決定" として出るものは必ず人間が著者）。「AI による PR のマージ禁止」と同型の原則。経緯は [docs/archive/DESIGN_isac-review-agents.md](docs/archive/DESIGN_isac-review-agents.md) §11（廃止した `/isac-review` の設計書。この原則の考え方は今も有効）。
    **例外（記憶の自動整理。2026-12-01 に `/isac-decide` で確定）**: AI は人の決定を廃止しない。ただし次は自動で行う。
    (1) より新しい人の決定が同じ論点を覆している場合の古い決定の置き換え（独立した検証者の同意と、引用の機械的な確認が要る）

@@ -125,13 +125,14 @@ claude
 3. **MCPサーバーの自動登録**
    - `notion`（Notion のページを読む）と `context7`（ライブラリドキュメント参照）を `~/.claude.json` に登録
    - `.isac.secrets.yaml` があれば、そのAPIキーを使用して登録
+   - 続けて、Superpowers のプラグインが入っているかを確かめる（無ければ入れ方を出す。`.claude/` を作る・再同期するときだけ。`claude` が無いときは確かめない）
 
 4. **シークレット管理**
    - `.isac.secrets.yaml.example` をテンプレートとして生成
    - `.gitignore` に `.isac.secrets.yaml` を自動追記
    - プロジェクトごとに `.isac.secrets.yaml` でMCPのAPIキーを管理可能（詳細は [CLAUDE.md](CLAUDE.md) を参照）
 
-5. **Memory Service 接続確認**と、**Superpowers のプラグインが入っているかの確認**（無ければ入れ方を出す）
+5. **Memory Service 接続確認**
 
 6. **既存プロジェクトでの再実行（`.claude/` がすでにある場合）**
    - `~/.isac/` に増えたスキル・Workflow・Hooks・Agents へのリンクを追加する（`isac update` で新しいスキルが入ったときに実行）
