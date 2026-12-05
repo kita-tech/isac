@@ -318,7 +318,7 @@ class TestUserAdmin:
 
     def _make_user(self, admin_client: APIClient, unique_scope_id: str) -> str:
         """使い捨ての利用者を作って ID を返す"""
-        user_id = f"tmp-{unique_scope_id}"[:60]
+        user_id = f"tmp-{unique_scope_id}"[:48].lower() + "@example.com"
         response = admin_client.post("/admin/users", json={"id": user_id, "role": "member"})
         assert response.status_code == 200, response.text
         return user_id

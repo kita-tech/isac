@@ -2297,7 +2297,7 @@ class TestAdmin:
 
     def test_create_user(self):
         """ユーザーを作成できる"""
-        user_id = f"test-user-{uuid.uuid4().hex[:8]}"
+        user_id = f"test-user-{uuid.uuid4().hex[:8]}@example.com"
         response = requests.post(f"{BASE_URL}/admin/users", json={
             "id": user_id,
             "role": "member"
@@ -2313,7 +2313,7 @@ class TestAdmin:
     def test_list_users(self):
         """ユーザー一覧を取得できる"""
         # テスト用ユーザーを作成
-        user_id = f"list-user-{uuid.uuid4().hex[:8]}"
+        user_id = f"list-user-{uuid.uuid4().hex[:8]}@example.com"
         requests.post(f"{BASE_URL}/admin/users", json={
             "id": user_id,
             "role": "member"
@@ -2331,7 +2331,7 @@ class TestAdmin:
     def test_regenerate_api_key(self):
         """APIキーを再生成できる"""
         # まずユーザーを作成
-        user_id = f"regen-user-{uuid.uuid4().hex[:8]}"
+        user_id = f"regen-user-{uuid.uuid4().hex[:8]}@example.com"
         create_response = requests.post(f"{BASE_URL}/admin/users", json={
             "id": user_id,
             "role": "member"
@@ -2387,7 +2387,7 @@ class TestAdmin:
     def test_add_project_member(self):
         """プロジェクトにメンバーを追加できる"""
         # まずユーザーを作成
-        user_id = f"member-user-{uuid.uuid4().hex[:8]}"
+        user_id = f"member-user-{uuid.uuid4().hex[:8]}@example.com"
         requests.post(f"{BASE_URL}/admin/users", json={
             "id": user_id,
             "role": "member"
@@ -2407,7 +2407,7 @@ class TestAdmin:
     def test_list_project_members(self):
         """プロジェクトメンバー一覧を取得できる"""
         # ユーザーとプロジェクトメンバーを作成
-        user_id = f"list-member-{uuid.uuid4().hex[:8]}"
+        user_id = f"list-member-{uuid.uuid4().hex[:8]}@example.com"
         requests.post(f"{BASE_URL}/admin/users", json={
             "id": user_id,
             "role": "member"
@@ -3004,14 +3004,15 @@ class TestFieldLengthLimits:
         """利用者・チーム・プロジェクトのメンバーの ID は 128 文字まで"""
         tag = uuid.uuid4().hex[:8]
         fit = lambda prefix: prefix + tag + "x" * (128 - len(prefix) - len(tag))
-        assert requests.post(f"{BASE_URL}/admin/users", json={"id": fit("u")}).status_code == 200
-        assert requests.post(f"{BASE_URL}/admin/users", json={"id": fit("u") + "x"}).status_code == 422
-        assert requests.post(f"{BASE_URL}/admin/users", json={"id": f"u2{tag}", "team_id": "t" * 129}).status_code == 422
+        email = lambda n: tag + "a" * (n - len(tag) - len("@example.com")) + "@example.com"
+        assert requests.post(f"{BASE_URL}/admin/users", json={"id": email(128)}).status_code == 200
+        assert requests.post(f"{BASE_URL}/admin/users", json={"id": email(129)}).status_code == 422
+        assert requests.post(f"{BASE_URL}/admin/users", json={"id": f"u2{tag}@example.com", "team_id": "t" * 129}).status_code == 422
         assert requests.post(f"{BASE_URL}/admin/teams", json={"id": fit("t"), "name": "n" * 128}).status_code == 200
         assert requests.post(f"{BASE_URL}/admin/teams", json={"id": fit("t") + "x", "name": "n"}).status_code == 422
         assert requests.post(f"{BASE_URL}/admin/teams", json={"id": f"t2{tag}", "name": "n" * 129}).status_code == 422
-        assert requests.post(f"{BASE_URL}/projects/{fit('p')}/members", json={"user_id": fit("u")}).status_code == 200
-        assert requests.post(f"{BASE_URL}/projects/{fit('p')}x/members", json={"user_id": fit("u")}).status_code == 422
+        assert requests.post(f"{BASE_URL}/projects/{fit('p')}/members", json={"user_id": email(128)}).status_code == 200
+        assert requests.post(f"{BASE_URL}/projects/{fit('p')}x/members", json={"user_id": email(128)}).status_code == 422
         assert requests.post(f"{BASE_URL}/projects/{fit('p')}/members", json={"user_id": "u" * 129}).status_code == 422
 
     def test_nul_is_removed_from_every_field(self):
@@ -3039,8 +3040,8 @@ class TestFieldLengthLimits:
         r = requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "store", "entry": self._entry(content="まと\x00めて", scope_id=pid)}]})
         assert r.status_code == 200 and self._get(r.json()["results"][0]["id"])["content"] == "まとめて"
         # 管理の ID と、URL の中のプロジェクト ID
-        uid = f"u{uuid.uuid4().hex[:8]}"
-        assert requests.post(f"{BASE_URL}/admin/users", json={"id": uid + "\x00"}).json()["user_id"] == uid
+        uid = f"u{uuid.uuid4().hex[:8]}@example.com"
+        assert requests.post(f"{BASE_URL}/admin/users", json={"id": uid.replace("@", "\x00@")}).json()["user_id"] == uid
         assert requests.post(f"{BASE_URL}/projects/{pid}%00x/members", json={"user_id": uid}).status_code == 422
 
 
@@ -4714,7 +4715,7 @@ class TestSharedScopeWrite:
     def team_user(self, admin_client):
         team = f"team-{uuid.uuid4().hex[:6]}"
         assert admin_client.post("/admin/teams", json={"id": team, "name": team}).status_code == 200
-        uid = f"tu-{uuid.uuid4().hex[:6]}"
+        uid = f"tu-{uuid.uuid4().hex[:6]}@example.com"
         r = admin_client.post("/admin/users", json={"id": uid, "team_id": team, "role": "member"})
         assert r.status_code == 200, r.text
         from conftest import APIClient
@@ -4739,7 +4740,7 @@ class TestSharedScopeWrite:
         assert len(found(client)) == 1
 
     def test_viewer_cannot_write_global(self, admin_client):
-        uid = f"viewer-{uuid.uuid4().hex[:6]}"
+        uid = f"viewer-{uuid.uuid4().hex[:6]}@example.com"
         r = admin_client.post("/admin/users", json={"id": uid, "role": "viewer"})
         assert r.status_code == 200, r.text
         from conftest import APIClient
