@@ -346,7 +346,7 @@ D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Ser
 > ⚠️ まだ確かめていないこと: 増えたマイグレーションを当てる場合、`main` に入っていないコミットのタグで止まること（手元の git では判定を確認済み）、Actions の画面からの手動の実行。
 
 - **main に入っていないコミットは出さない**: タグを打ったコミットが `main` に含まれていなければ、何もせずに失敗する（作業ブランチに誤って打ったタグを出さない）。
-- **テストは流さない**（個人で使う前提。`main` に入れる前に手元で `bash tests/run_all_tests.sh` を通しておく）。
+- **テストは流さない**（`main` に入る前に、PR の CI（`.github/workflows/test.yml`）がテストを流し、通らない PR はマージできない）。
 - **1 本ずつ流す**（続けてタグを打っても、前のデプロイが終わってから次が始まる）。
 - Worker の secret（`ADMIN_API_KEY`・`SESSION_SECRET`・`MEMORY_SERVICE_URL`）はデプロイしても消えないので、ワークフローでは扱わない。
 - 本番用の設定（`wrangler.prod.toml`）は、ワークフローの中で、リポジトリの `wrangler.toml` の `database_id` だけを置き換えて作る

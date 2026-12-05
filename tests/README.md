@@ -336,7 +336,8 @@ bash tests/run_all_tests.sh --help
 
 # 利用可能なオプション
 --quick        # Hook + 統合テスト + Todoテストのみ（pytest不要）
---api-only     # APIテストのみ
+--api-only     # APIテスト・権限テストと、単体・Cloudflare 版・管理画面のテスト（Hook・統合・Todo・CLI・Workflow 以外）
+--pytest-only  # APIテストと権限テスト（pytest）のみ。単体・Cloudflare 版・管理画面は流さない（CI でジョブを分けるのに使う）
 --hooks-only   # Hookテストのみ
 --integration  # 統合テストのみ
 --todo-only    # Todoテストのみ
@@ -344,8 +345,23 @@ bash tests/run_all_tests.sh --help
 --worker-only  # Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要）
 --web-only     # 管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要）
 --workflows-only  # Workflowスタブ実走テストのみ（node必要。無ければ SKIPPED と表示。Docker は起動しない）
+--cli-only     # CLIテストのみ
+--strict       # SKIPPED（道具が無くて流せなかったテスト）が 1 つでもあれば失敗にする（CI で使う。ほかのオプションと一緒に付ける）
 --coverage     # Memory Service のカバレッジを出す（HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ）
 ```
+
+## CI（GitHub Actions）
+
+`main` 向けの PR（作成・push のたび）と `main` への push で、`.github/workflows/test.yml` がテストを流す。
+テストの種類ごとのジョブ（`--pytest-only`・`--unit-only`・`--worker-only`・`--web-only`・`--hooks-only`・`--integration`・`--todo-only`・
+`--cli-only`・`--workflows-only`。どれも `--strict` を付ける）を同時に流し、合わせてオプションなしの `run_all_tests.sh` と同じテストになる。
+まとめのジョブ `all-tests` は、テストのジョブがすべて成功したときだけ成功する。`main` のブランチの保護は `all-tests` だけを必須にしているので
+（管理者にも効く）、どれかが落ちた PR はマージできない。
+
+- テストの種類を足したときは、`test.yml` の matrix にオプションを足す（ブランチの保護は直さなくてよい）。`test_cli.sh` のテスト19.10 が、
+  matrix にそろっているか・`--strict` が付いているか・`all-tests` があるかを確かめる
+- 同じ PR で新しく push すると、前の実行は止まる
+- CI だけで落ちるときは、手元の環境の前提（`~/.isac`・nvm など）に頼っている所を疑う。テストを飛ばす・弱めて通さない
 
 ## トラブルシューティング
 
