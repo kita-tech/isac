@@ -93,6 +93,16 @@ export function safeNext(next: string | null | undefined): string {
     return '/';
   }
   if (url.origin !== NEXT_BASE) return '/';
-  if (url.pathname === '/login' || url.pathname.startsWith('/login/')) return '/';
-  return url.pathname + url.search + url.hash;
+  // . や .. を畳んだ後の経路が // や /\ で始まると、ブラウザはスキームなしの外のサイトとして扱う
+  const result = url.pathname + url.search + url.hash;
+  if (!/^\/(?![/\\])/.test(result)) return '/';
+  // ログイン画面には戻さない（エンコードした /%6cogin も。デコードできない経路は /）
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname).toLowerCase();
+  } catch {
+    return '/';
+  }
+  if (path === '/login' || path.startsWith('/login/')) return '/';
+  return result;
 }

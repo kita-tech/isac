@@ -99,6 +99,18 @@ describe('ログイン後の戻り先', () => {
       '/\u0000/x',
       '/\u007f',
       '/%2e%2e/login',
+      // . や .. を畳んだ後に // で始まる（ブラウザはスキームなしの外のサイトとして扱う）
+      '/.//evil.com',
+      '/a/..//evil.com',
+      '/..//evil.com',
+      '/./\\evil.com',
+      '/%2e//evil.com',
+      '/x/%2e%2e//evil.com',
+      // エンコードしたログイン画面
+      '/%6cogin',
+      '/%4C%4FGIN',
+      '/%6cogin?next=/',
+      '/%zz',
     ]) {
       expect(safeNext(bad)).toBe('/');
     }
