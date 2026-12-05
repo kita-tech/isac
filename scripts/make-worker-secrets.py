@@ -14,6 +14,7 @@ JSON にするのは、.env 形式だと wrangler が値の $VAR を展開して
 import json
 import os
 import sys
+import unicodedata
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
@@ -29,7 +30,8 @@ def _check_common(name: str, value: str | None) -> str:
         raise ValueError(f"{name} がありません（GitHub の Secrets／Variables を確かめてください）")
     if value != value.strip():
         raise ValueError(f"{name} の前後に空白か改行があります")
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+    # Cc（C0・DEL・C1）と行・段落の区切り（U+2028・U+2029）
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in value):
         raise ValueError(f"{name} に制御文字があります")
     return value
 
@@ -47,6 +49,8 @@ def build_secrets(env: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str
         raise ValueError("MEMORY_SERVICE_URL のポートが正しくありません") from None
     if url.scheme != "https" or not url.hostname:
         raise ValueError("MEMORY_SERVICE_URL は https:// で始まる URL にしてください")
+    if url.username is not None or url.password is not None:
+        raise ValueError("MEMORY_SERVICE_URL にユーザー名・パスワード（…@）を入れないでください")
     # 管理画面は「URL + パス」で呼ぶので、空白・クエリ・フラグメントがあると呼び出し先が壊れる
     if any(c.isspace() for c in raw_url) or url.query or url.fragment or "?" in raw_url or "#" in raw_url:
         raise ValueError("MEMORY_SERVICE_URL に空白・? ・# を入れないでください")

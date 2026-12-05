@@ -350,8 +350,8 @@ D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Ser
 - **テストは流さない**（`main` に入る前に、PR の CI（`.github/workflows/test.yml`）がテストを流し、通らない PR はマージできない）。
 - **1 本ずつ流す**（続けてタグを打っても、前のデプロイが終わってから次が始まる）。
 - **Worker の secret（`ADMIN_API_KEY`・`SESSION_SECRET`・`MEMORY_SERVICE_URL`）も、デプロイのたびに GitHub の値で入れる**（`wrangler deploy --secrets-file`）。
-  手で `secret put` する手順は要らない。D1 のスキーマ更新より前に値を確かめ（`scripts/make-worker-secrets.py`）、無い・空、前後に空白や改行がある、
-  `SESSION_SECRET` が 32 文字未満、`MEMORY_SERVICE_URL` が `https://` で始まらない・空白や `?`・`#` を含む・ポートが正しくない、のどれかなら、D1 も Worker も変えずに止まる（エラーには名前だけが出て、値は出ない）。
+  手で `secret put` する手順は要らない。D1 のスキーマ更新より前に値を確かめ（`scripts/make-worker-secrets.py`）、無い・空、前後に空白や改行・途中に制御文字がある、
+  `SESSION_SECRET` が 32 文字未満、`MEMORY_SERVICE_URL` が `https://` で始まらない・空白や `?`・`#`・ユーザー名とパスワード（`…@`）を含む・ポートが正しくない、のどれかなら、D1 も Worker も変えずに止まる（エラーには名前だけが出て、値は出ない）。
   GitHub の `SESSION_SECRET` を変えると、次のデプロイで全員のログインが切れる（値はめったに変えない前提）。
   ⚠️ `--secrets-file` で既存の同じ名前の secret が上書きされることは、最初のタグで確かめる（`wrangler deploy --dry-run` で、2 つの Worker とも secret として渡ることは確認した）。
 - 本番用の設定（`wrangler.prod.toml`）は、ワークフローの中で、リポジトリの `wrangler.toml` の `database_id` だけを置き換えて作る
@@ -375,10 +375,14 @@ D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Ser
    | `CLOUDFLARE_ACCOUNT_ID` | Secrets | ダッシュボードの Workers & Pages の画面の右に出る Account ID（`npx wrangler whoami` でも出る） |
    | `D1_DATABASE_ID` | Secrets | 手元の `memory-service/wrangler.prod.toml` の `database_id`。ダッシュボードの「ストレージとデータベース」→「D1 SQL データベース」→ `isac-memory` にも出る（UUID の形でなければ、ワークフローが止まる） |
    | `ADMIN_API_KEY` | Secrets | Memory Service の共有の管理者キー（十分に長いランダムな値。例: `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`） |
-   | `SESSION_SECRET` | Secrets | 管理画面のクッキーを暗号化する鍵（32 文字以上。例: `openssl rand -base64 48 \| tr -d '\n'`。控えなくてよい） |
+   | `SESSION_SECRET` | Secrets | 管理画面のクッキーを暗号化する鍵（32 文字以上。作り方は表の下。控えなくてよい） |
    | `MEMORY_SERVICE_URL` | **Variables** | Memory Service の URL（`https://isac-memory.<アカウント>.workers.dev`） |
 
-   値を貼るときは、前後に空白や改行を入れない（入っているとワークフローが止まる）。
+   `SESSION_SECRET` は次で作れる（出た 1 行をそのまま貼る）。値を貼るときは、前後に空白や改行を入れない（入っているとワークフローが止まる）。
+
+   ```bash
+   openssl rand -base64 48 | tr -d '\n'; echo
+   ```
 
    **手で `secret put` して動かしていた本番から移るとき**: `ADMIN_API_KEY` は今の値を入れる（変えなければ、誰にも影響しない）。
    `SESSION_SECRET` は今の値を控えていないので新しく作って入れる（最初の自動デプロイで、全員のログインが 1 回切れる）。`MEMORY_SERVICE_URL` は今の URL を入れる。

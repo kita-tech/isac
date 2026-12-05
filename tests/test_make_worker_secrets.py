@@ -71,6 +71,12 @@ def test_rejects_url_that_breaks_path_join(M, url):
         M.build_secrets({**GOOD, "MEMORY_SERVICE_URL": url})
 
 
+@pytest.mark.parametrize("url", ["https://user:pw@x.dev", "https://user@x.dev", "https://:pw@x.dev"])
+def test_rejects_url_with_credentials(M, url):
+    with pytest.raises(ValueError, match="MEMORY_SERVICE_URL"):
+        M.build_secrets({**GOOD, "MEMORY_SERVICE_URL": url})
+
+
 def test_accepts_url_with_valid_port(M):
     M.build_secrets({**GOOD, "MEMORY_SERVICE_URL": "https://x.dev:8443"})
 
@@ -87,7 +93,7 @@ def test_rejects_surrounding_whitespace(M, name, wrap):
         M.build_secrets({**GOOD, name: wrap(GOOD[name])})
 
 
-@pytest.mark.parametrize("bad", ["a\x00b" + "a" * 30, "a\nb" + "a" * 30, "a\x7fb" + "a" * 30, "a\x1bb" + "a" * 30])
+@pytest.mark.parametrize("bad", ["a\x85b" + "a" * 30, "a\u2028b" + "a" * 30, "a\u2029b" + "a" * 30, "a\x00b" + "a" * 30, "a\nb" + "a" * 30, "a\x7fb" + "a" * 30, "a\x1bb" + "a" * 30])
 def test_rejects_control_chars_inside(M, bad):
     with pytest.raises(ValueError, match="ADMIN_API_KEY"):
         M.build_secrets({**GOOD, "ADMIN_API_KEY": bad})

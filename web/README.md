@@ -125,7 +125,7 @@ W=../memory-service/node_modules/.bin/wrangler       # Memory Service のデプ�
 $W deploy -c dist/ssr/wrangler.json               # 出力に管理画面の URL が出る
 # 下の 2 つは手でデプロイするときだけ（タグでの自動デプロイを使うなら、GitHub に入れた値がデプロイのたびに入る）
 openssl rand -base64 48 | tr -d '\n' | $W secret put SESSION_SECRET --name isac-web   # 32 文字以上のランダムな値。控えなくてよい
-$W secret put MEMORY_SERVICE_URL --name isac-web  # https://isac-memory.<アカウント>.workers.dev（Service Binding を使うなら要らない）
+$W secret put MEMORY_SERVICE_URL --name isac-web  # https://isac-memory.<アカウント>.workers.dev（Service Binding を使うなら要らない。ただしタグでの自動デプロイでは必須で、無いと止まる）
 ```
 
 - secret は入れたときから効く。更新の後は `npx vite build` と `$W deploy -c dist/ssr/wrangler.json` だけを流す。

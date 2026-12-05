@@ -10,4 +10,5 @@ database_name = "isac-memory"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
-# ADMIN_API_KEY は `wrangler secret put ADMIN_API_KEY` で入れる（このファイルには書かない）
+# ADMIN_API_KEY はこのファイルには書かない。タグでの自動デプロイでは GitHub の Secrets の値がデプロイのたびに入る（docs/TEAM_SHARING.md の 6.8）。
+# 手でデプロイするときは `wrangler secret put ADMIN_API_KEY` で入れる
