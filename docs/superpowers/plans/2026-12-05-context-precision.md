@@ -344,7 +344,7 @@ docker build -t isac-memory:eval-after memory-service
 ```
 
 - [ ] **Step 2: ケースを作り、版ごとに流す**（`MEMORY_SERVICE_URL=http://localhost:8301`）
-  - `python3 scripts/eval-context-cases.py --transcripts ~/.claude/projects/-home-kita-develop-isac --project-id isac`
+  - `python3 scripts/eval-context-cases.py --transcripts ~/.claude/projects/-home-<user>-develop-isac --project-id isac`
   - `before`（eval-before）、`after-none`（eval-after・`--min-score 0 --min-ratio 0 --min-weight 0`）、しきい値の候補（eval-after。たとえば `--min-score` 1・2・3、`--min-ratio` 0.3・0.5、`--min-weight` 1・1.5・2。候補は `after-none` の `debug` の点数の分布を見て決め、ledger に理由を書く）を、それぞれ `--label ... --save` で流す
   - 繰り返し: `before` と `after-none` を `--sequence --save` でも流す
   Expected: どの実行もエラー 0 件

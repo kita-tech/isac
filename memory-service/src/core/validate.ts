@@ -199,9 +199,9 @@ const minScore: FieldSpec = { field: { kind: "float", ge: 0 }, nullable: true };
 const minRatio: FieldSpec = { field: { kind: "float", ge: 0, le: 1 }, nullable: true };
 const minWeight: FieldSpec = { field: { kind: "float", ge: 0 }, nullable: true };
 
-/** GET /context の exclude_ids（カンマ区切りの文字列）を ID の並びにして検査する。空の要素は捨てる。エラーの loc は ["exclude_ids"(, 位置)] */
+/** GET /context の exclude_ids（カンマ区切りの文字列）を ID の並びにして検査する。各要素の前後の空白を落とし、空の要素は捨てる。エラーの loc は ["exclude_ids"(, 位置)] */
 export function parseExcludeIdsQuery(raw: string | null): Validated<string[]> {
-  const parts = (raw ?? "").split(",").filter((part) => part !== "");
+  const parts = (raw ?? "").split(",").map((part) => part.trim()).filter((part) => part !== "");
   const result = validate<{ exclude_ids: string[] }>({ exclude_ids: excludeIds }, { exclude_ids: parts });
   return result.ok ? { ok: true, value: result.value.exclude_ids, fieldsSet: result.fieldsSet } : result;
 }

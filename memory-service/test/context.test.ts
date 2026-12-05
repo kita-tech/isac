@@ -85,6 +85,9 @@ test("exclude_ids の記憶は入らない（POST と GET）", async () => {
   // 空の要素は捨てる
   const empties = await call("GET", `/context/p?query=${encodeURIComponent("デプロイ")}&exclude_ids=,${a},,${b},`);
   assert.deepEqual(ids(empties.body.project_decisions), [c]);
+  // カンマの前後の空白は落とす（「a, b」でも 2 つとも外れる）
+  const spaced = await call("GET", `/context/p?query=${encodeURIComponent("デプロイ")}&exclude_ids=${encodeURIComponent(` ${a} , ${b} `)}`);
+  assert.deepEqual(ids(spaced.body.project_decisions), [c]);
   // 全部外せば層は空
   const none = await call("POST", "/context/p", { json: { query: "デプロイ", exclude_ids: [a, b, c] } });
   assert.deepEqual(none.body.project_decisions, []);
@@ -245,7 +248,7 @@ test("min_ratio の基準は外す前の最上位（exclude_ids で最上位を�
   assert.deepEqual(ids(kept.body.project_decisions).sort(), [b, c].sort());
 });
 
-test("min_weight は一致した語の重みの合計（部品の語だけの一致は 0.5 と数える）", async () => {
+test("min_weight は一致した語の重みの合計（部品の語 1 つだけの一致は 0.5 と数える）", async () => {
   const call = client(newDb());
   const x = await store(call, "bravo だけ", { type: "decision" });
   const y = await store(call, "alpha だけ", { type: "decision" });

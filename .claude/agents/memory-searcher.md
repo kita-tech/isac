@@ -48,7 +48,7 @@ isac-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id=
 ```bash
 isac-curl -s "http://localhost:8100/context/{project_id}?query={query}&max_tokens=2000"
 ```
-クエリに一致した記憶だけを層ごとに返す（一致が無い層は空。部品の語 1 つだけの弱い一致も入らない）。全部の層が空（`total_tokens` が 0）なら、
+クエリに一致した記憶だけを層ごとに返す（一致が無い層は空。部品の語 1 つだけの弱い一致も入らない）。全部の層が空（各層の件数の合計が 0）なら、
 記憶が無いとは限らないので、1 のキーワード検索（`/search`）で探し直す。
 
 ### 6. 使用中タグ一覧

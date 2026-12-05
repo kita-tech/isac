@@ -137,7 +137,7 @@ fi
 現在のクエリに関連するコンテキストを取得（プロンプトのたびにフックが注入するものと同じ層）:
 
 `/context` は、クエリに一致した記憶だけを返す。一致が無い層は空で、一致が弱い記憶（既定では、部品の語 1 つだけに一致したもの）も入らない
-（関係の薄い記憶を埋め合わせに入れない）。全部の層が空なら `total_tokens` が 0 になる。そのときや、広く探したいときは、上の「記憶の検索」（`/search`）を使う。
+（関係の薄い記憶を埋め合わせに入れない）。全部の層が空（各層の件数の合計が 0）のときや、広く探したいときは、上の「記憶の検索」（`/search`）を使う。
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
@@ -150,7 +150,7 @@ RESULT=$(isac-curl -s --get "$MEMORY_URL/context/$PROJECT_ID" \
 
 if ! printf '%s\n' "$RESULT" | jq -e '.global_knowledge' > /dev/null 2>&1; then
     echo "❌ コンテキストの取得に失敗しました"
-elif [ "$(printf '%s\n' "$RESULT" | jq -r '.total_tokens')" = "0" ]; then
+elif [ "$(printf '%s\n' "$RESULT" | jq '[.global_knowledge, .team_knowledge, .project_decisions, .project_recent, .my_todos] | map(length) | add')" = "0" ]; then
     echo "クエリに一致する記憶はありませんでした（/context は一致しない層を空にする）。広く探すときは /search を使う。"
 else
     echo "## 📚 コンテキスト"
