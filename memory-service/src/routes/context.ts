@@ -2,7 +2,8 @@
 //
 // 層ごとの候補は、id・トークン数・カテゴリ・「語ごとの一致の印」だけを DB から受け取る（本文は読まない）。
 // クエリに一致した記憶（カテゴリ指定のときはそのカテゴリの記憶も）だけを入れ、一致が無い層は空にする（埋め合わせはしない）。
-// 順位を付けた後、exclude_ids の記憶を外し、予算内の選択をアプリの中で行い、選ばれた記憶と、短くするために中身が要る記憶だけ本文を読む（§5）。
+// 順位を付けた後、しきい値（min_score・min_ratio・min_weight。自分の todo の層とカテゴリが一致した記憶には当てない）で弱い一致を落とし、
+// exclude_ids の記憶を外し、予算内の選択をアプリの中で行い、選ばれた記憶と、短くするために中身が要る記憶だけ本文を読む（§5）。
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
 import { type BudgetPick, perItemLimit, planWithinBudget } from "../core/budget";
 import { CONTEXT_CATEGORY_BONUS, CONTEXT_MAX_CANDIDATES, CONTEXT_MIN_RATIO, CONTEXT_MIN_SCORE, CONTEXT_MIN_WEIGHT } from "../core/constants";

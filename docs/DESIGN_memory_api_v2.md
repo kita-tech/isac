@@ -106,6 +106,11 @@ todo の有効期限の不具合（未完了の todo が 30 日で消える）�
   （`abridged` に方法を入れる）。1 行目から機械的に作った要約は質が低いので使わない。1 件は層の予算の半分まで。
 - 書き手に長さを決めた要約を書かせるのは、自動要約の PR で行う（Memory Service に LLM を組み込まない方針のまま、要約の質を上げる）。
 
+> 注（2026-12-05）: この後、`/context` は一致が無い層に先頭の記憶を埋め合わせに入れるのをやめ（一致が無い層は空）、弱い一致を落とすしきい値
+> （`min_score`・`min_ratio`・`min_weight`。既定は `min_weight` 1）と、同じセッションで注入済みの記憶を外す `exclude_ids`、
+> 使われた回数を数えない `record_access: false` を足した。設計は [superpowers/specs/2026-12-05-context-precision-design.md](superpowers/specs/2026-12-05-context-precision-design.md)、
+> 今の動きは [MEMORY_SERVICE.md](MEMORY_SERVICE.md)「GET / POST /context/{project_id}」。
+
 ## 移行
 
 - 項目の追加は `ALTER TABLE ... ADD COLUMN`（既存の方式）。既存の記憶は `source` 等が NULL、`provisional` が 0、`revision` が 1。

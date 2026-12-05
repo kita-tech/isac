@@ -289,11 +289,15 @@ GET /search?query={検索文字列}&scope_id={プロジェクトID}
 
 ```
 GET  /context/{project_id}?query=...
-POST /context/{project_id}   本文: {"query": "...", "max_tokens": 2000, "session_id": "...", "owner": "...", "debug": false}
+POST /context/{project_id}   本文: {"query": "...", "max_tokens": 2000, "session_id": "...", "owner": "...", "debug": false,
+                                    "exclude_ids": [], "record_access": true, "min_score": null, "min_ratio": null, "min_weight": null}
 ```
 
-プロンプトに注入する記憶を、層ごとのトークン予算の中で選んで返す。`owner` を渡すと、その人の未完了の todo のうちクエリに
-一致するものを `my_todos` に入れる。`debug: true` で各記憶に `score` と `matched_terms` を付ける。
+プロンプトに注入する記憶を、層ごとのトークン予算の中で選んで返す。クエリに一致した記憶だけを入れ、一致が無い層は空にする
+（`/search` と違い、重要度順の一覧で埋め合わせない）。一致の弱い記憶はしきい値（`min_score`・`min_ratio`・`min_weight`。省略・`null` は
+サーバーの既定で、`min_weight` 1 だけが当たる。`0` で当てない）で落とす。`exclude_ids` の記憶は外し（GET はカンマ区切り）、
+`record_access: false` なら使われた回数を数えない。`owner` を渡すと、その人の未完了の todo のうちクエリに
+一致するものを `my_todos` に入れる。`debug: true` で各記憶に `score`・`matched_terms`・`weight` を付ける。
 予算に入りきらない記憶は、書き手が書いた要約に置き換えるか先頭から切り詰めて入れる（`abridged`。全文は `GET /memory/{id}`）。
 
 ### 要確認の印とフィードバック

@@ -194,6 +194,7 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
 3. Memory Service の /context API をコール（POST。プロンプト全文・セッションID・git の user.email と、
        │   このセッションで注入済みの記憶の ID（exclude_ids）を渡す）
        │
+       │   どの層も、クエリに一致した記憶だけを取る（一致が無い層は空。弱い一致はしきい値で落とす）
        ├──→ Global Knowledge を取得（15%）
        ├──→ Team Knowledge を取得（15%）
        ├──→ Project Decisions を取得（30%）
@@ -220,10 +221,11 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
 セッションごとの手元のファイル `~/.isac/state/context-injected/<session_id>`（1 行に 1 つ。`.claude/hooks/_injected.sh`）に足し、
 次のプロンプトでは、その ID を `/context` の `exclude_ids` に渡す（新しい 500 件まで。Memory Service にはプロンプトごとに書かない）。
 
-- セッション ID が無い入力、`/` や `..`・空白を含む、または 128 文字を超えるセッション ID では、ファイルを作らない（毎回注入する）。
+- セッション ID が無い入力と、英数字・`_`・`-` だけの 1〜128 文字以外のセッション ID（`/` や `..`・空白を含むなど）は覚えない（ファイルを作らず、毎回注入する）。
   ファイルが読めない・壊れている（ID の形に合わない行は捨てる）ときは、覚えていないものとして続ける。古いサーバーが `exclude_ids` を無視しても、注入は止まらない
 - 覚え書きの数え直し: `on-session-start.sh`（SessionStart）が、入力の `source` が `compact`（圧縮の後）・`clear`・`startup` のときに、そのセッションのファイルを消す。
-  `resume`（会話を開き直したとき。前の注入は会話に残っている）と、`source` の無い入力では消さない。7 日より古いファイルも、セッション開始のたびに消す
+  `resume`（会話を開き直したとき。前の注入は会話に残っている）と、`source` の無い入力では消さない。また、セッション開始のたびに、
+  最後に書き換えてから 7 日を超えたファイル（`find -mtime +7`。日数は切り捨てて数えるので、実際には 8 日以上たったもの）を消す
 - 設計は [superpowers/specs/2026-12-05-context-precision-design.md](superpowers/specs/2026-12-05-context-precision-design.md)
 
 ---
@@ -1218,9 +1220,10 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
     GET は `loc` の先頭が `query`）
   - **当てない所**: `my_todos` の層（自分の todo）と、`category` が一致した記憶（呼び出し側が明示したため）。ほかの層には、層ごとに当てる
   - 判定の順序は、しきい値で落とす → `exclude_ids` で外す → 予算内の選択
-- `exclude_ids` (オプション): 注入から外す記憶の ID。POST は JSON の文字列の配列、GET はカンマ区切りの文字列（`exclude_ids=a,b`。空の要素は捨てる）。
+- `exclude_ids` (オプション): 注入から外す記憶の ID。POST は JSON の文字列の配列、GET はカンマ区切りの文字列（`exclude_ids=a,b`。空の要素は捨てる。
+  `exclude_ids=a&exclude_ids=b` のような繰り返しは不可で、最初の 1 つしか読まない）。
   すべての層で、順位を付けた後・しきい値で落とした後・予算内の選択の前に外すので、**外した分の予算は次の記憶に回る**。点数（IDF）は外す前の候補で計算する。
-  存在しない ID・読めない ID は黙って無視する（200）。上限は **500 件まで・1 つ 128 文字まで**で、超えると 422
+  候補の中に無い ID（存在しない記憶・ほかのスコープやプロジェクトの記憶・権限が無くて読めない記憶）は黙って無視する（200。エラーにも、存在の手がかりにもならない）。上限は **500 件まで・1 つ 128 文字まで**で、超えると 422
   （件数は `type: too_long`・`loc: ["body", "exclude_ids"]`、長さは `type: string_too_long`・`loc: ["body", "exclude_ids", <位置>]`。
   文字列でない要素は `string_type`、配列でない値は `list_type`。GET は `loc` の先頭が `query`）。ID は SQL に入れず、アプリの中で外す
   （D1 のバインドの数の上限に当たらない）。同じセッションで注入済みの記憶を繰り返さないために、`on-prompt.sh` が使う（注入した ID を手元のファイルに覚えて、次のプロンプトで渡す。「[データフロー](#データフロー)」）
@@ -1901,9 +1904,9 @@ docker logs isac-memory
 **症状**: `/context` API が空を返す
 
 **確認ポイント**:
-- `min_score`・`min_ratio`・`min_weight` を指定していないか（弱い一致は入らなくなる。`min_weight` は省略しても既定の 1 が当たり、重みの合計が 1 未満（部品の語 1 つだけの一致）の記憶は入らない。`0` を送れば入る。`debug=true` の `score`・`weight` で、落ちた記憶の値を確かめる）
+- `min_score`・`min_ratio`・`min_weight` を指定していないか（弱い一致は入らなくなる。`min_weight` は省略しても既定の 1 が当たり、重みの合計が 1 未満（部品の語 1 つだけの一致）の記憶は入らない。`0` を送れば入る。落ちた記憶は応答に出ないので、値を確かめるときは、しきい値を `0` にして `debug=true` で呼び、`score`・`weight` を見る）
 - クエリに一致する記憶が無ければ、空が正しい動き（`/context` は、一致が無い層を埋め合わせずに空にする。`debug=true` で一致した語を見られる）
-- `exclude_ids` で外していないか（同じセッションで注入済みの記憶は、`on-prompt.sh` が外す。もう一度出したいときは、新しいセッションにするか、`~/.isac/state/context-injected/<session_id>` を消す）
+- `exclude_ids` で外していないか（同じセッションで注入済みの記憶は、`on-prompt.sh` が外す。もう一度出したいときは、新しいセッションにする・`/clear` する（圧縮の後も数え直す）か、`~/.isac/state/context-injected/<session_id>` を消す）
 - `query` パラメータは必須
 - プロジェクトIDが正しいか確認: `isac status`
 - 記憶が存在するか確認: `curl "http://localhost:8100/search?query=*&scope_id=my-project"`

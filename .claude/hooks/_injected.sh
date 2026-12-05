@@ -59,7 +59,7 @@ isac_injected_reset() {
     return 0
 }
 
-# 7 日より古いファイルを消す
+# 最後に書き換えてから 7 日を超えたファイルを消す（-mtime +7 は日数を切り捨てて比べるので、実際には 8 日以上たったもの）
 isac_injected_prune() {
     local d
     d=$(_isac_injected_dir)

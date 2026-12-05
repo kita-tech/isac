@@ -1058,12 +1058,13 @@ assert_file_not_exists "$INJ_HOME/state" "セッション ID なしでは状態�
 # テスト3: 危険なセッション ID（パスの形・長すぎ・空白入り・.）は覚えない。注入は出る
 BAD_SIDS=("../x" "a/b" "$(printf 'a%.0s' $(seq 1 129))" "a b" ".." "." "a;b" "x"$'\n'"y")
 for BAD in "${BAD_SIDS[@]}"; do
-    rm -rf "$INJ_HOME/state" "$INJ_HOME/x" "$TEST_DIR/x"
+    rm -rf "$INJ_HOME/state" "$TEST_DIR/x"
     OUTPUT=$(inj_run "$BAD"); OUTPUT2=$(inj_run "$BAD")
     LABEL=$(printf '%s' "$BAD" | head -c 20 | tr '\n' '_')
     assert_contains "$OUTPUT2" "$INJ_TOKEN" "危険なセッション ID（${LABEL}）でも注入は出る"
     assert_file_not_exists "$INJ_HOME/state" "危険なセッション ID（${LABEL}）では状態を作らない"
-    assert_file_not_exists "$INJ_HOME/x" "危険なセッション ID（${LABEL}）で state の外に書かない"
+    # ../x は状態のディレクトリ（$INJ_STATE）から見て $INJ_HOME/state/x を指す
+    assert_file_not_exists "$INJ_HOME/state/x" "危険なセッション ID（${LABEL}）で状態のディレクトリの外に書かない"
 done
 # 境界: 128 文字は覚える
 SID128=$(printf 'a%.0s' $(seq 1 128))

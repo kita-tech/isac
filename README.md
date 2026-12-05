@@ -208,6 +208,9 @@ $ isac init
 
 > ※ post-edit.sh は自動要約が無効のときだけ編集の記録（「X を編集」）を保存する。この記録はプロンプトに注入する記憶には入れない（検索では引ける）。
 
+> on-prompt.sh が注入するのは、プロンプトに一致した記憶だけ（一致が無い層は空。一致の弱い記憶はしきい値で落とす）。同じセッションで一度注入した記憶は、
+> 次のプロンプトからは入れない（`/clear` や圧縮の後は数え直す）。仕組みは [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) の「データフロー」。
+
 > **Agents / Workflows**: 上記の Skills に加え、`~/.isac/agents/`（サブエージェント定義: memory-classifier ほか）と
 > `~/.isac/workflows/`（マルチエージェントWorkflow: `isac-pr-review-issues`）が配布されます。Workflow は `/isac-pr-review` の手順の途中で呼ばれる部品で、直接は呼びません。
 
@@ -367,8 +370,9 @@ isac/
 │   ├── hooks/
 │   │   ├── _log.sh             # 共有ログ関数
 │   │   ├── _memory.sh          # Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）
-│   │   ├── on-session-start.sh # セッション開始時の軽量ステータス表示
-│   │   ├── on-prompt.sh        # 記憶検索
+│   │   ├── _injected.sh        # 注入した記憶の ID をセッションごとに覚える共通関数（~/.isac/state/context-injected/）
+│   │   ├── on-session-start.sh # セッション開始時の軽量ステータス表示（compact/clear/startup で注入の覚え書きを数え直す）
+│   │   ├── on-prompt.sh        # 記憶検索（クエリに一致した記憶だけを注入。同じセッションで注入済みの記憶は exclude_ids で外す）
 │   │   ├── on-auto-summary.sh  # 自動要約のきっかけ（ワーカーを裏で起動）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー
 │   │   ├── memory-backup.py    # 記憶のデータベースのバックアップ（isac backup・自動バックアップ）
@@ -414,7 +418,9 @@ isac/
 │   └── README.md
 ├── scripts/
 │   ├── setup.sh
-│   ├── eval-context.py         # 記憶の注入の評価（実際のプロンプトで、出てほしい記憶が注入されるか）
+│   ├── eval-context.py         # 記憶の注入の評価（実際のプロンプトで、出てほしい記憶が注入されるか。--report で版ごとに集計）
+│   ├── eval-context-cases.py   # 評価のケースを会話の記録から作る
+│   ├── eval-context-judge.py   # 注入された記憶の要る／要らないを AI に判定させる（人の見直しも）
 │   └── retag-memories.py       # 既存の記憶のカテゴリ・タグを主題で付け直す（plan で案を作り、apply で反映）
 ├── tests/                      # テストスイート
 └── README.md
@@ -427,6 +433,8 @@ isac/
 ├── workflows/                  # グローバルWorkflows
 ├── backups/                    # 記憶のデータベースのバックアップ（isac backup）
 ├── state/auto-summary/         # 自動要約の処理位置（セッションごと）
+├── state/context-injected/     # セッションごとに注入した記憶の ID（同じ記憶を繰り返し注入しないため。7 日を超えたものは消す）
+├── eval/                       # 注入の評価のケース・判定・結果（実データなので本人だけが読める）
 └── logs/                       # auto-summary.log・memory-backup.log など
 ```
 

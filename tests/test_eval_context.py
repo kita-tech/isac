@@ -692,6 +692,10 @@ class TestReport:
         assert "しきい値を入れない" in capsys.readouterr().out
         assert E.main(["--report", files[0], files[0]]) == 2                 # 同じ label の版が 2 つ
         assert E.main(["--report", str(tmp_path / "missing.json")]) == 2
+        old = tmp_path / "old.json"                                         # 古い形（prompt_key が無い）の結果が混ざる
+        old.write_text(json.dumps({"label": "old", "results": [{"name": "c", "injected_ids": ["m1"]}]}))
+        assert E.main(["--report", *files, str(old)]) == 2
+        assert "古い形の結果" in capsys.readouterr().err
         assert E.main(["--report", *files, "--baseline", "nolabel"]) == 2      # 知らない基準
 
 

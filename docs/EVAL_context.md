@@ -38,7 +38,7 @@ python3 scripts/eval-context.py --report ~/.isac/eval/results/*.json --baseline 
   人が打ったプロンプトの半分ほどが落ちる）。`entrypoint` の無い古い記録は入れる。セッション（ファイル）を `--seed` で決まる
   無作為の順に並べ、選んだセッションのプロンプトは順に全部入れる（繰り返しを測るため）。合計が `--limit` を超えるセッションは飛ばす。
   ケースの名前は `<セッションの先頭8文字>-<n>`、`session` と `order`（会話の中の順）を持つ。
-- **版ごとの実行**（`eval-context.py`）: フック（`on-prompt.sh`）と同じ形で `POST /context/{project_id}` を呼ぶ（`max_tokens` 2000、
+- **版ごとの実行**（`eval-context.py`）: フック（`on-prompt.sh`）と同じ形で `POST /context/{project_id}` を呼ぶ（`max_tokens` 2000、`debug: true`、
   todo の層は数えない）。評価の呼び出しには常に `record_access: false` を付け、記憶の使われた回数を数えない（以前の形のケースの
   `expected` を `GET /memory` で確かめるときだけは、その記憶の回数が増える）。`--min-score`・`--min-ratio`・`--min-weight` は
   そのまま要求に入れる。`--sequence` は、同じ `session` のケースを `order` の順に流し、それまでに注入した ID を `exclude_ids`
@@ -60,6 +60,9 @@ python3 scripts/eval-context.py --report ~/.isac/eval/results/*.json --baseline 
 - **集計**（`--report`）: 判定の無い組が 1 つでもあれば、件数を出して集計しない（終了コード 2。先に判定する）。出てほしい記憶は、
   ケースごとに、比べるすべての版の `injected_ids` と `search_ids` の和のうち `relevant` と判定されたもの（どれか 1 つの版だけの
   取りこぼしも測れるように）。版の名前は結果の `label`（無ければファイル名）。
+  **渡した結果に、同じ `label` のものが 2 つある（同じ `--label` で流し直した）か、古い形の結果（`prompt_key` の無い、
+  以前のケースの形で流した結果）が混ざっていても、集計せずに終了コード 2 で終わる**。上の例の `results/*.json` は、
+  `results/` に前の評価の結果が残っていると、これに当たる。そのときは、今回の評価のファイルだけを並べて渡す（流し直した版は新しい方だけ）。
 - **しきい値の既定の選び方**（`--baseline` を付けたとき）: 基準の版（しきい値を当てない「埋め合わせなし」）より再現率の下がりが
   `--max-drop`（既定 0.05 = 5 ポイント。ちょうど 5 ポイントは合格）以内の版のうち、要らない記憶の割合が一番少ないもの（同じなら
   再現率の高い方、それも同じなら label の名前順）。基準の版自身・`before`・`--sequence` の版（前に注入した記憶を除くので、

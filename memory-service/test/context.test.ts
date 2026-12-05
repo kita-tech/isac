@@ -217,7 +217,6 @@ test("min_score 未満の記憶は入らない（ちょうどは入る）", asyn
   const over = await post(call, { min_score: IDF + 1e-9 });
   assert.deepEqual(ids(over.body.project_decisions), [a]);
   const huge = await post(call, { min_score: 1000 });
-  assert.deepEqual(over.body.project_decisions.length, 1);
   assert.deepEqual(huge.body.project_decisions, []);
   // GET も同じ
   const get = await call("GET", `/context/p?query=alpha%20beta&min_score=${IDF + 1e-9}`);
@@ -313,7 +312,7 @@ test("既定の min_weight 1 は重みの合計で判定する: 部品の語 2 �
   assert.deepEqual(ids((await post(call, {}, q)).body.project_decisions), [two], "省略すると既定の 1 が当たる");
 });
 
-test("既定のしきい値（min_weight 1）: 省略すると部品の語だけの一致は落ち、0 を送れば入る。my_todos とカテゴリ一致は対象外", async () => {
+test("既定のしきい値（min_weight 1）: 省略すると部品の語 1 つだけの一致は落ち、0 を送れば入る。my_todos とカテゴリ一致は対象外", async () => {
   const call = client(newDb());
   const sub = await store(call, "bravo だけ", { type: "decision" });
   const full = await store(call, "alpha だけ", { type: "decision" });

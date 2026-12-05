@@ -10,7 +10,7 @@
 # あと片付け（表示はしない）:
 #   - 入力（stdin の JSON）の source が compact・clear・startup のとき、そのセッションの「注入済みの記憶の覚え書き」
 #     （~/.isac/state/context-injected/<session_id>。on-prompt.sh が書く）を消して、数え直す。resume は消さない
-#   - 7 日より古い覚え書きを消す
+#   - 最後に書き換えてから 7 日を超えた覚え書きを消す（find -mtime +7。実際には 8 日以上たったもの）
 #
 # パフォーマンス制約:
 #   - git fetch は絶対に実行しない
