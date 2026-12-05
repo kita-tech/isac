@@ -92,6 +92,7 @@ bash tests/test_web.sh
 | resolve-project.sh | ローカル設定読み込み、Team ID取得、デフォルト動作、Typo検出 |
 | sensitive-filter.sh | APIキー検出、パスワード検出、AWS認証情報、DB URL、安全なテキスト |
 | on-prompt.sh | コンテキスト出力、警告表示 |
+| 注入の覚え書き（`_injected.sh`） | 同じセッションで同じ記憶を繰り返さない、危険・壊れた・読めない状態ファイル、古いサーバー、compact/clear/startup での数え直し（resume は残す）、7 日より古いファイルの掃除、stdin の扱い |
 | post-edit.sh | メモリ記録、機密ファイルスキップ、エラーハンドリング |
 | isac CLI | help, version, status, projects, init |
 

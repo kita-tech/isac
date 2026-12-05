@@ -88,7 +88,7 @@ Memory Serviceは、ISACシステムの中核を担う**長期記憶管理サー
 │  │                   Claude Code CLI                        │      │
 │  │  ┌─────────────────────────────────────────────────┐    │      │
 │  │  │ Hooks                                            │    │      │
-│  │  │  • on-prompt.sh   → コンテキスト取得            │    │      │
+│  │  │  • on-prompt.sh   → コンテキスト取得（注入済みを除く）│    │      │
 │  │  │  • on-auto-summary.sh → 自動要約（裏で要約・保存）│    │      │
 │  │  │  • post-edit.sh   → 作業履歴保存                │    │      │
 │  │  └─────────────────────────────────────────────────┘    │      │
@@ -191,7 +191,8 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
        ├──→ resolve-project.sh でプロジェクトID取得
        │
        ▼
-3. Memory Service の /context API をコール（POST。プロンプト全文・セッションID・git の user.email を渡す）
+3. Memory Service の /context API をコール（POST。プロンプト全文・セッションID・git の user.email と、
+       │   このセッションで注入済みの記憶の ID（exclude_ids）を渡す）
        │
        ├──→ Global Knowledge を取得（15%）
        ├──→ Team Knowledge を取得（15%）
@@ -200,10 +201,10 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
        └──→ 自分の未完了の todo のうち関係するものを取得（10%）
        │
        ▼
-4. トークン予算内で記憶を選択（入りきらない記憶は、書き手の要約に置き換えるか先頭から切り詰める）
-       │
+4. トークン予算内で記憶を選択（exclude_ids の記憶は外し、空いた予算は次の記憶に回す。
+       │   入りきらない記憶は、書き手の要約に置き換えるか先頭から切り詰める）
        ▼
-5. コンテキストとしてClaude Code CLIに注入
+5. コンテキストとしてClaude Code CLIに注入し、注入した記憶の ID を手元のファイルに足す
        │
        ▼
 6. AIが過去の文脈を理解した上で回答
@@ -214,6 +215,16 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
        ▼
 8. Memory Service の /store API で作業履歴を保存
 ```
+
+**同じセッションで注入した記憶は、繰り返さない**: `on-prompt.sh` は、注入した記憶の ID（5 つの層の `id`）を、
+セッションごとの手元のファイル `~/.isac/state/context-injected/<session_id>`（1 行に 1 つ。`.claude/hooks/_injected.sh`）に足し、
+次のプロンプトでは、その ID を `/context` の `exclude_ids` に渡す（新しい 500 件まで。Memory Service にはプロンプトごとに書かない）。
+
+- セッション ID が無い入力、`/` や `..`・空白を含む、または 128 文字を超えるセッション ID では、ファイルを作らない（毎回注入する）。
+  ファイルが読めない・壊れている（ID の形に合わない行は捨てる）ときは、覚えていないものとして続ける。古いサーバーが `exclude_ids` を無視しても、注入は止まらない
+- 覚え書きの数え直し: `on-session-start.sh`（SessionStart）が、入力の `source` が `compact`（圧縮の後）・`clear`・`startup` のときに、そのセッションのファイルを消す。
+  `resume`（会話を開き直したとき。前の注入は会話に残っている）と、`source` の無い入力では消さない。7 日より古いファイルも、セッション開始のたびに消す
+- 設計は [superpowers/specs/2026-12-05-context-precision-design.md](superpowers/specs/2026-12-05-context-precision-design.md)
 
 ---
 
@@ -1212,7 +1223,7 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
   存在しない ID・読めない ID は黙って無視する（200）。上限は **500 件まで・1 つ 128 文字まで**で、超えると 422
   （件数は `type: too_long`・`loc: ["body", "exclude_ids"]`、長さは `type: string_too_long`・`loc: ["body", "exclude_ids", <位置>]`。
   文字列でない要素は `string_type`、配列でない値は `list_type`。GET は `loc` の先頭が `query`）。ID は SQL に入れず、アプリの中で外す
-  （D1 のバインドの数の上限に当たらない）。同じセッションで注入済みの記憶を繰り返さないために、`on-prompt.sh` が使う
+  （D1 のバインドの数の上限に当たらない）。同じセッションで注入済みの記憶を繰り返さないために、`on-prompt.sh` が使う（注入した ID を手元のファイルに覚えて、次のプロンプトで渡す。「[データフロー](#データフロー)」）
 - `record_access` (オプション): 既定 `true`。`false` なら、選ばれた記憶の `access_count` と `last_accessed_at` を増やさない
   （注入の評価のための呼び出しが、使われた回数を動かさないため。「要確認」の印付けは今までどおり行う）
 
@@ -1892,7 +1903,7 @@ docker logs isac-memory
 **確認ポイント**:
 - `min_score`・`min_ratio`・`min_weight` を指定していないか（弱い一致は入らなくなる。`debug=true` の `score`・`weight` で、落ちた記憶の値を確かめる）
 - クエリに一致する記憶が無ければ、空が正しい動き（`/context` は、一致が無い層を埋め合わせずに空にする。`debug=true` で一致した語を見られる）
-- `exclude_ids` で外していないか（同じセッションで注入済みの記憶は、`on-prompt.sh` が外す）
+- `exclude_ids` で外していないか（同じセッションで注入済みの記憶は、`on-prompt.sh` が外す。もう一度出したいときは、新しいセッションにするか、`~/.isac/state/context-injected/<session_id>` を消す）
 - `query` パラメータは必須
 - プロジェクトIDが正しいか確認: `isac status`
 - 記憶が存在するか確認: `curl "http://localhost:8100/search?query=*&scope_id=my-project"`

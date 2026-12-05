@@ -38,6 +38,16 @@ elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh" ]; then
 else
     isac_curl() { curl "$@"; }
 fi
+# 同じセッションで注入した記憶を覚える共通関数（_injected.sh）。無ければ（isac update のあと isac init をまだ流していない）
+# 何もしない関数で動く（毎回同じ記憶が入るだけで、注入は止まらない）
+if [ -f "${_ISAC_HOOK_DIR}/_injected.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_injected.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_injected.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_injected.sh"
+else
+    isac_injected_ids() { printf '[]'; }
+    isac_injected_add() { return 0; }
+fi
 source "${SCRIPT_DIR}/_log.sh"
 
 # グローバル設定からMemory URLを取得
@@ -118,14 +128,19 @@ ENCODED_PROJECT_ID=$(printf '%s' "$PROJECT_ID" | jq -sRr @uri 2>/dev/null || pri
 # owner を渡すと自分の未完了の todo のうちプロンプトに関係するものが入る。古いサーバー（POST 非対応）なら GET に戻す。
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 OWNER=$(git config user.email 2>/dev/null || echo "")
+# このセッションで注入済みの記憶の ID（手元のファイル。無い・壊れている・セッション ID が危険なら []）。/context が候補から外す
+EXCLUDE_IDS=$(isac_injected_ids "$SESSION_ID" 2>/dev/null || echo "[]")
+if ! printf '%s\n' "$EXCLUDE_IDS" | jq -e 'type == "array"' > /dev/null 2>&1; then EXCLUDE_IDS="[]"; fi
 CONTEXT_BODY=$(jq -n \
     --arg query "$QUERY" \
+    --argjson exclude_ids "$EXCLUDE_IDS" \
     --argjson max_tokens "${MAX_TOKENS:-2000}" \
     --arg session_id "$SESSION_ID" \
     --arg owner "$OWNER" \
     '{query: $query[0:20000], max_tokens: $max_tokens}
      + (if $session_id == "" then {} else {session_id: $session_id} end)
-     + (if $owner == "" then {} else {owner: $owner} end)' 2>/dev/null || echo "")
+     + (if $owner == "" then {} else {owner: $owner} end)
+     + (if ($exclude_ids | length) == 0 then {} else {exclude_ids: $exclude_ids} end)' 2>/dev/null || echo "")
 
 CONTEXT=""
 if [ -n "$CONTEXT_BODY" ]; then
@@ -166,6 +181,15 @@ fi
 if ! echo "$CONTEXT" | jq empty 2>/dev/null; then
     isac_log "on-prompt" "SKIP reason=json_error"
     exit 0
+fi
+
+# 今回注入する記憶の ID を覚える（次のプロンプトで exclude_ids に渡す。セッション ID が無い・危険なら書かれない）
+INJECTED_NOW=$(printf '%s\n' "$CONTEXT" | jq -r '[.global_knowledge[]?, .team_knowledge[]?, .project_decisions[]?, .project_recent[]?, .my_todos[]?] | .[] | .id // empty | strings' 2>/dev/null || true)
+if [ -n "$INJECTED_NOW" ]; then
+    set -f  # ID に * などがあっても展開しない
+    # shellcheck disable=SC2086
+    isac_injected_add "$SESSION_ID" $INJECTED_NOW 2>/dev/null || true
+    set +f
 fi
 
 # ヘッダー出力（コンテキストがある場合のみ）
