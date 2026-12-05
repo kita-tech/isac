@@ -209,7 +209,7 @@ const post = (call: ReturnType<typeof client>, extra: Record<string, unknown>, q
 test("min_score 未満の記憶は入らない（ちょうどは入る）", async () => {
   const call = client(newDb());
   const { a, b, c } = await threeMemories(call);
-  const none = await post(call, {});
+  const none = await post(call, { min_score: 0 });
   assert.deepEqual(ids(none.body.project_decisions).sort(), [a, b, c].sort());
   assert.equal(none.body.project_decisions[0].score, Math.round(IDF * 2 * 1e4) / 1e4);
   const exact = await post(call, { min_score: IDF });
@@ -291,7 +291,7 @@ test("カテゴリが一致した記憶にはしきい値を当てない（語�
   assert.ok(!ids(ratio.body.project_decisions).includes(weakOther));
 });
 
-test("しきい値 0・null・省略は当てないのと同じ", async () => {
+test("しきい値 0 は当てない。null・省略はサーバーの既定（min_weight 1）が当たる（ここの 3 件は重み 1 以上なので同じ結果）", async () => {
   const call = client(newDb());
   const { a, b, c } = await threeMemories(call);
   const expected = [a, b, c].sort();
@@ -300,6 +300,17 @@ test("しきい値 0・null・省略は当てないのと同じ", async () => {
     assert.equal(r.status, 200);
     assert.deepEqual(ids(r.body.project_decisions).sort(), expected, JSON.stringify(extra));
   }
+});
+
+test("既定の min_weight 1 は重みの合計で判定する: 部品の語 2 つに一致（0.5 + 0.5 = 1）は通り、1 つだけ（0.5）は落ちる", async () => {
+  const call = client(newDb());
+  const one = await store(call, "bravo だけの決定", { type: "decision" });
+  const two = await store(call, "bravo と charlie の決定", { type: "decision" });
+  const q = "bravo-charlie";
+  const all = await post(call, { min_weight: 0 }, q);
+  const w = Object.fromEntries(all.body.project_decisions.map((m: any) => [m.id, m.weight]));
+  assert.deepEqual(w, { [one]: 0.5, [two]: 1 });
+  assert.deepEqual(ids((await post(call, {}, q)).body.project_decisions), [two], "省略すると既定の 1 が当たる");
 });
 
 test("既定のしきい値（min_weight 1）: 省略すると部品の語だけの一致は落ち、0 を送れば入る。my_todos とカテゴリ一致は対象外", async () => {

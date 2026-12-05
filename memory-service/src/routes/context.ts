@@ -104,7 +104,7 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
   const terms = extractTerms(req.query);
   const mask = maskSql(terms.length);
   const excluded = new Set(req.exclude_ids);
-  // しきい値（要求 → サーバーの既定の順。null や 0 は当てない）
+  // しきい値（要求 → サーバーの既定の順。要求が null・省略ならサーバーの既定。既定も null か、値が 0 なら当てない）
   const minScore = req.min_score ?? CONTEXT_MIN_SCORE ?? 0;
   const minRatio = req.min_ratio ?? CONTEXT_MIN_RATIO ?? 0;
   const minWeight = req.min_weight ?? CONTEXT_MIN_WEIGHT ?? 0;
