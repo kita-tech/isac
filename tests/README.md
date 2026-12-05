@@ -21,6 +21,7 @@ pip install -r tests/requirements.txt
 > 通常運用（ポート 8100）とは分離されているため、テスト中も通常サービスに影響しません。
 > 認証あり（`REQUIRE_AUTH=true`）のサービスもポート **8201** で起動します（権限テストが使う）。
 > Cloudflare 版のテスト（下の「Cloudflare 版のテスト」）は、ポート **8210**（認証なし）と **8211**（認証あり）を使います。
+> 管理画面のテスト（下の「管理画面のテスト」）は、ポート **8220**（Memory Service）と **5320**（管理画面）を使います。
 
 > **別の URL のサービスに向ける**: pytest のテストは、環境変数 `ISAC_TEST_URL` で向き先を変えられます
 > （例: `ISAC_TEST_URL=http://localhost:8787 pytest tests/test_memory_service.py`）。シェルのテストは `MEMORY_SERVICE_URL` です。
@@ -51,7 +52,7 @@ bash tests/run_all_tests.sh --quick
 
 ### フルテスト
 
-全テスト（API + Hook + 統合）を実行。
+全テスト（API + Hook + 統合 + 管理画面など）を実行。
 
 ```bash
 bash tests/run_all_tests.sh
@@ -77,6 +78,9 @@ bash tests/test_service_unit.sh
 
 # Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要。node は不要）
 bash tests/test_service_worker.sh
+
+# 管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要。bash tests/run_all_tests.sh --web-only と同じ）
+bash tests/test_web.sh
 ```
 
 ## テスト内容
@@ -206,6 +210,44 @@ Cloudflare のローカル実行環境（workerd。`wrangler dev`）で起動し
 確かめていないもの: 本番の Cloudflare（デプロイした Worker と、リモートの D1）。ローカルの workerd と D1 は本番と同じ実行環境の実装だが、
 CPU 時間の上限・D1 の 1 回の batch の文の数の上限などは本番でしか分からない。
 
+### 管理画面のテスト (`test_web.sh` → `web/` の Vitest と `web/e2e/*.spec.ts`)
+
+`run_all_tests.sh` の「1e」（API テストと一緒に流れる。pytest が無くて API テストを飛ばしたときも流す。これだけ流すなら `--web-only`）。
+
+1. 単体テスト（`web/` で `npx vitest run`）と型検査（`npx tsc --noEmit`）。`web/e2e/` は Vitest では流さない（`web/vite.config.ts` の `test.exclude`）
+2. 通しのテスト（Playwright）: Memory Service の Cloudflare 版を、上の `test_service_worker.sh` と同じ方法で認証ありで起動し（ポート 8220）、
+   テスト用の利用者と記憶を置き、管理画面を vite の dev サーバーで起動して（ポート 5320。`SESSION_SECRET` は起動のたびに作り、
+   `web/.env` ではなく環境変数で渡す）、ブラウザで操作する。最後に両方を止める
+
+| 利用者 | 役割 |
+|------|------|
+| `boss` | 全体の管理者 |
+| `alice` | p1 のメンバー（member） |
+| `carol` | p1 の admin（全体の管理者ではない） |
+| `dave` | p2 だけのメンバー |
+
+記憶は p1 に 3 件（特殊文字・改行・絵文字を含む本文を 1 件）、p2 に 1 件。p3 は取り込みの先（空）。テストの中で足す利用者（`erin`・`boss2`・`frank`）もある。
+
+| テスト | 確かめること |
+|------|------|
+| ログイン | 間違ったキーで「API キーが正しくありません」・クッキーが付かない。正しいキーで入れ、クッキーは HttpOnly で、キーが JavaScript から読める所・HTML に無い |
+| キーの再発行 | ログイン中に再発行されると、次の操作（絞り込み）でログイン画面に戻り、新しいキーで入れる |
+| 読める範囲 | alice には p2 の記憶が一覧にもキーワード検索にも出ず、詳細の URL を開くと「見つかりません（存在しないか、読む権限がありません）」。dave には同じ URL で出る |
+| 管理者のメニュー | alice・carol（p1 の admin）にはナビ・「記憶を作る」・詳細の管理者のボタンが無く、管理者の画面を直接開くと「権限がありません」 |
+| 共有の管理者キー | `ADMIN_API_KEY` で入ると帯が出て、自分の管理者ユーザーを作れ、そのキーで入ると帯が出ない |
+| ユーザーの作成 | キーが一度だけ出る（注意の文言、ストレージ・クッキー・URL に無い、閉じると画面から消え、開き直しても出ない）。そのキーで入れる |
+| 廃止 | boss が廃止すると alice の一覧から消え、「廃止済みを含む」で「廃止」の印つきで出る |
+| エクスポートとインポート | p1 を書き出して（廃止済みは入らない）p3 に取り込むと p3 に入り、もう一度取り込むと全件が重複で飛ぶ。p1 の記憶（ID・本文・版・廃止の状態）は変わらない |
+| Origin | 書き込み（中継の POST・PATCH・DELETE、ログイン、ログアウト）を別の Origin から呼ぶと 403 で、何も変わらない。同じ Origin なら通る |
+
+Playwright は、公式のイメージ（`mcr.microsoft.com/playwright`。版は `web/package.json` の `@playwright/test` と同じ）の中で
+`--network host` で動かす（ホストに Chromium の動く共有ライブラリが無くてもよい）。`--trace off`。管理画面のクッキーは `Secure` なので、
+`http://localhost` で開く（Chromium は localhost を安全な場所として扱う）。ポートは `ISAC_WEB_TEST_MS_PORT`・`ISAC_WEB_TEST_PORT` で変えられる。
+`web/node_modules` が無ければ `npm ci --ignore-scripts` で入れる。docker か node が無いときは、流さずに終了コード 77 で終わる
+（node は PATH に無ければ `~/.nvm/nvm.sh` を読み込んで探す。`run_all_tests.sh` は SKIPPED と表示する）。
+
+確かめていないもの: 本番の Cloudflare にデプロイした管理画面（Service Binding で Memory Service を呼ぶ形を含む）。
+
 ### カバレッジ (`--coverage` → `test_service_coverage.sh`)
 
 `bash tests/run_all_tests.sh --coverage` は、Memory Service のソース（`memory-service/src/`）のうちテストが通った割合を、
@@ -293,6 +335,7 @@ bash tests/run_all_tests.sh --help
 --todo-only    # Todoテストのみ
 --unit-only    # Memory Service の単体テストのみ（Docker 必要）
 --worker-only  # Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要）
+--web-only     # 管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要）
 --workflows-only  # Workflowスタブ実走テストのみ（node必要。無ければ SKIPPED と表示。Docker は起動しない）
 --coverage     # Memory Service のカバレッジを出す（HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ）
 ```

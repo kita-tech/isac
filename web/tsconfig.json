@@ -29,6 +29,8 @@
     "crons",
     "queues",
     "workflows",
-    "db"
+    "db",
+    "e2e",
+    "playwright.config.ts"
   ]
 }

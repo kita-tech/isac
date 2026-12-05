@@ -84,6 +84,11 @@ curl -X POST http://<サーバー>:8100/projects/<project_id>/members -H "X-API-
 
 キーは本人にだけ、チャットの履歴に残らない方法で渡す。
 
+**画面でもメンバーを足せる**: 管理画面（`web/`。Cloudflare へのデプロイは 6.7、手元での起動は [web/README.md](../web/README.md)）に、
+全体の管理者のキーでログインすると、「ユーザー」の画面で、ユーザーの作成（キーはそのときだけ表示される）・キーの再発行・削除と、
+プロジェクトのメンバーにする／外す操作ができる。上の `curl` と同じ API を呼ぶ。共有の管理者キー（`ADMIN_API_KEY`）でログインすると、
+「監査ログに個人が残らない」という帯が出るので、まず自分の管理者ユーザーを作り、以後はそのキーで操作する。
+
 ## 4. メンバーの設定（各メンバー）
 
 `~/.isac/config.yaml`:
@@ -122,7 +127,7 @@ Docker のサーバーを用意する代わりに、同じソースを Cloudflar
 > **確かめた範囲**: この節の手順は、Cloudflare のローカル環境（`wrangler dev` と `--local` の D1）で実行して確かめた（✅ の印）。
 > **本番の Cloudflare へのデプロイ（`--remote`・`wrangler deploy`）は、この手順どおりには実行していない**（⚠️ の印）。
 
-**順序**: 6.2（デプロイ）→ 6.3（Docker 版のデータを移す。移すなら）→ 6.5（確認）→ メンバーの切り替え。
+**順序**: 6.2（デプロイ）→ 6.3（Docker 版のデータを移す。移すなら）→ 6.5（確認）→ メンバーの切り替え。管理画面（6.7）を使うなら、その後に。
 データを移すなら、**6.5 の確認より先に移す**（確認で利用者や記憶を作ると、D1 が空でなくなり、取り込みが ID の重なりで失敗する）。
 
 ### 6.1 先に知っておくこと
@@ -280,3 +285,32 @@ curl -s -o /dev/null -w '%{http_code}\n' "$URL/search?query=x"   # 401（キー�
 | バックアップ | `isac backup`（サーバーでは cron） | `wrangler d1 export` を定期的に |
 | `/health` の `uptime_seconds` | 起動からの秒数 | 意味を持たない（実行環境が入れ替わるたびに 0 に戻る） |
 | スキーマの更新 | 起動時に自動 | `wrangler d1 migrations apply` を手で |
+| 管理画面（`web/`） | 無い（`curl` で API を呼ぶ） | 6.7 でデプロイして使える |
+
+### 6.7 管理画面をデプロイする（任意）
+
+記憶・ユーザーをブラウザで見る・管理する画面（`web/`。Void（React）のアプリで、Cloudflare Workers で動く）。画面は Memory Service の API を、
+ログインした本人の API キーで呼ぶだけで、D1 を持たず、読める範囲・権限は Memory Service が決める（キーは暗号化した HttpOnly のクッキーに入り、
+ブラウザの JavaScript からは読めない）。画面と手元での起動は [web/README.md](../web/README.md)。
+
+> ⚠️ **この節の手順は実行していない**（Cloudflare のアカウントが要るため）。ビルドが通り、生成した設定に D1 などの資源が無いことと、
+> 手元で Memory Service の Cloudflare 版（`wrangler dev`）に向けて画面を動かすこと（`bash tests/run_all_tests.sh --web-only`）までは確かめた（✅）。
+
+**Memory Service と同じ Cloudflare のアカウント**に、6.2 の後でデプロイする。**Node 24.22 以上か 26.12 以上**が要る（Void が求める）。
+
+```bash
+cd web
+npm ci --ignore-scripts && npx void prepare   # Node 26 では better-sqlite3 のビルドを避けるため --ignore-scripts
+npx void connect --platform cloudflare        # ブラウザでログインし、Memory Service と同じアカウントを選ぶ
+npx void secret put SESSION_SECRET            # クッキーを暗号化する鍵。32 文字以上のランダムな値（ファイルには書かない）
+npx void secret put MEMORY_SERVICE_URL        # 6.2 で出た Memory Service の URL（https://isac-memory.<アカウント>.workers.dev）
+npx void deploy --platform cloudflare         # 出力に管理画面の URL が出る
+```
+
+- `SESSION_SECRET` を設定し忘れても、デプロイは止まらない（ログインが 500 になる）。デプロイの後に必ずログインを試す。値を変えると全員のセッションが切れる。
+- `MEMORY_SERVICE_URL` の代わりに Service Binding（Worker の間で直接呼ぶ）も使える。設定は [web/README.md](../web/README.md) の「本番へのデプロイ」
+  （⚠️ 本番でも、手元の dev でも届くことを確かめていない）。
+- 管理者の画面（記憶の作成・編集・削除、ユーザー、エクスポートとインポート）は、全体の管理者にだけ出る。メンバーは、自分が読める記憶の一覧と詳細だけを見られる。
+- ログインの試行回数は数えない（Memory Service の Cloudflare 版と同じ）。URL を社内の人だけに絞るなら、Cloudflare Access などを前に置く（⚠️ 未確認）。
+- 確認: 管理画面の URL を開いてログイン画面が出る → 自分の管理者ユーザーのキーでログインして、一覧とナビ（ユーザー・エクスポートとインポート）が出る →
+  メンバーのキーでログインして、メンバーのプロジェクトの記憶だけが出る。

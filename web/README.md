@@ -4,8 +4,6 @@ Memory Service の記憶・ユーザーをブラウザで見る・管理する�
 画面は Memory Service を中継（`/api/m/*`）ごしにだけ呼ぶ。API キーは暗号化した HttpOnly のクッキーに入り、ブラウザの JavaScript からは読めない。
 管理画面は D1 を持たず、読める範囲・権限は判定しない（Memory Service の 401・403・404 をそのまま出す）。
 
-> テスト・本番へのデプロイの手順は Task 11 で足す。
-
 ## ローカルでの起動
 
 Node 24.22 以上か 26.12 以上（`source ~/.nvm/nvm.sh`）。
@@ -83,8 +81,56 @@ POST は Origin が自分と同じときだけ受け付ける。
 - `pages/` — 画面。`src/components/ui/` は shadcn/ui の部品（ソースをこのリポジトリに置く。`components.json`）
 - `src/lib/` — 画面から使う関数（API の呼び出し・絞り込みと URL・記憶の入力欄・取り込むファイルの読み込みと分割）とテスト
 
+- `e2e/` — 通しのテスト（Playwright）。`playwright.config.ts` が設定
+
 ## テスト
+
+単体テストと型検査（Node だけで流れる）:
 
 ```bash
 npx vitest run && npx tsc --noEmit
 ```
+
+通しのテスト（Playwright）は、リポジトリのルートから流す（Docker と Node が要る）:
+
+```bash
+bash tests/run_all_tests.sh --web-only    # = bash tests/test_web.sh
+```
+
+`tests/test_web.sh` は、上の単体テストと型検査を流した後、Memory Service の Cloudflare 版を認証ありで起動し（ポート 8220）、
+テスト用の利用者（`boss`・`alice`・`carol`・`dave`）と記憶を置き、管理画面を起動して（ポート 5320。`SESSION_SECRET` は起動のたびに作り、
+環境変数で渡すので `.env` は使わず変えない）、Playwright を公式のイメージ（`mcr.microsoft.com/playwright`。版は `package.json` の
+`@playwright/test` と同じ）の中で流し、最後に両方を止める。テストの中身は [tests/README.md](../tests/README.md) の「管理画面のテスト」。
+`e2e/` は Vitest では流さない（`vite.config.ts` の `test.exclude`）。`@playwright/test` の版を上げるときは、イメージも同じ版のものが使われる
+（`tests/test_web.sh` が `package.json` から読む）。
+
+## 本番へのデプロイ
+
+> ⚠️ **この節の手順は実行していない**（Cloudflare のアカウントが要るため）。ビルド（`npx vite build`）が通り、
+> 生成した設定に D1 などの資源が無い（静的ファイルの `ASSETS` だけ）ことまでは確かめた（✅）。
+
+前提: Memory Service を Cloudflare にデプロイ済みであること（[docs/TEAM_SHARING.md](../docs/TEAM_SHARING.md) の 6 章）。
+管理画面は **Memory Service と同じ Cloudflare のアカウント**にデプロイする（Service Binding は同じアカウントの Worker にだけ張れる）。
+管理画面は D1 を持たないので、デプロイで D1 は作られない（⚠️ ビルドの生成設定で代用して確かめた）。
+
+```bash
+cd web
+npm ci --ignore-scripts && npx void prepare
+npx void connect --platform cloudflare     # ブラウザでログインし、Memory Service と同じアカウントを選ぶ
+npx void secret put SESSION_SECRET         # 32 文字以上のランダムな値（例: openssl rand -base64 48）。ファイルには書かない
+npx void secret put MEMORY_SERVICE_URL     # https://isac-memory.<アカウント>.workers.dev（Service Binding を使うなら要らない）
+npx void deploy --platform cloudflare      # 出力に管理画面の URL が出る
+```
+
+- `SESSION_SECRET` が無い・32 文字未満だと、ログインと画面の API が 500 になる（既定の値には戻さない）。
+  `env.ts` では Void 1.13.1 の不具合を避けるために任意（`optional()`）にしているので、`void deploy` は設定し忘れを止めない。デプロイの後に必ずログインを試す。
+  値を変えると、全員のセッションが切れる（ログインし直す）。
+- `env.ts` に書いた値は、平文の `vars` ではなく secret で入れる（Void がそう求める）。`.env` はデプロイされない。
+- **Memory Service の呼び方は 2 つ**（`server/memory.ts`。両方あれば Service Binding を使う）:
+  - `MEMORY_SERVICE_URL`: Memory Service の公開の URL に fetch する
+  - Service Binding（`MEMORY_SERVICE`）: `void.config.ts` に `cloudflare: { services: [{ binding: 'MEMORY_SERVICE', service: 'isac-memory' }] }` を足す
+    （`service` は Memory Service の Worker の名前。`memory-service/wrangler.prod.toml` の `name`）。Worker の間で直接呼ぶ。
+    ⚠️ ローカルの dev では届かず（試作で確認）、本番でも未確認。まず `MEMORY_SERVICE_URL` で動かし、Binding に替えるならその後で確かめる
+- ログインの試行回数は数えない（Memory Service の Cloudflare 版と同じ）。管理画面の URL は、必要なら Cloudflare Access などで社内の人だけに絞る（⚠️ 未確認）。
+- 確認: 管理画面の URL を開いてログイン画面が出ること、各自の API キーでログインして一覧が出ること、全体の管理者でログインしてナビ（ユーザー・エクスポートとインポート）が出ること。
+  共有の管理者キー（`ADMIN_API_KEY`）でログインすると帯が出るので、まず自分の管理者ユーザーを作り、以後はそのキーで使う。

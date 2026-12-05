@@ -125,6 +125,7 @@ isac/
 │   ├── agents/            # サブエージェント定義
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-review-issues.js）
 ├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
+├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）。起動・デプロイは web/README.md
 ├── templates/             # プロジェクトテンプレート
 ├── tests/                 # テストスイート
 └── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
@@ -556,6 +557,9 @@ bash tests/run_all_tests.sh --worker-only
 
 # Workflow スクリプトのスタブ実走テストのみ（node 必要・LLM も Docker も不要）
 bash tests/run_all_tests.sh --workflows-only
+
+# 管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要。Memory Service の Cloudflare 版と管理画面を自分で起動する）
+bash tests/run_all_tests.sh --web-only
 
 # カバレッジ計測付きテスト
 bash tests/run_all_tests.sh --coverage

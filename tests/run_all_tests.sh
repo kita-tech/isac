@@ -14,6 +14,7 @@
 #   --quick         Hookテストと統合テストのみ（pytest不要）
 #   --unit-only     Memory Service の単体テストのみ（Docker 必要）
 #   --worker-only   Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要）
+#   --web-only      管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要）
 #   --coverage      Memory Service のカバレッジを出す（HTTP ごしのテストと単体テストの合算。--unit-only と一緒なら単体テストだけ）
 
 set -e
@@ -39,6 +40,7 @@ RUN_COVERAGE=false
 RUN_UNIT=false
 UNIT_ONLY=false
 WORKER_ONLY=false
+WEB_ONLY=false
 
 for arg in "$@"; do
     case $arg in
@@ -102,6 +104,10 @@ for arg in "$@"; do
             # Cloudflare 版（workerd + D1）に向けたテストだけ（自分でサービスを起動するので、引数を読み終えたら流して終わる）
             WORKER_ONLY=true
             ;;
+        --web-only)
+            # 管理画面（web/）のテストだけ（自分で Memory Service と管理画面を起動するので、引数を読み終えたら流して終わる）
+            WEB_ONLY=true
+            ;;
         --coverage)
             RUN_COVERAGE=true
             ;;
@@ -117,6 +123,7 @@ for arg in "$@"; do
             echo "  --workflows-only Workflowテストのみ実行 (node必要。無ければスキップ)"
             echo "  --unit-only     Memory Service の単体テストのみ (Docker 必要)"
             echo "  --worker-only   Cloudflare 版 (workerd + D1) に向けた API テスト・権限テストのみ (Docker と pytest 必要)"
+            echo "  --web-only      管理画面 (web/) の単体テストと通しのテスト (Playwright) のみ (Docker と node 必要)"
             echo "  --quick         Hookテストと統合テストとTodoテストとCLIテストとWorkflowテストのみ (pytest不要)"
             echo "  --coverage      Memory Service のカバレッジを出す (HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ)"
             echo ""
@@ -139,6 +146,13 @@ if [ "$WORKER_ONLY" = true ]; then
     bash "$SCRIPT_DIR/test_service_worker.sh" || WORKER_STATUS=$?
     # 77 = docker・pytest・jq のどれかが無くて流せなかった（成功として扱わない）
     exit "$WORKER_STATUS"
+fi
+
+if [ "$WEB_ONLY" = true ]; then
+    WEB_STATUS=0
+    bash "$SCRIPT_DIR/test_web.sh" || WEB_STATUS=$?
+    # 77 = docker か node が無くて流せなかった（成功として扱わない）
+    exit "$WEB_STATUS"
 fi
 
 # Workflow テストを1回走らせて結果を RESULTS に積む（node が無ければ SKIPPED。PASSED と表示しない）
@@ -404,6 +418,29 @@ if [ "$RUN_API" = true ]; then
         RESULTS+=("Cloudflare (workerd) Tests: ${YELLOW}SKIPPED (docker・pytest・jq のどれかが無い)${NC}")
     else
         RESULTS+=("Cloudflare (workerd) Tests: ${RED}FAILED${NC}")
+        EXIT_CODE=1
+    fi
+    echo ""
+fi
+
+# ========================================
+# 管理画面（web/）: 単体テストと通しのテスト（自分で Memory Service の Cloudflare 版と管理画面を起動する。ポート 8220・5320）
+# pytest は使わないので、pytest が無くて API テストを飛ばしたときも流す
+# ========================================
+if [ "$RUN_API" = true ] || [ "${API_SKIPPED:-false}" = true ]; then
+    echo "========================================"
+    echo -e "${BLUE}1e. 管理画面（web/）のテスト${NC}"
+    echo "========================================"
+    echo ""
+
+    WEB_STATUS=0
+    bash "$SCRIPT_DIR/test_web.sh" || WEB_STATUS=$?
+    if [ "$WEB_STATUS" -eq 0 ]; then
+        RESULTS+=("Web Admin Tests: ${GREEN}PASSED${NC}")
+    elif [ "$WEB_STATUS" -eq 77 ]; then
+        RESULTS+=("Web Admin Tests: ${YELLOW}SKIPPED (docker か node が無い)${NC}")
+    else
+        RESULTS+=("Web Admin Tests: ${RED}FAILED${NC}")
         EXIT_CODE=1
     fi
     echo ""
