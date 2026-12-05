@@ -92,12 +92,20 @@ export function memoryGet<T = unknown>(path: string): Promise<T> {
   return fetchJson<T>(`/api/m${path}`);
 }
 
-/** Memory Service を中継（/api/m）ごしに GET 以外で呼ぶ。body があれば JSON にして送る。 */
-export function memorySend<T = unknown>(method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+/**
+ * Memory Service を中継（/api/m）ごしに GET 以外で呼ぶ。body があれば JSON にして送る。
+ * 401 のときは onUnauthorized を呼ぶ（既定はログイン画面へ移る。画面に残したい結果がある呼び出し元は、移らない関数を渡す）。
+ */
+export function memorySend<T = unknown>(
+  method: 'POST' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+  onUnauthorized: () => void = goToLogin,
+): Promise<T> {
   const init: RequestInit = { method };
   if (body !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body);
   }
-  return fetchJson<T>(`/api/m${path}`, init);
+  return fetchJson<T>(`/api/m${path}`, init, onUnauthorized);
 }

@@ -49,27 +49,44 @@ export function parseTags(text: string): string[] {
   return tags;
 }
 
+// 大文字小文字を区別せずに、同じタグが同じ順か（Memory Service はタグを小文字にして持つ）
+const sameTags = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((t, i) => t.toLowerCase() === b[i].toLowerCase());
+
 function parseImportance(text: string): number | null {
   if (text.trim() === '') return null;
   const n = Number(text);
   return Number.isFinite(n) && n >= 0 && n <= 1 ? n : null;
 }
 
-/** 入力の誤りを、画面に出す文の配列で返す（誤りが無ければ []）。edit ではスコープの ID を見ない（変えられないため）。 */
-export function validateMemoryForm(form: MemoryForm, mode: 'create' | 'edit'): string[] {
+/**
+ * 入力の誤りを、画面に出す文の配列で返す（誤りが無ければ []）。edit ではスコープの ID を見ない（変えられないため）。
+ * edit で元の記憶（original）を渡すと、長さの上限は変えた項目だけで見る（patchBody と同じ比べ方）。以前の上限で保存された
+ * 長い記憶でも、ほかの項目だけを変えて保存できるようにするため。また、要約のある記憶の要約を空にしようとしたら止める
+ * （空の要約が送られると、要約が空のまま残り、作り直されないため）。
+ */
+export function validateMemoryForm(form: MemoryForm, mode: 'create' | 'edit', original?: Memory): string[] {
   const errors: string[] = [];
+  const base = mode === 'edit' ? original : undefined;
   if (mode === 'create' && form.scope !== 'global') {
     if (!form.scopeId.trim()) errors.push('スコープの ID を入力してください');
     else if (len(form.scopeId.trim()) > MAX_ID_LENGTH) errors.push(`スコープの ID は ${MAX_ID_LENGTH} 文字までです`);
   }
   if (!form.content.trim()) errors.push('本文を入力してください');
-  else if (len(form.content) > MAX_CONTENT_LENGTH) errors.push(`本文は ${MAX_CONTENT_LENGTH} 文字までです`);
-  if (len(form.summary.trim()) > MAX_SUMMARY_LENGTH) errors.push(`要約は ${MAX_SUMMARY_LENGTH} 文字までです`);
+  else if ((!base || form.content !== base.content) && len(form.content) > MAX_CONTENT_LENGTH) {
+    errors.push(`本文は ${MAX_CONTENT_LENGTH} 文字までです`);
+  }
+  const summary = form.summary.trim();
+  if (base && !summary && (base.summary ?? '') !== '') errors.push('要約は空にできません');
+  else if ((!base || summary !== (base.summary ?? '')) && len(summary) > MAX_SUMMARY_LENGTH) {
+    errors.push(`要約は ${MAX_SUMMARY_LENGTH} 文字までです`);
+  }
   if (!form.category) errors.push('カテゴリを選んでください');
   const tags = parseTags(form.tags);
+  const tagsChanged = !base || !sameTags(tags, base.tags);
   if (tags.length === 0) errors.push('タグを 1 つ以上入力してください');
-  else if (tags.length > MAX_TAGS) errors.push(`タグは ${MAX_TAGS} 個までです`);
-  else if (tags.some((t) => len(t) > MAX_TAG_LENGTH)) errors.push(`タグは 1 個 ${MAX_TAG_LENGTH} 文字までです`);
+  else if (tagsChanged && tags.length > MAX_TAGS) errors.push(`タグは ${MAX_TAGS} 個までです`);
+  else if (tagsChanged && tags.some((t) => len(t) > MAX_TAG_LENGTH)) errors.push(`タグは 1 個 ${MAX_TAG_LENGTH} 文字までです`);
   if (parseImportance(form.importance) === null) errors.push('重要度は 0 から 1 の数で入力してください');
   return errors;
 }
@@ -105,15 +122,15 @@ export function formFromMemory(m: Memory): MemoryForm {
   };
 }
 
-const sameTags = (a: string[], b: string[]) =>
-  a.length === b.length && a.every((t, i) => t.toLowerCase() === b[i].toLowerCase());
-
-/** PATCH /memory/{id} の本文。変えた項目（本文・要約・カテゴリ・タグ・重要度）だけ。何も変えていなければ null。スコープ・種類は送らない。 */
+/**
+ * PATCH /memory/{id} の本文。変えた項目（本文・要約・カテゴリ・タグ・重要度）だけ。何も変えていなければ null。スコープ・種類は送らない。
+ * 空の要約は送らない（validateMemoryForm が先に止める）。
+ */
 export function patchBody(m: Memory, form: MemoryForm): Record<string, unknown> | null {
   const body: Record<string, unknown> = {};
   if (form.content !== m.content) body.content = form.content;
   const summary = form.summary.trim();
-  if (summary !== (m.summary ?? '')) body.summary = summary;
+  if (summary && summary !== (m.summary ?? '')) body.summary = summary;
   if (form.category !== (m.category ?? '')) body.category = form.category;
   const tags = parseTags(form.tags);
   if (!sameTags(tags, m.tags)) body.tags = tags;

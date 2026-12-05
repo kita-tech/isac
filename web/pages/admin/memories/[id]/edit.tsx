@@ -42,6 +42,7 @@ function EditMemory({ id }: { id: string }) {
       <MemoryFormView
         mode="edit"
         initial={formFromMemory(memory)}
+        original={memory}
         submitLabel="保存する"
         cancelHref={detailHref}
         onSubmit={async (form) => {

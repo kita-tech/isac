@@ -61,7 +61,10 @@ http://localhost:5299/ を開き、API キーでログインする。共有の�
 管理者の画面とメニューは、全体の管理者（ログインしたときの `GET /me` の `is_admin`）だけに出す。管理者でない人が URL を直接開くと「権限がありません」。
 ログインの後に降格された人は、操作したときに Memory Service の 403 がそのまま文で出る。
 自分の行にはキーの再発行・削除を出さない（再発行すると今のセッションがすぐ切れ、削除は Memory Service が断るため）。
-新しいキーは画面の状態にだけ置き、ダイアログを閉じると消える（保存しない・URL に載せない）。
+新しいキーは画面の状態にだけ置き、ダイアログを閉じると消える（保存しない・URL に載せない）。ダイアログは「閉じる」ボタンでだけ閉じる（Esc・背景のクリックでは閉じない）。
+共有の管理者キーで入っているときは、どの行も「自分」にしない（ID が `admin` の利用者がいても、その人のキーで入っているわけではないため）。
+記憶の編集では、変えた項目だけを今の長さの上限で見る（以前の上限で保存された長い記憶でも、ほかの項目だけを変えられる）。要約は空にできない。
+インポートの途中でログインが切れても、ログイン画面へは移らず、何件目まで入ったかとログインし直す案内を出す。
 
 ## API（画面のサーバー側）
 
@@ -70,7 +73,7 @@ http://localhost:5299/ を開き、API キーでログインする。共有の�
 | `POST /api/login` | 本文 `{ apiKey }`。`GET /me` が 200 ならクッキー `isac_session` と `{ userId, isAdmin, isSharedAdminKey }`、401 なら 401 |
 | `POST /api/logout` | クッキーを消す |
 | `GET /api/session` | `{ userId, isAdmin, isSharedAdminKey }` か 401 |
-| `/api/m/*` | Memory Service への中継（許す経路は `server/proxy.ts`） |
+| `/api/m/*` | Memory Service への中継（許す経路は `server/proxy.ts`）。応答には `Cache-Control: no-store` を付ける（記憶・新しいキーをキャッシュに残さない） |
 
 POST は Origin が自分と同じときだけ受け付ける。
 
@@ -131,6 +134,9 @@ npx void deploy --platform cloudflare      # 出力に管理画面の URL が出
   - Service Binding（`MEMORY_SERVICE`）: `void.config.ts` に `cloudflare: { services: [{ binding: 'MEMORY_SERVICE', service: 'isac-memory' }] }` を足す
     （`service` は Memory Service の Worker の名前。`memory-service/wrangler.prod.toml` の `name`）。Worker の間で直接呼ぶ。
     ⚠️ ローカルの dev では届かず（試作で確認）、本番でも未確認。まず `MEMORY_SERVICE_URL` で動かし、Binding に替えるならその後で確かめる
+- ⚠️ **同じアカウントの `*.workers.dev` 同士の fetch**: 管理画面から `MEMORY_SERVICE_URL`（同じアカウントの `*.workers.dev`）に fetch すると、
+  互換フラグ `global_fetch_strictly_public` が無いと Cloudflare の error 1042 になる、と言われている（未確認）。
+  ログインが 502（「Memory Service から想定外の応答がありました」）になったら、そのフラグ（`compatibility_flags`）を足すか、Service Binding を試す。
 - ログインの試行回数は数えない（Memory Service の Cloudflare 版と同じ）。管理画面の URL は、必要なら Cloudflare Access などで社内の人だけに絞る（⚠️ 未確認）。
 - 確認: 管理画面の URL を開いてログイン画面が出ること、各自の API キーでログインして一覧が出ること、全体の管理者でログインしてナビ（ユーザー・エクスポートとインポート）が出ること。
   共有の管理者キー（`ADMIN_API_KEY`）でログインすると帯が出るので、まず自分の管理者ユーザーを作り、以後はそのキーで使う。

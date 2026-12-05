@@ -125,7 +125,8 @@ function ImportCard() {
     setRun(null);
     const r = await runImport(
       file.memories,
-      (chunk) => memorySend<ImportResult>('POST', `/projects/${encodeURIComponent(target)}/import`, { memories: chunk }),
+      // 401 でもログイン画面へ移らない（「◯件目まで入りました」を出すため。runImport がログインし直す文にする）
+      (chunk) => memorySend<ImportResult>('POST', `/projects/${encodeURIComponent(target)}/import`, { memories: chunk }, () => {}),
       (done, total) => setProgress({ done, total }),
     );
     setRun(r);

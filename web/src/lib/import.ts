@@ -4,6 +4,8 @@
  * 大きなファイルは 200 件ずつに分けて POST /projects/{project_id}/import に送る（Cloudflare の 1 リクエストの処理時間の上限のため）。
  */
 
+import { ApiError } from './api';
+
 /** POST /projects/{project_id}/import の応答（docs/MEMORY_SERVICE.md）。 */
 export type ImportResult = {
   imported: number;
@@ -79,6 +81,10 @@ export function sumImportResults(results: ImportResult[]): ImportResult {
   return sum;
 }
 
+/** 取り込みの途中で 401（ログインの期限切れ・キーの失効）になったときの文。 */
+export const IMPORT_UNAUTHORIZED =
+  'ログインの期限が切れたか、キーが使えなくなりました。ログインし直してから、同じファイルをもう一度取り込んでください';
+
 /** runImport の結果。done はファイルの先頭から送り終えた件数（失敗した塊は含まない）。 */
 export type ImportRun =
   | { ok: true; result: ImportResult; done: number }
@@ -87,6 +93,7 @@ export type ImportRun =
 /**
  * memories を 200 件ずつ順に send で送る。onProgress(送り終えた件数, 全件数) を最初と各塊の後に呼ぶ。
  * 途中で失敗したら、そこで止めて、それまでの結果と送り終えた件数を返す（重複は飛ばされるので、同じファイルをもう一度取り込めば続きから入る）。
+ * 401 の失敗は IMPORT_UNAUTHORIZED の文にする（send はログイン画面へ移らずに 401 を投げること。移ると入った件数が画面に出ない）。
  */
 export async function runImport(
   memories: unknown[],
@@ -102,7 +109,8 @@ export async function runImport(
     try {
       results.push(await send(chunk));
     } catch (e) {
-      return { ok: false, result: sumImportResults(results), done, error: e instanceof Error ? e.message : String(e) };
+      const error = e instanceof ApiError && e.status === 401 ? IMPORT_UNAUTHORIZED : e instanceof Error ? e.message : String(e);
+      return { ok: false, result: sumImportResults(results), done, error };
     }
     done += chunk.length;
     onProgress(done, memories.length);

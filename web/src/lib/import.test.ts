@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
+import { ApiError } from './api';
 import {
   EMPTY_IMPORT_RESULT,
+  IMPORT_UNAUTHORIZED,
   exportFileName,
   type ImportResult,
   NOT_EXPORT_FILE,
@@ -154,6 +156,17 @@ describe('runImport', () => {
     const r = await runImport(items, send);
     expect(send).toHaveBeenCalledTimes(2);
     expect(r).toEqual({ ok: false, result: ok(200), done: 200, error: 'この操作をする権限がありません' });
+  });
+
+  test('途中で 401（ログインの期限切れ・キーの失効）なら、ログインし直してから取り込み直す文にする', async () => {
+    let call = 0;
+    const r = await runImport([1, 2, 3], async (chunk) => {
+      call++;
+      if (call === 2) throw new ApiError(401, 'ログインしてください');
+      return ok(chunk.length);
+    }, () => {}, 2);
+    expect(r).toEqual({ ok: false, result: ok(2), done: 2, error: IMPORT_UNAUTHORIZED });
+    expect(IMPORT_UNAUTHORIZED).toContain('ログインし直してから');
   });
 
   test('最初の塊で失敗したら 0 件目まで', async () => {

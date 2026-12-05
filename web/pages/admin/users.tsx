@@ -16,6 +16,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { memoryGet, memorySend } from '@/lib/api';
 import { formatDateTime } from '@/lib/labels';
+import { isSelfRow } from '@/lib/users';
 
 /** 新しいキーを見せるときの注意の文言。 */
 const NEW_KEY_NOTICE = 'このキーは今だけ表示されます。本人にだけ渡してください';
@@ -108,7 +109,7 @@ function UsersView() {
               </TableRow>
             )}
             {users?.map((u) => {
-              const self = u.id === session.userId;
+              const self = isSelfRow(session, u.id);
               return (
                 <TableRow key={u.id} data-testid="user-row" data-user-id={u.id}>
                   <TableCell className="font-mono">
@@ -314,6 +315,7 @@ function NewKeyDialog({
       onClose={onClose}
       title={value?.created ? `ユーザー「${value.userId}」を作りました` : `ユーザー「${value?.userId}」のキーを再発行しました`}
       testId="new-key-dialog"
+      closable={false}
       footer={
         <Button onClick={onClose} data-testid="close-new-key">
           閉じる

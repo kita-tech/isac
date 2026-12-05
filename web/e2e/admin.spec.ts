@@ -158,6 +158,10 @@ test('boss がユーザーを作るとキーが一度だけ出て、そのキー
   const key = await page.getByTestId('new-key').inputValue();
   expect(key.startsWith('isac_')).toBe(true);
   await expect(page.getByTestId('new-key-notice')).toHaveText(NEW_KEY_NOTICE);
+  // 一度だけのキーなので、Esc・背景のクリックでは閉じない（「閉じる」ボタンだけ）
+  await page.keyboard.press('Escape');
+  await page.mouse.click(5, 5);
+  await expect(page.getByTestId('new-key-dialog')).toBeVisible();
   // キーをストレージ・JS から読めるクッキー・URL に置かない
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie, u: location.href }));
   expect(stored).not.toContain(key);

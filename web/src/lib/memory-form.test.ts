@@ -148,15 +148,47 @@ describe('formFromMemory / patchBody（PATCH /memory/{id}）', () => {
     expect(patchBody(memory, { ...f, content: '新しい本文' })).toEqual({ content: '新しい本文' });
     expect(patchBody(memory, { ...f, tags: 'auth, api' })).toEqual({ tags: ['auth', 'api'] });
     expect(patchBody(memory, { ...f, tags: 'API, auth' })).toBeNull(); // Memory Service は小文字にする
-    expect(patchBody(memory, { ...f, category: 'infra', importance: '0.3', summary: '' })).toEqual({
+    expect(patchBody(memory, { ...f, category: 'infra', importance: '0.3', summary: '新しい要約' })).toEqual({
       category: 'infra',
       importance: 0.3,
-      summary: '',
+      summary: '新しい要約',
     });
   });
 
   test('スコープ・種類は送らない（変えられない）', () => {
     const body = patchBody(memory, { ...formFromMemory(memory), scope: 'global', type: 'work', content: 'x' });
     expect(body).toEqual({ content: 'x' });
+  });
+});
+
+describe('validateMemoryForm（編集。元の記憶と比べる）', () => {
+  const long: Memory = { ...memory, content: 'あ'.repeat(10001), summary: 'a'.repeat(501), tags: ['x'.repeat(51)] };
+
+  test('変えていない項目は、今の上限を超えていても検査しない（以前の上限で保存された長い記憶のタグだけを変えられる）', () => {
+    const f = formFromMemory(long);
+    expect(validateMemoryForm(f, 'edit', long)).toEqual([]);
+    expect(validateMemoryForm({ ...f, tags: 'new-tag' }, 'edit', long)).toEqual([]);
+  });
+
+  test('変えた項目は今の上限で検査する', () => {
+    const f = formFromMemory(long);
+    expect(validateMemoryForm({ ...f, content: 'い'.repeat(10001) }, 'edit', long)).toEqual(['本文は 10000 文字までです']);
+    expect(validateMemoryForm({ ...f, summary: 'b'.repeat(501) }, 'edit', long)).toEqual(['要約は 500 文字までです']);
+    expect(validateMemoryForm({ ...f, tags: 'y'.repeat(51) }, 'edit', long)).toEqual(['タグは 1 個 50 文字までです']);
+    expect(validateMemoryForm({ ...f, content: 'い'.repeat(10000), summary: 'b'.repeat(500) }, 'edit', long)).toEqual([]);
+  });
+
+  test('要約を空にして保存しようとしたら止める（空のまま残り、作り直されないため）', () => {
+    const f = formFromMemory(memory);
+    expect(validateMemoryForm({ ...f, summary: '' }, 'edit', memory)).toEqual(['要約は空にできません']);
+    expect(validateMemoryForm({ ...f, summary: '  ' }, 'edit', memory)).toEqual(['要約は空にできません']);
+    // もともと要約の無い記憶は、空のままでよい
+    expect(validateMemoryForm({ ...formFromMemory({ ...memory, summary: null }) }, 'edit', { ...memory, summary: null })).toEqual([]);
+    // 作成では、空なら Memory Service が作る
+    expect(validateMemoryForm({ ...valid, summary: '' }, 'create')).toEqual([]);
+  });
+
+  test('patchBody は空の要約を送らない', () => {
+    expect(patchBody(memory, { ...formFromMemory(memory), summary: '' })).toBeNull();
   });
 });

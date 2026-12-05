@@ -64,7 +64,7 @@ export function matchAllowlist(method: string, path: string): boolean {
 function jsonError(status: number, message: string, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify({ error: message }), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extraHeaders },
   });
 }
 
@@ -114,7 +114,8 @@ export async function proxyToMemory(request: Request, env: WebEnv, now: number =
     return jsonError(502, 'Memory Service に接続できません');
   }
 
-  const headers = new Headers();
+  // 記憶の本文・新しいキーを含むので、ブラウザ・途中の経路に残さない
+  const headers = new Headers({ 'Cache-Control': 'no-store' });
   const contentType = upstream.headers.get('Content-Type');
   if (contentType) headers.set('Content-Type', contentType);
   // キーの再発行・ユーザーの削除でキーが無効になった。セッションを捨てる

@@ -9,7 +9,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { memoryGet } from '@/lib/api';
 import { SCOPE_LABELS, TYPE_LABELS } from '@/lib/labels';
 import { MAX_CONTENT_LENGTH, type MemoryForm, validateMemoryForm } from '@/lib/memory-form';
-import type { Categories } from '@/lib/types';
+import type { Categories, Memory } from '@/lib/types';
 
 export function MemoryFormView({
   mode,
@@ -17,9 +17,12 @@ export function MemoryFormView({
   submitLabel,
   onSubmit,
   cancelHref,
+  original,
 }: {
   mode: 'create' | 'edit';
   initial: MemoryForm;
+  /** 編集する元の記憶（編集では、変えた項目だけで長さの上限を見るため） */
+  original?: Memory;
   submitLabel: string;
   /** 送る。失敗したら例外を投げる（文を画面に出す） */
   onSubmit: (form: MemoryForm) => Promise<void>;
@@ -41,7 +44,7 @@ export function MemoryFormView({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const v = validateMemoryForm(form, mode);
+    const v = validateMemoryForm(form, mode, original);
     setErrors(v);
     setSubmitError(null);
     if (v.length > 0) return;
@@ -105,7 +108,7 @@ export function MemoryFormView({
           className="border-input focus-visible:border-ring focus-visible:ring-ring/50 w-full rounded-md border bg-transparent px-3 py-2 font-mono text-sm shadow-xs outline-none focus-visible:ring-[3px]"
         />
       </Field>
-      <Field label="要約（500 文字まで。空なら自動で作る）" htmlFor="m-summary">
+      <Field label={editing ? '要約（500 文字まで）' : '要約（500 文字まで。空なら自動で作る）'} htmlFor="m-summary">
         <Input id="m-summary" value={form.summary} disabled={busy} onChange={(e) => set('summary', e.target.value)} />
       </Field>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">

@@ -186,6 +186,18 @@ describe('中継 /api/m/*', () => {
     }
   });
 
+  test('中継: 応答には Cache-Control: no-store を付ける（記憶・キーをブラウザや途中の経路に残さない）。Memory Service の Cache-Control は使わない', async () => {
+    const u = upstream(() => Response.json({ api_key: 'isac_x' }, { headers: { 'Cache-Control': 'public, max-age=3600' } }));
+    for (const res of [
+      await call(u, 'GET', '/memories'),
+      await call(u, 'POST', '/admin/users', { body: '{}', headers: { 'Content-Type': 'application/json' } }),
+      await call(u, 'GET', '/memories', { cookie: null }),
+      await call(u, 'GET', '/cleanup'),
+    ]) {
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+    }
+  });
+
   test('中継: Memory Service に届かなければ 502', async () => {
     const u: Upstream = { fetch: vi.fn(async () => { throw new TypeError('network'); }) };
     const res = await call(u, 'GET', '/me');

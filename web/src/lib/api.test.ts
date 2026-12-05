@@ -73,6 +73,19 @@ describe('画面からの API の呼び出し', () => {
     expect(new Headers(f.mock.calls[1][1]?.headers).get('Content-Type')).toBeNull();
   });
 
+  test('memorySend: onUnauthorized を渡すと、401 でログイン画面へ移らずにそれを呼ぶ（取り込みの途中の件数を画面に残すため）', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'ログインしてください' }, { status: 401 })));
+    const assign = vi.fn();
+    vi.stubGlobal('window', { location: { assign, pathname: '/admin/transfer', search: '' } });
+    const onUnauthorized = vi.fn();
+    await expect(memorySend('POST', '/projects/p2/import', { memories: [] }, onUnauthorized)).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+    // 渡さなければ今までどおりログイン画面へ
+    await expect(memorySend('POST', '/store', {})).rejects.toMatchObject({ status: 401 });
+    expect(assign).toHaveBeenCalledWith('/login?next=%2Fadmin%2Ftransfer');
+  });
+
   test('ログイン画面の URL は戻り先を next に入れる', () => {
     expect(loginUrl('/memories/abc?x=1&y=2')).toBe('/login?next=%2Fmemories%2Fabc%3Fx%3D1%26y%3D2');
     expect(loginUrl('/')).toBe('/login');
