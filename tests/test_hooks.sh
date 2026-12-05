@@ -1275,6 +1275,62 @@ OUTPUT=$(cd "$TEST_DIR" && echo '{"session_id":"s","source":"clear"}' | ISAC_GLO
 assert_contains "$OUTPUT" "ISAC" "_injected.sh が無くても on-session-start.sh は動く"
 rm -rf "$NOINJ"
 
+# テスト11: 一部だけ見せた記憶（本文が長い・要約で見せた）には ID を添え、全文の読み方を 1 行添える。全部見せた記憶には添えない
+echo "project_id: test-injected-id" > "$TEST_DIR/.isac.yaml"
+CUT_TOKEN="ハルニレ水門の点検"
+CUT_LONG="${CUT_TOKEN}の長い決定。$(printf 'あ%.0s' $(seq 1 120))末尾の例外"
+CUT_LONG_ID=$(jq -n --arg c "$CUT_LONG" '{content:$c,type:"decision",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
+    | curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id')
+CUT_SUM_ID=$(jq -n --arg c "${CUT_TOKEN}の要約つきの記憶の本文" '{content:$c,summary:"ハルニレ水門の要約",type:"knowledge",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
+    | curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id')
+CUT_SHORT_ID=$(jq -n --arg c "${CUT_TOKEN}の短い決定" '{content:$c,type:"decision",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
+    | curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id')
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${CUT_TOKEN}について" '{prompt:$p}' | ISAC_GLOBAL_DIR="$INJ_HOME" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "(id: ${CUT_LONG_ID})" "本文の先頭だけ見せた記憶には ID を添える"
+assert_contains "$OUTPUT" "(id: ${CUT_SUM_ID})" "要約で見せた記憶には ID を添える"
+assert_not_contains "$OUTPUT" "(id: ${CUT_SHORT_ID})" "全文を見せた記憶には ID を添えない"
+assert_contains "$OUTPUT" "${CUT_TOKEN}の短い決定" "短い記憶は全文が出る"
+assert_not_contains "$OUTPUT" "末尾の例外" "長い記憶は先頭だけが出る"
+assert_contains "$OUTPUT" "/memory/{id}" "一部だけ見せた記憶があれば、全文の読み方を添える"
+echo "project_id: test-injected" > "$TEST_DIR/.isac.yaml"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${INJ_TOKEN}について" '{prompt:$p}' | ISAC_GLOBAL_DIR="$INJ_HOME" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "$INJ_TOKEN" "（前提）全文を見せた記憶だけのとき"
+assert_not_contains "$OUTPUT" "/memory/{id}" "全文を見せた記憶だけなら、全文の読み方を添えない"
+# /context が本文を短くした記憶（abridged）は、見せた文が短くても ID を添える
+STUB_PORT3=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+cat > "$TEST_DIR/abridged_server.py" <<'PYEOF'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+BODY = {"project_decisions": [
+    {"id": "abr-1", "content": "短くされた本文", "abridged": "truncated", "importance": 0.9},
+    {"id": "full-1", "content": "全部の本文", "importance": 0.9}], "total_tokens": 10}
+
+class H(BaseHTTPRequestHandler):
+    def _send(self, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        return self._send({"status": "ok"} if self.path.startswith("/health") else BODY)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0")); self.rfile.read(n)
+        return self._send(BODY)
+    def log_message(self, *a): pass
+
+HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PYEOF
+python3 "$TEST_DIR/abridged_server.py" "$STUB_PORT3" &
+STUB_PID3=$!
+sleep 1
+OUTPUT=$(inj_run "" "MEMORY_SERVICE_URL=http://127.0.0.1:${STUB_PORT3}")
+kill "$STUB_PID3" 2>/dev/null; wait "$STUB_PID3" 2>/dev/null
+assert_contains "$OUTPUT" "短くされた本文 (id: abr-1)" "/context が短くした記憶には ID を添える"
+assert_not_contains "$OUTPUT" "(id: full-1)" "/context が短くしていない短い記憶には ID を添えない"
+
 echo ""
 
 # ========================================

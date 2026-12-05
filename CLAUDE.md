@@ -115,7 +115,7 @@ isac/
 │   │   ├── _memory.sh               # Memory Service を呼ぶ共通関数（isac_curl。API キーを付ける）
 │   │   ├── _injected.sh             # 注入した記憶の ID をセッションごとに手元のファイルへ覚える関数（on-prompt.sh が同じ記憶を繰り返さないため。~/.isac/state/context-injected/）
 │   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示（と、compact/clear/startup での注入の覚え書きの数え直し・古い覚え書きの掃除）
-│   │   ├── on-prompt.sh         # 記憶検索（同じセッションで注入済みの記憶は exclude_ids で外す）
+│   │   ├── on-prompt.sh         # 記憶検索（同じセッションで注入済みの記憶は exclude_ids で外す。一部だけ見せた記憶には ID を添える）
 │   │   ├── on-auto-summary.sh   # 自動要約のきっかけ（Stop/PreCompact/SessionEnd/SessionStart。ワーカーを裏で起動するだけ）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー（会話の記録を別の Claude に要約させて記憶に保存）
 │   │   ├── memory-backup.py     # 記憶のデータベースのバックアップ（isac backup とセッション開始時の自動バックアップ）

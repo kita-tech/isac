@@ -196,11 +196,19 @@ if [ -n "$INJECTED_NOW" ]; then
     set +f
 fi
 
+# 記憶 1 件の表示に使う jq の定義。mark: AI の要約・要確認の印。shown(n): 要約（無ければ本文の先頭 n 文字）。
+# 一部だけ見せた記憶（見せた文が本文の全部でない・/context が本文を短くした）には ID を添える
+# （同じセッションでは二度と注入しないので、全文が要るときに読めるように）
+JQ_DEFS='def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end);
+def base(n): if (.summary // "") != "" then .summary else (.content // "")[0:n] end;
+def partial(n): base(n) != (.content // "") or .abridged != null;
+def shown(n): base(n) + (if partial(n) and (.id | type) == "string" then " (id: \(.id))" else "" end);'
+
 # ヘッダー出力（コンテキストがある場合のみ）
 HAS_CONTENT="false"
 
 # グローバルナレッジを出力
-GLOBAL=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .global_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
+GLOBAL=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .global_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(shown(100))\(mark)"' 2>/dev/null)
 if [ -n "$GLOBAL" ] && [ "$GLOBAL" != "null" ]; then
     echo ""
     echo "## 🌍 グローバルナレッジ"
@@ -209,7 +217,7 @@ if [ -n "$GLOBAL" ] && [ "$GLOBAL" != "null" ]; then
 fi
 
 # チームナレッジを出力
-TEAM=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .team_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
+TEAM=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .team_knowledge[]? | "- [\(.importance | tostring | .[0:3])] \(shown(100))\(mark)"' 2>/dev/null)
 if [ -n "$TEAM" ] && [ "$TEAM" != "null" ]; then
     echo ""
     echo "## 👥 チームナレッジ"
@@ -218,7 +226,7 @@ if [ -n "$TEAM" ] && [ "$TEAM" != "null" ]; then
 fi
 
 # プロジェクト決定事項を出力
-DECISIONS=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .project_decisions[]? | "- [\(.importance | tostring | .[0:3])] \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
+DECISIONS=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .project_decisions[]? | "- [\(.importance | tostring | .[0:3])] \(shown(100))\(mark)"' 2>/dev/null)
 if [ -n "$DECISIONS" ] && [ "$DECISIONS" != "null" ]; then
     echo ""
     echo "## 📋 プロジェクト決定事項"
@@ -227,7 +235,7 @@ if [ -n "$DECISIONS" ] && [ "$DECISIONS" != "null" ]; then
 fi
 
 # 最近の作業を出力
-RECENT=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .project_recent[]? | "- \(.summary // .content[0:80]) (\(.created_by // "unknown"))\(mark)"' 2>/dev/null)
+RECENT=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .project_recent[]? | "- \(shown(80)) (\(.created_by // "unknown"))\(mark)"' 2>/dev/null)
 if [ -n "$RECENT" ] && [ "$RECENT" != "null" ]; then
     echo ""
     echo "## 📝 最近の関連作業"
@@ -236,12 +244,18 @@ if [ -n "$RECENT" ] && [ "$RECENT" != "null" ]; then
 fi
 
 # 自分の未完了のタスク（プロンプトに関係するもの）を出力
-MY_TODOS=$(echo "$CONTEXT" | jq -r 'def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end); .my_todos[]? | "- \(.summary // .content[0:100])\(mark)"' 2>/dev/null)
+MY_TODOS=$(echo "$CONTEXT" | jq -r "${JQ_DEFS}"' .my_todos[]? | "- \(shown(100))\(mark)"' 2>/dev/null)
 if [ -n "$MY_TODOS" ] && [ "$MY_TODOS" != "null" ]; then
     echo ""
     echo "## ✅ 関連する自分の未完了タスク"
     echo "$MY_TODOS"
     HAS_CONTENT="true"
+fi
+
+# 一部だけ見せた記憶があれば、全文の読み方を添える
+if echo "$CONTEXT" | jq -e "${JQ_DEFS}"' [(.global_knowledge[]?, .team_knowledge[]?, .project_decisions[]?, .my_todos[]? | partial(100)), (.project_recent[]? | partial(80))] | any' > /dev/null 2>&1; then
+    echo ""
+    echo "（(id: …) を添えた記憶は一部だけを見せている。同じセッションでは二度と注入しないので、全文が要るときは isac-curl \"${MEMORY_URL}/memory/{id}\" で読む）"
 fi
 
 # 「要確認」の印が付いた記憶があれば、確認のしかたを添える（その話題で作業する人が、ついでに判断する）
