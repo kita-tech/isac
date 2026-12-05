@@ -123,19 +123,22 @@ npm ci --ignore-scripts && npx void prepare
 npx vite build                                    # dist/ssr/wrangler.json（Worker の設定。名前は isac-web）と dist/client ができる
 W=../memory-service/node_modules/.bin/wrangler       # Memory Service のデプロイで使った wrangler（ログイン済み）
 $W deploy -c dist/ssr/wrangler.json               # 出力に管理画面の URL が出る
+# 下の 2 つは手でデプロイするときだけ（タグでの自動デプロイを使うなら、GitHub に入れた値がデプロイのたびに入る）
 openssl rand -base64 48 | tr -d '\n' | $W secret put SESSION_SECRET --name isac-web   # 32 文字以上のランダムな値。控えなくてよい
-$W secret put MEMORY_SERVICE_URL --name isac-web  # https://isac-memory.<アカウント>.workers.dev（Service Binding を使うなら要らない）
+$W secret put MEMORY_SERVICE_URL --name isac-web  # https://isac-memory.<アカウント>.workers.dev（Service Binding を使うなら要らない。ただしタグでの自動デプロイでは必須で、無いと止まる）
 ```
 
 - secret は入れたときから効く。更新の後は `npx vite build` と `$W deploy -c dist/ssr/wrangler.json` だけを流す。
   タグを打ったら Memory Service と一緒に自動でデプロイすることもできる（[docs/TEAM_SHARING.md](../docs/TEAM_SHARING.md) の 6.8。✅ 本番で確認）。
+  そのときは `SESSION_SECRET`（Secrets）と `MEMORY_SERVICE_URL`（Variables）を GitHub に入れておけば、デプロイのたびに `--secrets-file` で入り、`secret put` は要らない。
 - `npx void connect` / `npx void deploy` は WSL では使えなかった（Void がログイン情報を OS の keyring に置こうとし、`secret-tool` と
   keyring のサービスが無いと止まる。keyring を使わない設定は無い）。
 - 互換フラグ `global_fetch_strictly_public` を `void.config.ts` に書いてある（ビルドの出力に入る）。無いと、同じアカウントの `*.workers.dev`
   （Memory Service）への fetch に Cloudflare が 404（error 1042）を返し、ログインが 502（「Memory Service から想定外の応答がありました」）になる（✅ 本番で確認）。
   手元の dev とテスト（`127.0.0.1` の Memory Service を呼ぶ）は、このフラグがあっても通る（✅ `--web-only` で確認）。
 - `SESSION_SECRET` が無い・32 文字未満だと、ログインと画面の API が 500 になる（既定の値には戻さない）。
-  `env.ts` では Void 1.13.1 の不具合を避けるために任意（`optional()`）にしているので、デプロイは設定し忘れを止めない。デプロイの後に必ずログインを試す。
+  `env.ts` では Void 1.13.1 の不具合を避けるために任意（`optional()`）にしているので、手でのデプロイは設定し忘れを止めない。デプロイの後に必ずログインを試す。
+  タグでの自動デプロイは、値が無い・32 文字未満なら何も変えずに止まる。
   値を変えると、全員のセッションが切れる（ログインし直す）。
 - `env.ts` に書いた値は、平文の `vars` ではなく secret で入れる（Void がそう求める）。`.env` はデプロイされない。
 - **Memory Service の呼び方は 2 つ**（`server/memory.ts`。両方あれば Service Binding を使う）:

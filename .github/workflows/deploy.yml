@@ -1,6 +1,8 @@
 # v* のタグを push したら、Cloudflare に本番をデプロイする（D1 のスキーマ更新 → Memory Service → 管理画面）。
 # 設計: docs/superpowers/specs/2026-12-05-tag-deploy-design.md　手順と最初に 1 回やること: docs/TEAM_SHARING.md の 6.8
-# 要る Secrets: CLOUDFLARE_API_TOKEN（Workers のスクリプトと D1 の編集だけ）・CLOUDFLARE_ACCOUNT_ID・D1_DATABASE_ID
+# 要る Secrets: CLOUDFLARE_API_TOKEN（Workers のスクリプトと D1 の編集だけ）・CLOUDFLARE_ACCOUNT_ID・D1_DATABASE_ID・ADMIN_API_KEY・SESSION_SECRET
+# 要る Variables: MEMORY_SERVICE_URL
+# Worker の secret（ADMIN_API_KEY・SESSION_SECRET・MEMORY_SERVICE_URL）は、デプロイのたびに GitHub の値で入れる（docs/superpowers/specs/2026-12-05-worker-secrets-design.md）
 name: deploy
 
 on:
@@ -34,6 +36,14 @@ jobs:
             exit 1
           fi
 
+      # 何も変える前に確かめる（値が無い・不正なら、D1 も Worker も変えずに止まる）。値はこのステップにだけ渡す
+      - name: Worker の secret を確かめて用意する
+        env:
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          MEMORY_SERVICE_URL: ${{ vars.MEMORY_SERVICE_URL }}
+        run: python3 scripts/make-worker-secrets.py "$RUNNER_TEMP/memory-secrets.json" "$RUNNER_TEMP/web-secrets.json"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -57,7 +67,7 @@ jobs:
 
       - name: Memory Service をデプロイする
         working-directory: memory-service
-        run: npx wrangler -c wrangler.prod.toml deploy
+        run: npx wrangler -c wrangler.prod.toml deploy --secrets-file "$RUNNER_TEMP/memory-secrets.json"
 
       - name: 管理画面をビルドする
         working-directory: web
@@ -68,4 +78,8 @@ jobs:
 
       - name: 管理画面をデプロイする
         working-directory: web
-        run: ../memory-service/node_modules/.bin/wrangler deploy -c dist/ssr/wrangler.json
+        run: ../memory-service/node_modules/.bin/wrangler deploy -c dist/ssr/wrangler.json --secrets-file "$RUNNER_TEMP/web-secrets.json"
+
+      - name: secret のファイルを消す
+        if: always()
+        run: rm -f "$RUNNER_TEMP/memory-secrets.json" "$RUNNER_TEMP/web-secrets.json"

@@ -163,7 +163,7 @@ cp wrangler.toml wrangler.prod.toml
 npx wrangler login                       # ブラウザで Cloudflare にログインする（下の注）
 npx wrangler d1 create isac-memory       # 出力の database_id を wrangler.prod.toml の database_id に書く
 npx wrangler -c wrangler.prod.toml d1 migrations apply DB --remote    # スキーマを作る（✅ 本番で確認）
-npx wrangler -c wrangler.prod.toml secret put ADMIN_API_KEY           # 管理者キーを入力する（十分に長いランダムな値。ファイルには書かない）
+npx wrangler -c wrangler.prod.toml secret put ADMIN_API_KEY           # 管理者キーを入力する（十分に長いランダムな値。ファイルには書かない。6.8 の自動デプロイを使うなら、GitHub に入れた値でデプロイのたびに入る）
 npx wrangler -c wrangler.prod.toml deploy                             # 出力に URL（https://isac-memory.<アカウント>.workers.dev）が出る（✅ 本番で確認）
 ```
 
@@ -320,13 +320,14 @@ $W secret put MEMORY_SERVICE_URL --name isac-web   # 6.2 で出た Memory Servic
 ```
 
 - secret は入れたときから効く（デプロイし直さなくてよい）。更新（`git pull`）の後は、`npx vite build` と `$W deploy -c dist/ssr/wrangler.json` だけを流す。
-  6.8 の自動デプロイを用意したら、更新はタグを打つだけでよい（secret は残る）。
+  6.8 の自動デプロイを用意したら、更新はタグを打つだけでよい。secret も GitHub に入れた値でデプロイのたびに入るので、上の `secret put` は要らない。
 - Void の `npx void connect` / `npx void deploy` は、WSL では使えなかった（Void がログイン情報を OS の keyring に置こうとし、
   `secret-tool` と keyring のサービスが無いと止まる。keyring を使わない設定は無い）。そのため wrangler で出す。
 - 管理画面は互換フラグ `global_fetch_strictly_public` を付けてデプロイする（`web/void.config.ts` に書いてあり、ビルドの出力に入る）。
   無いと、同じアカウントの `*.workers.dev`（Memory Service）への fetch に Cloudflare が 404（error 1042）を返し、
   ログインが 502（「Memory Service から想定外の応答がありました」）になる（✅ 本番で確認）。
-- `SESSION_SECRET` を設定し忘れても、デプロイは止まらない（ログインが 500 になる）。デプロイの後に必ずログインを試す。値を変えると全員のセッションが切れる。
+- 手で `secret put` するときは、`SESSION_SECRET` を設定し忘れてもデプロイは止まらない（ログインが 500 になる）。デプロイの後に必ずログインを試す。
+  6.8 の自動デプロイは、値が無い・32 文字未満なら何も変えずに止まる。値を変えると全員のセッションが切れる。
 - `MEMORY_SERVICE_URL` の代わりに Service Binding（Worker の間で直接呼ぶ）も使える。設定は [web/README.md](../web/README.md) の「本番へのデプロイ」
   （⚠️ 本番でも、手元の dev でも届くことを確かめていない）。
 - 管理者の画面（記憶の作成・編集・削除、ユーザー、エクスポートとインポート）は、全体の管理者にだけ出る。メンバーは、自分が読める記憶の一覧と詳細だけを見られる。
@@ -348,7 +349,11 @@ D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Ser
 - **main に入っていないコミットは出さない**: タグを打ったコミットが `main` に含まれていなければ、何もせずに失敗する（作業ブランチに誤って打ったタグを出さない）。
 - **テストは流さない**（`main` に入る前に、PR の CI（`.github/workflows/test.yml`）がテストを流し、通らない PR はマージできない）。
 - **1 本ずつ流す**（続けてタグを打っても、前のデプロイが終わってから次が始まる）。
-- Worker の secret（`ADMIN_API_KEY`・`SESSION_SECRET`・`MEMORY_SERVICE_URL`）はデプロイしても消えないので、ワークフローでは扱わない。
+- **Worker の secret（`ADMIN_API_KEY`・`SESSION_SECRET`・`MEMORY_SERVICE_URL`）も、デプロイのたびに GitHub の値で入れる**（`wrangler deploy --secrets-file`）。
+  手で `secret put` する手順は要らない。D1 のスキーマ更新より前に値を確かめ（`scripts/make-worker-secrets.py`）、無い・空、前後に空白や改行・途中に制御文字がある、
+  `SESSION_SECRET` が 32 文字未満、`MEMORY_SERVICE_URL` が `https://` で始まらない・空白や `?`・`#`・ユーザー名とパスワード（`…@`）を含む・ポートが正しくない、のどれかなら、D1 も Worker も変えずに止まる（エラーには名前だけが出て、値は出ない）。
+  GitHub の `SESSION_SECRET` を変えると、次のデプロイで全員のログインが切れる（値はめったに変えない前提）。
+  ⚠️ `--secrets-file` で既存の同じ名前の secret が上書きされることは、最初のタグで確かめる（`wrangler deploy --dry-run` で、2 つの Worker とも secret として渡ることは確認した）。
 - 本番用の設定（`wrangler.prod.toml`）は、ワークフローの中で、リポジトリの `wrangler.toml` の `database_id` だけを置き換えて作る
   （`scripts/make-prod-wrangler.py`）。手元の `wrangler.prod.toml` に足した設定（`preview_urls = false` など）は使われないので、
   要るならリポジトリの `wrangler.toml` に入れる。
@@ -361,13 +366,26 @@ D1 のスキーマの更新（`d1 migrations apply DB --remote`）→ Memory Ser
    - Account → D1 → Edit
    アカウントが 1 つだけのときは、対象を選ぶ欄が出ず「すべてのアカウント」になる（それでよい。後でほかのアカウントに招待されて加わると、
    そちらにも効くようになるので、そのときは作り直して対象を絞る）。IP アドレスでは絞らない（GitHub Actions の IP は決まっていない）。
-2. GitHub のリポジトリの Settings → Secrets and variables → Actions の **Secrets** の Repository secrets に、次の 3 つを入れる
-   （Variables ではない。ワークフローは `secrets.…` で読む。値はリポジトリ・ファイルに書かない）。
-   | 名前 | 値 |
-   |------|-----|
-   | `CLOUDFLARE_API_TOKEN` | 1. で作ったトークン |
-   | `CLOUDFLARE_ACCOUNT_ID` | ダッシュボードの Workers & Pages の画面の右に出る Account ID（`npx wrangler whoami` でも出る） |
-   | `D1_DATABASE_ID` | 手元の `memory-service/wrangler.prod.toml` の `database_id`。ダッシュボードの「ストレージとデータベース」→「D1 SQL データベース」→ `isac-memory` にも出る（UUID の形でなければ、ワークフローが止まる） |
+2. GitHub のリポジトリの Settings → Secrets and variables → Actions に、次の 6 つを入れる。種類が「Secrets」の 5 つは **Secrets** タブの Repository secrets に
+   （ワークフローは `secrets.…` で読む。値はリポジトリ・ファイルに書かない）、`MEMORY_SERVICE_URL` だけは **Variables** タブの Repository variables に入れる
+   （秘密ではない。ワークフローは `vars.…` で読む。Secrets に入れると読めず、ワークフローが「MEMORY_SERVICE_URL がありません」で止まる）。
+   | 名前 | 種類 | 値 |
+   |------|------|-----|
+   | `CLOUDFLARE_API_TOKEN` | Secrets | 1. で作ったトークン |
+   | `CLOUDFLARE_ACCOUNT_ID` | Secrets | ダッシュボードの Workers & Pages の画面の右に出る Account ID（`npx wrangler whoami` でも出る） |
+   | `D1_DATABASE_ID` | Secrets | 手元の `memory-service/wrangler.prod.toml` の `database_id`。ダッシュボードの「ストレージとデータベース」→「D1 SQL データベース」→ `isac-memory` にも出る（UUID の形でなければ、ワークフローが止まる） |
+   | `ADMIN_API_KEY` | Secrets | Memory Service の共有の管理者キー（十分に長いランダムな値。例: `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`） |
+   | `SESSION_SECRET` | Secrets | 管理画面のクッキーを暗号化する鍵（32 文字以上。作り方は表の下。控えなくてよい） |
+   | `MEMORY_SERVICE_URL` | **Variables** | Memory Service の URL（`https://isac-memory.<アカウント>.workers.dev`） |
+
+   `SESSION_SECRET` は次で作れる（出た 1 行をそのまま貼る）。値を貼るときは、前後に空白や改行を入れない（入っているとワークフローが止まる）。
+
+   ```bash
+   openssl rand -base64 48 | tr -d '\n'; echo
+   ```
+
+   **手で `secret put` して動かしていた本番から移るとき**: `ADMIN_API_KEY` は今の値を入れる（変えなければ、誰にも影響しない）。
+   `SESSION_SECRET` は今の値を控えていないので新しく作って入れる（最初の自動デプロイで、全員のログインが 1 回切れる）。`MEMORY_SERVICE_URL` は今の URL を入れる。
 
 **デプロイする**:
 

@@ -306,6 +306,13 @@ v3.0.0 より前の DB は断る、文の大きさの上限の境界（既定の
 置き換わるのはその 1 行だけ、大文字の ID は小文字にする、UUID の形でない値（空・改行や引用符入り・長さ違い・前の空白）と `database_id` の行が 0 行・2 行の設定は断る、
 環境変数が無ければ終了コード 1 で何も書かない、エラーの出力に値を出さない。
 
+### Worker の secret のファイルを作るスクリプトのテスト (`test_make_worker_secrets.py`)
+
+`scripts/make-worker-secrets.py`（タグでのデプロイが、GitHub の Secrets／Variables の値を検査して `wrangler deploy --secrets-file` に渡す JSON を作る）を確かめる（`--api-only` でも一緒に流れる）。
+Memory Service 用（`ADMIN_API_KEY`）と管理画面用（`SESSION_SECRET`・`MEMORY_SERVICE_URL`）に分ける、無い・空の値、`SESSION_SECRET` の長さの境界（31 文字は断り 32 文字は通す）、
+`https://` で始まらない・ホストの無い URL、途中に空白・クエリ・フラグメント・範囲外のポート・ユーザー名とパスワード（`user:pw@`）がある URL（管理画面が「URL + パス」で呼ぶと壊れる）、前後の空白・改行、途中の制御文字（C0・DEL・C1・U+2028・U+2029）は断る、`$`・`"`・`\`・日本語を含む値がそのまま JSON に入る、
+ファイルの権限が 600（既にあるファイルも）、失敗したら何も書かず終了コード 1、出力に値を出さない、引数の数の誤り。
+
 ### 注入の評価の道具のテスト (`test_eval_context.py`)
 
 `scripts/eval-context.py` を確かめる（`--api-only` でも一緒に流れる）。単体: 注入された記憶の並べ方・率の計算（古い・暫定の
