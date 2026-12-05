@@ -22,7 +22,7 @@ HTTP の API は変えない。フック・スキル・`isac-curl`・スクリ�
 
 ### やらないこと
 
-- API の追加・変更（記憶の閲覧・ユーザー管理の Web 画面 `isac/web/` は別の設計）。
+- API の追加・変更（記憶の閲覧・ユーザー管理の Web 画面 `isac/web/` は別の設計。[docs/superpowers/specs/2026-12-05-web-admin-design.md](superpowers/specs/2026-12-05-web-admin-design.md)）。
 - 検索の順位の付け方の変更。今の `text_match.py` と同じ結果を返す。
 - DB の種類の変更（SQLite のまま。D1 の中身も SQLite）。
 - Memory Service への LLM の組み込み（禁止事項のまま）。
@@ -365,7 +365,8 @@ Workers は、リクエストをまたいでメモリの中身が残る保証が
   設定の誤りで止まるより、常に有効にする方が安全で単純なため。手元の `wrangler dev` だけ `ALLOW_NO_AUTH=true` で外せる）。
   `ADMIN_API_KEY` は `wrangler secret` で渡す。
 - **管理者キーの比較**を、時間が一定の比較に替える（今は `==`。両方の環境で）。→ 段階 5 で入れた（`src/core/auth.ts` の `sameSecret`。§20）。
-- **Docker 版から Cloudflare 版へのデータの移行**: `/export` → `/import` は、廃止の状態・key・版・出どころなどの列を落とす（調査で確認）ので、
+- **Docker 版から Cloudflare 版へのデータの移行**: `/export` → `/import` は、廃止の状態・key・版・出どころなどの列を落とす（調査で確認。
+  2026-12-05 からは、廃止済み・期限切れ・暫定の記憶そのものも書き出さない）ので、
   丸ごとの移行には使えない。SQLite のダンプを `wrangler d1 execute --file` で入れる手順を用意する。⚠️ 未検証。
 - **無料プランの枠**（✅ 検証の実測から）:
 

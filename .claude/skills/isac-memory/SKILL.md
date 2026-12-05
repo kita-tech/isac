@@ -188,7 +188,7 @@ fi
 
 ## エクスポート
 
-記憶を書き出す（廃止済みの記憶は含まれない。廃止済みも含めた全体のバックアップは `isac backup`）:
+記憶を書き出す（廃止済み・期限切れ・暫定の記憶は含まれない。それらも含めた全体のバックアップは `isac backup`）:
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")

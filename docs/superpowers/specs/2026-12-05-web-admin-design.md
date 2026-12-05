@@ -167,6 +167,7 @@ VoidZero 製の Cloudflare Workers 向けフルスタックフレームワーク
 - **新しい記憶として取り込む API を足す**（§8.5）。
 - **エクスポートで廃止済みの記憶を除く**（`deprecated = 0` だけ）。移した先で廃止した記憶が生き返るのを防ぐ。CLI からの `/export` も同じ挙動になるので、
   `/export` を使っている `.claude/skills/isac-memory/SKILL.md` と `docs/TEAM_SHARING.md` 5 章の説明も合わせて直す。
+  （最終レビューの後に追加: 期限切れの記憶と暫定（`provisional`）の記憶も除く。取り込むと期限切れが今日から生き返り、暫定の記憶が確定の記憶になるため）
 
 ## 8. Memory Service に足す・変える API
 

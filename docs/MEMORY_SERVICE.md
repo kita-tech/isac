@@ -1062,7 +1062,7 @@ Claudeが今回の作業を分析して出力:
 | GET | /projects | プロジェクト一覧 | オプション |
 | GET | /projects/suggest | 類似プロジェクト提案 | オプション |
 | GET | /stats/{project_id} | 統計情報 | オプション |
-| GET | /export/{project_id} | エクスポート（廃止済みの記憶は含めない） | オプション |
+| GET | /export/{project_id} | エクスポート（廃止済み・期限切れ・暫定の記憶は含めない） | オプション |
 | POST | /import | インポート（ID・作成者を保ったまま上書きする。CLI 用。形の合わない項目は飛ばす。50 件ずつ書き込む） | 管理者 |
 | POST | /projects/{project_id}/import | 書き出した記憶を、新しい記憶として別のプロジェクトに取り込む（管理画面用。元の記憶は変えない） | 管理者 |
 | POST | /cleanup | 期限切れ削除 | オプション |
@@ -1463,6 +1463,8 @@ POST /memory/{id}/feedback
 
 管理者だけ。利用者と、そのプロジェクトのメンバー情報（`project_members`）を 1 つのトランザクションで消す。
 **その人が書いた記憶は消さない**（`created_by` にその ID が残る）。存在しないユーザーは 404。削除は監査ログ（`delete_user`）に残る。
+削除した後に**同じ ID の利用者を作り直すと、前の人の記憶の作成者・todo の持ち主（`metadata.owner` がその ID のもの）として扱われる**
+（記憶は ID だけで作成者・持ち主を見るため。前の人の記憶を編集・削除できる）。別の人には別の ID を使う。
 
 - **自分自身は削除できない**: 自分のユーザー ID を指定すると 400。共有の `ADMIN_API_KEY` は対象外（`users` に行が無い）
 - レスポンス: `{"message": "User deleted", "user_id": "alice", "removed_memberships": 2}`（`removed_memberships` はメンバーから外れたプロジェクトの数）
@@ -1481,7 +1483,9 @@ POST /memory/{id}/feedback
 そのプロジェクトの記憶と、全体共有（global）の記憶を `{"project_id", "memories": [...], "count"}` で返す。メンバーでないプロジェクトは 403。
 
 - **廃止済みの記憶は含めない**（管理画面から別のプロジェクトに取り込むときに、置き換え済みの古い記憶が混ざらないように。
-  以前は含めていた）。廃止済みを含めた全件のバックアップが要るときは、`isac backup`（データベースの写し）か、
+  以前は含めていた）。**期限切れの記憶と暫定（`provisional`）の記憶も含めない**（取り込むと、期限切れの記憶に今日から新しい期限が付いて
+  生き返り、書いたセッションでしか使われない暫定の記憶が、確定の記憶として取り込み先の全員の `/context` に入るため）。
+  廃止済みなどを含めた全件のバックアップが要るときは、`isac backup`（データベースの写し）か、
   Cloudflare 版なら `wrangler d1 export` を使う（[TEAM_SHARING.md](TEAM_SHARING.md)）
 - `memories` の 1 件の形は、`POST /import`・`POST /projects/{project_id}/import` が受け取る形と同じ
 
@@ -1497,11 +1501,16 @@ POST /memory/{id}/feedback
 - 取り込む記憶は、新しい ID・スコープ `project`・スコープ ID は URL の `project_id` で作る。`source` は `import`、`source_ref` に元の ID を残す。
   作成日時・作成者・タイプ・本文・要約・重要度・メタデータ・カテゴリ・タグは元のまま。有効期限は、タイプとメタデータから新しく決める
 - スコープが `project` でない記憶（global・team）は飛ばす（`skipped_scope`）。形の合わない項目は飛ばす（`skipped_invalid`）
+- **元の ID（`id`）が無い・空・文字列でない項目は飛ばす**（`skipped_invalid`。重複を確かめられず、取り込むたびに増えるため。
+  `POST /import` は今までどおり、ID が無ければ作って入れる）
 - **重複**: 同じ取り込み先に、同じ元の ID（`source_ref`）で取り込んだ有効な記憶があれば飛ばす（`skipped_duplicate`）。
-  同じ本文の中で同じ ID が重なっていても、後のものを飛ばす。同じファイルを 2 回取り込んでも増えない
+  同じ本文の中で同じ ID が重なっていても、後のものを飛ばす。同じファイルを 2 回取り込んでも増えない。
+  重複の確認は書き込む文の中で行う（`INSERT ... SELECT ... WHERE NOT EXISTS`）ので、同じファイルを同時に取り込んでも二重に入らない
 - **長さの上限**: 本文などが「[項目の長さの上限](#項目の長さの上限)」を超える項目は飛ばし、その ID を `skipped_too_long` で知らせる（ID が無い項目は `null`）。
   **長すぎて、しかも形も合わない項目は、`skipped_too_long` に数える**（`POST /import` と同じ。`skipped_invalid` には数えない）
-- 50 件ずつ書くので、全体は 1 つのトランザクションではない（途中で失敗すると、そこまでの分は入っている）。取り込みは監査ログ（`import_memories_as_new`）に残る
+- 50 件ずつ書くので、全体は 1 つのトランザクションではない（途中で失敗すると、そこまでの分は入っている）。取り込みは監査ログ（`import_memories_as_new`）に、
+  50 件の塊ごとに 1 行残る（`details` にその塊で入れた件数 `imported` と重複で飛ばした件数 `skipped_duplicate`。`skipped_scope`・`skipped_invalid`・
+  `skipped_too_long` は最初の塊の行にだけ入る。入れる項目が無ければ 1 行だけ）。塊の書き込みと同じトランザクションで書くので、途中で失敗しても入った分の記録は残る
 - `memories` が配列でなければ 422
 
 **レスポンス**:
@@ -1899,7 +1908,7 @@ docker exec isac-memory ls -la /data/
 
 ### Q: データをエクスポートして他のツールで使える？
 
-**A**: はい。`/export/{project_id}` APIでJSON形式でエクスポートできます（廃止済みの記憶は含まれません）。
+**A**: はい。`/export/{project_id}` APIでJSON形式でエクスポートできます（廃止済み・期限切れ・暫定の記憶は含まれません）。
 
 ```bash
 curl "http://localhost:8100/export/my-project" > memories.json
