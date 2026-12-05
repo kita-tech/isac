@@ -6,7 +6,9 @@
 - type が "user" で、message.content が文字列（ツールの結果は配列なので入らない）
 - isMeta（スキルの本文など）・isCompactSummary（圧縮の要約）・toolUseResult が無い
 - "<" で始まらない（<task-notification>・<command-name> などのシステムの通知）
-- entrypoint が有るときは "cli" のものだけ（自動要約のワーカーなどが claude -p で渡した指示は "sdk-cli" になる）
+- entrypoint が有って "cli" でなく、origin も無いものは除く。自動要約のワーカーなどが claude -p（headless）で渡した指示は
+  entrypoint "sdk-cli" で origin が無い。リモート・デスクトップのセッションで人が打ったプロンプトも "sdk-cli" だが origin が
+  有るので入れる（実機の記録で確かめた）。entrypoint の無い古い記録は入れる
 - 空白だけのものは入れない
 
 ケースを選ぶときは、セッション（ファイル）を seed で決まる無作為の順に並べ、選んだセッションのプロンプトは順に全部入れる
@@ -46,7 +48,8 @@ def is_human_prompt(rec: object) -> bool:
         return False
     if rec.get("isMeta") or rec.get("isCompactSummary") or rec.get("toolUseResult"):
         return False
-    if "entrypoint" in rec and rec["entrypoint"] != "cli":
+    # headless（claude -p）の指示: entrypoint が cli 以外で origin が無い。人が打ったものには origin が有る
+    if "entrypoint" in rec and rec["entrypoint"] != "cli" and "origin" not in rec:
         return False
     text = msg["content"]
     return bool(text.strip()) and not text.startswith("<")

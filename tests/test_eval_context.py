@@ -25,7 +25,9 @@ import requests
 BASE_URL = os.environ.get("ISAC_TEST_URL", "http://localhost:8200")
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 SCRIPT = SCRIPTS / "eval-context.py"
-TEST_CONTAINER = os.environ.get("ISAC_TEST_CONTAINER", "isac-memory-test")
+# テスト用のサービスのコンテナは、tests/run_all_tests.sh と同じ compose のプロジェクト名とファイルで探す
+TEST_COMPOSE = ["docker", "compose", "-p", "isac-memory-test",
+                "-f", str(Path(__file__).resolve().parent.parent / "memory-service" / "docker-compose.test.yml")]
 
 
 def load_script(name: str, path: Path):
@@ -172,8 +174,14 @@ class TestAgainstService:
 # ---------------------------------------------------------------- ケースの作成
 
 def human(text, **extra):
-    """会話の記録の、人が打ったプロンプトの行（実機の記録の形）"""
-    return {"type": "user", "entrypoint": "cli", "message": {"role": "user", "content": text}, **extra}
+    """会話の記録の、人が打ったプロンプトの行（実機の記録の形。人が打ったものには origin が有る）"""
+    return {"type": "user", "entrypoint": "cli", "origin": {"kind": "human"}, "message": {"role": "user", "content": text},
+            **extra}
+
+
+def headless(text, **extra):
+    """claude -p（自動要約のワーカーなど）が渡した指示の行（entrypoint は sdk-cli、origin が無い）"""
+    return {"type": "user", "entrypoint": "sdk-cli", "message": {"role": "user", "content": text}, **extra}
 
 
 def write_jsonl(path: Path, records: list) -> Path:
@@ -193,14 +201,19 @@ class TestCases:
             human("ツールの結果の文字列", toolUseResult={"stdout": "x"}),
             human("<task-notification>\n<task-id>x</task-id>"),
             human("<command-name>/clear</command-name>"),
-            human("以下の指示に従って JSON を返して", entrypoint="sdk-cli"),
+            headless("以下の指示に従って JSON を返して"),
+            headless("origin の無い sdk-cli の記録"),
+            human("リモートで打った sdk-cli の記録", entrypoint="sdk-cli", clientPlatform="web"),
             {"type": "user", "message": {"role": "user", "content": "entrypoint の無い記録"}},
+            {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": "entrypoint の無い origin 付き"}},
+            {"type": "user", "entrypoint": "cli", "message": {"role": "user", "content": "origin の無い cli の記録"}},
             {"type": "assistant", "message": {"role": "assistant", "content": "答え"}},
             human("   "),
             human("マージしたよ"),
         ])
         got = C.extract_prompts([f], project_id="isac")
-        assert [p["prompt"] for p in got] == ["記憶を見せて", "entrypoint の無い記録", "マージしたよ"]
+        assert [p["prompt"] for p in got] == ["記憶を見せて", "リモートで打った sdk-cli の記録", "entrypoint の無い記録",
+                                              "entrypoint の無い origin 付き", "origin の無い cli の記録", "マージしたよ"]
         assert all(p["kind"] == "real" and p["project_id"] == "isac" for p in got)
 
     def test_extract_keeps_session_order(self, C, tmp_path):
@@ -612,18 +625,27 @@ class TestReport:
         assert E.main(["--report", *files, "--baseline", "nolabel"]) == 2      # 知らない基準
 
 
+def find_test_container() -> str:
+    """テスト用のサービス（memory-test）のコンテナの ID。サービスが動いているのに見つからなければ失敗にする（黙って飛ばさない）"""
+    assert shutil.which("docker"), "docker が無い（テスト用のサービスは動いているのに access_count を読めない）"
+    p = subprocess.run([*TEST_COMPOSE, "ps", "-q", "memory-test"], capture_output=True, text=True, timeout=30)
+    cid = p.stdout.strip()
+    assert p.returncode == 0 and cid, f"テスト用のコンテナが見つからない（{' '.join(TEST_COMPOSE)} ps -q memory-test）: {p.stderr}"
+    return cid
+
+
 def access_counts(ids: list[str]) -> dict:
-    """テスト用のコンテナの DB から access_count を読む（API は返さず、GET /memory は読むだけで数えるため）"""
-    if not shutil.which("docker"):
-        pytest.skip("docker が無い（access_count を読めない）")
+    """テスト用のコンテナの DB から access_count を読む。
+
+    API は access_count を返さず、返しそうな GET /memory/{id} は読むたびに回数を増やす（読む操作で数が変わる）ため、
+    DB を読み取り専用で開いて直接読む。
+    """
     script = ("const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('/data/memory.db',{readOnly:true});"
               "const ids=JSON.parse(process.argv[1]);const out={};"
               "for(const id of ids){out[id]=db.prepare('SELECT access_count FROM memories WHERE id=?').get(id).access_count}"
               "console.log(JSON.stringify(out))")
-    p = subprocess.run(["docker", "exec", TEST_CONTAINER, "node", "-e", script, json.dumps(ids)],
+    p = subprocess.run(["docker", "exec", find_test_container(), "node", "-e", script, json.dumps(ids)],
                        capture_output=True, text=True, timeout=30)
-    if p.returncode != 0 and "No such container" in p.stderr:
-        pytest.skip(f"テスト用のコンテナ {TEST_CONTAINER} が無い")
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 

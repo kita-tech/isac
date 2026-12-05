@@ -31,8 +31,10 @@ python3 scripts/eval-context.py --report ~/.isac/eval/results/*.json --baseline 
 
 - **ケースの作成**（`eval-context-cases.py`）: 会話の記録（`*.jsonl`）のうち、`type` が `user` で本文が文字列のもの
   （ツールの結果は入らない）から、`isMeta`（スキルの本文など）・`isCompactSummary`・`toolUseResult` の付いたもの、`<` で始まる
-  システムの通知（`<task-notification>`・`<command-name>` など）、`entrypoint` が `cli` でないもの（自動要約のワーカーなどが
-  `claude -p` で渡した指示は `sdk-cli`）を除く。`entrypoint` の無い古い記録は入れる。セッション（ファイル）を `--seed` で決まる
+  システムの通知（`<task-notification>`・`<command-name>` など）、`entrypoint` が有って `cli` でなく `origin` も無いものを除く。
+  自動要約のワーカーなどが `claude -p`（headless）で渡した指示は `entrypoint` が `sdk-cli` で `origin` が無い。リモート・デスクトップの
+  セッションで人が打ったプロンプトも `sdk-cli` だが `origin` が有るので入れる（実機の記録で確かめた。`entrypoint` だけで絞ると、
+  人が打ったプロンプトの半分ほどが落ちる）。`entrypoint` の無い古い記録は入れる。セッション（ファイル）を `--seed` で決まる
   無作為の順に並べ、選んだセッションのプロンプトは順に全部入れる（繰り返しを測るため）。合計が `--limit` を超えるセッションは飛ばす。
   ケースの名前は `<セッションの先頭8文字>-<n>`、`session` と `order`（会話の中の順）を持つ。
 - **版ごとの実行**（`eval-context.py`）: フック（`on-prompt.sh`）と同じ形で `POST /context/{project_id}` を呼ぶ（`max_tokens` 2000、
