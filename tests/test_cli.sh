@@ -579,14 +579,13 @@ else
 fi
 rm -rf "$SE_DIR"
 
-# PR レビューの「実施側の問題点の保存」の節は、/isac-pr-review と /isac-pr-review-v2 で同じ文（片方だけ直して食い違わないように）
+# PR レビューの「実施側の問題点の保存」の節（/isac-pr-review）
 self_issues_block() { sed -n '/<!-- self-issues:begin/,/<!-- self-issues:end -->/p' "$1"; }
 SI_V1=$(self_issues_block "$SCRIPT_DIR/.claude/skills/isac-pr-review/SKILL.md")
-SI_V2=$(self_issues_block "$SCRIPT_DIR/.claude/skills/isac-pr-review-v2/SKILL.md")
-if [ -n "$SI_V1" ] && [ "$SI_V1" = "$SI_V2" ] && [ "$(printf '%s\n' "$SI_V1" | tail -1)" = "<!-- self-issues:end -->" ]; then
-    test_pass "実施側の問題点の保存の節が /isac-pr-review と /isac-pr-review-v2 で一致する"
+if [ -n "$SI_V1" ] && [ "$(printf '%s\n' "$SI_V1" | tail -1)" = "<!-- self-issues:end -->" ]; then
+    test_pass "実施側の問題点の保存の節が /isac-pr-review にあり、閉じている"
 else
-    test_fail "実施側の問題点の保存の節が食い違っている（または節が無い・閉じていない）" "$(diff <(printf '%s\n' "$SI_V1") <(printf '%s\n' "$SI_V2") | head -5)"
+    test_fail "実施側の問題点の保存の節" "節が無い、または閉じていない"
 fi
 # 保存の例が運用ルールの形になっている（全体共有の知見・分類 process・タグ pr-review と verification）
 if printf '%s\n' "$SI_V1" | grep -q 'scope: "global"' && printf '%s\n' "$SI_V1" | grep -q 'type: "knowledge"' \
@@ -1665,10 +1664,10 @@ echo "----------------------------------------"
 
 # 19.5-1. isac install で ~/.isac/workflows/ に配布される
 "$ISAC_CMD" install >/dev/null 2>&1
-if [ -f "$HOME/.isac/workflows/isac-review-agents.js" ]; then
+if [ -f "$HOME/.isac/workflows/isac-pr-review-issues.js" ]; then
     test_pass "isac install で ~/.isac/workflows/ に workflow が配布される"
 else
-    test_fail "Workflows 配布" "~/.isac/workflows/isac-review-agents.js が無い"
+    test_fail "Workflows 配布" "~/.isac/workflows/isac-pr-review-issues.js が無い"
 fi
 
 # 19.5-2. Git管理された workflows は init でシンボリックリンクに置き換えられない

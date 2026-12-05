@@ -1,14 +1,14 @@
-// isac-pr-review-v2-issues.js のスタブ実走テスト。
+// isac-pr-review-issues.js のスタブ実走テスト。
 // Workflow ランタイムの agent()/parallel()/phase()/log() をスタブに差し替え、JS 部分
 // （信頼境界の囲い・重複排除・検証結果の集約）を LLM なしで決定的に検証する。
-// 実行: node tests/workflow_pr_review_v2.test.mjs
+// 実行: node tests/workflow_pr_review.test.mjs
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const src = readFileSync(join(here, '..', '.claude', 'workflows', 'isac-pr-review-v2-issues.js'), 'utf8')
+const src = readFileSync(join(here, '..', '.claude', 'workflows', 'isac-pr-review-issues.js'), 'utf8')
   .replace('export const meta', 'const meta')
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const body = new AsyncFunction('args', 'agent', 'parallel', 'phase', 'log', src)
@@ -37,7 +37,7 @@ async function test(name, fn) {
   catch (e) { console.log(`  ✗ ${name}\n    ${e.message}`); process.exitCode = 1 }
 }
 
-console.log('isac-pr-review-v2-issues workflow')
+console.log('isac-pr-review-issues workflow')
 
 // ---------- 入力 ----------
 await test('diff が無ければ error を返し agent を呼ばない', async () => {
@@ -142,7 +142,7 @@ await test('known_findings: /code-review が実行したコマンドがあれば
   assert.doesNotMatch(noKnown.calls[0].prompt, /\/code-review が実行したコマンド/)
 })
 await test('SKILL.md: /code-review に渡す実行範囲が workflow の EXEC_RULES と同じ文言で、fork・--no-exec は dontAsk で止める', async () => {
-  const skill = readFileSync(join(here, '..', '.claude', 'skills', 'isac-pr-review-v2', 'SKILL.md'), 'utf8')
+  const skill = readFileSync(join(here, '..', '.claude', 'skills', 'isac-pr-review', 'SKILL.md'), 'utf8')
   const { calls } = await run({ ...BASE, worktree_path: '/tmp/wt', allow_exec: true }, () => ({ findings: [] }))
   const shared = [   // レンズ（workflow）と /code-review（SKILL.md 手順4）の両方に同じ文言で入っているべき実行範囲
     '外部サービスの代わりに、自分で 127.0.0.1 に立てたスタブへ接続するのはよい（終わったら止める）。既に動いているローカルのサービスや共有環境には接続しない。',
@@ -161,7 +161,7 @@ await test('SKILL.md: /code-review に渡す実行範囲が workflow の EXEC_RU
   assert.doesNotMatch(skill, /読み取り系のツールだけを許して動かす（コードを実行させない）/)   // 事実と違った旧記述
 })
 await test('SKILL.md: /code-review のラベルは英語のまま載せず、重要度と由来の2列に日本語で書く（🔴🟡🟢には読み替えない）', async () => {
-  const skill = readFileSync(join(here, '..', '.claude', 'skills', 'isac-pr-review-v2', 'SKILL.md'), 'utf8')
+  const skill = readFileSync(join(here, '..', '.claude', 'skills', 'isac-pr-review', 'SKILL.md'), 'utf8')
   assert.match(skill, /\| Important \| 要修正 \| この PR \|/)
   assert.match(skill, /\| Pre-existing \| 要確認 \| 既存 \|/)
   assert.match(skill, /\| Nit \| 軽微 \|/)
@@ -257,7 +257,7 @@ await test('実行ポリシー: 既定は実行禁止 / allow_exec=true のみ�
   assert.match(allow, /【禁止】/)   // 実行許可時も書き込み・投稿等の禁止は残る
 })
 await test('作業場所: worktree があれば絶対パスで読み git -C を使う指示が Review と Verify の両方に入る。作業中のブランチを変える操作は禁止', async () => {
-  const wt = '/tmp/isac-pr-review-v2-7'
+  const wt = '/tmp/isac-pr-review-7'
   const h = reviewsOf({ 'セキュリティ設計/運用リスク': [F({ severity: 'high' })] }, () => OK)
   for (const allow_exec of [true, undefined]) {
     const { calls } = await run({ ...BASE, worktree_path: wt, allow_exec }, h)
@@ -750,7 +750,7 @@ await test('exec_env: 読むだけで確かめた検証者の not_executed_reaso
 })
 
 await test('SKILL.md: exec_env の説明が /code-review（指示3）にも同じ文言で渡り、新しい返却値の扱いが書いてある', async () => {
-  const skill = readFileSync(join(here, '..', '.claude', 'skills', 'isac-pr-review-v2', 'SKILL.md'), 'utf8')
+  const skill = readFileSync(join(here, '..', '.claude', 'skills', 'isac-pr-review', 'SKILL.md'), 'utf8')
   const flat = (t) => t.replace(/\n\s*/g, '')
   const { calls } = await run({ ...BASE, worktree_path: '/tmp/wt', allow_exec: true, exec_env: 'E' }, () => ({ findings: [] }))
   for (const phrase of ['これは共有環境ではなく、このレビューのために用意された使い捨てのもの。', 'ここに書かれていない既存のサービス・コンテナ・共有環境には、引き続き接続しない。']) {
@@ -821,7 +821,7 @@ await test('大きい差分: 追いきれないときは役目に関係するフ
   assert.match(calls[0].prompt, /自分の役目に関係するファイルから先に深く読み、追いきれなかったファイルを not_covered/)
 })
 await test('SKILL.md: ベースの取得・base_ref / work_dir の受け渡し・レンズの由来列が書いてある', async () => {
-  const skill = readFileSync(join(here, '..', '.claude', 'skills', 'isac-pr-review-v2', 'SKILL.md'), 'utf8')
+  const skill = readFileSync(join(here, '..', '.claude', 'skills', 'isac-pr-review', 'SKILL.md'), 'utf8')
   assert.match(skill, /--json [^\n]*baseRefName/)
   assert.match(skill, /git fetch origin <baseRefName>/)
   assert.match(skill, /base_ref, base_fetched_at, work_dir/)
