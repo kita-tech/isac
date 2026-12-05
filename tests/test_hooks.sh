@@ -1211,15 +1211,16 @@ assert_file_not_exists "$INJ_STATE/old8" "8 日前の覚え書きは消える"
 # stdin なしでも今までの表示が出て、止まらない
 OUTPUT=$(inj_start "-")
 assert_contains "$OUTPUT" "ISAC" "on-session-start.sh は stdin なし（/dev/null）でも今までの表示が出る"
-# 閉じない stdin でも 1 秒ほどで終わる（フックを止めない）
-T0=$(date +%s)
-OUTPUT=$( (sleep 4 | (cd "$TEST_DIR" && ISAC_GLOBAL_DIR="$INJ_HOME" ISAC_SKIP_UPDATE_CHECK=1 bash "$HOOKS_DIR/on-session-start.sh" 2>&1)) )
-T1=$(date +%s)
+# 閉じない stdin（6 秒たつまで閉じない）でも、フックは 1 秒ほどで読みを諦める。時間は、フックだけを測る
+# （パイプの前の sleep が終わるまでの時間を含めない。含めると、素の cat に戻しても全体は同じ時間になり、何も確かめられない）。
+# 秒単位の丸めで最大 2 秒の誤差が出ても、素の cat（6 秒）とは区別できるよう、4 秒未満を合格にする
+OUTPUT=$(sleep 6 | (cd "$TEST_DIR" && S=$(date +%s) && ISAC_GLOBAL_DIR="$INJ_HOME" ISAC_SKIP_UPDATE_CHECK=1 bash "$HOOKS_DIR/on-session-start.sh" 2>&1; echo "ELAPSED=$(( $(date +%s) - S ))"))
+ELAPSED=$(printf '%s\n' "$OUTPUT" | sed -n 's/^ELAPSED=//p' | tail -1)
 assert_contains "$OUTPUT" "ISAC" "閉じない stdin でも表示が出る"
-if [ $((T1 - T0)) -le 4 ]; then
-    echo -e "${GREEN}✓ PASS${NC}: 閉じない stdin でも読みは 1 秒で諦める（$((T1 - T0)) 秒）"; PASSED=$((PASSED + 1))
+if [ -n "$ELAPSED" ] && [ "$ELAPSED" -lt 4 ]; then
+    echo -e "${GREEN}✓ PASS${NC}: 閉じない stdin でも読みは 1 秒で諦める（フックだけで ${ELAPSED} 秒）"; PASSED=$((PASSED + 1))
 else
-    echo -e "${RED}✗ FAIL${NC}: 閉じない stdin で $((T1 - T0)) 秒かかった"; FAILED=$((FAILED + 1))
+    echo -e "${RED}✗ FAIL${NC}: 閉じない stdin でフックが ${ELAPSED:-?} 秒かかった"; FAILED=$((FAILED + 1))
 fi
 
 # テスト10: _injected.sh が無い環境（isac update のあと isac init 前）でも、フックは動く
