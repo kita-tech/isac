@@ -125,6 +125,7 @@ isac/
 │   ├── agents/            # サブエージェント定義
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-review-issues.js）
 ├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
+├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）。起動・デプロイは web/README.md
 ├── templates/             # プロジェクトテンプレート
 ├── tests/                 # テストスイート
 └── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
@@ -557,6 +558,9 @@ bash tests/run_all_tests.sh --worker-only
 # Workflow スクリプトのスタブ実走テストのみ（node 必要・LLM も Docker も不要）
 bash tests/run_all_tests.sh --workflows-only
 
+# 管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要。Memory Service の Cloudflare 版と管理画面を自分で起動する）
+bash tests/run_all_tests.sh --web-only
+
 # カバレッジ計測付きテスト
 bash tests/run_all_tests.sh --coverage
 ```
@@ -605,6 +609,7 @@ bash tests/run_all_tests.sh --unit-only --coverage
 - NUL 文字（U+0000）は、すべての書き込みで、どの項目からも除く（JSON の本文を読む `readBody`）。列に入ると D1 の書き出しがその文字で文を切り、戻せなくなるため。ほかの制御文字は、これまでどおり `/store`・`/batch` の本文・要約・メタデータからだけ除く
 - todo は未完了の間は有効期限を付けない（完了にしてから30日）。以前は保存から30日で、未完了の todo が一覧から黙って消えていた
 - 決定（decision）と知見（knowledge）は有効期限で消さない。保存から1年で「要確認」の印を付け、使われるときに人が確かめる（以前は365日で期限切れになり、`/cleanup` で削除されていた）。作業中に古い・誤りと気づいた記憶は `POST /memory/{id}/feedback` で報告する
+- 管理画面（`web/`）向けに、記憶の別プロジェクトへの取り込みは `POST /projects/{project_id}/import` で、`POST /import`（CLI 用。ID・作成者のまま上書きする）とは別にした。新しい ID で追加して元の記憶を変えず、同じ元の ID を `source_ref` に残して、同じファイルを 2 回取り込んでも増えないようにする（2026-12-05。重複の確認は書き込む文の中で行い、元の ID の無い項目は入れない）。`GET /export` は廃止済み・期限切れ・暫定（`provisional`）の記憶を含めない（置き換え済みの古い記憶を取り込まない・期限切れの記憶が取り込み先で生き返らない・暫定の記憶が確定の記憶にならないため。廃止の状態を含めて丸ごと移すなら、データベースのバックアップや D1 の書き出しを使う）。自分自身の削除・管理者のロールを外す変更は 400 で断る（管理の手段が無くなるのを防ぐ。共有の `ADMIN_API_KEY` は対象外）が、プロジェクトの admin が自分をそのプロジェクトのメンバーから外すのは止めない（全体の管理者が戻せるため）。API は [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)
 
 ## 記憶の廃止機能
 

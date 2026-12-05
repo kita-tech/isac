@@ -9,7 +9,7 @@ import { pyLen } from "../core/py";
 import { nowIso } from "../core/time";
 import type { Model } from "../core/validate";
 import { DbError, type Statement } from "../db/types";
-import { auditStatement, defaultExpiresAt } from "./store";
+import { auditIfExists, auditStatement, defaultExpiresAt } from "./store";
 
 const USER_ROLES = ["admin", "member", "viewer"] as const;
 const requiredStr = { field: { kind: "str" }, required: true } as const;
@@ -18,6 +18,7 @@ const optionalStr = { field: { kind: "str" }, nullable: true } as const;
 const idStr = { field: { kind: "str", max: MAX_ID_LENGTH }, required: true } as const;
 const TeamCreateModel: Model = { id: idStr, name: idStr };
 const UserCreateModel: Model = { id: idStr, team_id: { field: { kind: "str", max: MAX_ID_LENGTH }, nullable: true }, role: { field: { kind: "enum", values: USER_ROLES }, default: () => "member" } };
+const UserUpdateModel: Model = { team_id: { field: { kind: "str", max: MAX_ID_LENGTH }, nullable: true }, role: { field: { kind: "enum", values: USER_ROLES } } };
 const AuditLogsQueryModel: Model = { limit: { field: { kind: "int", ge: 0, le: 1000 }, default: () => 100 }, user_id: optionalStr, action: optionalStr };
 
 /** API キーを作る（isac_ + 32 バイトの乱数の URL 用 Base64。Python 版の secrets.token_urlsafe(32) と同じ形） */
@@ -95,10 +96,68 @@ export async function regenerateApiKey(c: Ctx): Promise<Response> {
   const audit = auditStatement(user.userId, "regenerate_api_key", "user", userId, null, null);
   const [updated] = await c.get("db").batch([
     { sql: "UPDATE users SET api_key_hash = ? WHERE id = ?", params: [await hashApiKey(apiKey), userId] },
-    { sql: audit.sql.replace(/VALUES \((.*)\)$/, "SELECT $1 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)"), params: [...(audit.params ?? []), userId] },
+    auditIfUserExists(audit, userId),
   ]);
   if (updated.changes === 0) throw new HttpError(404, "User not found");
   return c.json({ message: "API key regenerated", user_id: userId, api_key: apiKey, warning: "Save this API key - it cannot be retrieved later" });
+}
+
+/** 監査ログの INSERT を、対象の利用者が users にあるときだけ入る形（INSERT ... SELECT ... WHERE EXISTS）にする */
+function auditIfUserExists(audit: Statement, userId: string): Statement {
+  return auditIfExists(audit, "SELECT 1 FROM users WHERE id = ?", [userId]);
+}
+
+/** PATCH /admin/users/{user_id}（team_id と role を変える。管理者だけ。自分の管理者の権限は外せない） */
+export async function updateUser(c: Ctx): Promise<Response> {
+  const { value: body, fieldsSet } = await readBody<{ team_id: string | null; role: string }>(c, UserUpdateModel);
+  const user = await currentUser(c);
+  requireAdmin(user);
+  const userId = c.req.param("user_id")!;
+  if (!fieldsSet.has("team_id") && !fieldsSet.has("role")) {
+    throw new HttpError(422, [{ type: "value_error", loc: ["body"], msg: "team_id か role のどちらかが要る", input: null }]);
+  }
+  // 共有の管理者キーは users に行が無いので、自分の権限を外す話にならない
+  if (!user.isSharedAdminKey && userId === user.userId && fieldsSet.has("role") && body.role !== "admin") {
+    throw new HttpError(400, "自分の管理者の権限は外せない");
+  }
+  const db = c.get("db");
+  const [current] = await db.all<{ team_id: string | null; role: string }>("SELECT team_id, role FROM users WHERE id = ?", [userId]);
+  if (!current) throw new HttpError(404, "User not found");
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const changes: Record<string, [unknown, unknown]> = {};
+  if (fieldsSet.has("team_id")) {
+    sets.push("team_id = ?"); params.push(body.team_id);
+    if (body.team_id !== current.team_id) changes.team_id = [current.team_id, body.team_id];
+  }
+  if (fieldsSet.has("role")) {
+    sets.push("role = ?"); params.push(body.role);
+    if (body.role !== current.role) changes.role = [current.role, body.role];
+  }
+  // 書き込みと監査ログは 1 つの batch。読んでから書くまでに利用者が消えていたら、UPDATE は 0 行で監査ログも入らない
+  const [updated] = await db.batch([
+    { sql: `UPDATE users SET ${sets.join(", ")} WHERE id = ?`, params: [...params, userId] },
+    auditIfUserExists(auditStatement(user.userId, "update_user", "user", userId, changes, null), userId),
+  ]);
+  if (updated.changes === 0) throw new HttpError(404, "User not found");
+  const [row] = await db.all("SELECT id, team_id, role, created_at, last_accessed_at FROM users WHERE id = ?", [userId]);
+  return c.json({ message: "User updated", user: row });
+}
+
+/** DELETE /admin/users/{user_id}（利用者とプロジェクトのメンバー情報を消す。書いた記憶は残す。自分自身は消せない） */
+export async function deleteUser(c: Ctx): Promise<Response> {
+  const user = await currentUser(c);
+  requireAdmin(user);
+  const userId = c.req.param("user_id")!;
+  if (!user.isSharedAdminKey && userId === user.userId) throw new HttpError(400, "自分自身は削除できない");
+  // 監査ログは、利用者を消す前の users に行があるときだけ入れたいので、消す文より先に置く（同じ batch の中で順に実行される）
+  const [, members, removed] = await c.get("db").batch([
+    auditIfUserExists(auditStatement(user.userId, "delete_user", "user", userId, null, null), userId),
+    { sql: "DELETE FROM project_members WHERE user_id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ?)", params: [userId, userId] },
+    { sql: "DELETE FROM users WHERE id = ?", params: [userId] },
+  ]);
+  if (removed.changes === 0) throw new HttpError(404, "User not found");
+  return c.json({ message: "User deleted", user_id: userId, removed_memberships: members.changes });
 }
 
 /** GET /admin/audit-logs */
@@ -137,14 +196,18 @@ export async function cleanupExpired(c: Ctx): Promise<Response> {
   return c.json({ deleted: changes });
 }
 
-/** GET /export/{project_id}（このプロジェクトの記憶と、全体共有の記憶） */
+/**
+ * GET /export/{project_id}（このプロジェクトの記憶と、全体共有の記憶）。廃止済み・期限切れ・暫定（provisional）の記憶は含めない
+ * （取り込むと、置き換え済みの記憶が戻る・期限切れが今日から生き返る・暫定の記憶が確定の記憶として全員の /context に入るため）。
+ */
 export async function exportMemories(c: Ctx): Promise<Response> {
   const user = await currentUser(c);
   const projectId = c.req.param("project_id")!;
   await requireProjectAccess(user, projectId);
   const rows = await c.get("db").all<MemoryRow>(
     `SELECT id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at
-     FROM memories WHERE scope_id = ? OR scope = 'global'`, [projectId]);
+     FROM memories WHERE (scope_id = ? OR scope = 'global') AND (deprecated IS NULL OR deprecated = FALSE)
+       AND (expires_at IS NULL OR expires_at > ?) AND COALESCE(provisional, 0) = 0`, [projectId, nowIso()]);
   const memories = rows.map((row) => ({
     id: row.id,
     scope: row.scope,
@@ -163,15 +226,33 @@ export async function exportMemories(c: Ctx): Promise<Response> {
 }
 
 /** 1 回の batch に入れる取り込みの件数（D1 は 1 回の batch の大きさに限りがある） */
-const IMPORT_CHUNK = 50;
+export const IMPORT_CHUNK = 50;
 const isStringOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
-const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+/** v が null でも配列でもないオブジェクト（JSON の {...}）か */
+export const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** 取り込む 1 件を検査して値にしたもの（GET /export の memories の 1 件と同じ形） */
+export interface ImportItem {
+  id: string;
+  scope: string;
+  scope_id: string | null;
+  type: string;
+  content: string;
+  summary: string | null;
+  importance: number;
+  metadata: Record<string, unknown>;
+  category: string | null;
+  tags: string[];
+  created_by: string | null;
+  created_at: string;
+}
 
 /**
- * 取り込む 1 件を、書き込む文にする。形の合わない項目は null を返して飛ばす（Python 版は、型の合わない値もそのまま
- * 書き込んでいた。読むときに 500 になる記憶ができるので、ここで断る。§13）。
+ * 取り込む 1 件を検査して値にする。形の合わない項目は null を返して飛ばす（Python 版は、型の合わない値もそのまま
+ * 書き込んでいた。読むときに 500 になる記憶ができるので、ここで断る。§13）。長さの上限を超える項目も null
+ * （超えたことは importTooLong で別に数える）。
  */
-function importStatement(m: unknown, userId: string): Statement | null {
+export function parseImportItem(m: unknown, userId: string): ImportItem | null {
   if (!isPlainObject(m)) return null;
   const get = (key: string, fallback: unknown) => (Object.prototype.hasOwnProperty.call(m, key) ? m[key] : fallback);
   const id = get("id", generateId());
@@ -204,13 +285,21 @@ function importStatement(m: unknown, userId: string): Statement | null {
   if (!Array.isArray(tags) || !tags.every((t) => typeof t === "string")) return null;
   // タグは先頭の 10 個まで（/store・PATCH と同じ。11 個以上あっても、記憶ごと飛ばさない）
   tags = tags.slice(0, MAX_TAGS);
-  const derived = derivedColumns(content, tags as string[]);
+  return { id, scope: scope as string, scope_id: scopeId, type: type as string, content, summary, importance, metadata,
+    category: category as string | null, tags: tags as string[], created_by: createdBy, created_at: createdAt };
+}
+
+/** 取り込む 1 件を、同じ id を置き換える書き込みの文にする（形が合わない・長すぎる項目は null） */
+function importStatement(m: unknown, userId: string): Statement | null {
+  const item = parseImportItem(m, userId);
+  if (!item) return null;
+  const derived = derivedColumns(item.content, item.tags);
   return {
     sql: `INSERT OR REPLACE INTO memories
           (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at, tokens, content_norm, tags_norm)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    params: [id, scope, scopeId, type, content, summary, importance, JSON.stringify(metadata), category, JSON.stringify(tags), createdBy, createdAt,
-      defaultExpiresAt(type as string, metadata), derived.tokens, derived.content_norm, derived.tags_norm],
+    params: [item.id, item.scope, item.scope_id, item.type, item.content, item.summary, item.importance, JSON.stringify(item.metadata), item.category,
+      JSON.stringify(item.tags), item.created_by, item.created_at, defaultExpiresAt(item.type, item.metadata), derived.tokens, derived.content_norm, derived.tags_norm],
   };
 }
 
@@ -218,7 +307,7 @@ function importStatement(m: unknown, userId: string): Statement | null {
  * 取り込む項目のどれかが、保存（/store・PATCH）と同じ長さの上限を超えているか。超えた項目は入れない
  * （入れると、その記憶の行が D1 の SQL 文の大きさの上限を超えて、書き出しを戻せなくなる）。
  */
-function importTooLong(m: Record<string, unknown>): boolean {
+export function importTooLong(m: Record<string, unknown>): boolean {
   const longer = (value: unknown, max: number) => typeof value === "string" && pyLen(value) > max;
   if (typeof m.content === "string" && contentTooLong(m.content)) return true;
   if (longer(m.id, MAX_ID_LENGTH) || longer(m.scope_id, MAX_ID_LENGTH) || longer(m.created_by, MAX_ID_LENGTH)) return true;

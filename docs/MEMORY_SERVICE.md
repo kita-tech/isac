@@ -1,7 +1,7 @@
 # ISAC Memory Service 詳細ドキュメント
 
 > このドキュメントは10人の専門家による議論を経て作成されました。
-> 最終更新: 2026-12-03 | バージョン: 3.0.0
+> 最終更新: 2026-12-05 | バージョン: 3.0.0
 
 ---
 
@@ -1041,6 +1041,8 @@ Claudeが今回の作業を分析して出力:
 | POST | /store | 記憶を保存 | オプション |
 | GET | /context/{project_id} | コンテキスト取得 | オプション |
 | GET | /search | 記憶を検索 | オプション |
+| GET | /me | キーの持ち主（利用者・チーム・役割・管理者か・メンバーのプロジェクト）。管理画面のログインと表示の出し分け用 | オプション |
+| GET | /memories | 記憶の一覧（新しい順・絞り込み・ページ送り。管理画面用） | オプション |
 | GET | /memory/{id} | 特定の記憶を取得 | オプション |
 | GET | /memory/{id}/revisions | 記憶の以前の版の一覧（古い順。今の版は含めない） | オプション |
 | POST | /memory/{id}/feedback | 記憶へのフィードバック（stale / wrong は「要確認」の印を付ける。useful は記録だけ） | オプション |
@@ -1060,15 +1062,19 @@ Claudeが今回の作業を分析して出力:
 | GET | /projects | プロジェクト一覧 | オプション |
 | GET | /projects/suggest | 類似プロジェクト提案 | オプション |
 | GET | /stats/{project_id} | 統計情報 | オプション |
-| GET | /export/{project_id} | エクスポート | オプション |
-| POST | /import | インポート（形の合わない項目は飛ばす。50 件ずつ書き込む） | オプション |
+| GET | /export/{project_id} | エクスポート（廃止済み・期限切れ・暫定の記憶は含めない） | オプション |
+| POST | /import | インポート（ID・作成者を保ったまま上書きする。CLI 用。形の合わない項目は飛ばす。50 件ずつ書き込む） | 管理者 |
+| POST | /projects/{project_id}/import | 書き出した記憶を、新しい記憶として別のプロジェクトに取り込む（管理画面用。元の記憶は変えない） | 管理者 |
 | POST | /cleanup | 期限切れ削除 | オプション |
 | POST | /projects/{project_id}/members | プロジェクトメンバー追加 | オプション |
+| DELETE | /projects/{project_id}/members/{user_id} | プロジェクトのメンバーから外す | 管理者かプロジェクトの管理者 |
 | GET | /projects/{project_id}/members | プロジェクトメンバー一覧 | オプション |
 | POST | /admin/teams | チーム作成 | 管理者 |
 | GET | /admin/teams | チーム一覧 | 管理者 |
 | POST | /admin/users | ユーザー作成 | 管理者 |
 | GET | /admin/users | ユーザー一覧 | 管理者 |
+| PATCH | /admin/users/{user_id} | ユーザーのチーム・ロールを変更 | 管理者 |
+| DELETE | /admin/users/{user_id} | ユーザーを削除（書いた記憶は残す） | 管理者 |
 | POST | /admin/users/{user_id}/regenerate-key | APIキー再生成 | 管理者 |
 | GET | /admin/audit-logs | 監査ログ | 管理者 |
 
@@ -1394,6 +1400,124 @@ POST /memory/{id}/feedback
 }
 ```
 
+#### GET /me - キーの持ち主
+
+リクエストの API キーの持ち主を返す。管理画面がログインのときにキーを確かめ、表示（管理者の画面を出すか、書き込みのボタンを出すか）を
+出し分けるために使う。認証なし（`REQUIRE_AUTH=false`）でキーを送らない呼び出しは admin として扱う。
+
+```json
+{
+  "user_id": "alice",
+  "team_id": "t1",
+  "role": "member",
+  "is_admin": false,
+  "is_shared_admin_key": false,
+  "projects": [{"project_id": "p1", "role": "viewer"}, {"project_id": "p2", "role": "admin"}]
+}
+```
+
+- `is_shared_admin_key`: 環境変数 `ADMIN_API_KEY`（共有の管理者キー）で呼んだときだけ `true`。このキーは `users` に行が無いので、
+  次の「自分自身を削除・降格できない」の制限の対象外になる
+- `projects`: メンバーになっているプロジェクトと、そこでの role（`project_id` の順）
+
+#### GET /memories - 記憶の一覧
+
+管理画面の一覧・絞り込み・ページ送り用。`/search` と違い、点数では並べず**新しい順**（`created_at` の降順）に返す。
+読める範囲・期限切れの除外・廃止済みの扱いは `/search` と同じ（読めない記憶は出ない）。
+
+**パラメータ**（すべて任意）:
+- `scope` / `scope_id` / `type` / `category`: それぞれで絞り込む（一覧に無い値は 422）
+- `tag`: そのタグが付いた記憶（大文字小文字は区別しない。1 つだけ）
+- `query`: 本文・タグに含まれる語で絞り込む（`/search` と同じ検索語の取り出しと照合。点数では並べない。語が取れなければ絞らない）
+- `include_deprecated`: `true` で廃止済みも含める（既定は含めない）
+- `limit`: 1〜100（既定 50。範囲の外は 422）
+- `offset`: 0 以上（既定 0）
+
+**レスポンス**:
+```json
+{
+  "memories": [...],
+  "count": 50,
+  "total": 173,
+  "next_offset": 50
+}
+```
+
+- `total`: 条件に合う記憶の総数（ページ送りの全体の件数）
+- `next_offset`: 次のページの `offset`。最後のページなら `null`
+
+#### PATCH /admin/users/{user_id} - ユーザーの更新
+
+管理者だけ。ユーザーの `team_id` と `role`（`admin` / `member` / `viewer`）を変える。どちらか一方だけを送ってもよい（両方とも無ければ 422）。
+`team_id` に `null` を送ると、チームから外す。存在しないユーザーは 404。変更は監査ログ（`update_user`）に残る。
+
+```json
+{"team_id": "backend-team", "role": "viewer"}
+```
+
+- **自分自身の管理者のロールは外せない**: 自分のユーザー ID に、`admin` 以外の `role` を送ると 400。最後の管理者が自分を降格して、
+  管理の手段が無くなるのを防ぐ。ただし、共有の `ADMIN_API_KEY` は `users` に行が無い（自分という利用者がいない）ので対象外
+- レスポンス: `{"message": "User updated", "user": {"id", "team_id", "role", "created_at", "last_accessed_at"}}`
+
+#### DELETE /admin/users/{user_id} - ユーザーの削除
+
+管理者だけ。利用者と、そのプロジェクトのメンバー情報（`project_members`）を 1 つのトランザクションで消す。
+**その人が書いた記憶は消さない**（`created_by` にその ID が残る）。存在しないユーザーは 404。削除は監査ログ（`delete_user`）に残る。
+削除した後に**同じ ID の利用者を作り直すと、前の人の記憶の作成者・todo の持ち主（`metadata.owner` がその ID のもの）として扱われる**
+（記憶は ID だけで作成者・持ち主を見るため。前の人の記憶を編集・削除できる）。別の人には別の ID を使う。
+
+- **自分自身は削除できない**: 自分のユーザー ID を指定すると 400。共有の `ADMIN_API_KEY` は対象外（`users` に行が無い）
+- レスポンス: `{"message": "User deleted", "user_id": "alice", "removed_memberships": 2}`（`removed_memberships` はメンバーから外れたプロジェクトの数）
+
+#### DELETE /projects/{project_id}/members/{user_id} - プロジェクトのメンバーから外す
+
+管理者か、そのプロジェクトの admin だけ（それ以外は 403）。メンバーでなければ 404。外したことは監査ログ（`remove_project_member`）に残る。
+
+- **プロジェクトの admin は、自分自身もメンバーから外せる**。最後の admin を守る制限は無い（全体の管理者は、プロジェクトの
+  admin がいなくなっても操作できるため）。外すと、そのプロジェクトの記憶は読めなくなる（admin のロールが無いので、メンバーを
+  戻せるのは全体の管理者だけ）
+- レスポンス: `{"message": "Member removed", "project_id": "my-project", "user_id": "alice"}`
+
+#### GET /export/{project_id} - エクスポート
+
+そのプロジェクトの記憶と、全体共有（global）の記憶を `{"project_id", "memories": [...], "count"}` で返す。メンバーでないプロジェクトは 403。
+
+- **廃止済みの記憶は含めない**（管理画面から別のプロジェクトに取り込むときに、置き換え済みの古い記憶が混ざらないように。
+  以前は含めていた）。**期限切れの記憶と暫定（`provisional`）の記憶も含めない**（取り込むと、期限切れの記憶に今日から新しい期限が付いて
+  生き返り、書いたセッションでしか使われない暫定の記憶が、確定の記憶として取り込み先の全員の `/context` に入るため）。
+  廃止済みなどを含めた全件のバックアップが要るときは、`isac backup`（データベースの写し）か、
+  Cloudflare 版なら `wrangler d1 export` を使う（[TEAM_SHARING.md](TEAM_SHARING.md)）
+- `memories` の 1 件の形は、`POST /import`・`POST /projects/{project_id}/import` が受け取る形と同じ
+
+#### POST /projects/{project_id}/import - 新しい記憶として取り込む
+
+管理者だけ。`GET /export` で書き出した記憶を、**新しい記憶として**別のプロジェクトに取り込む（管理画面用）。
+`POST /import`（CLI 用）は、書き出した ID・作成者のまま既存の記憶を**上書き**するが、こちらは元の記憶を変えない。
+
+```json
+{"memories": [ /* GET /export の memories の 1 件と同じ形 */ ]}
+```
+
+- 取り込む記憶は、新しい ID・スコープ `project`・スコープ ID は URL の `project_id` で作る。`source` は `import`、`source_ref` に元の ID を残す。
+  作成日時・作成者・タイプ・本文・要約・重要度・メタデータ・カテゴリ・タグは元のまま。有効期限は、タイプとメタデータから新しく決める
+- スコープが `project` でない記憶（global・team）は飛ばす（`skipped_scope`）。形の合わない項目は飛ばす（`skipped_invalid`）
+- **元の ID（`id`）が無い・空・文字列でない項目は飛ばす**（`skipped_invalid`。重複を確かめられず、取り込むたびに増えるため。
+  `POST /import` は今までどおり、ID が無ければ作って入れる）
+- **重複**: 同じ取り込み先に、同じ元の ID（`source_ref`）で取り込んだ有効な記憶があれば飛ばす（`skipped_duplicate`）。
+  同じ本文の中で同じ ID が重なっていても、後のものを飛ばす。同じファイルを 2 回取り込んでも増えない。
+  重複の確認は書き込む文の中で行う（`INSERT ... SELECT ... WHERE NOT EXISTS`）ので、同じファイルを同時に取り込んでも二重に入らない
+- **長さの上限**: 本文などが「[項目の長さの上限](#項目の長さの上限)」を超える項目は飛ばし、その ID を `skipped_too_long` で知らせる（ID が無い項目は、長さに関係なく `skipped_invalid` に数える）。
+  **長すぎて、しかも形も合わない項目は、`skipped_too_long` に数える**（`POST /import` と同じ。`skipped_invalid` には数えない）
+- 50 件ずつ書くので、全体は 1 つのトランザクションではない（途中で失敗すると、そこまでの分は入っている）。取り込みは監査ログ（`import_memories_as_new`）に、
+  50 件の塊ごとに 1 行残る（`details` にその塊で入れた件数 `imported` と重複で飛ばした件数 `skipped_duplicate`。`skipped_scope`・`skipped_invalid`・
+  `skipped_too_long` は最初の塊の行にだけ入る。入れる項目が無ければ 1 行だけ）。塊の書き込みと同じトランザクションで書くので、途中で失敗しても入った分の記録は残る
+- `memories` が配列でなければ 422
+
+**レスポンス**:
+```json
+{"imported": 12, "skipped_duplicate": 0, "skipped_scope": 3, "skipped_invalid": 0, "skipped_too_long": []}
+```
+
 ---
 
 ## デプロイメント
@@ -1535,10 +1659,14 @@ spec:
 | `GET /search` | 読める記憶だけを返す（一致が無いときの一覧も同じ） |
 | `GET /memory/{id}`・`/revisions`・`POST /feedback` | 読めない記憶は 404（存在しない記憶と区別しない） |
 | `GET/POST /context/{project_id}`・`GET /stats/{project_id}`・`GET /my/todos`・`GET /export/{project_id}` | メンバーでないプロジェクトは 403 |
+| `GET /memories` | `GET /search` と同じ範囲（読める記憶だけ）を返す |
+| `GET /me` | 自分のことだけ返す（誰でも読める） |
+| `DELETE /projects/{project_id}/members/{user_id}` | 管理者か、そのプロジェクトの admin（それ以外は 403） |
 | `GET /tags/{scope_id}` | 読める記憶のタグだけを数える |
 | `GET /projects`・`GET /projects/suggest` | メンバーのプロジェクトだけ |
 | `GET /auto-changes`・`/summary`・`/sample`・`POST /auto-changes/audit` | 読める記憶の変更だけ |
-| `POST /cleanup`・`POST /import` | 管理者のみ（403）。`/import` は ID・作成者を指定して既存の記憶を上書きできるため |
+| `POST /cleanup`・`POST /import`・`POST /projects/{project_id}/import` | 管理者のみ（403）。`/import` は ID・作成者を指定して既存の記憶を上書きできるため。`/projects/{project_id}/import` は上書きしないが、プロジェクトに記憶を一括で足すので同じく管理者のみ |
+| `PATCH`・`DELETE /admin/users/{user_id}` | 管理者のみ（403）。自分自身の削除と、自分の管理者のロールを外す変更は 400。共有の `ADMIN_API_KEY` は `users` に行が無いので、この制限の対象外 |
 | `PATCH`・`DELETE /memory/{id}`・`/deprecate` | 作成者本人か管理者（従来どおり。他人の記憶は 403）。読めない記憶は 404（存在しない記憶と区別しない） |
 | `/batch` の廃止・`supersedes`・同じ `key` での上書き | 他人の記憶は廃止・上書きしない（`/batch` は 403 で全体を取り消し、`supersedes` は `skipped_supersedes` に `permission_denied`、key の上書きは 403） |
 
@@ -1780,7 +1908,7 @@ docker exec isac-memory ls -la /data/
 
 ### Q: データをエクスポートして他のツールで使える？
 
-**A**: はい。`/export/{project_id}` APIでJSON形式でエクスポートできます。
+**A**: はい。`/export/{project_id}` APIでJSON形式でエクスポートできます（廃止済み・期限切れ・暫定の記憶は含まれません）。
 
 ```bash
 curl "http://localhost:8100/export/my-project" > memories.json

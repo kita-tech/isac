@@ -1,0 +1,12 @@
+node_modules
+dist
+.void
+.wrangler
+.cloudflare
+.void-wrangler.jsonc
+.env
+.env.*
+.dev.vars*
+*.tsbuildinfo
+test-results
+playwright-report

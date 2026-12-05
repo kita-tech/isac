@@ -321,6 +321,32 @@ export const SearchQueryModel: Model = {
   offset: { field: { kind: "int", ge: 0 }, default: () => 0 },
 };
 
+/** GET /memories（記憶の一覧）のクエリ */
+export const ListQueryModel: Model = {
+  scope: { field: { kind: "enum", values: MEMORY_SCOPES }, nullable: true },
+  scope_id: optStr(),
+  type: { field: { kind: "enum", values: MEMORY_TYPES }, nullable: true },
+  category: optCategory,
+  tag: optStr(),
+  query: optStr(),
+  include_deprecated: flag,
+  // 負の値は断る（SQLite の LIMIT -1 は「上限なし」で、le の上限をすり抜ける）
+  limit: { field: { kind: "int", ge: 1, le: 100 }, default: () => 50 },
+  offset: { field: { kind: "int", ge: 0 }, default: () => 0 },
+};
+
+export interface ListQuery {
+  scope: string | null;
+  scope_id: string | null;
+  type: string | null;
+  category: string | null;
+  tag: string | null;
+  query: string | null;
+  include_deprecated: boolean;
+  limit: number;
+  offset: number;
+}
+
 export interface SearchQuery {
   query: string;
   scope: string | null;

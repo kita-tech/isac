@@ -4,11 +4,14 @@ import { cors } from "hono/cors";
 import { type AppEnv, configOf, dbOf } from "./context";
 import { HttpError } from "./core/errors";
 import { candidatePressure, uptimeSeconds } from "./core/state";
-import { cleanupExpired, createTeam, createUser, exportMemories, getAuditLogs, importMemories, listTeams, listUsers, regenerateApiKey } from "./routes/admin";
+import { cleanupExpired, createTeam, createUser, exportMemories, getAuditLogs, importMemories, listTeams, listUsers, regenerateApiKey, updateUser, deleteUser } from "./routes/admin";
 import { auditAutoChange, auditStats, autoChanges, autoChangesSample, autoChangesSummary } from "./routes/auto_changes";
 import { getContext, postContext } from "./routes/context";
-import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, suggestProject } from "./routes/projects";
+import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, removeProjectMember, suggestProject } from "./routes/projects";
 import { batchOperations } from "./routes/batch";
+import { importAsNew } from "./routes/import_new";
+import { getMe } from "./routes/me";
+import { listMemories } from "./routes/list";
 import { getMemory } from "./routes/memory";
 import { deleteMemory, deprecateMemory, getMemoryRevisions, memoryFeedback, updateMemory } from "./routes/update";
 import { searchMemories } from "./routes/search";
@@ -30,6 +33,7 @@ export function createApp(): Hono<AppEnv> {
     await next();
   });
 
+  app.get("/me", getMe);
   app.get("/health", async (c) => {
     // 検索用の列がまだ埋まっていない記憶の数（0 でなければ、その記憶は検索に当たらない）。専用の索引で数えるので行は読まない
     const rows = await c.get("db").all<{ n: number }>("SELECT COUNT(*) AS n FROM memories WHERE content_norm IS NULL");
@@ -54,6 +58,7 @@ export function createApp(): Hono<AppEnv> {
   app.get("/memory/:id/revisions", getMemoryRevisions);
   app.post("/memory/:id/feedback", memoryFeedback);
   app.get("/search", searchMemories);
+  app.get("/memories", listMemories);
   app.get("/context/:project_id", getContext);
   app.post("/context/:project_id", postContext);
   app.get("/auto-changes/summary", autoChangesSummary);
@@ -65,9 +70,12 @@ export function createApp(): Hono<AppEnv> {
   app.get("/admin/teams", listTeams);
   app.post("/admin/users", createUser);
   app.get("/admin/users", listUsers);
+  app.patch("/admin/users/:user_id", updateUser);
+  app.delete("/admin/users/:user_id", deleteUser);
   app.post("/admin/users/:user_id/regenerate-key", regenerateApiKey);
   app.get("/admin/audit-logs", getAuditLogs);
   app.post("/projects/:project_id/members", addProjectMember);
+  app.delete("/projects/:project_id/members/:user_id", removeProjectMember);
   app.get("/projects/:project_id/members", listProjectMembers);
   app.get("/categories", listCategories);
   app.get("/tags/:scope_id", listTags);
@@ -78,6 +86,7 @@ export function createApp(): Hono<AppEnv> {
   app.post("/cleanup", cleanupExpired);
   app.get("/export/:project_id", exportMemories);
   app.post("/import", importMemories);
+  app.post("/projects/:project_id/import", importAsNew);
 
   // 登録してある経路に、違うメソッドで来たら 405、末尾に / を付けて来たら 307（FastAPI と同じ）。Hono はどちらも「無い経路」として扱う
   const registered = app.routes.filter((r) => r.method !== "ALL").map((r) => ({
