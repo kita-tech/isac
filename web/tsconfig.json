@@ -10,7 +10,15 @@
     "types": [
       "void/env"
     ],
-    "jsx": "react-jsx"
+    "jsx": "react-jsx",
+    "paths": {
+      "void/routes": [
+        "./.void/routes.d.ts"
+      ],
+      "@/*": [
+        "./src/*"
+      ]
+    }
   },
   "include": [
     "src",

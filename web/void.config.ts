@@ -6,4 +6,13 @@ import { defineConfig } from 'void/config';
 export default defineConfig({
   routing: { typedRoutes: true },
   worker: { compatibility_date: '2026-03-24' },
+  head: {
+    title: 'ISAC 管理画面',
+    htmlAttrs: { lang: 'ja' },
+    meta: [
+      { charset: 'utf-8' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+      { name: 'robots', content: 'noindex' },
+    ],
+  },
 });
