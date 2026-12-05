@@ -395,6 +395,21 @@ class TestImportAsNew:
         """キーなしは 401"""
         assert anonymous_client.post(f"/projects/{project_with_user_a}/import", json={"memories": []}).status_code == 401
 
+    def test_duplicates_and_audit_are_same_on_both(self, admin_client: APIClient, unique_scope_id: str):
+        """重複の確認（書く文の中で確かめる）・id の無い項目・塊ごとの監査ログが、Docker 版と Cloudflare 版で同じに動く"""
+        target = f"{unique_scope_id}-to"
+        base = {"scope": "project", "scope_id": unique_scope_id, "type": "work", "content": "取り込む記憶"}
+        items = [{**base, "id": f"{unique_scope_id}-a"}, {**base, "id": f"{unique_scope_id}-a"}, {**base}, {**base, "id": f"{unique_scope_id}-b"}]
+        first = admin_client.post(f"/projects/{target}/import", json={"memories": items})
+        assert first.status_code == 200, first.text
+        body = first.json()
+        assert [body["imported"], body["skipped_duplicate"], body["skipped_invalid"]] == [2, 1, 1]
+        second = admin_client.post(f"/projects/{target}/import", json={"memories": items}).json()
+        assert [second["imported"], second["skipped_duplicate"], second["skipped_invalid"]] == [0, 3, 1]
+        logs = admin_client.get("/admin/audit-logs", params={"action": "import_memories_as_new", "limit": 100}).json()["logs"]
+        mine = sorted((log["details"] for log in logs if log["resource_id"] == target), key=lambda d: -d["imported"])
+        assert [(d["imported"], d["skipped_duplicate"]) for d in mine] == [(2, 1), (0, 3)]
+
 
 class TestListMemories:
     """GET /memories（記憶の一覧）の権限テスト"""

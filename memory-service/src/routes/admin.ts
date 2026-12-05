@@ -196,14 +196,18 @@ export async function cleanupExpired(c: Ctx): Promise<Response> {
   return c.json({ deleted: changes });
 }
 
-/** GET /export/{project_id}（このプロジェクトの記憶と、全体共有の記憶） */
+/**
+ * GET /export/{project_id}（このプロジェクトの記憶と、全体共有の記憶）。廃止済み・期限切れ・暫定（provisional）の記憶は含めない
+ * （取り込むと、置き換え済みの記憶が戻る・期限切れが今日から生き返る・暫定の記憶が確定の記憶として全員の /context に入るため）。
+ */
 export async function exportMemories(c: Ctx): Promise<Response> {
   const user = await currentUser(c);
   const projectId = c.req.param("project_id")!;
   await requireProjectAccess(user, projectId);
   const rows = await c.get("db").all<MemoryRow>(
     `SELECT id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at
-     FROM memories WHERE (scope_id = ? OR scope = 'global') AND (deprecated IS NULL OR deprecated = FALSE)`, [projectId]);
+     FROM memories WHERE (scope_id = ? OR scope = 'global') AND (deprecated IS NULL OR deprecated = FALSE)
+       AND (expires_at IS NULL OR expires_at > ?) AND COALESCE(provisional, 0) = 0`, [projectId, nowIso()]);
   const memories = rows.map((row) => ({
     id: row.id,
     scope: row.scope,
@@ -224,6 +228,7 @@ export async function exportMemories(c: Ctx): Promise<Response> {
 /** 1 回の batch に入れる取り込みの件数（D1 は 1 回の batch の大きさに限りがある） */
 export const IMPORT_CHUNK = 50;
 const isStringOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
+/** v が null でも配列でもないオブジェクト（JSON の {...}）か */
 export const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** 取り込む 1 件を検査して値にしたもの（GET /export の memories の 1 件と同じ形） */

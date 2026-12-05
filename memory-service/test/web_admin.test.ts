@@ -397,3 +397,86 @@ test("GET /export: 廃止済みの記憶を含めない", async () => {
   assert.equal(r.count, 1);
   assert.deepEqual(r.memories.map((m: any) => m.id), [keep]);
 });
+
+/** batch の前に hook を 1 回だけ呼ぶ DB（ほかの取り込みが割り込んだ・途中で失敗した、を作る） */
+function hookedDb(db: SqliteDb, hook: (statements: { sql: string }[], call: number) => void): SqliteDb {
+  let call = 0;
+  const wrapped = Object.create(db) as SqliteDb;
+  wrapped.batch = async (statements) => {
+    call++;
+    hook(statements, call);
+    return db.batch(statements);
+  };
+  return wrapped;
+}
+
+test("取り込み: 書く直前に、ほかの取り込みが同じ元の id を入れていたら、重複として飛ばす（二重に入らない）", async () => {
+  const db = newDb();
+  await seedMemories(client(db), "p1", ["割り込まれる"]);
+  const file = await exportOf(client(db), "p1");
+  let raced = false;
+  const racy = hookedDb(db, (statements) => {
+    if (raced || !statements.some((s) => s.sql.includes("INSERT INTO memories"))) return;
+    raced = true;
+    // ほかの取り込みが先に書き終えた状態を作る（同じ取り込み先・同じ元の id・有効）
+    db.raw.prepare(`INSERT INTO memories (id, scope, scope_id, type, content, source, source_ref, created_at)
+      VALUES ('other0001', 'project', 'p2', 'decision', '割り込まれる', 'import', ?, '2026-01-01T00:00:00')`).run(file[0].id);
+  });
+  const r = (await importTo(client(racy), "p2", file)).body;
+  assert.deepEqual([r.imported, r.skipped_duplicate], [0, 1]);
+  assert.equal((db.raw.prepare("SELECT count(*) AS n FROM memories WHERE scope_id = 'p2'").get() as any).n, 1);
+});
+
+test("取り込み: id が無い・空・文字列でない項目は skipped_invalid（重複を確かめられず、取り込むたびに増えるため）", async () => {
+  const db = newDb(); const call = client(db);
+  const base = { scope: "project", scope_id: "p1", type: "work", content: "本文" };
+  const items = [{ ...base }, { ...base, id: "" }, { ...base, id: 123 }, { ...base, id: null }, { ...base, id: "ok1" }];
+  for (let i = 0; i < 2; i++) {
+    const r = (await importTo(call, "p2", items)).body;
+    assert.equal(r.skipped_invalid, 4);
+    assert.equal(r.imported, i === 0 ? 1 : 0);
+  }
+  assert.equal((db.raw.prepare("SELECT count(*) AS n FROM memories WHERE scope_id = 'p2'").get() as any).n, 1);
+  // CLI 用の POST /import は今までどおり、id が無ければ作って入れる
+  assert.deepEqual((await call("POST", "/import", { key: ADMIN_KEY, json: { memories: [{ ...base }] } })).body, { imported: 1 });
+});
+
+test("取り込み: 監査ログは塊ごとに、その塊で入れた件数を書く。途中の塊で失敗しても、入った塊の記録は残る", async () => {
+  const db = newDb();
+  const items = Array.from({ length: 120 }, (_, i) => ({ id: `src${i}`, scope: "project", scope_id: "p1", type: "work", content: `記憶 ${i}` }));
+  const r = (await importTo(client(db), "p2", [...items, items[0], { id: "g", scope: "global", type: "work", content: "x" }])).body;
+  assert.deepEqual([r.imported, r.skipped_duplicate, r.skipped_scope], [120, 1, 1]);
+  const logs = () => (db.raw.prepare("SELECT details FROM audit_logs WHERE action = 'import_memories_as_new' ORDER BY rowid").all() as any[])
+    .map((l) => JSON.parse(l.details));
+  const all = logs();
+  assert.deepEqual(all.map((d) => d.imported), [50, 50, 20]);
+  assert.deepEqual(all.map((d) => d.skipped_duplicate), [0, 0, 1]);
+  assert.equal(all.reduce((n, d) => n + (d.skipped_scope ?? 0), 0), 1);
+  assert.ok(all.every((d) => d.project_id === "p2"));
+
+  const db2 = newDb();
+  const failing = hookedDb(db2, (_s, call) => { if (call === 2) throw new Error("途中で失敗"); });
+  assert.equal((await importTo(client(failing), "p2", items)).status, 500);
+  assert.equal((db2.raw.prepare("SELECT count(*) AS n FROM memories WHERE scope_id = 'p2'").get() as any).n, 50);
+  const logs2 = (db2.raw.prepare("SELECT details FROM audit_logs WHERE action = 'import_memories_as_new'").all() as any[]).map((l) => JSON.parse(l.details));
+  assert.deepEqual(logs2.map((d) => d.imported), [50]);
+});
+
+test("取り込み: 何も入れる項目が無くても、監査ログを 1 件書く", async () => {
+  const db = newDb();
+  const r = (await importTo(client(db), "p2", [{ id: "g", scope: "global", type: "work", content: "x" }])).body;
+  assert.equal(r.skipped_scope, 1);
+  const logs = (db.raw.prepare("SELECT details FROM audit_logs WHERE action = 'import_memories_as_new'").all() as any[]).map((l) => JSON.parse(l.details));
+  assert.deepEqual(logs, [{ project_id: "p2", imported: 0, skipped_duplicate: 0, skipped_scope: 1, skipped_invalid: 0, skipped_too_long: 0 }]);
+});
+
+test("GET /export: 期限切れの記憶と暫定（provisional）の記憶を含めない（取り込むと生き返る・確定の記憶になるため）", async () => {
+  const db = newDb(); const call = client(db);
+  const [keep, expired, provisional, future] = await seedMemories(call, "p1", ["残す", "期限切れ", "暫定", "期限はまだ先"]);
+  db.raw.prepare("UPDATE memories SET expires_at = '2000-01-01T00:00:00' WHERE id = ?").run(expired);
+  db.raw.prepare("UPDATE memories SET provisional = 1 WHERE id = ?").run(provisional);
+  db.raw.prepare("UPDATE memories SET expires_at = '2999-01-01T00:00:00' WHERE id = ?").run(future);
+  const r = (await call("GET", "/export/p1", { key: ADMIN_KEY })).body;
+  assert.deepEqual(r.memories.map((m: any) => m.id).sort(), [keep, future].sort());
+  assert.equal(r.count, 2);
+});
