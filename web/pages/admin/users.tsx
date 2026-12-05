@@ -16,7 +16,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { memoryGet, memorySend } from '@/lib/api';
 import { formatDateTime } from '@/lib/labels';
-import { isSelfRow } from '@/lib/users';
+import { isEmailUserId, isSelfRow, normalizeUserId } from '@/lib/users';
 
 /** 新しいキーを見せるときの注意の文言。 */
 const NEW_KEY_NOTICE = 'このキーは今だけ表示されます。本人にだけ渡してください';
@@ -240,9 +240,13 @@ function CreateUserCard({ teams, onCreated }: { teams: Team[]; onCreated: (userI
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const userId = id.trim();
+    const userId = normalizeUserId(id);
     if (!userId) {
       setError('ID を入力してください');
+      return;
+    }
+    if (!isEmailUserId(userId)) {
+      setError('ID はメールアドレスの形（例: alice@example.com）で入力してください');
       return;
     }
     setBusy(true);
@@ -269,10 +273,18 @@ function CreateUserCard({ teams, onCreated }: { teams: Team[]; onCreated: (userI
         <CardDescription>API キーは作ったときに一度だけ表示されます。</CardDescription>
       </CardHeader>
       <CardContent>
-        <form onSubmit={onSubmit} className="grid grid-cols-1 items-end gap-4 md:grid-cols-4">
+        {/* noValidate: ブラウザの email の検査で送信を止めず、エラーは画面の文で出す */}
+        <form noValidate onSubmit={onSubmit} className="grid grid-cols-1 items-end gap-4 md:grid-cols-4">
           <div className="flex flex-col gap-2">
-            <Label htmlFor="new-user-id">ID</Label>
-            <Input id="new-user-id" value={id} disabled={busy} onChange={(e) => setId(e.target.value)} placeholder="例: alice" />
+            <Label htmlFor="new-user-id">ID（メールアドレス）</Label>
+            <Input
+              id="new-user-id"
+              type="email"
+              value={id}
+              disabled={busy}
+              onChange={(e) => setId(e.target.value)}
+              placeholder="例: alice@example.com"
+            />
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="new-user-team">チーム</Label>

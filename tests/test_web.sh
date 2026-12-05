@@ -7,6 +7,7 @@
 #      認証ありで起動し、テスト用の利用者と記憶を置き、管理画面をローカル（vite の dev サーバー）で起動して、ブラウザで操作する。
 #
 # テスト用の利用者（キーは起動のたびに作る）:
+# （ID はどれも <名前>@example.com）
 #   boss  … 全体の管理者
 #   alice … p1 のメンバー（member）
 #   carol … p1 の admin（全体の管理者ではない）
@@ -149,13 +150,13 @@ create_user() {
     ms_admin POST /admin/users "{\"id\":\"$1\",\"role\":\"$2\"}" | json_field api_key
 }
 
-BOSS_KEY="$(create_user boss admin)"
-ALICE_KEY="$(create_user alice member)"
-CAROL_KEY="$(create_user carol member)"
-DAVE_KEY="$(create_user dave member)"
-ms_admin POST /projects/p1/members '{"user_id":"alice","role":"member"}' > /dev/null
-ms_admin POST /projects/p1/members '{"user_id":"carol","role":"admin"}' > /dev/null
-ms_admin POST /projects/p2/members '{"user_id":"dave","role":"member"}' > /dev/null
+BOSS_KEY="$(create_user boss@example.com admin)"
+ALICE_KEY="$(create_user alice@example.com member)"
+CAROL_KEY="$(create_user carol@example.com member)"
+DAVE_KEY="$(create_user dave@example.com member)"
+ms_admin POST /projects/p1/members '{"user_id":"alice@example.com","role":"member"}' > /dev/null
+ms_admin POST /projects/p1/members '{"user_id":"carol@example.com","role":"admin"}' > /dev/null
+ms_admin POST /projects/p2/members '{"user_id":"dave@example.com","role":"member"}' > /dev/null
 
 # 記憶を置く（boss が書く。p1 に 3 件（特殊文字を含む）、p2 に 1 件）
 store_memory() {
