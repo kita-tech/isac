@@ -1506,7 +1506,7 @@ POST /memory/{id}/feedback
 - **重複**: 同じ取り込み先に、同じ元の ID（`source_ref`）で取り込んだ有効な記憶があれば飛ばす（`skipped_duplicate`）。
   同じ本文の中で同じ ID が重なっていても、後のものを飛ばす。同じファイルを 2 回取り込んでも増えない。
   重複の確認は書き込む文の中で行う（`INSERT ... SELECT ... WHERE NOT EXISTS`）ので、同じファイルを同時に取り込んでも二重に入らない
-- **長さの上限**: 本文などが「[項目の長さの上限](#項目の長さの上限)」を超える項目は飛ばし、その ID を `skipped_too_long` で知らせる（ID が無い項目は `null`）。
+- **長さの上限**: 本文などが「[項目の長さの上限](#項目の長さの上限)」を超える項目は飛ばし、その ID を `skipped_too_long` で知らせる（ID が無い項目は、長さに関係なく `skipped_invalid` に数える）。
   **長すぎて、しかも形も合わない項目は、`skipped_too_long` に数える**（`POST /import` と同じ。`skipped_invalid` には数えない）
 - 50 件ずつ書くので、全体は 1 つのトランザクションではない（途中で失敗すると、そこまでの分は入っている）。取り込みは監査ログ（`import_memories_as_new`）に、
   50 件の塊ごとに 1 行残る（`details` にその塊で入れた件数 `imported` と重複で飛ばした件数 `skipped_duplicate`。`skipped_scope`・`skipped_invalid`・

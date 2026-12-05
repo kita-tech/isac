@@ -77,8 +77,8 @@ export function validateMemoryForm(form: MemoryForm, mode: 'create' | 'edit', or
     errors.push(`本文は ${MAX_CONTENT_LENGTH} 文字までです`);
   }
   const summary = form.summary.trim();
-  if (base && !summary && (base.summary ?? '') !== '') errors.push('要約は空にできません');
-  else if ((!base || summary !== (base.summary ?? '')) && len(summary) > MAX_SUMMARY_LENGTH) {
+  if (base && !summary && (base.summary ?? '').trim() !== '') errors.push('要約は空にできません');
+  else if ((!base || summary !== (base.summary ?? '').trim()) && len(summary) > MAX_SUMMARY_LENGTH) {
     errors.push(`要約は ${MAX_SUMMARY_LENGTH} 文字までです`);
   }
   if (!form.category) errors.push('カテゴリを選んでください');
@@ -130,7 +130,7 @@ export function patchBody(m: Memory, form: MemoryForm): Record<string, unknown> 
   const body: Record<string, unknown> = {};
   if (form.content !== m.content) body.content = form.content;
   const summary = form.summary.trim();
-  if (summary && summary !== (m.summary ?? '')) body.summary = summary;
+  if (summary && summary !== (m.summary ?? '').trim()) body.summary = summary;
   if (form.category !== (m.category ?? '')) body.category = form.category;
   const tags = parseTags(form.tags);
   if (!sameTags(tags, m.tags)) body.tags = tags;

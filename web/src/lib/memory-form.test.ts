@@ -147,6 +147,13 @@ describe('formFromMemory / patchBody（PATCH /memory/{id}）', () => {
     });
   });
 
+  test('元の要約の前後に空白があっても、ほかの項目だけを変えたときは要約を送らない（気づかない書き換えをしない）', () => {
+    const spaced = { ...memory, summary: ' 要約 ' };
+    const f = formFromMemory(spaced);
+    expect(validateMemoryForm(f, 'edit', spaced)).toEqual([]);
+    expect(patchBody(spaced, { ...f, tags: 'api, auth, ui' })).toEqual({ tags: ['api', 'auth', 'ui'] });
+  });
+
   test('変えた項目だけを送る。何も変えなければ null', () => {
     const f = formFromMemory(memory);
     expect(patchBody(memory, f)).toBeNull();
