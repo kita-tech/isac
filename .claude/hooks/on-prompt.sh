@@ -126,14 +126,16 @@ ENCODED_PROJECT_ID=$(printf '%s' "$PROJECT_ID" | jq -sRr @uri 2>/dev/null || pri
 
 # POST で取得する（プロンプト全文を URL に載せない）。セッション ID を渡すと自分の暫定の記憶も入り、
 # owner を渡すと自分の未完了の todo のうちプロンプトに関係するものが入る。古いサーバー（POST 非対応）なら GET に戻す。
-SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null || echo "")
+SESSION_ID=$(echo "${INPUT}" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 OWNER=$(git config user.email 2>/dev/null || echo "")
 # このセッションで注入済みの記憶の ID（手元のファイル。無い・壊れている・セッション ID が危険なら []）。/context が候補から外す
-EXCLUDE_IDS=$(isac_injected_ids "$SESSION_ID" 2>/dev/null || echo "[]")
-if ! printf '%s\n' "$EXCLUDE_IDS" | jq -e 'type == "array"' > /dev/null 2>&1; then EXCLUDE_IDS="[]"; fi
+EXCLUDE_IDS=$(isac_injected_ids "${SESSION_ID}" 2>/dev/null || echo "[]")
+if ! printf '%s\n' "${EXCLUDE_IDS}" | jq -e 'type == "array"' > /dev/null 2>&1; then EXCLUDE_IDS="[]"; fi
+# GET に戻すときに渡すカンマ区切りの形（空なら送らない。古いサーバーは知らない項目を無視する）
+EXCLUDE_IDS_CSV=$(printf '%s\n' "${EXCLUDE_IDS}" | jq -r 'join(",")' 2>/dev/null || echo "")
 CONTEXT_BODY=$(jq -n \
     --arg query "$QUERY" \
-    --argjson exclude_ids "$EXCLUDE_IDS" \
+    --argjson exclude_ids "${EXCLUDE_IDS}" \
     --argjson max_tokens "${MAX_TOKENS:-2000}" \
     --arg session_id "$SESSION_ID" \
     --arg owner "$OWNER" \
@@ -160,6 +162,7 @@ if [ -z "$CONTEXT" ]; then
             --get \
             --data-urlencode "query=$QUERY" \
             --data-urlencode "max_tokens=$MAX_TOKENS" \
+            ${EXCLUDE_IDS_CSV:+--data-urlencode "exclude_ids=${EXCLUDE_IDS_CSV}"} \
             -H "X-Team-Id: $TEAM_ID" \
             2>/dev/null || echo "")
     else
@@ -167,6 +170,7 @@ if [ -z "$CONTEXT" ]; then
             --get \
             --data-urlencode "query=$QUERY" \
             --data-urlencode "max_tokens=$MAX_TOKENS" \
+            ${EXCLUDE_IDS_CSV:+--data-urlencode "exclude_ids=${EXCLUDE_IDS_CSV}"} \
             2>/dev/null || echo "")
     fi
 fi
@@ -188,7 +192,7 @@ INJECTED_NOW=$(printf '%s\n' "$CONTEXT" | jq -r '[.global_knowledge[]?, .team_kn
 if [ -n "$INJECTED_NOW" ]; then
     set -f  # ID に * などがあっても展開しない
     # shellcheck disable=SC2086
-    isac_injected_add "$SESSION_ID" $INJECTED_NOW 2>/dev/null || true
+    isac_injected_add "${SESSION_ID}" ${INJECTED_NOW} 2>/dev/null || true
     set +f
 fi
 

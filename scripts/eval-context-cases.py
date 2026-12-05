@@ -111,6 +111,7 @@ def write_private(path: Path, data: dict) -> None:
 
 
 def main(argv: list[str]) -> int:
+    """会話の記録からケースを作って書き出す。終了コードを返す。"""
     ap = argparse.ArgumentParser(description="会話の記録から、記憶の注入の評価のケースを作る")
     ap.add_argument("--transcripts", type=Path, required=True, help="会話の記録（*.jsonl）のあるディレクトリ")
     ap.add_argument("--project-id", required=True, help="ケースの project_id（/context を呼ぶプロジェクト）")

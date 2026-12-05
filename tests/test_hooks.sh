@@ -528,7 +528,7 @@ echo "project_id: test-on-prompt-todo" > "$TEST_DIR/.isac.yaml"
 printf '[user]\n\temail = hook-tester@example.com\n' > "$TEST_DIR/gitconfig"
 curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"署名付きクッキーの有効期限を見直す","type":"todo","scope":"project","scope_id":"test-on-prompt-todo","metadata":{"owner":"hook-tester@example.com"}}' > /dev/null
 curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"関係のないタスク","type":"todo","scope":"project","scope_id":"test-on-prompt-todo","metadata":{"owner":"hook-tester@example.com"}}' > /dev/null
-OUTPUT=$(echo '{"prompt":"署名付きクッキーの件を進めたい","session_id":"hook-sess"}' | GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+OUTPUT=$(echo '{"prompt":"署名付きクッキーの件を進めたい","session_id":"hook-sess"}' | GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" ISAC_GLOBAL_DIR="$TEST_DIR/no-global" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "関連する自分の未完了タスク" "on-prompt.shが関係する自分のtodoを出力"
 assert_contains "$OUTPUT" "署名付きクッキーの有効期限を見直す" "関係するtodoの本文が出る"
 assert_not_contains "$OUTPUT" "関係のないタスク" "関係しないtodoは出ない"
@@ -1135,6 +1135,46 @@ kill "$STUB_PID" 2>/dev/null; wait "$STUB_PID" 2>/dev/null
 assert_contains "$OUTPUT" "古いサーバーの記憶" "古いサーバー: 1 回目は注入される"
 assert_contains "$OUTPUT2" "古いサーバーの記憶" "古いサーバー: exclude_ids を無視されても 2 回目も注入される（止まらない）"
 assert_equals "00" "$RC1$RC2" "古いサーバーでも終了コードは 0"
+
+# テスト6b: POST が失敗して GET に戻るときも、注入済みの ID を exclude_ids（カンマ区切り）で送る
+STUB_PORT2=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+GET_LOG="$TEST_DIR/get-fallback.log"; : > "$GET_LOG"
+cat > "$TEST_DIR/get_only_server.py" <<'PYEOF'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse, parse_qs
+
+class H(BaseHTTPRequestHandler):
+    def _send(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        if self.path.startswith("/health"):
+            return self._send(200, {"status": "ok"})
+        q = parse_qs(urlparse(self.path).query)
+        with open(sys.argv[2], "a") as f:
+            f.write("exclude_ids=" + ",".join(q.get("exclude_ids", [""])) + "\n")
+        return self._send(200, {"project_decisions": [{"id": "get-1", "content": "GETの記憶", "importance": 0.9}], "total_tokens": 10})
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0")); self.rfile.read(n)
+        return self._send(500, {"detail": "boom"})
+    def log_message(self, *a): pass
+
+HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PYEOF
+python3 "$TEST_DIR/get_only_server.py" "$STUB_PORT2" "$GET_LOG" &
+STUB_PID2=$!
+sleep 1
+rm -rf "$INJ_HOME/state"
+inj_run "inj-get" "MEMORY_SERVICE_URL=http://127.0.0.1:${STUB_PORT2}" > /dev/null
+inj_run "inj-get" "MEMORY_SERVICE_URL=http://127.0.0.1:${STUB_PORT2}" > /dev/null
+kill "$STUB_PID2" 2>/dev/null; wait "$STUB_PID2" 2>/dev/null
+assert_equals "exclude_ids=" "$(sed -n 1p "$GET_LOG")" "GET に戻る: 1 回目は注入済みが無いので exclude_ids を送らない"
+assert_equals "exclude_ids=get-1" "$(sed -n 2p "$GET_LOG")" "GET に戻る: 2 回目は注入済みの ID を exclude_ids で送る"
 
 # テスト7: 時間（1 回が 5 秒より十分短い）
 T0=$(date +%s)

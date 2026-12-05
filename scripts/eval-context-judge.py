@@ -213,6 +213,7 @@ def _contents(results: list[dict]) -> dict[str, str]:
 
 
 def main(argv: list[str], run_claude: Callable[[str], str] = run_claude) -> int:
+    """判定・見直しの一覧・人の判定の反映を行う。終了コードを返す。"""
     ap = argparse.ArgumentParser(description="記憶の注入の評価の判定（AI が付け、人が見直す）")
     ap.add_argument("results", nargs="*", type=Path, help="eval-context.py --save の結果のファイル")
     ap.add_argument("--cases", type=Path, default=DEFAULT_CASES, help=f"ケースのファイル（既定 {DEFAULT_CASES}）")
