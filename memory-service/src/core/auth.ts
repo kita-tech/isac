@@ -12,7 +12,7 @@ export interface AuthConfig {
 export class CurrentUser {
   private projectRoles: Map<string, string> | null = null;
 
-  constructor(private db: Db, public userId: string, public teamId: string | null, public role: string, public isAdmin = false) {}
+  constructor(private db: Db, public userId: string, public teamId: string | null, public role: string, public isAdmin = false, public isSharedAdminKey = false) {}
 
   private async roles(): Promise<Map<string, string>> {
     if (this.projectRoles === null) {
@@ -74,7 +74,7 @@ export async function getCurrentUser(db: Db, config: AuthConfig, headers: { auth
     if (config.requireAuth) throw new HttpError(401, "API key required");
     return new CurrentUser(db, "anonymous", null, "member", true);
   }
-  if (config.adminApiKey && (await sameSecret(apiKey, config.adminApiKey))) return new CurrentUser(db, "admin", null, "admin", true);
+  if (config.adminApiKey && (await sameSecret(apiKey, config.adminApiKey))) return new CurrentUser(db, "admin", null, "admin", true, true);
 
   const rows = await db.all<{ id: string; team_id: string | null; role: string; last_accessed_at: string | null }>(
     "SELECT id, team_id, role, last_accessed_at FROM users WHERE api_key_hash = ?", [await hashApiKey(apiKey)]);

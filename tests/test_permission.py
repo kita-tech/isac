@@ -288,3 +288,26 @@ class TestDeletePermission:
         # Admin が User A の記憶を削除
         response = admin_client.delete(f"/memory/{memory_id}")
         assert response.status_code == 200
+
+
+class TestMe:
+    """GET /me（キーの持ち主を返す）のテスト"""
+
+    def test_me_returns_own_user(self, user_a_client: APIClient, test_users: dict[str, UserInfo]):
+        """自分のキーなら自分の情報が返り、管理者ではない"""
+        response = user_a_client.get("/me")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["user_id"] == test_users["user_a"].user_id
+        assert body["is_admin"] is False
+        assert body["is_shared_admin_key"] is False
+
+    def test_me_with_shared_admin_key(self, admin_client: APIClient):
+        """共有の管理者キーは is_shared_admin_key が True"""
+        body = admin_client.get("/me").json()
+        assert body["is_admin"] is True
+        assert body["is_shared_admin_key"] is True
+
+    def test_me_requires_auth(self, anonymous_client: APIClient):
+        """キーなしは 401"""
+        assert anonymous_client.get("/me").status_code == 401

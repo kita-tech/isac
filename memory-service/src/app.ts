@@ -9,6 +9,7 @@ import { auditAutoChange, auditStats, autoChanges, autoChangesSample, autoChange
 import { getContext, postContext } from "./routes/context";
 import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, suggestProject } from "./routes/projects";
 import { batchOperations } from "./routes/batch";
+import { getMe } from "./routes/me";
 import { getMemory } from "./routes/memory";
 import { deleteMemory, deprecateMemory, getMemoryRevisions, memoryFeedback, updateMemory } from "./routes/update";
 import { searchMemories } from "./routes/search";
@@ -30,6 +31,7 @@ export function createApp(): Hono<AppEnv> {
     await next();
   });
 
+  app.get("/me", getMe);
   app.get("/health", async (c) => {
     // 検索用の列がまだ埋まっていない記憶の数（0 でなければ、その記憶は検索に当たらない）。専用の索引で数えるので行は読まない
     const rows = await c.get("db").all<{ n: number }>("SELECT COUNT(*) AS n FROM memories WHERE content_norm IS NULL");
