@@ -1559,7 +1559,10 @@ for line in '  ❯ frontend-design@synced' '  ❯ my-superpowers@x' ''; do
     fi
 done
 
-# 18.5-J. claude plugin list --json の enabled を見る（無効にしたプラグインは「入っている」にしない）
+# 18.5-J. claude plugin list --json の enabled を見る（無効にしたプラグインは「入っている」にしない）。jq が要る
+if ! command -v jq >/dev/null 2>&1; then
+    test_fail "JSON のテスト" "jq が無いので、claude plugin list --json を見るテストを流せない（jq を入れてから流す）"
+fi
 SP_EN='[{"id":"frontend-design@synced","enabled":true},{"id":"superpowers@synced","version":"7.0.2","enabled":true}]'
 SP_DIS='[{"id":"superpowers@synced","version":"7.0.2","enabled":false}]'
 SP_BOTH='[{"id":"superpowers@old","enabled":false},{"id":"superpowers@claude-plugins-official","enabled":true}]'
@@ -1587,18 +1590,63 @@ if sp_not_found; then test_pass "JSON: 似た名前（my-superpowers@・superpow
 run_check_superpowers '  ❯ superpowers@synced' 0 '[]' 0
 if sp_not_found; then test_pass "JSON: 空の一覧なら not found"; else test_fail "JSON: 空" "Status: $SP_STATUS Output: $SP_OUT"; fi
 
+# 別のプロジェクトにだけ入れたもの（projectPath が今のディレクトリと違う）は数えない。今のディレクトリのものは数える
+SP_HERE=$(pwd)
+run_check_superpowers '  ❯ superpowers@synced' 0 '[{"id":"superpowers@x","scope":"project","projectPath":"/somewhere/else","enabled":true}]' 0
+if sp_not_found; then test_pass "JSON: 別のプロジェクトにだけ入っているなら not found"; else test_fail "JSON: 別のプロジェクト" "Status: $SP_STATUS Output: $SP_OUT"; fi
+run_check_superpowers '' 0 "[{\"id\":\"superpowers@x\",\"scope\":\"project\",\"projectPath\":\"$SP_HERE\",\"enabled\":true}]" 0
+if sp_installed; then test_pass "JSON: 今のプロジェクトに入っていれば installed"; else test_fail "JSON: 今のプロジェクト" "Status: $SP_STATUS Output: $SP_OUT"; fi
+run_check_superpowers '' 0 '[{"id":"superpowers@x","projectPath":"/somewhere/else","enabled":false},{"id":"superpowers@synced","projectPath":null,"enabled":true}]' 0
+if sp_installed; then test_pass "JSON: 別のプロジェクトの無効なものがあっても、全体のものが有効なら installed"; else test_fail "JSON: 別のプロジェクトの無効" "Status: $SP_STATUS Output: $SP_OUT"; fi
+
+# enabled の欄が無いものは有効とみなす（欄の無い版の CLI で、無効と誤って警告しない）
+run_check_superpowers '' 0 '[{"id":"superpowers@synced","version":"7.0.2"}]' 0
+if sp_installed; then test_pass "JSON: enabled の欄が無ければ有効とみなす"; else test_fail "JSON: enabled の欄が無い" "Status: $SP_STATUS Output: $SP_OUT"; fi
+
+# JSON が 2 つ以上並んでいる出力は、文字の一覧で判定する（1 つ目の JSON だけで判定しない）
+run_check_superpowers '  ❯ superpowers@synced' 0 "$SP_DIS
+$SP_EN" 0
+if sp_installed; then test_pass "JSON が 2 つ以上並んでいれば文字の一覧で判定する"; else test_fail "JSON が複数" "Status: $SP_STATUS Output: $SP_OUT"; fi
+
 # JSON として読めない・配列でない出力なら、文字の一覧で判定する
 for bad in 'not json' '{"id":"superpowers@synced","enabled":false}'; do
     run_check_superpowers '  ❯ superpowers@synced' 0 "$bad" 0
     if sp_installed; then test_pass "JSON が読めない・配列でなければ文字の一覧で判定する（'$bad'）"; else test_fail "JSON が読めないとき（'$bad'）" "Status: $SP_STATUS Output: $SP_OUT"; fi
 done
 
-# jq が無ければ文字の一覧で判定する（モックと、grep・cat だけを置いた PATH）
+# jq が無ければ文字の一覧で判定する（モックと、grep・cat・awk だけを置いた PATH）
 SP_NOJQ_DIR=$(mktemp -d)
 ln -s "$(command -v grep)" "$SP_NOJQ_DIR/grep"
 ln -s "$(command -v cat)" "$SP_NOJQ_DIR/cat"
+ln -s "$(command -v awk)" "$SP_NOJQ_DIR/awk"
 run_check_superpowers '  ❯ superpowers@synced' 0 "$SP_DIS" 0 "$SP_MOCK_DIR:$SP_NOJQ_DIR"
 if sp_installed; then test_pass "jq が無ければ文字の一覧で判定する"; else test_fail "jq が無いとき" "Status: $SP_STATUS Output: $SP_OUT"; fi
+
+# 文字の一覧でも、Status の行で無効を見分ける（--json の無い CLI・jq が無いとき）
+SP_TXT_DIS='Synced from claude.ai:
+
+  ❯ superpowers@synced
+    Version: 7.0.2
+    Status: ✘ disabled
+
+  ❯ frontend-design@synced
+    Status: ✔ loaded'
+run_check_superpowers "$SP_TXT_DIS" 0
+if [ "$SP_STATUS" = "0" ] && echo "$SP_OUT" | grep -q "Superpowers plugin is disabled" \
+   && echo "$SP_OUT" | grep -qF "claude plugin enable superpowers@synced" && ! echo "$SP_OUT" | grep -q "installed$\|not found"; then
+    test_pass "文字の一覧: Status が disabled なら disabled の警告を出す"
+else
+    test_fail "文字の一覧: 無効" "Status: $SP_STATUS Output: $SP_OUT"
+fi
+run_check_superpowers "$SP_TXT_DIS
+  ❯ superpowers@claude-plugins-official
+    Status: ✔ enabled" 0
+if sp_installed; then test_pass "文字の一覧: 無効と有効が両方あれば installed"; else test_fail "文字の一覧: 無効と有効" "Status: $SP_STATUS Output: $SP_OUT"; fi
+run_check_superpowers '  ❯ frontend-design@synced
+    Status: ✘ disabled
+  ❯ superpowers@synced
+    Status: ✔ loaded' 0
+if sp_installed; then test_pass "文字の一覧: ほかのプラグインの disabled を Superpowers のものと取り違えない"; else test_fail "文字の一覧: ほかの disabled" "Status: $SP_STATUS Output: $SP_OUT"; fi
 
 # 18.5-6. claude plugin list が失敗したら何も出さず、止めない
 run_check_superpowers '  ❯ superpowers@synced' 1
