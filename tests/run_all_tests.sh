@@ -8,7 +8,7 @@
 #   bash tests/run_all_tests.sh
 #
 # オプション:
-#   --api-only      APIテストのみ実行
+#   --api-only      APIテスト・権限テストと、単体・Cloudflare 版・管理画面のテスト（Hook・統合・Todo・CLI・Workflow 以外）
 #   --hooks-only    Hookテストのみ実行
 #   --integration   統合テストのみ実行
 #   --quick         Hookテストと統合テストのみ（pytest不要）
@@ -131,7 +131,7 @@ for arg in "$@"; do
             echo "Usage: $0 [OPTIONS]"
             echo ""
             echo "Options:"
-            echo "  --api-only      APIテストのみ実行 (pytest必要)"
+            echo "  --api-only      APIテスト・権限テストと、単体・Cloudflare 版・管理画面のテスト (pytest必要。pytest だけなら --pytest-only)"
             echo "  --hooks-only    Hookテストのみ実行"
             echo "  --integration   統合テストのみ実行"
             echo "  --todo-only     Todoテストのみ実行"
