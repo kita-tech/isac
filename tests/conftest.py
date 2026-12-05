@@ -83,7 +83,7 @@ def test_users(admin_client: APIClient) -> dict[str, UserInfo]:
     """
     users = {}
 
-    for user_id in ["test-user-a", "test-user-b"]:
+    for user_id in ["test-user-a@example.com", "test-user-b@example.com"]:
         # ユーザー作成
         response = admin_client.post("/admin/users", json={
             "id": user_id,
@@ -92,7 +92,7 @@ def test_users(admin_client: APIClient) -> dict[str, UserInfo]:
 
         if response.status_code == 200:
             data = response.json()
-            users[user_id.replace("test-", "").replace("-", "_")] = UserInfo(
+            users[user_id.split("@")[0].replace("test-", "").replace("-", "_")] = UserInfo(
                 user_id=user_id,
                 api_key=data["api_key"],
                 role="member"
@@ -102,7 +102,7 @@ def test_users(admin_client: APIClient) -> dict[str, UserInfo]:
             regen_response = admin_client.post(f"/admin/users/{user_id}/regenerate-key", json={})
             if regen_response.status_code == 200:
                 data = regen_response.json()
-                users[user_id.replace("test-", "").replace("-", "_")] = UserInfo(
+                users[user_id.split("@")[0].replace("test-", "").replace("-", "_")] = UserInfo(
                     user_id=user_id,
                     api_key=data["api_key"],
                     role="member"

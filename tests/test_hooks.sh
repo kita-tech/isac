@@ -673,7 +673,7 @@ fi
 echo "project_id: test-post-edit" > "$TEST_DIR/.isac.yaml"
 
 # テスト1d: API キーを付けて書く（ISAC_MEMORY_API_KEY）。記憶の作成者がそのユーザーになる（以前は全員 anonymous）
-KEY_USER="hook-key-user-$$"
+KEY_USER="hook-key-user-$$@example.com"
 # 実行ごとに別のプロジェクトにする（テスト用のボリュームに残った以前の実行の記憶が、検索の先頭に来ないように）
 KEY_PROJECT="test-post-edit-apikey-$$"
 API_KEY=$(curl -s -X POST "$MEMORY_SERVICE_URL/admin/users" -H "Content-Type: application/json" -H "X-API-Key: ${ISAC_TEST_ADMIN_KEY:-isac_test_admin_key_12345}" \

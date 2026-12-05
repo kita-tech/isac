@@ -1,5 +1,5 @@
 // 管理画面の通しのテスト。Memory Service（Cloudflare 版・認証あり）と管理画面を tests/test_web.sh が起動してから流す。
-// 利用者: boss（全体の管理者）、alice（p1 の member）、carol（p1 の admin）、dave（p2 だけの member）。記憶は p1 に 3 件、p2 に 1 件。
+// 利用者（ID は <名前>@example.com）: boss（全体の管理者）、alice（p1 の member）、carol（p1 の admin）、dave（p2 だけの member）。記憶は p1 に 3 件、p2 に 1 件。
 import { expect, test } from '@playwright/test';
 import {
   ADMIN_KEY,
@@ -33,7 +33,7 @@ test('ログイン: 正しいキーで入れ、間違ったキーでは『API �
   expect((await context.cookies()).some((c) => c.name === 'isac_session')).toBe(false);
 
   await login(page, KEYS.alice);
-  await expect(page.getByTestId('current-user')).toHaveText('alice');
+  await expect(page.getByTestId('current-user')).toHaveText('alice@example.com');
   // キーは HttpOnly のクッキー（暗号化済み）にだけあり、ブラウザの JavaScript から読めない
   const cookie = (await context.cookies()).find((c) => c.name === 'isac_session');
   expect(cookie?.httpOnly).toBe(true);
@@ -45,13 +45,13 @@ test('ログイン: 正しいキーで入れ、間違ったキーでは『API �
 
 test('キーを再発行されたら、次の操作でログイン画面に戻る', async ({ page }) => {
   // この利用者のキーだけを再発行する（ほかのテストのキーを変えない）
-  const key = await createUser('erin', 'member');
-  expect((await api('POST', '/projects/p1/members', ADMIN_KEY, { user_id: 'erin', role: 'member' })).status).toBe(200);
+  const key = await createUser('erin@example.com', 'member');
+  expect((await api('POST', '/projects/p1/members', ADMIN_KEY, { user_id: 'erin@example.com', role: 'member' })).status).toBe(200);
   await login(page, key);
   await waitForList(page);
   await expect(rowWith(page, 'p1 の記憶 1')).toHaveCount(1);
 
-  const r = await api('POST', '/admin/users/erin/regenerate-key', ADMIN_KEY);
+  const r = await api('POST', '/admin/users/erin@example.com/regenerate-key', ADMIN_KEY);
   expect(r.status).toBe(200);
   expect((await api('GET', '/me', key)).status).toBe(401);
 
@@ -63,7 +63,7 @@ test('キーを再発行されたら、次の操作でログイン画面に戻�
   await page.waitForURL((u) => u.pathname === '/login');
   // 新しいキーなら入れる
   await login(page, r.body.api_key);
-  await expect(page.getByTestId('current-user')).toHaveText('erin');
+  await expect(page.getByTestId('current-user')).toHaveText('erin@example.com');
 });
 
 test('alice には p2 の記憶が一覧にも詳細の URL でも出ない', async ({ browser }) => {
@@ -96,8 +96,8 @@ test('alice・carol（p1 の admin）には管理者のメニューが無い', a
   const p1 = await api('GET', '/memories?scope=project&scope_id=p1&limit=10', KEYS.boss);
   const p1Id: string = p1.body.memories[0].id;
   for (const [name, key] of [
-    ['alice', KEYS.alice],
-    ['carol', KEYS.carol],
+    ['alice@example.com', KEYS.alice],
+    ['carol@example.com', KEYS.carol],
   ] as const) {
     const { context, page } = await loggedInPage(browser, key);
     await expect(page.getByTestId('current-user')).toHaveText(name);
@@ -127,32 +127,44 @@ test('ADMIN_API_KEY で入ると帯が出て、自分の管理者ユーザーを
   await page.goto('/admin/users');
   await page.getByTestId('user-row').first().waitFor();
   await expect(page.getByTestId('shared-admin-key-notice')).toBeVisible();
-  await page.fill('#new-user-id', 'boss2');
+  await page.fill('#new-user-id', 'boss2@example.com');
   await page.selectOption('#new-user-role', 'admin');
   await page.getByRole('button', { name: '作る' }).click();
   await page.getByTestId('new-key-dialog').waitFor();
   const key = await page.getByTestId('new-key').inputValue();
   expect(key.startsWith('isac_')).toBe(true);
   await page.getByTestId('close-new-key').click();
-  await page.locator('[data-testid=user-row][data-user-id=boss2]').waitFor();
+  await page.locator('[data-testid=user-row][data-user-id="boss2@example.com"]').waitFor();
   await context.close();
 
   const users = await api('GET', '/admin/users', ADMIN_KEY);
-  expect(users.body.users.find((u: any) => u.id === 'boss2')?.role).toBe('admin');
+  expect(users.body.users.find((u: any) => u.id === 'boss2@example.com')?.role).toBe('admin');
 
   // 作ったキーで入ると、自分の名前で管理者のメニューが出て、帯は出ない
   const mine = await loggedInPage(browser, key);
-  await expect(mine.page.getByTestId('current-user')).toHaveText('boss2');
+  await expect(mine.page.getByTestId('current-user')).toHaveText('boss2@example.com');
   await expect(mine.page.getByTestId('admin-nav')).toBeVisible();
   await expect(mine.page.getByTestId('shared-admin-key-notice')).toHaveCount(0);
   await mine.context.close();
+});
+
+test('ユーザーを作る: ID がメールアドレスの形でなければ、送らずにエラーを出す', async ({ browser }) => {
+  const before = (await api('GET', '/admin/users', ADMIN_KEY)).body.users.length;
+  const { context, page } = await loggedInPage(browser, KEYS.boss, '/admin/users');
+  await page.getByTestId('user-row').first().waitFor();
+  await page.fill('#new-user-id', 'george');
+  await page.getByRole('button', { name: '作る' }).click();
+  await expect(page.getByTestId('create-user-error')).toContainText('ID はメールアドレスの形（例: alice@example.com）で入力してください');
+  await expect(page.getByTestId('new-key-dialog')).toHaveCount(0);
+  await context.close();
+  expect((await api('GET', '/admin/users', ADMIN_KEY)).body.users.length).toBe(before);
 });
 
 test('boss がユーザーを作るとキーが一度だけ出て、そのキーで入れる', async ({ browser }) => {
   const { context, page } = await loggedInPage(browser, KEYS.boss, '/admin/users');
   await page.getByTestId('user-row').first().waitFor();
   await expect(page.getByTestId('shared-admin-key-notice')).toHaveCount(0);
-  await page.fill('#new-user-id', 'frank');
+  await page.fill('#new-user-id', 'frank@example.com');
   await page.getByRole('button', { name: '作る' }).click();
   await page.getByTestId('new-key-dialog').waitFor();
   const key = await page.getByTestId('new-key').inputValue();
@@ -167,15 +179,15 @@ test('boss がユーザーを作るとキーが一度だけ出て、そのキー
   expect(stored).not.toContain(key);
   // 閉じると画面から消え、開き直しても出ない（一度だけ）
   await page.getByTestId('close-new-key').click();
-  await page.locator('[data-testid=user-row][data-user-id=frank]').waitFor();
+  await page.locator('[data-testid=user-row][data-user-id="frank@example.com"]').waitFor();
   expect(await page.content()).not.toContain(key);
   await page.reload();
-  await page.locator('[data-testid=user-row][data-user-id=frank]').waitFor();
+  await page.locator('[data-testid=user-row][data-user-id="frank@example.com"]').waitFor();
   expect(await page.content()).not.toContain(key);
   await context.close();
 
   const frank = await loggedInPage(browser, key);
-  await expect(frank.page.getByTestId('current-user')).toHaveText('frank');
+  await expect(frank.page.getByTestId('current-user')).toHaveText('frank@example.com');
   await expect(frank.page.getByTestId('admin-nav')).toHaveCount(0);
   await frank.context.close();
 });

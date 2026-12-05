@@ -3,9 +3,10 @@ import { type Ctx, currentUser, readBody, readQuery } from "../context";
 import { requireAdmin, requireProjectAccess } from "../core/auth";
 import { hashApiKey } from "../core/auth-hash";
 import { MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MAX_TAGS, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES } from "../core/constants";
-import { HttpError } from "../core/errors";
+import { HttpError, validationError } from "../core/errors";
 import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, tagsTooLong } from "../core/memory";
 import { pyLen } from "../core/py";
+import { isEmailUserId, normalizeUserId } from "../core/user_id";
 import { nowIso } from "../core/time";
 import type { Model } from "../core/validate";
 import { DbError, type Statement } from "../db/types";
@@ -65,18 +66,23 @@ export async function listTeams(c: Ctx): Promise<Response> {
   return c.json({ teams: await c.get("db").all("SELECT id, name, created_at FROM teams ORDER BY created_at DESC") });
 }
 
-/** POST /admin/users（API キーは、この応答でだけ返す。DB にはハッシュだけを置く） */
+/** POST /admin/users（ID はメールアドレスの形で、小文字にそろえる。API キーは、この応答でだけ返す。DB にはハッシュだけを置く） */
 export async function createUser(c: Ctx): Promise<Response> {
   const { value: body } = await readBody<{ id: string; team_id: string | null; role: string }>(c, UserCreateModel);
   const user = await currentUser(c);
   requireAdmin(user);
+  // 新しく作る ID だけを見る（既存の、メールアドレスの形でない ID の利用者は、ほかの経路でそのまま使える）
+  const id = normalizeUserId(body.id);
+  if (!isEmailUserId(id)) {
+    throw validationError("body", [{ type: "value_error", loc: ["id"], msg: "ID はメールアドレスの形（例: alice@example.com）で指定する", input: body.id }]);
+  }
   const apiKey = generateApiKey();
   await insertOr409(c, {
     sql: "INSERT INTO users (id, team_id, api_key_hash, role, created_at) VALUES (?, ?, ?, ?, ?)",
-    params: [body.id, body.team_id, await hashApiKey(apiKey), body.role, nowIso()],
-  }, () => auditStatement(user.userId, "create_user", "user", body.id, null, null),
-  { sql: "SELECT 1 AS ok FROM users WHERE id = ?", params: [body.id] }, "User already exists");
-  return c.json({ message: "User created", user_id: body.id, api_key: apiKey, warning: "Save this API key - it cannot be retrieved later" });
+    params: [id, body.team_id, await hashApiKey(apiKey), body.role, nowIso()],
+  }, () => auditStatement(user.userId, "create_user", "user", id, null, null),
+  { sql: "SELECT 1 AS ok FROM users WHERE id = ?", params: [id] }, "User already exists");
+  return c.json({ message: "User created", user_id: id, api_key: apiKey, warning: "Save this API key - it cannot be retrieved later" });
 }
 
 /** GET /admin/users */

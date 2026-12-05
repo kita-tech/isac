@@ -128,12 +128,12 @@ test("回数制限: /batch も上限を超えたら 429（上限ちょうどま�
 
 test("プロジェクトのメンバー: 同じ利用者を 2 回足すと 409", async () => {
   const call = client(newDb());
-  await call("POST", "/admin/users", { id: "alice" });
-  assert.equal((await call("POST", "/projects/p/members", { user_id: "alice", role: "member" })).status, 200);
-  const again = await call("POST", "/projects/p/members", { user_id: "alice", role: "viewer" });
+  await call("POST", "/admin/users", { id: "alice@example.com" });
+  assert.equal((await call("POST", "/projects/p/members", { user_id: "alice@example.com", role: "member" })).status, 200);
+  const again = await call("POST", "/projects/p/members", { user_id: "alice@example.com", role: "viewer" });
   assert.deepEqual(again, { status: 409, body: { detail: "Member already exists" } });
   const members = (await call("GET", "/projects/p/members")).body.members;
-  assert.deepEqual(members.map((m: any) => [m.user_id, m.role]), [["alice", "member"]], "2 回目は反映されない");
+  assert.deepEqual(members.map((m: any) => [m.user_id, m.role]), [["alice@example.com", "member"]], "2 回目は反映されない");
 });
 
 test("マイグレーション: 途中で失敗したファイルは丸ごと取り消し、ファイル名を示す。直せば続きから当たる", (t) => {
@@ -265,22 +265,22 @@ test("権限: プロジェクトにメンバーを足せるのは、管理者と
     return { status: r.status, body: (await r.json()) as any };
   };
   const keys: Record<string, string> = {};
-  for (const id of ["padmin", "pmember", "pviewer", "outsider", "newcomer"]) keys[id] = (await call("POST", "/admin/users", "admin-key-for-test", { id })).body.api_key;
-  for (const [id, role] of [["padmin", "admin"], ["pmember", "member"], ["pviewer", "viewer"]]) {
+  for (const id of ["padmin@example.com", "pmember@example.com", "pviewer@example.com", "outsider@example.com", "newcomer@example.com"]) keys[id] = (await call("POST", "/admin/users", "admin-key-for-test", { id })).body.api_key;
+  for (const [id, role] of [["padmin@example.com", "admin"], ["pmember@example.com", "member"], ["pviewer@example.com", "viewer"]]) {
     assert.equal((await call("POST", "/projects/p/members", "admin-key-for-test", { user_id: id, role })).status, 200);
   }
-  for (const who of ["pmember", "pviewer", "outsider"]) {
-    const refused = await call("POST", "/projects/p/members", keys[who], { user_id: "newcomer", role: "member" });
+  for (const who of ["pmember@example.com", "pviewer@example.com", "outsider@example.com"]) {
+    const refused = await call("POST", "/projects/p/members", keys[who], { user_id: "newcomer@example.com", role: "member" });
     assert.equal(refused.status, 403, who);
     assert.equal(refused.body.detail, "Project admin access required", who);
   }
-  const noKey = await call("POST", "/projects/p/members", null, { user_id: "newcomer", role: "member" });
+  const noKey = await call("POST", "/projects/p/members", null, { user_id: "newcomer@example.com", role: "member" });
   assert.equal(noKey.status, 401);
   assert.equal(noKey.body.detail, "API key required");
-  assert.equal((await call("POST", "/projects/p/members", "no-such-key", { user_id: "newcomer", role: "member" })).status, 401, "無いキー");
-  assert.equal((await call("POST", "/projects/p/members", keys.padmin, { user_id: "newcomer", role: "owner" })).status, 422, "一覧に無い役割");
-  assert.equal((await call("POST", "/projects/other/members", keys.padmin, { user_id: "newcomer", role: "member" })).status, 403, "別のプロジェクトの admin ではない");
-  assert.equal((await call("POST", "/projects/p/members", keys.padmin, { user_id: "newcomer", role: "member" })).status, 200);
-  const members = (await call("GET", "/projects/p/members", keys.padmin)).body.members.map((m: any) => m.user_id).sort();
-  assert.deepEqual(members, ["newcomer", "padmin", "pmember", "pviewer"]);
+  assert.equal((await call("POST", "/projects/p/members", "no-such-key", { user_id: "newcomer@example.com", role: "member" })).status, 401, "無いキー");
+  assert.equal((await call("POST", "/projects/p/members", keys["padmin@example.com"], { user_id: "newcomer@example.com", role: "owner" })).status, 422, "一覧に無い役割");
+  assert.equal((await call("POST", "/projects/other/members", keys["padmin@example.com"], { user_id: "newcomer@example.com", role: "member" })).status, 403, "別のプロジェクトの admin ではない");
+  assert.equal((await call("POST", "/projects/p/members", keys["padmin@example.com"], { user_id: "newcomer@example.com", role: "member" })).status, 200);
+  const members = (await call("GET", "/projects/p/members", keys["padmin@example.com"])).body.members.map((m: any) => m.user_id).sort();
+  assert.deepEqual(members, ["newcomer@example.com", "padmin@example.com", "pmember@example.com", "pviewer@example.com"]);
 });
