@@ -1,0 +1,33 @@
+{
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@void/react": "1.13.1",
+    "oxc-transform-react": "0.156.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2",
+    "void": "1.13.1"
+  },
+  "name": "void-web-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "postinstall": "void prepare",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "hono": "4.13.23",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "onFail": "download"
+    }
+  }
+}
