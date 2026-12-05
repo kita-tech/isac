@@ -197,12 +197,13 @@ if [ -n "$INJECTED_NOW" ]; then
 fi
 
 # 記憶 1 件の表示に使う jq の定義。mark: AI の要約・要確認の印。shown(n): 要約（無ければ本文の先頭 n 文字）。
-# 一部だけ見せた記憶（見せた文が本文の全部でない・/context が本文を短くした）には ID を添える
+# 一部だけ見せた記憶（見せた文が本文の全部でない（前後の空白は見ない）・/context が本文を短くした。ID のあるもの）には ID を添える
 # （同じセッションでは二度と注入しないので、全文が要るときに読めるように）
 JQ_DEFS='def mark: (if .source == "auto-summary" then " （AI要約）" else "" end) + (if .review_flag == "needs_review" then " ⚠️要確認: \(.review_reason // "理由なし")" else "" end);
 def base(n): if (.summary // "") != "" then .summary else (.content // "")[0:n] end;
-def partial(n): base(n) != (.content // "") or .abridged != null;
-def shown(n): base(n) + (if partial(n) and (.id | type) == "string" then " (id: \(.id))" else "" end);'
+def trim: gsub("^[[:space:]]+|[[:space:]]+$"; "");
+def partial(n): ((base(n) | trim) != ((.content // "") | trim) or .abridged != null) and (.id | type) == "string";
+def shown(n): base(n) + (if partial(n) then " (id: \(.id))" else "" end);'
 
 # ヘッダー出力（コンテキストがある場合のみ）
 HAS_CONTENT="false"

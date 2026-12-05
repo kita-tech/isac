@@ -1304,7 +1304,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 BODY = {"project_decisions": [
     {"id": "abr-1", "content": "短くされた本文", "abridged": "truncated", "importance": 0.9},
-    {"id": "full-1", "content": "全部の本文", "importance": 0.9}], "total_tokens": 10}
+    {"id": "full-1", "content": "全部の本文", "importance": 0.9},
+    {"id": "ws-1", "content": "  前後に空白の本文\n", "summary": "前後に空白の本文", "importance": 0.9}],
+    "project_recent": [{"content": "IDの無い長い記憶" + "い" * 100, "importance": 0.5}], "total_tokens": 10}
 
 class H(BaseHTTPRequestHandler):
     def _send(self, obj):
@@ -1317,7 +1319,10 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         return self._send({"status": "ok"} if self.path.startswith("/health") else BODY)
     def do_POST(self):
-        n = int(self.headers.get("Content-Length", "0")); self.rfile.read(n)
+        n = int(self.headers.get("Content-Length", "0")); req = self.rfile.read(n)
+        # クエリに NOID を含むときは、ID の無い長い記憶だけを返す
+        if b"NOID" in req:
+            return self._send({"project_recent": BODY["project_recent"], "total_tokens": 10})
         return self._send(BODY)
     def log_message(self, *a): pass
 
@@ -1327,9 +1332,14 @@ python3 "$TEST_DIR/abridged_server.py" "$STUB_PORT3" &
 STUB_PID3=$!
 sleep 1
 OUTPUT=$(inj_run "" "MEMORY_SERVICE_URL=http://127.0.0.1:${STUB_PORT3}")
+NOID_OUTPUT=$(cd "$TEST_DIR" && echo '{"prompt":"NOID の確認"}' | ISAC_GLOBAL_DIR="$INJ_HOME" MEMORY_SERVICE_URL="http://127.0.0.1:${STUB_PORT3}" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 kill "$STUB_PID3" 2>/dev/null; wait "$STUB_PID3" 2>/dev/null
 assert_contains "$OUTPUT" "短くされた本文 (id: abr-1)" "/context が短くした記憶には ID を添える"
 assert_not_contains "$OUTPUT" "(id: full-1)" "/context が短くしていない短い記憶には ID を添えない"
+assert_not_contains "$OUTPUT" "(id: ws-1)" "前後の空白だけが違う記憶は、全部見せたものとして ID を添えない"
+# 一部だけ見せた記憶に ID が無いなら、全文の読み方は添えない（読む ID が無い）
+assert_contains "$NOID_OUTPUT" "IDの無い長い記憶" "（前提）ID の無い長い記憶は表示される"
+assert_not_contains "$NOID_OUTPUT" "/memory/{id}" "ID の無い記憶だけなら、全文の読み方を添えない"
 
 echo ""
 
