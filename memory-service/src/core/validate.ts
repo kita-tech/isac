@@ -194,6 +194,10 @@ const flag: FieldSpec = { field: { kind: "bool" }, default: () => false };
 /** /context の exclude_ids の検査（件数と 1 つの長さの上限。POST の本文と、GET のカンマ区切りを分けた後の両方で使う） */
 const excludeIds: FieldSpec = { field: { kind: "strList", max: CONTEXT_MAX_EXCLUDE_IDS, itemMax: MAX_ID_LENGTH }, default: () => [] };
 const recordAccess: FieldSpec = { field: { kind: "bool" }, default: () => true };
+/** /context のしきい値（省略・null ならサーバーの既定、0 なら当てない） */
+const minScore: FieldSpec = { field: { kind: "float", ge: 0 }, nullable: true };
+const minRatio: FieldSpec = { field: { kind: "float", ge: 0, le: 1 }, nullable: true };
+const minWeight: FieldSpec = { field: { kind: "float", ge: 0 }, nullable: true };
 
 /** GET /context の exclude_ids（カンマ区切りの文字列）を ID の並びにして検査する。空の要素は捨てる。エラーの loc は ["exclude_ids"(, 位置)] */
 export function parseExcludeIdsQuery(raw: string | null): Validated<string[]> {
@@ -266,6 +270,9 @@ export const ContextRequestModel: Model = {
   include_edit_logs: flag,
   exclude_ids: excludeIds,
   record_access: recordAccess,
+  min_score: minScore,
+  min_ratio: minRatio,
+  min_weight: minWeight,
 };
 
 export interface ContextRequest {
@@ -281,6 +288,12 @@ export interface ContextRequest {
   exclude_ids: string[];
   /** false なら、選んだ記憶の access_count / last_accessed_at を増やさない（評価用） */
   record_access: boolean;
+  /** 語に一致した記憶のうち、点数（カテゴリの加点を除く）がこれ未満のものを入れない（null = サーバーの既定、0 = 当てない） */
+  min_score: number | null;
+  /** 層の最上位の点数（外す前）に対する割合がこれ未満のものを入れない（0〜1） */
+  min_ratio: number | null;
+  /** 一致した語の重みの合計（部品の語は 0.5）がこれ未満のものを入れない */
+  min_weight: number | null;
 }
 
 export const BatchOperationModel: Model = {
@@ -325,6 +338,9 @@ export const ContextQueryModel: Model = {
   // カンマ区切りの文字列で届く。getContext が parseExcludeIdsQuery で ID の並びにして検査する
   exclude_ids: optStr(),
   record_access: recordAccess,
+  min_score: minScore,
+  min_ratio: minRatio,
+  min_weight: minWeight,
 };
 
 export const SearchQueryModel: Model = {

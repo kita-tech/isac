@@ -192,3 +192,160 @@ test("record_access: false なら access_count と last_accessed_at を変えな
   await call("POST", "/context/p", { json: { query: "デプロイ", record_access: true } });
   assert.equal(row().access_count, before.access_count + 2);
 });
+
+// ---- しきい値（min_score・min_ratio・min_weight） ----
+
+/** 3 件の決定。A は 2 語、B と C は 1 語に一致する（クエリ "alpha beta"）。一致する語の idf はどちらも log(2.5) */
+async function threeMemories(call: ReturnType<typeof client>) {
+  const a = await store(call, "alpha beta の決定", { type: "decision" });
+  const b = await store(call, "alpha だけの決定", { type: "decision" });
+  const c = await store(call, "beta だけの決定", { type: "decision" });
+  return { a, b, c };
+}
+const IDF = Math.log(2.5);
+const post = (call: ReturnType<typeof client>, extra: Record<string, unknown>, query = "alpha beta") =>
+  call("POST", "/context/p", { json: { query, debug: true, ...extra } });
+
+test("min_score 未満の記憶は入らない（ちょうどは入る）", async () => {
+  const call = client(newDb());
+  const { a, b, c } = await threeMemories(call);
+  const none = await post(call, {});
+  assert.deepEqual(ids(none.body.project_decisions).sort(), [a, b, c].sort());
+  assert.equal(none.body.project_decisions[0].score, Math.round(IDF * 2 * 1e4) / 1e4);
+  const exact = await post(call, { min_score: IDF });
+  assert.deepEqual(ids(exact.body.project_decisions).sort(), [a, b, c].sort(), "B・C の点数ちょうどは入る");
+  const over = await post(call, { min_score: IDF + 1e-9 });
+  assert.deepEqual(ids(over.body.project_decisions), [a]);
+  const huge = await post(call, { min_score: 1000 });
+  assert.deepEqual(over.body.project_decisions.length, 1);
+  assert.deepEqual(huge.body.project_decisions, []);
+  // GET も同じ
+  const get = await call("GET", `/context/p?query=alpha%20beta&min_score=${IDF + 1e-9}`);
+  assert.deepEqual(ids(get.body.project_decisions), [a]);
+});
+
+test("min_ratio は層の最上位の点数に対する割合（ちょうどは入る）", async () => {
+  const call = client(newDb());
+  const { a, b, c } = await threeMemories(call);
+  const half = await post(call, { min_ratio: 0.5 });
+  assert.deepEqual(ids(half.body.project_decisions).sort(), [a, b, c].sort(), "B・C はちょうど最上位の半分");
+  const over = await post(call, { min_ratio: 0.51 });
+  assert.deepEqual(ids(over.body.project_decisions), [a]);
+  const one = await post(call, { min_ratio: 1 });
+  assert.deepEqual(ids(one.body.project_decisions), [a], "最上位自身は 1 でも入る");
+  const zero = await post(call, { min_ratio: 0 });
+  assert.equal(zero.body.project_decisions.length, 3);
+});
+
+test("min_ratio の基準は外す前の最上位（exclude_ids で最上位を外しても、2 位以下の合否は変わらない）", async () => {
+  const call = client(newDb());
+  const { a, b, c } = await threeMemories(call);
+  const dropped = await post(call, { min_ratio: 0.6, exclude_ids: [a] });
+  assert.deepEqual(dropped.body.project_decisions, [], "B・C は外す前の最上位の 0.5 倍なので落ちたまま");
+  const kept = await post(call, { min_ratio: 0.5, exclude_ids: [a] });
+  assert.deepEqual(ids(kept.body.project_decisions).sort(), [b, c].sort());
+});
+
+test("min_weight は一致した語の重みの合計（部品の語だけの一致は 0.5 と数える）", async () => {
+  const call = client(newDb());
+  const x = await store(call, "bravo だけ", { type: "decision" });
+  const y = await store(call, "alpha だけ", { type: "decision" });
+  const z = await store(call, "alpha と bravo-charlie", { type: "decision" });
+  const q = "alpha bravo-charlie";
+  const all = await post(call, {}, q);
+  const w = Object.fromEntries(all.body.project_decisions.map((m: any) => [m.id, m.weight]));
+  assert.deepEqual(w, { [x]: 0.5, [y]: 1, [z]: 3 });
+  assert.deepEqual(ids((await post(call, { min_weight: 0.5 }, q)).body.project_decisions).sort(), [x, y, z].sort(), "ちょうどは入る");
+  assert.deepEqual(ids((await post(call, { min_weight: 0.6 }, q)).body.project_decisions).sort(), [y, z].sort());
+  assert.deepEqual(ids((await post(call, { min_weight: 1 }, q)).body.project_decisions).sort(), [y, z].sort());
+  assert.deepEqual(ids((await post(call, { min_weight: 1.5 }, q)).body.project_decisions), [z]);
+  assert.deepEqual((await post(call, { min_weight: 3.01 }, q)).body.project_decisions, []);
+});
+
+test("debug でなければ weight は応答に付かない", async () => {
+  const call = client(newDb());
+  await threeMemories(call);
+  const r = await call("POST", "/context/p", { json: { query: "alpha beta" } });
+  assert.equal("weight" in r.body.project_decisions[0], false);
+});
+
+test("しきい値は my_todos に当てない（弱い一致の自分の todo が入る）", async () => {
+  const call = client(newDb());
+  const strong = await store(call, "alpha beta の todo", { type: "todo", metadata: { owner: "me", status: "pending" } });
+  const weak = await store(call, "alpha だけの todo", { type: "todo", metadata: { owner: "me", status: "pending" } });
+  const r = await call("POST", "/context/p", { json: { query: "alpha beta", owner: "me", min_score: 1000, min_ratio: 1, min_weight: 100 } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(ids(r.body.my_todos).sort(), [strong, weak].sort());
+});
+
+test("カテゴリが一致した記憶にはしきい値を当てない（語の一致が無くても入る）", async () => {
+  const call = client(newDb());
+  const strong = await store(call, "alpha beta の決定", { type: "decision", category: "api" });
+  const weakOther = await store(call, "alpha だけの決定", { type: "decision", category: "api" });
+  const noMatch = await store(call, "関係のない決定", { type: "decision", category: "security" });
+  const weakCat = await store(call, "beta だけの決定", { type: "decision", category: "security" });
+  const r = await call("POST", "/context/p", { json: { query: "alpha beta", category: "security", min_score: 1000 } });
+  assert.deepEqual(ids(r.body.project_decisions).sort(), [noMatch, weakCat].sort());
+  const ratio = await call("POST", "/context/p", { json: { query: "alpha beta", category: "security", min_ratio: 1 } });
+  assert.deepEqual(ids(ratio.body.project_decisions).sort(), [strong, noMatch, weakCat].sort(), "最上位は category でない A、2 位以下の category 一致は残る");
+  assert.ok(!ids(ratio.body.project_decisions).includes(weakOther));
+});
+
+test("しきい値 0・null・省略は当てないのと同じ", async () => {
+  const call = client(newDb());
+  const { a, b, c } = await threeMemories(call);
+  const expected = [a, b, c].sort();
+  for (const extra of [{}, { min_score: 0, min_ratio: 0, min_weight: 0 }, { min_score: null, min_ratio: null, min_weight: null }]) {
+    const r = await post(call, extra);
+    assert.equal(r.status, 200);
+    assert.deepEqual(ids(r.body.project_decisions).sort(), expected, JSON.stringify(extra));
+  }
+});
+
+test("しきい値は層ごとに判定する（別の層の最上位は基準にならない）", async () => {
+  const call = client(newDb());
+  await store(call, "alpha beta の決定", { type: "decision" });
+  const recent = await store(call, "alpha だけの作業", { type: "work" });
+  const r = await post(call, { min_ratio: 1 });
+  assert.deepEqual(ids(r.body.project_recent), [recent], "work の層では alpha だけの記憶が最上位");
+});
+
+test("しきい値の範囲の外は 422（POST と GET）。境界は 200", async () => {
+  const call = client(newDb());
+  await threeMemories(call);
+  const cases: [string, number, string, string][] = [
+    ["min_score", -0.1, "greater_than_equal", "Input should be greater than or equal to 0"],
+    ["min_ratio", 1.01, "less_than_equal", "Input should be less than or equal to 1"],
+    ["min_ratio", -0.01, "greater_than_equal", "Input should be greater than or equal to 0"],
+    ["min_weight", -1, "greater_than_equal", "Input should be greater than or equal to 0"],
+  ];
+  for (const [field, value, type, msg] of cases) {
+    const p = await call("POST", "/context/p", { json: { query: "alpha", [field]: value } });
+    assert.equal(p.status, 422, `${field}=${value}`);
+    assert.equal(p.body.detail[0].type, type);
+    assert.deepEqual(p.body.detail[0].loc, ["body", field]);
+    assert.equal(p.body.detail[0].msg, msg);
+    const g = await call("GET", `/context/p?query=alpha&${field}=${value}`);
+    assert.equal(g.status, 422, `GET ${field}=${value}`);
+    assert.equal(g.body.detail[0].type, type);
+    assert.deepEqual(g.body.detail[0].loc, ["query", field]);
+  }
+  const bad = await call("POST", "/context/p", { json: { query: "alpha", min_score: "abc" } });
+  assert.equal(bad.status, 422);
+  assert.equal(bad.body.detail[0].type, "float_parsing");
+  const list = await call("POST", "/context/p", { json: { query: "alpha", min_weight: [1] } });
+  assert.equal(list.status, 422);
+  assert.equal(list.body.detail[0].type, "float_type");
+  for (const ok of [{ min_score: 0 }, { min_ratio: 0 }, { min_ratio: 1 }, { min_weight: 0 }]) {
+    assert.equal((await call("POST", "/context/p", { json: { query: "alpha", ...ok } })).status, 200, JSON.stringify(ok));
+  }
+});
+
+test("特殊文字のクエリにしきい値を付けても 200（語が取れなければ空）", async () => {
+  const call = client(newDb());
+  await store(call, "100% のカバレッジ 'quote' \"dq\" ; DROP", { type: "decision" });
+  for (const q of ["'; DROP TABLE memories;--", "%_", "😀🔥", "<script>alert(1)</script>"]) {
+    const r = await call("POST", "/context/p", { json: { query: q, min_score: 0.5, min_ratio: 0.5, min_weight: 0.5 } });
+    assert.equal(r.status, 200, q);
+  }
+});

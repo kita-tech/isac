@@ -141,6 +141,8 @@ export interface MemoryResponse {
   key: string | null;
   score: number | null;
   matched_terms: string[] | null;
+  /** /context の debug: true のときだけ付く。一致した語の重みの合計（部品の語は 0.5） */
+  weight?: number;
   review_flag: string | null;
   review_reason: string | null;
   review_flagged_at: string | null;

@@ -2,7 +2,7 @@
 // Python 版の tests/test_text_match.py・tests/test_migrations.py にあった確認を移したもの。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COMMON_MIN_DOCS, COMMON_RATIO, MAX_TERMS, SUBTERM_WEIGHT, extractTerms, normalize, rankDetailed } from "../src/core/text_match";
+import { COMMON_MIN_DOCS, COMMON_RATIO, MAX_TERMS, SUBTERM_WEIGHT, extractTerms, normalize, rankDetailed, scoreMasks } from "../src/core/text_match";
 import { applyMigrations, backfillDerivedColumns } from "../src/db/migrate";
 import { SqliteDb } from "../src/db/sqlite";
 import { flagAgedMemories, resetAgedCheckForTest } from "../src/routes/context";
@@ -154,3 +154,21 @@ test("検索用の列の作り直し: 列を書かない道具で本文を書き
   assert.deepEqual(norm(), { content_norm: "レビューの話", tags_norm: "y" });
 });
 
+
+test("scoreMasks の weight は一致した語の重みの合計（部品の語は 0.5、数えない語は入れない）", () => {
+  const t: [string, number][] = [["alpha", 1], ["bravo-charlie", 1], ["bravo", SUBTERM_WEIGHT]];
+  // 語ごとの印: 0 = 無し、1 = 本文、2 = タグ
+  const r = scoreMasks(t, ["000", "100", "001", "111", "200"]);
+  assert.deepEqual(r.map((x) => x.weight), [0, 1, SUBTERM_WEIGHT, 2.5, 1]);
+  assert.deepEqual(r.map((x) => x.matched.length), [0, 1, 1, 3, 1]);
+  // 多くの記憶に出る語（COMMON_RATIO を超える）は数えない
+  const many = Array.from({ length: COMMON_MIN_DOCS }, () => "10");
+  many.push("01");
+  const common = scoreMasks([["common", 1], ["rare", 1]], many);
+  assert.equal(common[0].weight, 0, "ほぼ全部に出る語は、重みにも入れない");
+  assert.equal(common[0].score, 0);
+  assert.equal(common[COMMON_MIN_DOCS].weight, 1);
+  // 語・候補が無ければ空
+  assert.deepEqual(scoreMasks([], ["", ""]), [{ score: 0, matched: [], weight: 0 }, { score: 0, matched: [], weight: 0 }]);
+  assert.deepEqual(scoreMasks(t, []), []);
+});

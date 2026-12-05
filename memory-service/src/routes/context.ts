@@ -5,7 +5,7 @@
 // 順位を付けた後、exclude_ids の記憶を外し、予算内の選択をアプリの中で行い、選ばれた記憶と、短くするために中身が要る記憶だけ本文を読む（§5）。
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
 import { type BudgetPick, perItemLimit, planWithinBudget } from "../core/budget";
-import { CONTEXT_CATEGORY_BONUS, CONTEXT_MAX_CANDIDATES } from "../core/constants";
+import { CONTEXT_CATEGORY_BONUS, CONTEXT_MAX_CANDIDATES, CONTEXT_MIN_RATIO, CONTEXT_MIN_SCORE, CONTEXT_MIN_WEIGHT } from "../core/constants";
 import { HttpError, validationError } from "../core/errors";
 import { type MemoryResponse, type MemoryRow, rowToMemory } from "../core/memory";
 import { pyRound } from "../core/py";
@@ -29,6 +29,7 @@ interface Ranked {
   tokens: number | null;
   score: number;
   matched: string[];
+  weight: number;
 }
 
 interface Layer {
@@ -103,6 +104,10 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
   const terms = extractTerms(req.query);
   const mask = maskSql(terms.length);
   const excluded = new Set(req.exclude_ids);
+  // しきい値（要求 → サーバーの既定の順。null や 0 は当てない）
+  const minScore = req.min_score ?? CONTEXT_MIN_SCORE ?? 0;
+  const minRatio = req.min_ratio ?? CONTEXT_MIN_RATIO ?? 0;
+  const minWeight = req.min_weight ?? CONTEXT_MIN_WEIGHT ?? 0;
 
   const layerStatement = (where: (p: Params) => string, order: string): Statement => {
     const p = new Params(terms);
@@ -158,16 +163,25 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
     const scores = scoreMasks(terms, candidates.map((row) => row.m));
     // カテゴリが指定されていれば、そのカテゴリの記憶を優先する（一致の有無にかかわらず）
     const scored = candidates
-      .map((row, order) => ({
-        row, order, matched: scores[order].matched,
-        score: scores[order].score + (req.category && row.category === req.category ? CONTEXT_CATEGORY_BONUS : 0),
-        hit: scores[order].score > 0 || (!!req.category && row.category === req.category),
-      }))
+      .map((row, order) => {
+        const byCategory = !!req.category && row.category === req.category;
+        return {
+          row, order, matched: scores[order].matched, weight: scores[order].weight, byCategory,
+          termScore: scores[order].score, // カテゴリの加点を除いた点数（しきい値の判定に使う）
+          score: scores[order].score + (byCategory ? CONTEXT_CATEGORY_BONUS : 0),
+          hit: scores[order].score > 0 || byCategory,
+        };
+      })
       .filter((s) => s.hit);
+    // 弱い一致を落とす。基準の最上位は、語に一致した記憶の最高点（exclude_ids で外す前）。
+    // 自分の todo の層と、カテゴリが一致した記憶には当てない（呼び出し側が明示した・自分の作業のため）
+    const top = Math.max(0, ...scored.map((s) => s.termScore));
+    const kept = layer.name === "my_todos" ? scored : scored.filter((s) =>
+      s.byCategory || (s.termScore >= minScore && s.termScore >= top * minRatio && s.weight >= minWeight));
     // 一致が無い層は空（候補の先頭を埋め合わせに入れない）
-    scored.sort((a, b) => b.score - a.score || a.order - b.order);
-    // exclude_ids は、順位を付けた後に外す（点数は外す前の候補で計算したまま。ID は SQL に入れない）
-    return scored.filter((s) => !excluded.has(s.row.id)).map((s) => ({ id: s.row.id, tokens: s.row.tokens, score: s.score, matched: s.matched }));
+    kept.sort((a, b) => b.score - a.score || a.order - b.order);
+    // しきい値の次に、exclude_ids を外す（点数は外す前の候補で計算したまま。ID は SQL に入れない）
+    return kept.filter((s) => !excluded.has(s.row.id)).map((s) => ({ id: s.row.id, tokens: s.row.tokens, score: s.score, matched: s.matched, weight: s.weight }));
   });
 
   // 予算内の選択。短くする記憶（1 件が層の予算の半分を超える・残りの予算を超える）は中身が要るので、要るものだけ読む
@@ -229,6 +243,7 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
       if (req.debug) {
         memory.score = pyRound(info.get(pick.id)!.score, 4);
         memory.matched_terms = info.get(pick.id)!.matched;
+        memory.weight = pyRound(info.get(pick.id)!.weight, 4);
       }
       memories.push(memory);
       selectedIds.push(pick.id);
