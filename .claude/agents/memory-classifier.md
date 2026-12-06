@@ -79,6 +79,14 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 | 0.3-0.5 | 通常の作業記録 |
 | 0.1-0.2 | 軽微な変更 |
 
+## 見出し（headline。必須）
+
+記憶の索引に使う。無いと保存が 422 で断られる。
+「何についての記憶か」と「どんなときに要るか」を 80 文字以内の 1 行で書く。答え（事実・数字・手順・結論）は書かない。
+
+- ×「記憶の本文は 10,000 文字までに決めた」
+- ○「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」
+
 ## 保存API
 
 ```bash
@@ -87,6 +95,7 @@ isac-curl -X POST "http://localhost:8100/store" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "作業内容の要約",
+    "headline": "何についての記憶か。どんなときに要るか",
     "type": "work",
     "importance": 0.5,
     "scope": "project",
@@ -100,6 +109,7 @@ isac-curl -X POST "http://localhost:8100/store" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "汎用的な技術知見",
+    "headline": "何についての知見か。どんなときに要るか",
     "type": "knowledge",
     "importance": 0.7,
     "scope": "global",
@@ -114,7 +124,7 @@ isac-curl -X POST "http://localhost:8100/store" \
 1. メインエージェントから作業内容の概要を受け取る
 2. 内容を分析して type, scope, category, tags, importance を決定
    - scope判定: 主語がツール/言語/FWなら `global`、プロジェクト固有なら `project`。迷ったら `project`
-3. 50文字以内の要約を作成
+3. 50文字以内の要約と、80文字以内の見出し（上の「見出し」の決まり）を作成
 4. Memory Serviceに保存（globalの場合はscope_id=null）
 5. 保存結果を報告
 
@@ -134,6 +144,7 @@ isac-curl -X POST "http://localhost:8100/store" \
 ## 記憶を保存しました
 
 - **内容**: {要約}
+- **見出し**: {headline}
 - **タイプ**: {type}
 - **スコープ**: {scope}
 - **カテゴリ**: {category}

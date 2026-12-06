@@ -34,7 +34,7 @@ function client(db: SqliteDb, env: Partial<Bindings> = {}) {
   };
 }
 
-const entry = (content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: "p", ...extra });
+const entry = (content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: "p", headline: "テストの見出し", ...extra });
 
 test("監査ログ: user_id で絞れる（該当なしは空）。limit の境界", async () => {
   const call = client(newDb());

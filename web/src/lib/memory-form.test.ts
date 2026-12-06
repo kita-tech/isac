@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import {
   EMPTY_MEMORY_FORM,
   formFromMemory,
+  headlineFieldNote,
   type MemoryForm,
   parseTags,
   patchBody,
@@ -16,6 +17,7 @@ const valid: MemoryForm = {
   scopeId: 'p1',
   type: 'decision',
   content: '本文',
+  headline: '見出し',
   category: 'backend',
   tags: 'api, auth',
   importance: '0.8',
@@ -28,6 +30,7 @@ const memory: Memory = {
   type: 'decision',
   content: '本文',
   summary: '要約',
+  headline: '見出し',
   importance: 0.8,
   metadata: {},
   category: 'backend',
@@ -103,10 +106,51 @@ describe('validateMemoryForm', () => {
   });
 });
 
+describe('見出し（headline）の検査', () => {
+  test('作成（knowledge）で空ならエラー。todo なら不要', () => {
+    expect(validateMemoryForm({ ...valid, type: 'knowledge', headline: ' ' }, 'create')).toEqual(['見出しを入力してください']);
+    expect(validateMemoryForm({ ...valid, type: 'todo', headline: '' }, 'create')).toEqual([]);
+  });
+  test('80 文字（コードポイント）まで。改行は不可', () => {
+    expect(validateMemoryForm({ ...valid, headline: '😀'.repeat(80) }, 'create')).toEqual([]);
+    expect(validateMemoryForm({ ...valid, headline: '😀'.repeat(81) }, 'create')).toEqual(['見出しは 80 文字までです']);
+    expect(validateMemoryForm({ ...valid, headline: 'a\nb' }, 'create')).toEqual(['見出しに改行は使えません']);
+    expect(validateMemoryForm({ ...valid, headline: 'a\rb' }, 'create')).toEqual(['見出しに改行は使えません']);
+    // 行を分ける U+0085（NEL）・U+2028・U+2029 も改行（Memory Service と同じ）
+    for (const h of ['a\u0085b', 'a\u2028b', 'a\u2029b']) {
+      expect(validateMemoryForm({ ...valid, headline: h }, 'create')).toEqual(['見出しに改行は使えません']);
+    }
+  });
+  test('前後の空白は Memory Service（Python の strip）と同じ文字で除く: U+0085 だけの見出しは空', () => {
+    expect(validateMemoryForm({ ...valid, type: 'knowledge', headline: '\u0085' }, 'create')).toEqual(['見出しを入力してください']);
+    expect(validateMemoryForm({ ...valid, type: 'knowledge', headline: '\x1c\u0085 ' }, 'create')).toEqual(['見出しを入力してください']);
+    expect(validateMemoryForm({ ...valid, type: 'todo', headline: '\u0085' }, 'create')).toEqual([]);
+    // JavaScript の trim() が除く U+FEFF は、Python の strip() では除かない（文字として残る）
+    expect(validateMemoryForm({ ...valid, headline: '\ufeff' }, 'create')).toEqual([]);
+  });
+  test('編集: 本文を変えずに見出しだけを 81 文字にするとエラー（80 文字は通る）', () => {
+    const f = formFromMemory(memory);
+    expect(validateMemoryForm({ ...f, headline: 'あ'.repeat(81) }, 'edit', memory)).toEqual(['見出しは 80 文字までです']);
+    expect(validateMemoryForm({ ...f, headline: 'あ'.repeat(80) }, 'edit', memory)).toEqual([]);
+  });
+  test('編集: 見出しのある記憶の見出しを空にするとエラー（本文を変えなくても。todo でも）', () => {
+    const f = formFromMemory(memory);
+    expect(validateMemoryForm({ ...f, headline: ' ' }, 'edit', memory)).toEqual(['見出しは空にできません']);
+    expect(validateMemoryForm({ ...f, type: 'todo', headline: '' }, 'edit', { ...memory, type: 'todo' })).toEqual(['見出しは空にできません']);
+  });
+  test('編集: 本文を変えて見出しを消すとエラー。本文を変えなければ空でもよい', () => {
+    const f = formFromMemory(memory);
+    expect(validateMemoryForm({ ...f, content: '新', headline: '' }, 'edit', { ...memory, headline: null })).toEqual(['見出しを入力してください']);
+    expect(validateMemoryForm({ ...f, headline: '' }, 'edit', { ...memory, headline: null })).toEqual([]);
+    expect(validateMemoryForm({ ...f, type: 'todo', content: '新', headline: '' }, 'edit', { ...memory, type: 'todo', headline: null })).toEqual([]);
+  });
+});
+
 describe('storeBody（POST /store）', () => {
   test('category と tags を必ず送る。空の要約は送らない。global には scope_id を送らない', () => {
     expect(storeBody(valid)).toEqual({
       content: '本文',
+      headline: '見出し',
       type: 'decision',
       scope: 'project',
       scope_id: 'p1',
@@ -117,6 +161,7 @@ describe('storeBody（POST /store）', () => {
     });
     expect(storeBody({ ...valid, scope: 'global', scopeId: 'x', summary: ' 要約 ' })).toEqual({
       content: '本文',
+      headline: '見出し',
       type: 'decision',
       scope: 'global',
       importance: 0.8,
@@ -140,6 +185,7 @@ describe('formFromMemory / patchBody（PATCH /memory/{id}）', () => {
       scopeId: 'p1',
       type: 'decision',
       content: '本文',
+      headline: '見出し',
       summary: '要約',
       category: 'backend',
       tags: 'api, auth',
@@ -157,7 +203,7 @@ describe('formFromMemory / patchBody（PATCH /memory/{id}）', () => {
   test('変えた項目だけを送る。何も変えなければ null', () => {
     const f = formFromMemory(memory);
     expect(patchBody(memory, f)).toBeNull();
-    expect(patchBody(memory, { ...f, content: '新しい本文' })).toEqual({ content: '新しい本文' });
+    expect(patchBody(memory, { ...f, content: '新しい本文' })).toEqual({ content: '新しい本文', headline: '見出し' });
     expect(patchBody(memory, { ...f, tags: 'auth, api' })).toEqual({ tags: ['auth', 'api'] });
     expect(patchBody(memory, { ...f, tags: 'API, auth' })).toBeNull(); // Memory Service は小文字にする
     expect(patchBody(memory, { ...f, category: 'infra', importance: '0.3', summary: '新しい要約' })).toEqual({
@@ -169,7 +215,7 @@ describe('formFromMemory / patchBody（PATCH /memory/{id}）', () => {
 
   test('スコープ・種類は送らない（変えられない）', () => {
     const body = patchBody(memory, { ...formFromMemory(memory), scope: 'global', type: 'work', content: 'x' });
-    expect(body).toEqual({ content: 'x' });
+    expect(body).toEqual({ content: 'x', headline: '見出し' });
   });
 });
 
@@ -202,5 +248,47 @@ describe('validateMemoryForm（編集。元の記憶と比べる）', () => {
 
   test('patchBody は空の要約を送らない', () => {
     expect(patchBody(memory, { ...formFromMemory(memory), summary: '' })).toBeNull();
+  });
+});
+
+describe('patchBody の見出し', () => {
+  test('タグだけ変えたら headline を送らない', () => {
+    expect(patchBody(memory, { ...formFromMemory(memory), tags: 'x' })).toEqual({ tags: ['x'] });
+  });
+  test('見出しを変えたら送る（前後の空白は除く）', () => {
+    expect(patchBody(memory, { ...formFromMemory(memory), headline: ' 新見出し ' })).toEqual({ headline: '新見出し' });
+  });
+  test('前後の U+0085 は除いて比べる（変えていなければ送らない）', () => {
+    expect(patchBody(memory, { ...formFromMemory(memory), headline: '\u0085見出し\u0085' })).toBeNull();
+    expect(patchBody(memory, { ...formFromMemory(memory), headline: '\u0085新見出し' })).toEqual({ headline: '新見出し' });
+  });
+  test('本文を変えたら、見出しが同じでも送る', () => {
+    expect(patchBody(memory, { ...formFromMemory(memory), content: '新' })).toEqual({ content: '新', headline: '見出し' });
+  });
+});
+
+describe('storeBody の見出し', () => {
+  test('空の見出し（todo）は送らない', () => {
+    expect(storeBody({ ...valid, type: 'todo', headline: '' })).not.toHaveProperty('headline');
+  });
+  test('U+0085 だけの見出しは空として送らない。前後の U+0085 は除いて送る', () => {
+    expect(storeBody({ ...valid, type: 'todo', headline: '\u0085' })).not.toHaveProperty('headline');
+    expect(storeBody({ ...valid, headline: '\u0085見出し\x1f' })).toMatchObject({ headline: '見出し' });
+  });
+});
+
+describe('見出しの欄の説明（headlineFieldNote）', () => {
+  test('作成: todo 以外は必須、todo は省略できる', () => {
+    expect(headlineFieldNote('knowledge', 'create')).toBe('必須');
+    expect(headlineFieldNote('todo', 'create')).toBe('省略できる');
+  });
+  test('編集: 見出しのある記憶は空にできない（todo でも）', () => {
+    expect(headlineFieldNote('decision', 'edit', memory)).toBe('空にできない');
+    expect(headlineFieldNote('todo', 'edit', { ...memory, type: 'todo' })).toBe('空にできない');
+  });
+  test('編集: 見出しの無い記憶は、todo 以外は本文を変えるときに必須、todo は省略できる', () => {
+    expect(headlineFieldNote('decision', 'edit', { ...memory, headline: null })).toBe('本文を変えるときは必須');
+    expect(headlineFieldNote('decision', 'edit', { ...memory, headline: '\u0085 ' })).toBe('本文を変えるときは必須');
+    expect(headlineFieldNote('todo', 'edit', { ...memory, type: 'todo', headline: null })).toBe('省略できる');
   });
 });

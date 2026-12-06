@@ -20,6 +20,8 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from conftest import with_headline
+
 BASE_URL = os.environ.get("ISAC_TEST_URL", "http://localhost:8200")
 
 # サーバの sanitize_control_chars と同じ規則（タブ・改行・復帰を除く制御文字を除去）。
@@ -97,7 +99,7 @@ class TestMemoryStore:
             "scope": "project",
             "scope_id": "test-project"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         data = response.json()
         assert "id" in data
@@ -112,7 +114,7 @@ class TestMemoryStore:
             "importance": 0.9,
             "scope": "global"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         data = response.json()
         assert data["scope"] == "global"
@@ -127,7 +129,7 @@ class TestMemoryStore:
             "scope_id": "test-project",
             "metadata": {"category": "testing"}
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         data = response.json()
         assert "decision" in data["message"]
@@ -142,7 +144,7 @@ class TestMemoryStore:
             "scope": "project",
             "scope_id": "test-project"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
 
     def test_store_missing_content(self):
@@ -152,7 +154,7 @@ class TestMemoryStore:
             "scope": "project",
             "scope_id": "test-project"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 422
 
     def test_store_invalid_scope(self):
@@ -163,7 +165,7 @@ class TestMemoryStore:
             "scope": "invalid_scope",
             "scope_id": "test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 422
 
     def test_store_invalid_type(self):
@@ -174,7 +176,7 @@ class TestMemoryStore:
             "scope": "project",
             "scope_id": "test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 422
 
 
@@ -192,7 +194,7 @@ class TestSpecialCharacters:
             "scope": "project",
             "scope_id": "special-char-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -212,7 +214,7 @@ class TestSpecialCharacters:
             "scope": "project",
             "scope_id": "special-char-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -232,7 +234,7 @@ class TestSpecialCharacters:
             "scope": "project",
             "scope_id": "special-char-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -252,7 +254,7 @@ class TestSpecialCharacters:
             "scope": "project",
             "scope_id": "special-char-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -280,7 +282,7 @@ class TestSpecialCharacters:
             "scope": "project",
             "scope_id": "special-char-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -300,7 +302,7 @@ class TestSpecialCharacters:
             "scope": "project",
             "scope_id": "special-char-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -320,7 +322,7 @@ class TestSpecialCharacters:
             "scope": "project",
             "scope_id": "special-char-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -334,13 +336,13 @@ class TestSpecialCharacters:
         # まず特殊文字を含むメモリを保存
         unique_id = str(uuid.uuid4())[:8]
         content = f"test'quote {unique_id}"
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": content,
             "type": "work",
             "importance": 0.5,
             "scope": "project",
             "scope_id": "special-char-test"
-        })
+        }))
 
         # 特殊文字を含むクエリで検索
         response = requests.get(
@@ -363,7 +365,7 @@ class TestBoundaryValues:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
 
     def test_importance_max_value(self):
@@ -375,7 +377,7 @@ class TestBoundaryValues:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
 
     def test_importance_below_min(self):
@@ -387,7 +389,7 @@ class TestBoundaryValues:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 422
 
     def test_importance_above_max(self):
@@ -399,7 +401,7 @@ class TestBoundaryValues:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 422
 
     def test_search_limit_min(self):
@@ -514,12 +516,12 @@ class TestProjects:
     def test_suggest_exact_match(self):
         """完全一致するプロジェクト名の提案"""
         # まずプロジェクトが存在することを確認
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "suggest test",
             "type": "work",
             "scope": "project",
             "scope_id": "suggest-test-project"
-        })
+        }))
 
         response = requests.get(
             f"{BASE_URL}/projects/suggest",
@@ -532,12 +534,12 @@ class TestProjects:
     def test_suggest_typo(self):
         """Typoがあるプロジェクト名の提案"""
         # まずプロジェクトを作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "typo test",
             "type": "work",
             "scope": "project",
             "scope_id": "typo-test"
-        })
+        }))
 
         response = requests.get(
             f"{BASE_URL}/projects/suggest",
@@ -556,12 +558,12 @@ class TestSearch:
         """クエリで検索できる"""
         # テストデータ作成
         unique_id = str(uuid.uuid4())[:8]
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"検索テスト用コンテンツ {unique_id}",
             "type": "work",
             "scope": "project",
             "scope_id": "search-test"
-        })
+        }))
 
         response = requests.get(
             f"{BASE_URL}/search",
@@ -624,7 +626,7 @@ class TestStats:
         assert empty["total_memories"] == sum(empty["by_type"].values()) == empty["by_scope"].get("global", 0)
         for type_, n in (("work", 2), ("knowledge", 1)):
             for i in range(n):
-                requests.post(f"{BASE_URL}/store", json={"content": f"{type_} {i} {uuid.uuid4()}", "type": type_, "scope": "project", "scope_id": pid})
+                requests.post(f"{BASE_URL}/store", json=with_headline({"content": f"{type_} {i} {uuid.uuid4()}", "type": type_, "scope": "project", "scope_id": pid}))
         data = requests.get(f"{BASE_URL}/stats/{pid}").json()
         assert data["by_scope"]["project"] == 3
         assert data["total_memories"] == empty["total_memories"] + 3
@@ -639,20 +641,20 @@ class TestStats:
 
         # 通常の記憶を2件保存
         for i in range(2):
-            requests.post(f"{BASE_URL}/store", json={
+            requests.post(f"{BASE_URL}/store", json=with_headline({
                 "content": f"通常の記憶 {i} {uuid.uuid4()}",
                 "type": "work",
                 "scope": "project",
                 "scope_id": project_id
-            })
+            }))
 
         # 廃止する記憶を1件保存
-        dep_response = requests.post(f"{BASE_URL}/store", json={
+        dep_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"廃止される記憶 {uuid.uuid4()}",
             "type": "work",
             "scope": "project",
             "scope_id": project_id
-        })
+        }))
         dep_id = dep_response.json()["id"]
 
         # 廃止する
@@ -674,20 +676,20 @@ class TestStats:
         project_id = f"stats-incl-dep-test-{uuid.uuid4().hex[:8]}"
 
         # 通常の記憶を1件保存
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"通常の記憶 {uuid.uuid4()}",
             "type": "knowledge",
             "scope": "project",
             "scope_id": project_id
-        })
+        }))
 
         # 廃止する記憶を1件保存
-        dep_response = requests.post(f"{BASE_URL}/store", json={
+        dep_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"廃止される記憶 {uuid.uuid4()}",
             "type": "knowledge",
             "scope": "project",
             "scope_id": project_id
-        })
+        }))
         dep_id = dep_response.json()["id"]
 
         # 廃止する
@@ -712,12 +714,12 @@ class TestStats:
         project_id = f"stats-all-dep-test-{uuid.uuid4().hex[:8]}"
 
         # 記憶を1件保存して即廃止
-        dep_response = requests.post(f"{BASE_URL}/store", json={
+        dep_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"廃止される記憶 {uuid.uuid4()}",
             "type": "decision",
             "scope": "project",
             "scope_id": project_id
-        })
+        }))
         dep_id = dep_response.json()["id"]
 
         requests.patch(
@@ -740,12 +742,12 @@ class TestStats:
         # decision: 3件保存して1件廃止（結果: 2件）
         dep_ids = []
         for i in range(3):
-            resp = requests.post(f"{BASE_URL}/store", json={
+            resp = requests.post(f"{BASE_URL}/store", json=with_headline({
                 "content": f"決定 {i} {uuid.uuid4()}",
                 "type": "decision",
                 "scope": "project",
                 "scope_id": project_id
-            })
+            }))
             dep_ids.append(resp.json()["id"])
 
         requests.patch(
@@ -755,12 +757,12 @@ class TestStats:
 
         # work: 2件保存して2件廃止（結果: 0件）
         for i in range(2):
-            resp = requests.post(f"{BASE_URL}/store", json={
+            resp = requests.post(f"{BASE_URL}/store", json=with_headline({
                 "content": f"作業 {i} {uuid.uuid4()}",
                 "type": "work",
                 "scope": "project",
                 "scope_id": project_id
-            })
+            }))
             requests.patch(
                 f"{BASE_URL}/memory/{resp.json()['id']}/deprecate",
                 json={"deprecated": True}
@@ -803,12 +805,12 @@ class TestMemoryOperations:
     def test_get_memory_by_id(self):
         """IDでメモリを取得できる"""
         # まずメモリを作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "ID取得テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "test-project"
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # IDで取得
@@ -826,12 +828,12 @@ class TestMemoryOperations:
     def test_delete_memory(self):
         """メモリを削除できる"""
         # まずメモリを作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "削除テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "test-project"
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # 削除
@@ -879,22 +881,22 @@ class TestDeprecation:
     def test_store_with_supersedes(self):
         """supersedes パラメータで古い記憶を廃止できる"""
         # 古い記憶を作成
-        old_response = requests.post(f"{BASE_URL}/store", json={
+        old_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "古いAPI仕様: GET /users は非推奨",
             "type": "knowledge",
             "scope": "project",
             "scope_id": "deprecation-test"
-        })
+        }))
         old_id = old_response.json()["id"]
 
         # 新しい記憶で古い記憶を廃止
-        new_response = requests.post(f"{BASE_URL}/store", json={
+        new_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "新しいAPI仕様: GET /v2/users を使用する",
             "type": "knowledge",
             "scope": "project",
             "scope_id": "deprecation-test",
             "supersedes": [old_id]
-        })
+        }))
         assert new_response.status_code == 200
         new_data = new_response.json()
         assert old_id in new_data["superseded_ids"]
@@ -909,22 +911,22 @@ class TestDeprecation:
         unique_id = str(uuid.uuid4())[:8]
 
         # 古い記憶を作成
-        old_response = requests.post(f"{BASE_URL}/store", json={
+        old_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"廃止テスト {unique_id} 古い",
             "type": "work",
             "scope": "project",
             "scope_id": "deprecation-test"
-        })
+        }))
         old_id = old_response.json()["id"]
 
         # 新しい記憶で古い記憶を廃止
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"廃止テスト {unique_id} 新しい",
             "type": "work",
             "scope": "project",
             "scope_id": "deprecation-test",
             "supersedes": [old_id]
-        })
+        }))
 
         # デフォルト検索では廃止済みが除外される
         response = requests.get(f"{BASE_URL}/search", params={"query": unique_id})
@@ -937,24 +939,24 @@ class TestDeprecation:
         unique_id = str(uuid.uuid4())[:8]
 
         # 古い記憶を作成（importanceを高く設定して検索上位に来るようにする）
-        old_response = requests.post(f"{BASE_URL}/store", json={
+        old_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"廃止テスト2 {unique_id} 古い",
             "type": "work",
             "scope": "project",
             "scope_id": "deprecation-test",
             "importance": 0.95
-        })
+        }))
         old_id = old_response.json()["id"]
 
         # 新しい記憶で古い記憶を廃止
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"廃止テスト2 {unique_id} 新しい",
             "type": "work",
             "scope": "project",
             "scope_id": "deprecation-test",
             "importance": 0.95,
             "supersedes": [old_id]
-        })
+        }))
 
         # include_deprecated=true で廃止済みも取得
         response = requests.get(f"{BASE_URL}/search", params={
@@ -968,12 +970,12 @@ class TestDeprecation:
     def test_deprecate_memory_manually(self):
         """手動で記憶を廃止できる"""
         # 記憶を作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "手動廃止テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "deprecation-test"
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # 廃止
@@ -992,12 +994,12 @@ class TestDeprecation:
     def test_restore_deprecated_memory(self):
         """廃止した記憶を復元できる"""
         # 記憶を作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "復元テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "deprecation-test"
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # 廃止
@@ -1025,13 +1027,13 @@ class TestDeprecation:
         unique_id = str(uuid.uuid4())[:8]
 
         # 古い記憶を作成
-        old_response = requests.post(f"{BASE_URL}/store", json={
+        old_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"コンテキスト廃止テスト {unique_id}",
             "type": "decision",
             "scope": "project",
             "scope_id": "context-deprecation-test",
             "importance": 0.9
-        })
+        }))
         old_id = old_response.json()["id"]
 
         # 廃止
@@ -1057,13 +1059,13 @@ class TestDeprecation:
         """存在しないIDをsupersedesに指定した場合はスキップされる"""
         nonexistent_id = "nonexistent-12345"
 
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "存在しないID廃止テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "deprecation-test",
             "supersedes": [nonexistent_id]
-        })
+        }))
         assert response.status_code == 200
         data = response.json()
 
@@ -1076,21 +1078,21 @@ class TestDeprecation:
     def test_deprecate_already_deprecated_memory(self):
         """既に廃止済みの記憶を再度廃止しても問題ない"""
         # 記憶を作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "再廃止テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "deprecation-test"
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # 後継となる記憶を作成
-        successor_response = requests.post(f"{BASE_URL}/store", json={
+        successor_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "後継記憶",
             "type": "work",
             "scope": "project",
             "scope_id": "deprecation-test"
-        })
+        }))
         successor_id = successor_response.json()["id"]
 
         # 1回目の廃止
@@ -1117,22 +1119,22 @@ class TestDeprecation:
         # 古い記憶を複数作成
         old_ids = []
         for i in range(3):
-            response = requests.post(f"{BASE_URL}/store", json={
+            response = requests.post(f"{BASE_URL}/store", json=with_headline({
                 "content": f"複数廃止テスト 古い記憶 {i}",
                 "type": "work",
                 "scope": "project",
                 "scope_id": "multi-deprecation-test"
-            })
+            }))
             old_ids.append(response.json()["id"])
 
         # 新しい記憶で全て廃止
-        new_response = requests.post(f"{BASE_URL}/store", json={
+        new_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "複数廃止テスト 新しい記憶",
             "type": "work",
             "scope": "project",
             "scope_id": "multi-deprecation-test",
             "supersedes": old_ids
-        })
+        }))
         assert new_response.status_code == 200
         new_data = new_response.json()
 
@@ -1146,23 +1148,23 @@ class TestDeprecation:
     def test_supersedes_with_mixed_valid_invalid_ids(self):
         """有効なIDと無効なIDが混在した場合、有効なものだけ廃止される"""
         # 有効な記憶を作成
-        valid_response = requests.post(f"{BASE_URL}/store", json={
+        valid_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "混在テスト 有効な記憶",
             "type": "work",
             "scope": "project",
             "scope_id": "mixed-deprecation-test"
-        })
+        }))
         valid_id = valid_response.json()["id"]
         invalid_id = "invalid-id-99999"
 
         # 有効なIDと無効なIDを混ぜて廃止
-        new_response = requests.post(f"{BASE_URL}/store", json={
+        new_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "混在テスト 新しい記憶",
             "type": "work",
             "scope": "project",
             "scope_id": "mixed-deprecation-test",
             "supersedes": [valid_id, invalid_id]
-        })
+        }))
         assert new_response.status_code == 200
         data = new_response.json()
 
@@ -1174,13 +1176,13 @@ class TestDeprecation:
 
     def test_supersedes_empty_array(self):
         """空配列を supersedes に指定した場合は何も廃止されない"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "空配列テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "edge-case-test",
             "supersedes": []
-        })
+        }))
         assert response.status_code == 200
         data = response.json()
         assert data["superseded_ids"] == []
@@ -1190,13 +1192,13 @@ class TestDeprecation:
         """自分自身を廃止しようとした場合（保存時点では存在しないのでスキップ）"""
         # 注意: 保存時点では自分のIDはまだ存在しないので、not_found になる
         fake_self_id = "self-reference-test-id"
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "自己参照テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "edge-case-test",
             "supersedes": [fake_self_id]
-        })
+        }))
         assert response.status_code == 200
         data = response.json()
         # 存在しないのでスキップされる
@@ -1207,22 +1209,22 @@ class TestDeprecation:
     def test_supersedes_duplicate_ids(self):
         """同じIDを重複指定した場合は1回だけ廃止される"""
         # 記憶を作成
-        old_response = requests.post(f"{BASE_URL}/store", json={
+        old_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "重複テスト 古い記憶",
             "type": "work",
             "scope": "project",
             "scope_id": "edge-case-test"
-        })
+        }))
         old_id = old_response.json()["id"]
 
         # 同じIDを2回指定
-        new_response = requests.post(f"{BASE_URL}/store", json={
+        new_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "重複テスト 新しい記憶",
             "type": "work",
             "scope": "project",
             "scope_id": "edge-case-test",
             "supersedes": [old_id, old_id]
-        })
+        }))
         assert new_response.status_code == 200
         data = new_response.json()
 
@@ -1236,12 +1238,12 @@ class TestDeprecation:
     def test_deprecate_with_invalid_superseded_by(self):
         """存在しない superseded_by を手動廃止で指定するとエラー"""
         # 記憶を作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "無効な後継テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "edge-case-test"
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # 存在しない superseded_by を指定
@@ -1261,22 +1263,22 @@ class TestTags:
         unique_project = f"tags-test-{uuid.uuid4().hex[:8]}"
 
         # タグ付きで記憶を作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "タグテスト用コンテンツ1",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "tags": ["python", "fastapi"],
             "importance": 0.95
-        })
-        requests.post(f"{BASE_URL}/store", json={
+        }))
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "タグテスト用コンテンツ2",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "tags": ["python", "docker"],
             "importance": 0.95
-        })
+        }))
 
         # タグ一覧を取得
         response = requests.get(f"{BASE_URL}/tags/{unique_project}")
@@ -1295,13 +1297,13 @@ class TestTags:
         unique_project = f"empty-tags-{uuid.uuid4().hex[:8]}"
 
         # タグなしで記憶を作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "タグなしコンテンツ",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "importance": 0.95
-        })
+        }))
 
         # タグ一覧を取得
         response = requests.get(f"{BASE_URL}/tags/{unique_project}")
@@ -1314,14 +1316,14 @@ class TestTags:
         """タグ付きで記憶を保存できる"""
         unique_project = f"store-tags-{uuid.uuid4().hex[:8]}"
 
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "タグ付き保存テスト",
             "type": "decision",
             "scope": "project",
             "scope_id": unique_project,
             "tags": ["api", "v2", "breaking-change"],
             "importance": 0.95
-        })
+        }))
         assert response.status_code == 200
         data = response.json()
         memory_id = data["id"]
@@ -1341,22 +1343,22 @@ class TestTags:
         unique_id = uuid.uuid4().hex[:8]
 
         # 異なるタグで記憶を作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"検索用タグテスト {unique_id} frontend",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "tags": ["frontend", "react"],
             "importance": 0.95
-        })
-        requests.post(f"{BASE_URL}/store", json={
+        }))
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"検索用タグテスト {unique_id} backend",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "tags": ["backend", "python"],
             "importance": 0.95
-        })
+        }))
 
         # タグで検索
         response = requests.get(f"{BASE_URL}/search", params={
@@ -1377,20 +1379,20 @@ class TestTags:
         unique_project = f"update-tags-{uuid.uuid4().hex[:8]}"
 
         # タグ付きで記憶を作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "タグ更新テスト",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "tags": ["old-tag"],
             "importance": 0.95
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # タグを更新
-        update_response = requests.patch(f"{BASE_URL}/memory/{memory_id}", json={
+        update_response = requests.patch(f"{BASE_URL}/memory/{memory_id}", json=with_headline({
             "tags": ["new-tag", "updated"]
-        })
+        }))
         assert update_response.status_code == 200
         updated_memory = update_response.json()
         assert "new-tag" in updated_memory["tags"]
@@ -1412,7 +1414,7 @@ class TestStoreParameters:
         """metadata付きで保存できる"""
         unique_project = f"metadata-test-{uuid.uuid4().hex[:8]}"
 
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "メタデータ付き保存テスト",
             "type": "work",
             "scope": "project",
@@ -1423,7 +1425,7 @@ class TestStoreParameters:
                 "custom_field": 123
             },
             "importance": 0.95
-        })
+        }))
         assert response.status_code == 200
         data = response.json()
         memory_id = data["id"]
@@ -1442,14 +1444,14 @@ class TestStoreParameters:
         unique_project = f"expires-test-{uuid.uuid4().hex[:8]}"
         future_date = "2030-12-31T23:59:59Z"
 
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "有効期限付き保存テスト",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "expires_at": future_date,
             "importance": 0.95
-        })
+        }))
         assert response.status_code == 200
         data = response.json()
         memory_id = data["id"]
@@ -1466,7 +1468,7 @@ class TestStoreParameters:
         unique_project = f"all-params-{uuid.uuid4().hex[:8]}"
         future_date = "2030-12-31T23:59:59Z"
 
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "全パラメータ保存テスト",
             "summary": "全パラメータのテスト",
             "type": "decision",
@@ -1480,7 +1482,7 @@ class TestStoreParameters:
                 "version": "1.0"
             },
             "expires_at": future_date
-        })
+        }))
         assert response.status_code == 200
         data = response.json()
         memory_id = data["id"]
@@ -1509,23 +1511,23 @@ class TestStoreParameters:
         unique_project = f"importance-test-{uuid.uuid4().hex[:8]}"
 
         # 低い重要度
-        response_low = requests.post(f"{BASE_URL}/store", json={
+        response_low = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "低重要度テスト",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "importance": 0.1
-        })
+        }))
         assert response_low.status_code == 200
 
         # 高い重要度
-        response_high = requests.post(f"{BASE_URL}/store", json={
+        response_high = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "高重要度テスト",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "importance": 0.95
-        })
+        }))
         assert response_high.status_code == 200
 
         # 保存した記憶を取得して確認
@@ -1541,22 +1543,22 @@ class TestStoreParameters:
         unique_id = uuid.uuid4().hex[:8]
 
         # 低い重要度で先に作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"検索順序テスト {unique_id} 低重要度",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "importance": 0.1
-        })
+        }))
 
         # 高い重要度で後に作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"検索順序テスト {unique_id} 高重要度",
             "type": "work",
             "scope": "project",
             "scope_id": unique_project,
             "importance": 0.95
-        })
+        }))
 
         # 検索
         response = requests.get(f"{BASE_URL}/search", params={
@@ -1579,7 +1581,7 @@ class TestStoreParameters:
         pid = f"auto-category-{uuid.uuid4().hex[:8]}"
 
         def category_of(content, **extra):
-            r = requests.post(f"{BASE_URL}/store", json={"content": content, "type": "work", "scope": "project", "scope_id": pid, **extra})
+            r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": content, "type": "work", "scope": "project", "scope_id": pid, **extra}))
             assert r.status_code == 200, r.text
             assert requests.get(f"{BASE_URL}/memory/{r.json()['id']}").json()["category"] == r.json()["category"]
             return r.json()["category"]
@@ -1604,13 +1606,13 @@ class TestStoreParameters:
         listed = requests.get(f"{BASE_URL}/categories").json()["categories"]
         for cat in ("tooling", "process", "operations"):
             assert cat in listed
-            r = requests.post(f"{BASE_URL}/store", json={"content": f"分類 {cat} の記憶", "type": "knowledge", "scope": "project",
-                                                         "scope_id": pid, "category": cat})
+            r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": f"分類 {cat} の記憶", "type": "knowledge", "scope": "project",
+                                                         "scope_id": pid, "category": cat}))
             assert r.status_code == 200 and r.json()["category"] == cat
             found = requests.get(f"{BASE_URL}/search", params={"query": "分類", "scope_id": pid, "category": cat}).json()["memories"]
             assert [m["id"] for m in found] == [r.json()["id"]]
         # 一覧に無い分類は 422
-        r = requests.post(f"{BASE_URL}/store", json={"content": "x", "type": "work", "scope": "project", "scope_id": pid, "category": "tools"})
+        r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "x", "type": "work", "scope": "project", "scope_id": pid, "category": "tools"}))
         assert r.status_code == 422
 
     def test_store_auto_tagging(self):
@@ -1618,7 +1620,7 @@ class TestStoreParameters:
         pid = f"auto-tagging-{uuid.uuid4().hex[:8]}"
 
         def tags_of(content, **extra):
-            r = requests.post(f"{BASE_URL}/store", json={"content": content, "type": "work", "scope": "project", "scope_id": pid, **extra})
+            r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": content, "type": "work", "scope": "project", "scope_id": pid, **extra}))
             assert r.status_code == 200, r.text
             assert requests.get(f"{BASE_URL}/memory/{r.json()['id']}").json()["tags"] == r.json()["tags"]
             return r.json()["tags"]
@@ -1634,7 +1636,7 @@ class TestStoreParameters:
         pid = f"explicit-tags-{uuid.uuid4().hex[:8]}"
 
         def tags_of(tags, content="使い捨ての MySQL と Redis を Docker で用意して Python のテストを回す"):
-            r = requests.post(f"{BASE_URL}/store", json={"content": content, "type": "knowledge", "scope": "project", "scope_id": pid, "tags": tags})
+            r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": content, "type": "knowledge", "scope": "project", "scope_id": pid, "tags": tags}))
             assert r.status_code == 200, r.text
             return r.json()["tags"]
 
@@ -1647,19 +1649,19 @@ class TestStoreParameters:
         assert tags_of(ten + ["decision-candidate"]) == ten
         assert tags_of(["decision-candidate"] + ten) == ["decision-candidate"] + ten[:9]
         # ファイル名からのタグも、指定があれば足さない
-        r = requests.post(f"{BASE_URL}/store", json={"content": "main.py を編集", "type": "work", "scope": "project", "scope_id": pid,
-                                                     "tags": ["python"], "metadata": {"file": "src/user_service.py"}})
+        r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "main.py を編集", "type": "work", "scope": "project", "scope_id": pid,
+                                                     "tags": ["python"], "metadata": {"file": "src/user_service.py"}}))
         assert r.json()["tags"] == ["python"]
-        r = requests.post(f"{BASE_URL}/store", json={"content": "main.py を編集", "type": "work", "scope": "project", "scope_id": pid,
-                                                     "metadata": {"file": "src/user_service.py"}})
+        r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "main.py を編集", "type": "work", "scope": "project", "scope_id": pid,
+                                                     "metadata": {"file": "src/user_service.py"}}))
         assert r.json()["tags"] == ["service", "user"]                            # 指定が無ければファイル名から拾う
 
     def test_store_by_key_replaces_tags_and_category(self):
         """key での上書きは、タグと分類も送られた内容に置き換える（前の版のタグを引き継がない）"""
         pid = f"key-tags-{uuid.uuid4().hex[:8]}"
         body = {"type": "knowledge", "scope": "project", "scope_id": pid, "key": "k1"}
-        first = requests.post(f"{BASE_URL}/store", json={**body, "content": "一回目", "tags": ["old"], "category": "database"}).json()
-        second = requests.post(f"{BASE_URL}/store", json={**body, "content": "二回目 redis", "tags": ["new"], "category": "tooling"}).json()
+        first = requests.post(f"{BASE_URL}/store", json=with_headline({**body, "content": "一回目", "tags": ["old"], "category": "database"})).json()
+        second = requests.post(f"{BASE_URL}/store", json=with_headline({**body, "content": "二回目 redis", "tags": ["new"], "category": "tooling"})).json()
         assert second["id"] == first["id"] and second["created"] is False
         m = requests.get(f"{BASE_URL}/memory/{first['id']}").json()
         assert (m["tags"], m["category"]) == (["new"], "tooling")
@@ -1673,25 +1675,25 @@ class TestStoreParameters:
             "'; DROP TABLE memories; --",
         ]
         for value in invalid_values:
-            response = requests.post(f"{BASE_URL}/store", json={
+            response = requests.post(f"{BASE_URL}/store", json=with_headline({
                 "content": "expires_atバリデーションテスト",
                 "type": "work",
                 "scope": "project",
                 "scope_id": "expires-validation-test",
                 "expires_at": value
-            })
+            }))
             assert response.status_code == 422, \
                 f"不正な expires_at '{value}' が受け入れられました: {response.status_code}"
 
     def test_store_with_empty_expires_at_uses_auto_ttl(self):
         """expires_at が空文字の場合は自動TTLが適用される"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "空expires_atテスト",
             "type": "work",
             "scope": "project",
             "scope_id": "expires-empty-test",
             "expires_at": ""
-        })
+        }))
         # 空文字は falsy なので自動TTLが使われ、正常に保存される
         assert response.status_code == 200
 
@@ -1710,12 +1712,12 @@ class TestSecurity:
         ]
 
         for payload in sql_injection_payloads:
-            response = requests.post(f"{BASE_URL}/store", json={
+            response = requests.post(f"{BASE_URL}/store", json=with_headline({
                 "content": payload,
                 "type": "work",
                 "scope": "project",
                 "scope_id": "security-test"
-            })
+            }))
             # 保存が成功することを確認（500エラーにならない）
             assert response.status_code == 200, f"Failed for payload: {payload}"
             data = response.json()
@@ -1753,12 +1755,12 @@ class TestSecurity:
 
         for payload in sql_injection_payloads:
             # 保存テスト
-            store_response = requests.post(f"{BASE_URL}/store", json={
+            store_response = requests.post(f"{BASE_URL}/store", json=with_headline({
                 "content": "Security test content",
                 "type": "work",
                 "scope": "project",
                 "scope_id": payload
-            })
+            }))
             assert store_response.status_code == 200, f"Store failed for payload: {payload}"
 
             # コンテキスト取得テスト
@@ -1779,12 +1781,12 @@ class TestSecurity:
         ]
 
         for payload in xss_payloads:
-            response = requests.post(f"{BASE_URL}/store", json={
+            response = requests.post(f"{BASE_URL}/store", json=with_headline({
                 "content": payload,
                 "type": "work",
                 "scope": "project",
                 "scope_id": "security-test"
-            })
+            }))
             assert response.status_code == 200, f"Failed for payload: {payload}"
             data = response.json()
             memory_id = data["id"]
@@ -1815,12 +1817,12 @@ class TestSecurity:
         # 1MBのコンテンツを生成（上限10,000文字を大幅に超過）
         large_content = "A" * (1024 * 1024)
 
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": large_content,
             "type": "work",
             "scope": "project",
             "scope_id": "security-test"
-        }, timeout=30)
+        }), timeout=30)
         # サイズ制限により422が返ること
         assert response.status_code == 422, \
             f"Unexpected status code: {response.status_code}"
@@ -1839,21 +1841,21 @@ class TestSecurity:
         nfd_string = unicodedata.normalize('NFD', 'café')  # 分解済み
 
         # NFCで保存
-        nfc_response = requests.post(f"{BASE_URL}/store", json={
+        nfc_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"Unicode NFC test: {nfc_string}",
             "type": "work",
             "scope": "project",
             "scope_id": "unicode-test"
-        })
+        }))
         assert nfc_response.status_code == 200
 
         # NFDで保存
-        nfd_response = requests.post(f"{BASE_URL}/store", json={
+        nfd_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"Unicode NFD test: {nfd_string}",
             "type": "work",
             "scope": "project",
             "scope_id": "unicode-test"
-        })
+        }))
         assert nfd_response.status_code == 200
 
         # 両方の保存が成功し、DBが壊れていないことを確認
@@ -1876,12 +1878,12 @@ class TestSecurity:
         ]
 
         for payload in null_payloads:
-            response = requests.post(f"{BASE_URL}/store", json={
+            response = requests.post(f"{BASE_URL}/store", json=with_headline({
                 "content": payload,
                 "type": "work",
                 "scope": "project",
                 "scope_id": "security-test"
-            })
+            }))
             # 保存が成功することを確認（500エラーにならない）
             # NULL文字はJSONでは許可されていないため、422エラーも許容
             assert response.status_code in [200, 422], \
@@ -1917,13 +1919,13 @@ class TestCategories:
 
     def test_store_with_github_category(self):
         """githubカテゴリで記憶を保存できる"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "GitHub Issueには既存ラベルのみ使用する",
             "type": "decision",
             "scope": "project",
             "scope_id": "category-test",
             "category": "github"
-        })
+        }))
         assert response.status_code == 200
         data = response.json()
         assert data["category"] == "github"
@@ -1937,13 +1939,13 @@ class TestCategories:
     def test_search_by_category(self):
         """カテゴリでフィルタリング検索できる"""
         # github カテゴリで記憶を作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "PRレビューのルール",
             "type": "decision",
             "scope": "project",
             "scope_id": "category-search-test",
             "category": "github"
-        })
+        }))
         assert create_response.status_code == 200
 
         # カテゴリで検索
@@ -1961,20 +1963,20 @@ class TestCategories:
     def test_update_category(self):
         """記憶のカテゴリを更新できる"""
         # other カテゴリで作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "カテゴリ更新テスト用",
             "type": "work",
             "scope": "project",
             "scope_id": "category-update-test",
             "category": "other"
-        })
+        }))
         assert create_response.status_code == 200
         memory_id = create_response.json()["id"]
 
         # github カテゴリに更新
-        update_response = requests.patch(f"{BASE_URL}/memory/{memory_id}", json={
+        update_response = requests.patch(f"{BASE_URL}/memory/{memory_id}", json=with_headline({
             "category": "github"
-        })
+        }))
         assert update_response.status_code == 200
         assert update_response.json()["category"] == "github"
 
@@ -1984,13 +1986,13 @@ class TestCategories:
 
     def test_invalid_category_rejected(self):
         """無効なカテゴリは拒否される"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "無効カテゴリテスト",
             "type": "work",
             "scope": "project",
             "scope_id": "invalid-category-test",
             "category": "invalid_category"
-        })
+        }))
         assert response.status_code == 422  # Validation error
 
 
@@ -2004,14 +2006,14 @@ class TestTodo:
         owner = f"test-{unique_id}@example.com"
 
         # Todoを作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"Todoテスト {unique_id}",
             "type": "todo",
             "scope": "project",
             "scope_id": project_id,
             "importance": 0.95,
             "metadata": {"owner": owner, "status": "pending"}
-        })
+        }))
 
         # Todoリストを取得
         response = requests.get(
@@ -2033,24 +2035,24 @@ class TestTodo:
         owner = f"status-{unique_id}@example.com"
 
         # pendingのTodoを作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"Pending Todo {unique_id}",
             "type": "todo",
             "scope": "project",
             "scope_id": project_id,
             "importance": 0.95,
             "metadata": {"owner": owner, "status": "pending"}
-        })
+        }))
 
         # doneのTodoを作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"Done Todo {unique_id}",
             "type": "todo",
             "scope": "project",
             "scope_id": project_id,
             "importance": 0.95,
             "metadata": {"owner": owner, "status": "done"}
-        })
+        }))
 
         # pendingのみ取得
         response_pending = requests.get(
@@ -2089,24 +2091,24 @@ class TestTodo:
         owner2 = f"owner2-{unique_id}@example.com"
 
         # owner1のTodoを作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"Owner1 Todo {unique_id}",
             "type": "todo",
             "scope": "project",
             "scope_id": project_id,
             "importance": 0.95,
             "metadata": {"owner": owner1, "status": "pending"}
-        })
+        }))
 
         # owner2のTodoを作成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"Owner2 Todo {unique_id}",
             "type": "todo",
             "scope": "project",
             "scope_id": project_id,
             "importance": 0.95,
             "metadata": {"owner": owner2, "status": "pending"}
-        })
+        }))
 
         # owner1のTodoのみ取得
         response = requests.get(
@@ -2133,14 +2135,14 @@ class TestTodo:
         project_id = f"todo-create-{unique_id}"
         owner = f"create-{unique_id}@example.com"
 
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"新規Todo {unique_id}",
             "type": "todo",
             "scope": "project",
             "scope_id": project_id,
             "importance": 0.95,
             "metadata": {"owner": owner, "status": "pending", "priority": "high"}
-        })
+        }))
         assert response.status_code == 200
         data = response.json()
         assert "id" in data
@@ -2163,20 +2165,20 @@ class TestTodo:
         owner = f"complete-{unique_id}@example.com"
 
         # Todoを作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"完了予定Todo {unique_id}",
             "type": "todo",
             "scope": "project",
             "scope_id": project_id,
             "importance": 0.95,
             "metadata": {"owner": owner, "status": "pending"}
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # Todoを完了にする
         complete_response = requests.patch(
             f"{BASE_URL}/memory/{memory_id}",
-            json={"metadata": {"status": "done", "completed_at": datetime.utcnow().isoformat()}}
+            json=with_headline({"metadata": {"status": "done", "completed_at": datetime.utcnow().isoformat()}})
         )
         assert complete_response.status_code == 200
 
@@ -2194,14 +2196,14 @@ class TestTodo:
         owner = f"delete-{unique_id}@example.com"
 
         # Todoを作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"削除予定Todo {unique_id}",
             "type": "todo",
             "scope": "project",
             "scope_id": project_id,
             "importance": 0.95,
             "metadata": {"owner": owner, "status": "pending"}
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # Todoを削除
@@ -2230,13 +2232,13 @@ class TestCleanup:
         unique_id = str(uuid.uuid4())[:8]
 
         # 有効な記憶を作成（デフォルトTTLは30日）
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"有効な記憶 {unique_id}",
             "type": "work",
             "scope": "project",
             "scope_id": f"cleanup-test-{unique_id}",
             "importance": 0.95
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # クリーンアップ実行
@@ -2367,12 +2369,12 @@ class TestAdmin:
     def test_get_audit_logs_with_filters(self):
         """フィルタ付きで監査ログを取得できる"""
         # まず記憶を保存して監査ログを生成
-        requests.post(f"{BASE_URL}/store", json={
+        requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "audit log test",
             "type": "work",
             "scope": "project",
             "scope_id": "audit-test"
-        })
+        }))
 
         # actionでフィルタ
         response = requests.get(
@@ -2442,12 +2444,12 @@ class TestErrorResponses:
         """不正なリクエストのレスポンス形式"""
         # 存在しない superseded_by を指定して400エラーを発生させる
         # まず記憶を作成
-        create_response = requests.post(f"{BASE_URL}/store", json={
+        create_response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "400 test",
             "type": "work",
             "scope": "project",
             "scope_id": "error-test"
-        })
+        }))
         memory_id = create_response.json()["id"]
 
         # 存在しない superseded_by で廃止を試みる
@@ -2463,11 +2465,11 @@ class TestErrorResponses:
     def test_422_response_format(self):
         """バリデーションエラーのレスポンス形式"""
         # contentがない不正なリクエスト
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "type": "work",
             "scope": "project",
             "scope_id": "validation-test"
-        })
+        }))
         assert response.status_code == 422
         data = response.json()
         assert "detail" in data
@@ -2508,9 +2510,9 @@ class TestErrorResponses:
         assert data is not None
 
         # 422エラー
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "type": "invalid_type"
-        })
+        }))
         assert response.status_code == 422
         assert response.headers.get("content-type", "").startswith("application/json")
         data = response.json()
@@ -2525,20 +2527,20 @@ class TestErrorResponses:
 
     def test_invalid_scope_error(self):
         """無効なスコープのエラー形式"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "test",
             "scope": "invalid_scope"
-        })
+        }))
         assert response.status_code == 422
         data = response.json()
         assert "detail" in data
 
     def test_invalid_type_error(self):
         """無効なタイプのエラー形式"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "test",
             "type": "invalid_type"
-        })
+        }))
         assert response.status_code == 422
         data = response.json()
         assert "detail" in data
@@ -2559,7 +2561,7 @@ class TestSpecialCharactersComprehensive:
             "scope": "project",
             "scope_id": "special-chars-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         data = response.json()
         assert "id" in data
@@ -2584,7 +2586,7 @@ class TestSpecialCharactersComprehensive:
             "scope": "project",
             "scope_id": "special-chars-search-test"
         }
-        store_response = requests.post(f"{BASE_URL}/store", json=payload)
+        store_response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert store_response.status_code == 200
 
         # unique_id で検索（特殊文字自体での検索はエスケープ問題があるため）
@@ -2611,7 +2613,7 @@ class TestSpecialCharactersComprehensive:
             "scope": "project",
             "scope_id": project_id
         }
-        store_response = requests.post(f"{BASE_URL}/store", json=payload)
+        store_response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert store_response.status_code == 200
 
         # コンテキスト取得
@@ -2637,7 +2639,7 @@ class TestSpecialCharactersComprehensive:
                 "scope": "project",
                 "scope_id": project_id
             }
-            response = requests.post(f"{BASE_URL}/store", json=payload)
+            response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
             assert response.status_code == 200
             stored_ids.append(response.json()["id"])
 
@@ -2667,14 +2669,14 @@ class TestSpecialCharactersComprehensive:
             "scope": "project",
             "scope_id": "update-special-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
         # 特殊文字を含む内容に更新
         update_response = requests.patch(
             f"{BASE_URL}/memory/{memory_id}",
-            json={"content": f"更新後: {content}"}
+            json=with_headline({"content": f"更新後: {content}"})
         )
         assert update_response.status_code == 200
 
@@ -2697,7 +2699,7 @@ class TestSpecialCharactersComprehensive:
             "scope_id": "tags-special-test",
             "tags": [f"tag-{tag_content}"]
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -2721,7 +2723,7 @@ class TestSpecialCharactersComprehensive:
             "scope_id": "metadata-special-test",
             "metadata": {"special_key": meta_value}
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -2736,19 +2738,19 @@ class TestSpecialCharactersComprehensive:
     def test_update_content_normal(self):
         """PATCH でコンテンツを正常に更新できる"""
         # 初期データ作成
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "更新前コンテンツ",
             "type": "work",
             "scope": "project",
             "scope_id": "update-content-test"
-        })
+        }))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
         # コンテンツ更新
         update_response = requests.patch(
             f"{BASE_URL}/memory/{memory_id}",
-            json={"content": "更新後コンテンツ"}
+            json=with_headline({"content": "更新後コンテンツ"})
         )
         assert update_response.status_code == 200
 
@@ -2760,19 +2762,19 @@ class TestSpecialCharactersComprehensive:
     def test_update_content_over_max_rejected(self):
         """PATCH で 10,000文字超のコンテンツ更新は422で拒否される"""
         # 初期データ作成
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "初期コンテンツ",
             "type": "work",
             "scope": "project",
             "scope_id": "update-oversize-test"
-        })
+        }))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
         # 上限超のコンテンツで更新
         update_response = requests.patch(
             f"{BASE_URL}/memory/{memory_id}",
-            json={"content": "A" * 10001}
+            json=with_headline({"content": "A" * 10001})
         )
         assert update_response.status_code == 422
         detail = update_response.json()["detail"]
@@ -2796,10 +2798,10 @@ class TestContentLengthLimit:
     @pytest.mark.parametrize("char", ["a", "あ", "🎉", "'"])
     def test_store_boundary(self, char):
         """ちょうど上限の本文は保存でき、同じ本文が読める。1 文字超えると 422（絵文字も 1 文字と数える）"""
-        ok = requests.post(f"{BASE_URL}/store", json=self._entry(char * self.LIMIT))
+        ok = requests.post(f"{BASE_URL}/store", json=with_headline(self._entry(char * self.LIMIT)))
         assert ok.status_code == 200, ok.text[:200]
         assert requests.get(f"{BASE_URL}/memory/{ok.json()['id']}").json()["content"] == char * self.LIMIT
-        over = requests.post(f"{BASE_URL}/store", json=self._entry(char * (self.LIMIT + 1)))
+        over = requests.post(f"{BASE_URL}/store", json=with_headline(self._entry(char * (self.LIMIT + 1))))
         assert over.status_code == 422
         detail = over.json()["detail"]
         assert (detail["current_length"], detail["max_length"]) == (self.LIMIT + 1, self.LIMIT)
@@ -2812,15 +2814,15 @@ class TestContentLengthLimit:
         本文が上限内でも、検索用の写し（content_norm）が何倍にもなると、D1 の SQL 文の上限を超える。
         """
         fit = self.LIMIT // expanded
-        ok = requests.post(f"{BASE_URL}/store", json=self._entry(char * fit))
+        ok = requests.post(f"{BASE_URL}/store", json=with_headline(self._entry(char * fit)))
         assert ok.status_code == 200, ok.text[:200]
-        over = requests.post(f"{BASE_URL}/store", json=self._entry(char * (fit + 1)))
+        over = requests.post(f"{BASE_URL}/store", json=with_headline(self._entry(char * (fit + 1))))
         assert over.status_code == 422
         detail = over.json()["detail"]
         assert (detail["current_length"], detail["content_length"], detail["max_length"]) == ((fit + 1) * expanded, fit + 1, self.LIMIT)
         assert "正規化" in detail["message"] and "…" in detail["hint"]
         mid = ok.json()["id"]
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": char * (fit + 1)}).status_code == 422
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"content": char * (fit + 1)})).status_code == 422
         assert requests.get(f"{BASE_URL}/memory/{mid}").json()["content"] == char * fit
         imported = requests.post(f"{BASE_URL}/import", json={"memories": [
             {"id": f"norm-{uuid.uuid4().hex[:8]}", "content": char * (fit + 1), "type": "work", "scope": "project", "scope_id": "len-norm"}]})
@@ -2829,30 +2831,30 @@ class TestContentLengthLimit:
     def test_ellipsis_counts_three_after_normalization(self):
         """「…」は正規化で「...」になる（ふつうの文章にも出る文字）。9,900 字 + 「…」34 個は通り、35 個は 422"""
         body = "あ" * 9898
-        assert requests.post(f"{BASE_URL}/store", json=self._entry(body + "…" * 34)).status_code == 200      # 9898 + 102 = 10000
-        over = requests.post(f"{BASE_URL}/store", json=self._entry(body + "…" * 35))                           # 9898 + 105 = 10003
+        assert requests.post(f"{BASE_URL}/store", json=with_headline(self._entry(body + "…" * 34))).status_code == 200      # 9898 + 102 = 10000
+        over = requests.post(f"{BASE_URL}/store", json=with_headline(self._entry(body + "…" * 35)))                           # 9898 + 105 = 10003
         assert over.status_code == 422
         assert (over.json()["detail"]["current_length"], over.json()["detail"]["content_length"]) == (10003, 9933)
 
     def test_patch_boundary(self):
         """PATCH も同じ上限。超えたときは本文が変わらず、版も増えない"""
-        mid = requests.post(f"{BASE_URL}/store", json=self._entry("初め")).json()["id"]
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "あ" * self.LIMIT}).status_code == 200
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "あ" * (self.LIMIT + 1)}).status_code == 422
+        mid = requests.post(f"{BASE_URL}/store", json=with_headline(self._entry("初め"))).json()["id"]
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"content": "あ" * self.LIMIT})).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"content": "あ" * (self.LIMIT + 1)})).status_code == 422
         m = requests.get(f"{BASE_URL}/memory/{mid}").json()
         assert (m["content"], m["revision"]) == ("あ" * self.LIMIT, 2)
 
     def test_batch_rejects_whole_batch(self):
         """/batch は、上限を超える本文が 1 件でもあれば全体を断り、ほかの操作も書かれない"""
         fine = self._entry("上限内 batch-len")
-        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+        r = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [
             {"op": "store", "entry": fine},
             {"op": "store", "entry": {**self._entry("あ" * (self.LIMIT + 1)), "scope_id": fine["scope_id"]}},
-        ]})
+        ]}))
         assert r.status_code == 422, r.text[:200]
         found = requests.get(f"{BASE_URL}/search", params={"query": "batch-len", "scope_id": fine["scope_id"], "fallback": "false"}).json()
         assert found["memories"] == []
-        ok = requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "store", "entry": self._entry("あ" * self.LIMIT)}]})
+        ok = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [{"op": "store", "entry": self._entry("あ" * self.LIMIT)}]}))
         assert ok.status_code == 200
 
     def test_import_skips_over_limit(self):
@@ -2882,7 +2884,7 @@ class TestFieldLengthLimits:
                 "category": "other", "tags": ["flen"], **extra}
 
     def _store(self, **extra):
-        return requests.post(f"{BASE_URL}/store", json=self._entry(**extra))
+        return requests.post(f"{BASE_URL}/store", json=with_headline(self._entry(**extra)))
 
     def _get(self, mid):
         return requests.get(f"{BASE_URL}/memory/{mid}").json()
@@ -2895,8 +2897,8 @@ class TestFieldLengthLimits:
         mid = ok.json()["id"]
         assert self._get(mid)["summary"] == char * 500
         assert self._store(summary=char * 501).status_code == 422
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"summary": char * 501}).status_code == 422
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"summary": char * 499 + "終"}).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"summary": char * 501})).status_code == 422
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"summary": char * 499 + "終"})).status_code == 200
         assert (self._get(mid)["summary"], self._get(mid)["revision"]) == (char * 499 + "終", 2)
 
     @pytest.mark.parametrize("fit,over", [("a" * 50, "a" * 51), ("タ" * 50, "タ" * 51), ("🎉" * 50, "🎉" * 51), ("㍿" * 12, "㍿" * 13)])
@@ -2909,10 +2911,10 @@ class TestFieldLengthLimits:
         bad = self._store(tags=["flen", over])
         assert bad.status_code == 422 and "タグは 1 個 50 文字まで" in bad.json()["detail"]
         for body in ({"tags": [over]}, {"add_tags": [over]}):
-            assert requests.patch(f"{BASE_URL}/memory/{mid}", json=body).status_code == 422
+            assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline(body)).status_code == 422
         assert sorted(self._get(mid)["tags"]) == sorted(["flen", fit.lower()])
         # 長いタグを消す指定は通る（以前の上限で付いた長いタグを外せるように）
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"remove_tags": [over, fit]}).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"remove_tags": [over, fit]})).status_code == 200
         assert self._get(mid)["tags"] == ["flen"]
 
     def test_tag_length_checks_only_tags_that_are_written(self):
@@ -2920,7 +2922,7 @@ class TestFieldLengthLimits:
         ok = self._store(tags=[f"t{i}" for i in range(10)] + ["x" * 51])
         assert ok.status_code == 200 and len(self._get(ok.json()["id"])["tags"]) == 10
         mid = ok.json()["id"]
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"tags": ["flen"], "add_tags": ["x" * 51]}).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"tags": ["flen"], "add_tags": ["x" * 51]})).status_code == 200
         assert self._get(mid)["tags"] == ["flen"]
 
     def test_auto_extracted_long_tag_is_dropped(self):
@@ -2933,9 +2935,11 @@ class TestFieldLengthLimits:
     def test_deeply_nested_body_is_422(self):
         """入れ子がとても深い本文は 422（NUL を除く処理が落ちて 500 や「JSON として読めない」にならない）"""
         depth = 20000
-        body = '{"content": "x", "metadata": {"k": ' + "[" * depth + "]" * depth + "}}"
-        r = requests.post(f"{BASE_URL}/store", data=body, headers={"Content-Type": "application/json"})
+        # 見出しを付ける（無いと、見出しの必須の 422 になって、入れ子の検査を確かめられない）
+        body = '{"content": "x", "headline": "入れ子の深い本文の見出し", "metadata": {"k": ' + "[" * depth + "]" * depth + "}}"
+        r = requests.post(f"{BASE_URL}/store", data=body.encode(), headers={"Content-Type": "application/json"})
         assert r.status_code == 422 and "json_invalid" not in r.text
+        assert r.json()["detail"] == "本文の入れ子が深すぎる"
 
     @pytest.mark.parametrize("fit,over", [("x" * 2040, "x" * 2041), ("あ" * 680, "あ" * 680 + "x"), ("'" * 2040, "'" * 2041)])
     def test_metadata_boundary(self, fit, over):
@@ -2951,10 +2955,10 @@ class TestFieldLengthLimits:
         base = {"owner": "flen@example.com", "status": "pending"}
         pad = 2048 - len(json.dumps({**base, "note": ""}, ensure_ascii=False, separators=(",", ":")).encode()) - len(',"priority":"abc"')
         mid = self._store(type="todo", metadata={**base, "note": "n" * pad}).json()["id"]
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"priority": "abcd"}}).status_code == 422
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"priority": "abcd"}})).status_code == 422
         assert "priority" not in self._get(mid)["metadata"]
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"priority": "abc"}}).status_code == 200
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "done"}}).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"priority": "abc"}})).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"status": "done"}})).status_code == 200
         m = self._get(mid)["metadata"]
         assert (m["priority"], m["status"]) == ("abc", "done")
 
@@ -2967,7 +2971,7 @@ class TestFieldLengthLimits:
         mid = self._store().json()["id"]
         assert requests.patch(f"{BASE_URL}/memory/{mid}/deprecate", json={"deprecated": True, "superseded_by": "n" * 129}).status_code == 422
         assert self._get(mid)["deprecated"] is False
-        assert requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "deprecate", "id": "i" * 129}]}).status_code == 422
+        assert requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [{"op": "deprecate", "id": "i" * 129}]})).status_code == 422
         when = "2099-01-01T00:00:00." + "1" * 44                                  # 64 文字
         assert len(when) == 64 and self._store(expires_at=when).status_code == 200
         assert self._store(expires_at=when + "1").status_code == 422
@@ -2976,8 +2980,8 @@ class TestFieldLengthLimits:
         """/batch は、どれか 1 件の項目が上限を超えると全体を断り、ほかの操作も書かれない"""
         fine = self._entry(content="上限内 flen-batch")
         for bad in ({"summary": "s" * 501}, {"tags": ["t" * 51]}, {"metadata": {"k": "x" * 2041}}):
-            r = requests.post(f"{BASE_URL}/batch", json={"operations": [
-                {"op": "store", "entry": fine}, {"op": "store", "entry": {**self._entry(**bad), "scope_id": fine["scope_id"]}}]})
+            r = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [
+                {"op": "store", "entry": fine}, {"op": "store", "entry": {**self._entry(**bad), "scope_id": fine["scope_id"]}}]}))
             assert r.status_code == 422, (bad.keys(), r.text[:200])
         found = requests.get(f"{BASE_URL}/search", params={"query": "flen-batch", "scope_id": fine["scope_id"], "fallback": "false"}).json()
         assert found["memories"] == []
@@ -3025,8 +3029,8 @@ class TestFieldLengthLimits:
         assert (m["content"], m["summary"], m["scope_id"], m["key"], m["source_ref"], m["session_id"]) == ("本文 it's", "要約", pid, "key", "ref", "sid")
         assert (sorted(m["tags"]), m["metadata"]) == (["flen", "tag"], {"k": "v"})
         # PATCH: NUL だけ除く（ほかの制御文字は、PATCH では残る）
-        assert requests.patch(f"{BASE_URL}/memory/{m['id']}", json={"content": "直\x00した\x01", "summary": "\x00新要約", "source_ref": "r\x002",
-                                                                 "review_flag": "needs_review", "review_reason": "理\x00由"}).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{m['id']}", json=with_headline({"content": "直\x00した\x01", "summary": "\x00新要約", "source_ref": "r\x002",
+                                                                 "review_flag": "needs_review", "review_reason": "理\x00由"})).status_code == 200
         m = self._get(m["id"])
         assert (m["content"], m["summary"], m["source_ref"], m["review_reason"]) == ("直した\x01", "新要約", "r2", "理由")
         # NUL だけの本文は、空として断る
@@ -3037,7 +3041,7 @@ class TestFieldLengthLimits:
         assert r.json() == {"imported": 1}
         m = self._get(f"{pid}-imp")
         assert (m["content"], m["summary"], m["created_by"]) == ("取り込み", "s", "u")
-        r = requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "store", "entry": self._entry(content="まと\x00めて", scope_id=pid)}]})
+        r = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [{"op": "store", "entry": self._entry(content="まと\x00めて", scope_id=pid)}]}))
         assert r.status_code == 200 and self._get(r.json()["results"][0]["id"])["content"] == "まとめて"
         # 管理の ID と、URL の中のプロジェクト ID
         uid = f"u{uuid.uuid4().hex[:8]}@example.com"
@@ -3051,12 +3055,12 @@ class TestUpdateImmutableFields:
     @pytest.fixture(autouse=True)
     def setup_memory(self):
         """テスト用の記憶を作成"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "immutable fields test",
             "type": "work",
             "scope": "project",
             "scope_id": "immutable-test"
-        })
+        }))
         assert response.status_code == 200
         self.memory_id = response.json()["id"]
 
@@ -3066,7 +3070,7 @@ class TestUpdateImmutableFields:
         """PATCH で scope を送信しても変更されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"scope": "global", "summary": "updated"}
+            json=with_headline({"scope": "global", "summary": "updated"})
         )
         result = requests.get(f"{BASE_URL}/memory/{self.memory_id}").json()
         assert result["scope"] == "project", "scope が変更されてしまった"
@@ -3078,7 +3082,7 @@ class TestUpdateImmutableFields:
         """PATCH で scope_id を送信しても変更されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"scope_id": "other-project", "summary": "updated"}
+            json=with_headline({"scope_id": "other-project", "summary": "updated"})
         )
         result = requests.get(f"{BASE_URL}/memory/{self.memory_id}").json()
         assert result["scope_id"] == "immutable-test", "scope_id が変更されてしまった"
@@ -3090,7 +3094,7 @@ class TestUpdateImmutableFields:
         """PATCH で type を送信しても変更されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"type": "decision", "summary": "updated"}
+            json=with_headline({"type": "decision", "summary": "updated"})
         )
         result = requests.get(f"{BASE_URL}/memory/{self.memory_id}").json()
         assert result["type"] == "work", "type が変更されてしまった"
@@ -3104,7 +3108,7 @@ class TestUpdateImmutableFields:
         """PATCH で scope=null を送信しても変更されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"scope": None, "summary": "updated with null scope"}
+            json=with_headline({"scope": None, "summary": "updated with null scope"})
         )
         result = requests.get(f"{BASE_URL}/memory/{self.memory_id}").json()
         assert result["scope"] == "project", "scope=null で変更されてしまった"
@@ -3113,7 +3117,7 @@ class TestUpdateImmutableFields:
         """PATCH で scope=空文字列を送信しても変更されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"scope": "", "summary": "updated with empty scope"}
+            json=with_headline({"scope": "", "summary": "updated with empty scope"})
         )
         result = requests.get(f"{BASE_URL}/memory/{self.memory_id}").json()
         assert result["scope"] == "project", "scope=空文字列で変更されてしまった"
@@ -3122,7 +3126,7 @@ class TestUpdateImmutableFields:
         """PATCH で scope_id=null を送信しても変更されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"scope_id": None, "summary": "updated with null scope_id"}
+            json=with_headline({"scope_id": None, "summary": "updated with null scope_id"})
         )
         result = requests.get(f"{BASE_URL}/memory/{self.memory_id}").json()
         assert result["scope_id"] == "immutable-test", "scope_id=null で変更されてしまった"
@@ -3131,7 +3135,7 @@ class TestUpdateImmutableFields:
         """PATCH で scope_id=空文字列を送信しても変更されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"scope_id": "", "summary": "updated with empty scope_id"}
+            json=with_headline({"scope_id": "", "summary": "updated with empty scope_id"})
         )
         result = requests.get(f"{BASE_URL}/memory/{self.memory_id}").json()
         assert result["scope_id"] == "immutable-test", "scope_id=空文字列で変更されてしまった"
@@ -3140,7 +3144,7 @@ class TestUpdateImmutableFields:
         """PATCH で type=null を送信しても変更されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"type": None, "summary": "updated with null type"}
+            json=with_headline({"type": None, "summary": "updated with null type"})
         )
         result = requests.get(f"{BASE_URL}/memory/{self.memory_id}").json()
         assert result["type"] == "work", "type=null で変更されてしまった"
@@ -3149,7 +3153,7 @@ class TestUpdateImmutableFields:
         """PATCH で type=空文字列を送信しても変更されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"type": "", "summary": "updated with empty type"}
+            json=with_headline({"type": "", "summary": "updated with empty type"})
         )
         result = requests.get(f"{BASE_URL}/memory/{self.memory_id}").json()
         assert result["type"] == "work", "type=空文字列で変更されてしまった"
@@ -3160,7 +3164,7 @@ class TestUpdateImmutableFields:
         """イミュータブルフィールドを送信すると warnings が返される"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"scope": "global", "summary": "updated"}
+            json=with_headline({"scope": "global", "summary": "updated"})
         )
         assert response.status_code == 200
         data = response.json()
@@ -3172,7 +3176,7 @@ class TestUpdateImmutableFields:
         """複数のイミュータブルフィールドを送信しても warning は1つ"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"scope": "global", "scope_id": "other", "type": "decision", "summary": "updated"}
+            json=with_headline({"scope": "global", "scope_id": "other", "type": "decision", "summary": "updated"})
         )
         assert response.status_code == 200
         data = response.json()
@@ -3183,7 +3187,7 @@ class TestUpdateImmutableFields:
         """イミュータブルフィールドをnullで送信しても warnings が返される"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"scope": None, "summary": "updated"}
+            json=with_headline({"scope": None, "summary": "updated"})
         )
         assert response.status_code == 200
         data = response.json()
@@ -3193,7 +3197,7 @@ class TestUpdateImmutableFields:
         """イミュータブルフィールドを空文字列で送信しても warnings が返される"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"type": "", "summary": "updated"}
+            json=with_headline({"type": "", "summary": "updated"})
         )
         assert response.status_code == 200
         data = response.json()
@@ -3203,7 +3207,7 @@ class TestUpdateImmutableFields:
         """イミュータブルフィールドを送信しなければ warnings は返されない"""
         response = requests.patch(
             f"{BASE_URL}/memory/{self.memory_id}",
-            json={"summary": "updated without immutable fields"}
+            json=with_headline({"summary": "updated without immutable fields"})
         )
         assert response.status_code == 200
         data = response.json()
@@ -3222,7 +3226,7 @@ class TestBoundaryValuesComprehensive:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         # 空文字列はバリデーションエラーになるべき
         assert response.status_code in [400, 422], f"空コンテンツが受け入れられました: {response.status_code}"
 
@@ -3235,7 +3239,7 @@ class TestBoundaryValuesComprehensive:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -3254,7 +3258,7 @@ class TestBoundaryValuesComprehensive:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -3273,7 +3277,7 @@ class TestBoundaryValuesComprehensive:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -3291,7 +3295,7 @@ class TestBoundaryValuesComprehensive:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -3309,7 +3313,7 @@ class TestBoundaryValuesComprehensive:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         assert response.status_code == 200
         memory_id = response.json()["id"]
 
@@ -3327,7 +3331,7 @@ class TestBoundaryValuesComprehensive:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         # 負の値はバリデーションエラーになるべき
         assert response.status_code in [400, 422], f"負のimportanceが受け入れられました: {response.status_code}"
 
@@ -3340,7 +3344,7 @@ class TestBoundaryValuesComprehensive:
             "scope": "project",
             "scope_id": "boundary-test"
         }
-        response = requests.post(f"{BASE_URL}/store", json=payload)
+        response = requests.post(f"{BASE_URL}/store", json=with_headline(payload))
         # 1.0 を超える値はバリデーションエラーになるべき
         assert response.status_code in [400, 422], f"1超のimportanceが受け入れられました: {response.status_code}"
 
@@ -3439,8 +3443,8 @@ class TestTodoMetadata:
             "metadata": metadata,
         }
         if client_or_none is None:
-            return requests.post(f"{BASE_URL}/store", json=payload)
-        return client_or_none.post("/store", json=payload)
+            return requests.post(f"{BASE_URL}/store", json=with_headline(payload))
+        return client_or_none.post("/store", json=with_headline(payload))
 
     # --- owner 自動補完 ---
 
@@ -3455,7 +3459,7 @@ class TestTodoMetadata:
             "tags": ["todo-meta-test"],
             "metadata": {},
         }
-        response = user_a_client.post("/store", json=payload)
+        response = user_a_client.post("/store", json=with_headline(payload))
         assert response.status_code == 200
         data = response.json()
         assert data.get("warnings", []) == []
@@ -3510,14 +3514,14 @@ class TestTodoMetadata:
 
     def test_non_todo_type_no_owner_requirement(self):
         """type=work など todo 以外は owner 未指定でも警告なし"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"work {uuid.uuid4()}",
             "type": "work",
             "scope": "project",
             "scope_id": "todo-meta-test",
             "category": "process",
             "tags": ["todo-meta-test"],
-        })
+        }))
         assert response.status_code == 200
         assert response.json().get("warnings", []) == []
 
@@ -3526,13 +3530,13 @@ class TestClassificationWarnings:
     """category・tags を指定しない保存への警告（本文からの推定で決めたことを書き手に知らせる）"""
 
     def _store(self, content, **extra):
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": content,
             "type": "work",
             "scope": "project",
             "scope_id": "classification-warning-test",
             **extra,
-        })
+        }))
         assert response.status_code == 200, response.text
         return response.json()
 
@@ -3601,20 +3605,20 @@ class TestClassificationWarnings:
 
     def test_unknown_category_still_rejected(self):
         """一覧に無い category は、警告ではなく 422 のまま"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": "一覧に無い分類", "type": "work", "scope": "project",
             "scope_id": "classification-warning-test", "category": "development-flow", "tags": ["x"],
-        })
+        }))
         assert response.status_code == 422
 
     def test_batch_returns_warnings_per_operation(self):
         """/batch でも、操作ごとに分類の警告を返す"""
-        response = requests.post(f"{BASE_URL}/batch", json={"operations": [
+        response = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [
             {"op": "store", "entry": {"content": "買い物に行く", "type": "work", "scope": "project",
                                       "scope_id": "classification-warning-test"}},
             {"op": "store", "entry": {"content": "買い物に行く", "type": "work", "scope": "project",
                                       "scope_id": "classification-warning-test", "category": "other", "tags": ["shopping"]}},
-        ]})
+        ]}))
         assert response.status_code == 200, response.text
         assert [len(r["warnings"]) for r in response.json()["results"]] == [2, 0]
 
@@ -3626,12 +3630,12 @@ class TestControlCharSanitization:
         """content 内の ANSI エスケープ（ESC=\\x1b）が除去される"""
         unique_id = str(uuid.uuid4())[:8]
         content = f"colored \x1b[31mred\x1b[0m text {unique_id}"
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": content,
             "type": "work",
             "scope": "project",
             "scope_id": "sanitize-test",
-        })
+        }))
         assert response.status_code == 200
         get_response = requests.get(f"{BASE_URL}/memory/{response.json()['id']}")
         stored = get_response.json()["content"]
@@ -3642,37 +3646,37 @@ class TestControlCharSanitization:
         """改行・タブは除去されず保持される"""
         unique_id = str(uuid.uuid4())[:8]
         content = f"line1\nline2\tcol {unique_id}"
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": content,
             "type": "work",
             "scope": "project",
             "scope_id": "sanitize-test",
-        })
+        }))
         assert response.status_code == 200
         get_response = requests.get(f"{BASE_URL}/memory/{response.json()['id']}")
         assert get_response.json()["content"] == content
 
     def test_control_chars_stripped_from_metadata(self):
         """metadata の文字列値からも制御文字が除去される"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"meta sanitize {uuid.uuid4()}",
             "type": "work",
             "scope": "project",
             "scope_id": "sanitize-test",
             "metadata": {"note": "a\x07b\x1bc"},
-        })
+        }))
         assert response.status_code == 200
         get_response = requests.get(f"{BASE_URL}/memory/{response.json()['id']}")
         assert get_response.json()["metadata"].get("note") == "abc"
 
     def test_store_response_has_warnings_field(self):
         """StoreResponse に warnings フィールドが常に存在する（後方互換）"""
-        response = requests.post(f"{BASE_URL}/store", json={
+        response = requests.post(f"{BASE_URL}/store", json=with_headline({
             "content": f"warnings field {uuid.uuid4()}",
             "type": "work",
             "scope": "project",
             "scope_id": "sanitize-test",
-        })
+        }))
         assert response.status_code == 200
         assert "warnings" in response.json()
         assert isinstance(response.json()["warnings"], list)
@@ -3692,7 +3696,7 @@ def _store(scope_id, content, type_="work", importance=0.5, tags=None, category=
         body["tags"] = tags
     if category:
         body["category"] = category
-    r = requests.post(f"{BASE_URL}/store", json=body)
+    r = requests.post(f"{BASE_URL}/store", json=with_headline(body))
     assert r.status_code == 200, r.text
     return r.json()["id"]
 
@@ -3831,7 +3835,7 @@ class TestTodoExpiry:
         body = {"content": f"todo 期限テスト {uuid.uuid4().hex[:8]}", "type": "todo", "scope": "project",
                 "scope_id": f"todo-expiry-{uuid.uuid4().hex[:8]}", "metadata": {"owner": "tester@example.com"}}
         body.update(extra)
-        r = requests.post(f"{BASE_URL}/store", json=body)
+        r = requests.post(f"{BASE_URL}/store", json=with_headline(body))
         assert r.status_code == 200, r.text
         return r.json()["id"]
 
@@ -3846,10 +3850,10 @@ class TestTodoExpiry:
 
     def test_done_starts_expiry_and_pending_clears_it(self):
         mid = self._todo()
-        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "done"}})
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"status": "done"}}))
         assert r.status_code == 200
         assert 29.9 < self._days_from_now(self._expiry(mid)) <= 30.0
-        requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "pending"}})
+        requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"status": "pending"}}))
         assert self._expiry(mid) is None
 
     def test_store_as_done_has_expiry(self):
@@ -3862,11 +3866,11 @@ class TestTodoExpiry:
 
     def test_other_patch_does_not_touch_todo_expiry(self):
         mid = self._todo()
-        requests.patch(f"{BASE_URL}/memory/{mid}", json={"importance": 0.9})
+        requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"importance": 0.9}))
         assert self._expiry(mid) is None
 
     def test_work_still_expires_in_30_days(self):
-        r = requests.post(f"{BASE_URL}/store", json={"content": "作業記録", "type": "work", "scope": "project", "scope_id": "todo-expiry-work"})
+        r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "作業記録", "type": "work", "scope": "project", "scope_id": "todo-expiry-work"}))
         assert 29.9 < self._days_from_now(self._expiry(r.json()["id"])) <= 30.0
 
     def test_pending_todo_listed_in_my_todos(self):
@@ -3885,7 +3889,7 @@ class TestProvenance:
         body = {"content": f"出どころテスト {uuid.uuid4().hex[:8]}", "type": "knowledge", "scope": "project",
                 "scope_id": f"prov-{uuid.uuid4().hex[:8]}"}
         body.update(extra)
-        r = requests.post(f"{BASE_URL}/store", json=body)
+        r = requests.post(f"{BASE_URL}/store", json=with_headline(body))
         return r
 
     def test_store_and_read_provenance(self):
@@ -3934,7 +3938,7 @@ class TestProvenance:
 
     def test_source_and_session_are_immutable(self):
         mid = self._store(source="manual", session_id="s1").json()["id"]
-        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"source": "import", "session_id": "s2", "importance": 0.7})
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"source": "import", "session_id": "s2", "importance": 0.7}))
         assert r.status_code == 200
         assert "source" in " ".join(r.json().get("warnings", []))
         m = requests.get(f"{BASE_URL}/memory/{mid}").json()
@@ -3943,17 +3947,17 @@ class TestProvenance:
 
 class TestRevisions:
     def _mem(self):
-        r = requests.post(f"{BASE_URL}/store", json={"content": "版1の本文", "type": "knowledge", "scope": "project",
+        r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "版1の本文", "type": "knowledge", "scope": "project",
                                                      "scope_id": f"rev-{uuid.uuid4().hex[:8]}", "provisional": True,
-                                                     "source_ref": "ref-1"})
+                                                     "source_ref": "ref-1"}))
         return r.json()["id"]
 
     def test_patch_keeps_previous_version(self):
         mid = self._mem()
-        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "版2の本文", "provisional": False, "source_ref": "ref-2"})
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"content": "版2の本文", "provisional": False, "source_ref": "ref-2"}))
         assert r.status_code == 200
         assert (r.json()["revision"], r.json()["provisional"]) == (2, False)
-        requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "版3の本文"})
+        requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"content": "版3の本文"}))
         cur = requests.get(f"{BASE_URL}/memory/{mid}").json()
         assert (cur["content"], cur["revision"], cur["source_ref"]) == ("版3の本文", 3, "ref-2")
         rev = requests.get(f"{BASE_URL}/memory/{mid}/revisions").json()
@@ -3968,14 +3972,14 @@ class TestRevisions:
 
     def test_failed_patch_does_not_add_revision(self):
         mid = self._mem()
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={}).status_code == 400
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": ""}).status_code in (400, 422)
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({})).status_code == 400
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"content": ""})).status_code in (400, 422)
         assert requests.get(f"{BASE_URL}/memory/{mid}/revisions").json()["revisions"] == []
 
     def test_revisions_404_and_deleted_with_memory(self):
         assert requests.get(f"{BASE_URL}/memory/nonexistent-id/revisions").status_code == 404
         mid = self._mem()
-        requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "版2"})
+        requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"content": "版2"}))
         assert requests.delete(f"{BASE_URL}/memory/{mid}").status_code == 200
         assert requests.get(f"{BASE_URL}/memory/{mid}/revisions").status_code == 404
 
@@ -3993,9 +3997,9 @@ def _entry(pid, content, **extra):
 class TestUpsertByKey:
     def test_same_key_updates_same_memory(self):
         pid = f"upsert-{uuid.uuid4().hex[:8]}"
-        r1 = requests.post(f"{BASE_URL}/store", json=_entry(pid, "版1", key="auto-summary:s1:topic", provisional=True, session_id="s1"))
+        r1 = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "版1", key="auto-summary:s1:topic", provisional=True, session_id="s1")))
         assert r1.status_code == 200 and r1.json()["created"] is True and r1.json()["revision"] == 1
-        r2 = requests.post(f"{BASE_URL}/store", json=_entry(pid, "版2", key="auto-summary:s1:topic", provisional=False))
+        r2 = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "版2", key="auto-summary:s1:topic", provisional=False)))
         assert r2.json()["id"] == r1.json()["id"]
         assert (r2.json()["created"], r2.json()["revision"]) == (False, 2)
         m = requests.get(f"{BASE_URL}/memory/{r1.json()['id']}").json()
@@ -4006,25 +4010,25 @@ class TestUpsertByKey:
     def test_retry_does_not_duplicate(self):
         pid = f"upsert-{uuid.uuid4().hex[:8]}"
         for _ in range(3):
-            requests.post(f"{BASE_URL}/store", json=_entry(pid, "同じ内容", key="k"))
+            requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "同じ内容", key="k")))
         assert requests.get(f"{BASE_URL}/search", params={"query": "*", "scope_id": pid}).json()["count"] == 1
 
     def test_key_is_scoped_by_scope_id(self):
-        a = requests.post(f"{BASE_URL}/store", json=_entry(f"upsert-{uuid.uuid4().hex[:8]}", "A", key="k")).json()["id"]
-        b = requests.post(f"{BASE_URL}/store", json=_entry(f"upsert-{uuid.uuid4().hex[:8]}", "B", key="k")).json()["id"]
+        a = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(f"upsert-{uuid.uuid4().hex[:8]}", "A", key="k"))).json()["id"]
+        b = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(f"upsert-{uuid.uuid4().hex[:8]}", "B", key="k"))).json()["id"]
         assert a != b
 
     def test_type_mismatch_is_409(self):
         pid = f"upsert-{uuid.uuid4().hex[:8]}"
-        requests.post(f"{BASE_URL}/store", json=_entry(pid, "知見", key="k"))
-        r = requests.post(f"{BASE_URL}/store", json=_entry(pid, "作業", key="k", type="work"))
+        requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "知見", key="k")))
+        r = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "作業", key="k", type="work")))
         assert r.status_code == 409
 
     def test_deprecated_key_holder_is_not_revived(self):
         pid = f"upsert-{uuid.uuid4().hex[:8]}"
-        old = requests.post(f"{BASE_URL}/store", json=_entry(pid, "古い", key="k")).json()["id"]
+        old = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "古い", key="k"))).json()["id"]
         requests.patch(f"{BASE_URL}/memory/{old}/deprecate", json={"deprecated": True})
-        new = requests.post(f"{BASE_URL}/store", json=_entry(pid, "新しい", key="k")).json()
+        new = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "新しい", key="k"))).json()
         assert new["created"] is True and new["id"] != old
         # 同じ key の有効な記憶があるので、古い方は復元できない
         assert requests.patch(f"{BASE_URL}/memory/{old}/deprecate", json={"deprecated": False}).status_code == 409
@@ -4032,40 +4036,40 @@ class TestUpsertByKey:
     def test_supersede_self_replaces_instead_of_updating(self):
         """結論が覆ったときは、同じ key でも supersedes で置き換える（新しい ID、古い方は廃止で経緯が残る）"""
         pid = f"upsert-{uuid.uuid4().hex[:8]}"
-        old = requests.post(f"{BASE_URL}/store", json=_entry(pid, "最初の結論", key="k")).json()["id"]
-        r = requests.post(f"{BASE_URL}/store", json=_entry(pid, "覆った結論", key="k", supersedes=[old])).json()
+        old = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "最初の結論", key="k"))).json()["id"]
+        r = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "覆った結論", key="k", supersedes=[old]))).json()
         assert r["created"] is True and r["id"] != old and r["superseded_ids"] == [old]
         assert requests.get(f"{BASE_URL}/memory/{old}").json()["superseded_by"] == r["id"]
 
     def test_source_and_session_kept_with_warning(self):
         pid = f"upsert-{uuid.uuid4().hex[:8]}"
-        mid = requests.post(f"{BASE_URL}/store", json=_entry(pid, "A", key="k", source="auto-summary", session_id="s1")).json()["id"]
-        r = requests.post(f"{BASE_URL}/store", json=_entry(pid, "B", key="k", source="manual", session_id="s2")).json()
+        mid = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "A", key="k", source="auto-summary", session_id="s1"))).json()["id"]
+        r = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "B", key="k", source="manual", session_id="s2"))).json()
         assert r["warnings"]
         m = requests.get(f"{BASE_URL}/memory/{mid}").json()
         assert (m["source"], m["session_id"]) == ("auto-summary", "s1")
 
     @pytest.mark.parametrize("bad", ["", "x" * 201])
     def test_key_length(self, bad):
-        assert requests.post(f"{BASE_URL}/store", json=_entry("upsert-len", "A", key=bad)).status_code == 422
+        assert requests.post(f"{BASE_URL}/store", json=with_headline(_entry("upsert-len", "A", key=bad))).status_code == 422
 
     def test_key_with_special_chars(self):
         pid = f"upsert-{uuid.uuid4().hex[:8]}"
         key = "auto-summary:セッション/話題 'quote' \"dq\" 🔥"
-        a = requests.post(f"{BASE_URL}/store", json=_entry(pid, "A", key=key)).json()["id"]
-        b = requests.post(f"{BASE_URL}/store", json=_entry(pid, "B", key=key)).json()["id"]
+        a = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "A", key=key))).json()["id"]
+        b = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "B", key=key))).json()["id"]
         assert a == b
 
 
 class TestBatch:
     def test_store_and_deprecate_in_one_transaction(self):
         pid = f"batch-{uuid.uuid4().hex[:8]}"
-        old = requests.post(f"{BASE_URL}/store", json=_entry(pid, "覆る前")).json()["id"]
-        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+        old = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "覆る前"))).json()["id"]
+        r = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [
             {"op": "store", "entry": _entry(pid, "新しい知見 1", key="t1")},
             {"op": "store", "entry": _entry(pid, "新しい知見 2", key="t2")},
             {"op": "deprecate", "id": old},
-        ]})
+        ]}))
         assert r.status_code == 200, r.text
         res = r.json()["results"]
         assert [x["op"] for x in res] == ["store", "store", "deprecate"] and r.json()["count"] == 3
@@ -4073,12 +4077,12 @@ class TestBatch:
 
     def test_failure_rolls_back_everything(self):
         pid = f"batch-{uuid.uuid4().hex[:8]}"
-        before = requests.post(f"{BASE_URL}/store", json=_entry(pid, "既存", key="t1")).json()["id"]
-        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+        before = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "既存", key="t1"))).json()["id"]
+        r = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [
             {"op": "store", "entry": _entry(pid, "上書きされるはず", key="t1")},
             {"op": "store", "entry": _entry(pid, "新規")},
             {"op": "deprecate", "id": "no-such-id"},
-        ]})
+        ]}))
         assert r.status_code == 404
         assert r.json()["detail"]["failed_index"] == 2
         # 1 件目の上書きも 2 件目の新規も残っていない
@@ -4088,19 +4092,19 @@ class TestBatch:
 
     def test_type_conflict_in_batch_reports_index(self):
         pid = f"batch-{uuid.uuid4().hex[:8]}"
-        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+        r = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [
             {"op": "store", "entry": _entry(pid, "A", key="k")},
             {"op": "store", "entry": _entry(pid, "B", key="k", type="work")},
-        ]})
+        ]}))
         assert r.status_code == 409 and r.json()["detail"]["failed_index"] == 1
         assert requests.get(f"{BASE_URL}/search", params={"query": "*", "scope_id": pid}).json()["count"] == 0
 
     def test_same_key_twice_in_batch_updates(self):
         pid = f"batch-{uuid.uuid4().hex[:8]}"
-        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+        r = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [
             {"op": "store", "entry": _entry(pid, "A", key="k")},
             {"op": "store", "entry": _entry(pid, "B", key="k")},
-        ]}).json()["results"]
+        ]})).json()["results"]
         assert r[0]["id"] == r[1]["id"] and (r[0]["created"], r[1]["created"]) == (True, False)
 
     @pytest.mark.parametrize("ops,status", [
@@ -4110,16 +4114,16 @@ class TestBatch:
         ([{"op": "delete", "id": "x"}], 422),
     ])
     def test_invalid_requests(self, ops, status):
-        assert requests.post(f"{BASE_URL}/batch", json={"operations": ops}).status_code == status
+        assert requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": ops})).status_code == status
 
     def test_max_operations(self):
         pid = f"batch-{uuid.uuid4().hex[:8]}"
         ok = [{"op": "store", "entry": _entry(pid, f"件 {i}")} for i in range(50)]
-        assert requests.post(f"{BASE_URL}/batch", json={"operations": ok}).status_code == 200
-        assert requests.post(f"{BASE_URL}/batch", json={"operations": ok + ok[:1]}).status_code == 422
+        assert requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": ok})).status_code == 200
+        assert requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": ok + ok[:1]})).status_code == 422
 
     def test_invalid_entry_in_batch(self):
-        r = requests.post(f"{BASE_URL}/batch", json={"operations": [{"op": "store", "entry": _entry("batch-x", "   ")}]})
+        r = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [{"op": "store", "entry": _entry("batch-x", "   ")}]}))
         assert r.status_code == 422 and r.json()["detail"]["failed_index"] == 0   # /store と同じく空の本文は 422
 
 
@@ -4130,8 +4134,8 @@ class TestBatch:
 class TestContextPost:
     def _seed(self):
         pid = f"ctxpost-{uuid.uuid4().hex[:8]}"
-        mid = requests.post(f"{BASE_URL}/store", json={"content": "署名付きクッキーで配信を保護する", "type": "decision",
-                                                      "scope": "project", "scope_id": pid}).json()["id"]
+        mid = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "署名付きクッキーで配信を保護する", "type": "decision",
+                                                      "scope": "project", "scope_id": pid})).json()["id"]
         return pid, mid
 
     def test_post_matches_get(self):
@@ -4163,8 +4167,8 @@ class TestContextPost:
         pid, _ = self._seed()
         r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "zzzqqq", "debug": "true"}).json()
         assert r["project_decisions"] == []
-        sec = requests.post(f"{BASE_URL}/store", json={"content": "認証の話", "type": "decision", "scope": "project", "scope_id": pid,
-                                                      "category": "security", "tags": ["auth"]}).json()["id"]
+        sec = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "認証の話", "type": "decision", "scope": "project", "scope_id": pid,
+                                                      "category": "security", "tags": ["auth"]})).json()["id"]
         r = requests.get(f"{BASE_URL}/context/{pid}", params={"query": "zzzqqq", "category": "security", "debug": "true"}).json()
         m = r["project_decisions"][0]
         assert (m["id"], m["score"], m["matched_terms"]) == (sec, 5.0, [])
@@ -4172,8 +4176,8 @@ class TestContextPost:
 
 class TestContextMyTodos:
     def _todo(self, pid, content, owner, status="pending"):
-        return requests.post(f"{BASE_URL}/store", json={"content": content, "type": "todo", "scope": "project", "scope_id": pid,
-                                                        "metadata": {"owner": owner, "status": status}}).json()["id"]
+        return requests.post(f"{BASE_URL}/store", json=with_headline({"content": content, "type": "todo", "scope": "project", "scope_id": pid,
+                                                        "metadata": {"owner": owner, "status": status}})).json()["id"]
 
     def test_only_my_pending_matching_todos(self):
         pid = f"ctxtodo-{uuid.uuid4().hex[:8]}"
@@ -4214,8 +4218,8 @@ class TestContextBudget:
     """トークン予算を超える記憶があっても、層が空にならない（以前は超えた時点で残りを打ち切っていた）"""
 
     def _dec(self, pid, content, importance):
-        return requests.post(f"{BASE_URL}/store", json={"content": content, "type": "decision", "scope": "project",
-                                                        "scope_id": pid, "importance": importance}).json()["id"]
+        return requests.post(f"{BASE_URL}/store", json=with_headline({"content": content, "type": "decision", "scope": "project",
+                                                        "scope_id": pid, "importance": importance})).json()["id"]
 
     def test_long_memory_is_truncated_not_dropped(self):
         pid = f"budget-{uuid.uuid4().hex[:8]}"
@@ -4259,7 +4263,7 @@ class TestContextBudgetSummary:
     def _dec(self, pid, content, **extra):
         body = {"content": content, "type": "decision", "scope": "project", "scope_id": pid}
         body.update(extra)
-        return requests.post(f"{BASE_URL}/store", json=body).json()["id"]
+        return requests.post(f"{BASE_URL}/store", json=with_headline(body)).json()["id"]
 
     LONG = "署名付きクッキーの決定。" + "経緯と理由を詳しく書いた文章。" * 400
 
@@ -4295,7 +4299,7 @@ class TestContextBudgetSummary:
         b = self._dec(pid, "本文")
         get = lambda i: requests.get(f"{BASE_URL}/memory/{i}").json()["summary_source"]
         assert (get(a), get(b)) == ("writer", "auto")
-        requests.patch(f"{BASE_URL}/memory/{b}", json={"summary": "あとから書いた要約"})
+        requests.patch(f"{BASE_URL}/memory/{b}", json=with_headline({"summary": "あとから書いた要約"}))
         assert get(b) == "writer"
 
     def test_upsert_without_summary_resets_to_auto(self):
@@ -4315,7 +4319,7 @@ class TestReviewFlag:
         body = {"content": f"要確認テスト {uuid.uuid4().hex[:8]} 署名付きクッキー", "type": type_, "scope": "project",
                 "scope_id": f"review-{uuid.uuid4().hex[:8]}"}
         body.update(extra)
-        return requests.post(f"{BASE_URL}/store", json=body).json()["id"]
+        return requests.post(f"{BASE_URL}/store", json=with_headline(body)).json()["id"]
 
     def get(self, mid):
         return requests.get(f"{BASE_URL}/memory/{mid}").json()
@@ -4356,17 +4360,17 @@ class TestReviewFlag:
     def test_patch_clears_and_sets_flag(self):
         mid = self._mem()
         requests.post(f"{BASE_URL}/memory/{mid}/feedback", json={"verdict": "stale", "reason": "r"})
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"review_flag": None}).status_code == 200
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"review_flag": None})).status_code == 200
         m = self.get(mid)
         assert (m["review_flag"], m["review_reason"]) == (None, None)
-        requests.patch(f"{BASE_URL}/memory/{mid}", json={"review_flag": "needs_review", "review_reason": "手で付けた"})
+        requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"review_flag": "needs_review", "review_reason": "手で付けた"}))
         assert self.get(mid)["review_reason"] == "手で付けた"
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"review_flag": "other"}).status_code == 422
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"review_flag": "other"})).status_code == 422
 
     def test_patch_without_review_flag_keeps_it(self):
         mid = self._mem()
         requests.post(f"{BASE_URL}/memory/{mid}/feedback", json={"verdict": "stale", "reason": "r"})
-        requests.patch(f"{BASE_URL}/memory/{mid}", json={"importance": 0.7})
+        requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"importance": 0.7}))
         assert self.get(mid)["review_flag"] == "needs_review"
 
     def test_context_returns_flag(self):
@@ -4395,14 +4399,14 @@ class TestAutoChangesSummary:
         pid = f"autochg-{uuid.uuid4().hex[:8]}"
         H = {"X-ISAC-Actor": f"auto-summary-test-{uuid.uuid4().hex[:6]}"}
         actor = H["X-ISAC-Actor"]
-        a = requests.post(f"{BASE_URL}/store", json=_entry(pid, "A", key="k"), headers=H).json()["id"]
-        requests.post(f"{BASE_URL}/store", json=_entry(pid, "A2", key="k"), headers=H)                 # 上書き
-        requests.post(f"{BASE_URL}/store", json=_entry(pid, "B", supersedes=[a]), headers=H)            # 置き換え（a を廃止）
-        requests.post(f"{BASE_URL}/batch", json={"operations": [
+        a = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "A", key="k")), headers=H).json()["id"]
+        requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "A2", key="k")), headers=H)                 # 上書き
+        requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "B", supersedes=[a])), headers=H)            # 置き換え（a を廃止）
+        requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [
             {"op": "store", "entry": _entry(pid, "C")},
             {"op": "store", "entry": _entry(pid, "B2", key="k2")},
-        ]}, headers=H)
-        c = requests.post(f"{BASE_URL}/store", json=_entry(pid, "D")).json()["id"]                       # 人（ヘッダなし）
+        ]}), headers=H)
+        c = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "D"))).json()["id"]                       # 人（ヘッダなし）
         requests.post(f"{BASE_URL}/memory/{c}/feedback", json={"verdict": "stale", "reason": "r"}, headers=H)
         requests.patch(f"{BASE_URL}/memory/{c}/deprecate", json={"deprecated": True}, headers=H)
         r = requests.get(f"{BASE_URL}/auto-changes/summary", params={"since": since, "actor": actor}).json()
@@ -4414,7 +4418,7 @@ class TestAutoChangesSummary:
 
     def test_invalid_actor_header_is_ignored(self):
         since = _since()
-        requests.post(f"{BASE_URL}/store", json=_entry(f"autochg-{uuid.uuid4().hex[:8]}", "X"), headers={"X-ISAC-Actor": "Bad Actor!"})
+        requests.post(f"{BASE_URL}/store", json=with_headline(_entry(f"autochg-{uuid.uuid4().hex[:8]}", "X")), headers={"X-ISAC-Actor": "Bad Actor!"})
         r = requests.get(f"{BASE_URL}/auto-changes/summary", params={"since": since, "actor": "Bad Actor!"}).json()
         assert r["counts"]["stored"] == 0
 
@@ -4422,7 +4426,7 @@ class TestAutoChangesSummary:
 class TestSearchNoFallback:
     def test_fallback_false_returns_empty_when_no_match(self):
         pid = f"nofb-{uuid.uuid4().hex[:8]}"
-        mid = requests.post(f"{BASE_URL}/store", json={"content": "署名付きクッキーの決定", "type": "decision", "scope": "project", "scope_id": pid}).json()["id"]
+        mid = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "署名付きクッキーの決定", "type": "decision", "scope": "project", "scope_id": pid})).json()["id"]
         get = lambda q, **p: [m["id"] for m in requests.get(f"{BASE_URL}/search", params={"query": q, "scope_id": pid, **p}).json()["memories"]]
         assert get("zzzqqq") == [mid]                         # 既定は重要度順の一覧
         assert get("zzzqqq", fallback="false") == []          # 一致なしなら空
@@ -4440,9 +4444,9 @@ class TestAutoChangesAudit:
         H = {"X-ISAC-Actor": actor}
         since = _since()
         pid = f"audit-{uuid.uuid4().hex[:8]}"
-        old = requests.post(f"{BASE_URL}/store", json=_entry(pid, "古い知見")).json()["id"]
-        new = requests.post(f"{BASE_URL}/store", json=_entry(pid, "新しい知見", supersedes=[old]), headers=H).json()["id"]
-        dec = requests.post(f"{BASE_URL}/store", json=_entry(pid, "人の決定", type="decision")).json()["id"]
+        old = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "古い知見"))).json()["id"]
+        new = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "新しい知見", supersedes=[old])), headers=H).json()["id"]
+        dec = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(pid, "人の決定", type="decision"))).json()["id"]
         requests.post(f"{BASE_URL}/memory/{dec}/feedback", json={"verdict": "stale", "reason": "今と合わない"}, headers=H)
         return actor, since, pid, old, new, dec
 
@@ -4491,9 +4495,9 @@ class TestAutoChangesAudit:
         actor = f"audit-test-{uuid.uuid4().hex[:6]}"
         H = {"X-ISAC-Actor": actor}
         since = _since()
-        g = requests.post(f"{BASE_URL}/store", json={"content": "全体共有のツールの知見", "type": "knowledge", "scope": "global", "key": f"k-{actor}"}, headers=H).json()["id"]
-        requests.post(f"{BASE_URL}/store", json={"content": "全体共有のツールの知見（上書き）", "type": "knowledge", "scope": "global", "key": f"k-{actor}"}, headers=H)
-        p = requests.post(f"{BASE_URL}/store", json=_entry(f"audit-{uuid.uuid4().hex[:8]}", "プロジェクトの知見"), headers=H).json()["id"]
+        g = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "全体共有のツールの知見", "type": "knowledge", "scope": "global", "key": f"k-{actor}"}), headers=H).json()["id"]
+        requests.post(f"{BASE_URL}/store", json=with_headline({"content": "全体共有のツールの知見（上書き）", "type": "knowledge", "scope": "global", "key": f"k-{actor}"}), headers=H)
+        p = requests.post(f"{BASE_URL}/store", json=with_headline(_entry(f"audit-{uuid.uuid4().hex[:8]}", "プロジェクトの知見")), headers=H).json()["id"]
         listed = requests.get(f"{BASE_URL}/auto-changes", params={"since": since, "actor": actor}).json()["changes"]
         assert {(c["kind"], c["audit_kind"], c["scope"], c["memory_id"]) for c in listed} == {
             ("stored", "global_stored", "global", g), ("updated", "global_stored", "global", g), ("stored", "stored", "project", p)}
@@ -4521,8 +4525,8 @@ class TestAutoChangesAudit:
 
 class TestPatchMetadataIgnored:
     def _todo(self):
-        r = requests.post(f"{BASE_URL}/store", json={"content": f"PATCH テスト {uuid.uuid4().hex[:8]}", "type": "todo", "scope": "project",
-                                                     "scope_id": f"patchmeta-{uuid.uuid4().hex[:8]}", "metadata": {"owner": "me@example.com"}})
+        r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": f"PATCH テスト {uuid.uuid4().hex[:8]}", "type": "todo", "scope": "project",
+                                                     "scope_id": f"patchmeta-{uuid.uuid4().hex[:8]}", "metadata": {"owner": "me@example.com"}}))
         return r.json()["id"]
 
     def meta(self, mid):
@@ -4530,7 +4534,7 @@ class TestPatchMetadataIgnored:
 
     def test_mixed_keys_apply_allowed_and_report_ignored(self):
         mid = self._todo()
-        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "done", "owner": "other@example.com", "testkey": 1}})
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"status": "done", "owner": "other@example.com", "testkey": 1}}))
         assert r.status_code == 200
         body = r.json()
         assert body["ignored_fields"] == ["metadata.owner", "metadata.testkey"]
@@ -4541,7 +4545,7 @@ class TestPatchMetadataIgnored:
     def test_only_ignored_keys_is_400_and_unchanged(self):
         mid = self._todo()
         before = requests.get(f"{BASE_URL}/memory/{mid}").json()
-        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"owner": "other@example.com"}})
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"owner": "other@example.com"}}))
         assert r.status_code == 400
         d = r.json()["detail"]
         assert d["ignored_fields"] == ["metadata.owner"] and "status" in d["updatable_metadata_keys"]
@@ -4550,27 +4554,27 @@ class TestPatchMetadataIgnored:
 
     def test_ignored_keys_with_other_update_is_200(self):
         mid = self._todo()
-        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"importance": 0.9, "metadata": {"owner": "x@example.com"}})
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"importance": 0.9, "metadata": {"owner": "x@example.com"}}))
         assert r.status_code == 200 and r.json()["ignored_fields"] == ["metadata.owner"] and r.json()["importance"] == 0.9
 
     def test_allowed_only_has_no_ignored_fields(self):
         mid = self._todo()
-        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "done", "completed_at": "2026-12-01T00:00:00", "priority": "high", "due_date": "2026-12-31"}})
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"status": "done", "completed_at": "2026-12-01T00:00:00", "priority": "high", "due_date": "2026-12-31"}}))
         assert r.status_code == 200 and "ignored_fields" not in r.json()
         assert self.meta(mid)["priority"] == "high"
 
     @pytest.mark.parametrize("bad", ["finished", "", None, 1])
     def test_invalid_todo_status_is_422(self, bad):
         mid = self._todo()
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": bad}}).status_code == 422
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"status": bad}})).status_code == 422
         assert self.meta(mid)["status"] == "pending"
 
     def test_status_not_validated_for_non_todo(self):
-        mid = requests.post(f"{BASE_URL}/store", json={"content": "知見", "type": "knowledge", "scope": "project", "scope_id": "patchmeta-k"}).json()["id"]
-        assert requests.patch(f"{BASE_URL}/memory/{mid}", json={"metadata": {"status": "anything"}}).status_code == 200
+        mid = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "知見", "type": "knowledge", "scope": "project", "scope_id": "patchmeta-k"})).json()["id"]
+        assert requests.patch(f"{BASE_URL}/memory/{mid}", json=with_headline({"metadata": {"status": "anything"}})).status_code == 200
 
     def test_empty_metadata_is_400(self):
-        assert requests.patch(f"{BASE_URL}/memory/{self._todo()}", json={"metadata": {}}).status_code == 400
+        assert requests.patch(f"{BASE_URL}/memory/{self._todo()}", json=with_headline({"metadata": {}})).status_code == 400
 
 
 class TestContextExcludesEditLogs:
@@ -4578,11 +4582,11 @@ class TestContextExcludesEditLogs:
 
     def test_edit_logs_excluded_by_default(self):
         pid = f"editlog-{uuid.uuid4().hex[:8]}"
-        new = requests.post(f"{BASE_URL}/store", json={"content": "ドキュメント: ワークツリー.md を編集", "type": "work", "scope": "project",
-                                                     "scope_id": pid, "source": "hook:post-edit", "metadata": {"action": "edit"}}).json()["id"]
-        old = requests.post(f"{BASE_URL}/store", json={"content": "Python: ワークツリー.py を編集", "type": "work", "scope": "project",
-                                                     "scope_id": pid, "metadata": {"action": "edit"}}).json()["id"]   # source が付く前の形
-        real = requests.post(f"{BASE_URL}/store", json={"content": "ワークツリーの片付けを自動化した", "type": "work", "scope": "project", "scope_id": pid}).json()["id"]
+        new = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "ドキュメント: ワークツリー.md を編集", "type": "work", "scope": "project",
+                                                     "scope_id": pid, "source": "hook:post-edit", "metadata": {"action": "edit"}})).json()["id"]
+        old = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "Python: ワークツリー.py を編集", "type": "work", "scope": "project",
+                                                     "scope_id": pid, "metadata": {"action": "edit"}})).json()["id"]   # source が付く前の形
+        real = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "ワークツリーの片付けを自動化した", "type": "work", "scope": "project", "scope_id": pid})).json()["id"]
         ids = lambda **p: {m["id"] for m in requests.post(f"{BASE_URL}/context/{pid}", json={"query": "ワークツリー", **p}).json()["project_recent"]}
         assert ids() == {real}
         assert ids(include_edit_logs=True) == {real, new, old}
@@ -4594,8 +4598,8 @@ class TestContextExcludesEditLogs:
 
     def test_non_edit_work_with_other_action_is_kept(self):
         pid = f"editlog-{uuid.uuid4().hex[:8]}"
-        mid = requests.post(f"{BASE_URL}/store", json={"content": "ワークツリーのデプロイ", "type": "work", "scope": "project", "scope_id": pid,
-                                                     "metadata": {"action": "deploy"}}).json()["id"]
+        mid = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "ワークツリーのデプロイ", "type": "work", "scope": "project", "scope_id": pid,
+                                                     "metadata": {"action": "deploy"}})).json()["id"]
         r = requests.post(f"{BASE_URL}/context/{pid}", json={"query": "ワークツリー"}).json()["project_recent"]
         assert [m["id"] for m in r] == [mid]
 
@@ -4611,8 +4615,8 @@ class TestReadAuthorization:
     def setup(self, admin_client, user_a_client, user_b_client, project_with_user_a):
         """user_a だけがメンバーのプロジェクトに、管理者が記憶を 1 件入れる（user_b はどのプロジェクトのメンバーでもない）"""
         marker = f"authz{uuid.uuid4().hex[:10]}"
-        r = admin_client.post("/store", json={"content": f"秘密の決定 {marker}", "type": "decision", "tags": ["authz-tag"],
-                                              "scope": "project", "scope_id": project_with_user_a})
+        r = admin_client.post("/store", json=with_headline({"content": f"秘密の決定 {marker}", "type": "decision", "tags": ["authz-tag"],
+                                              "scope": "project", "scope_id": project_with_user_a}))
         assert r.status_code == 200, r.text
         return {"project": project_with_user_a, "marker": marker, "id": r.json()["id"],
                 "admin": admin_client, "a": user_a_client, "b": user_b_client}
@@ -4640,7 +4644,7 @@ class TestReadAuthorization:
 
     def test_global_is_readable_by_everyone(self, setup):
         marker = f"authzglobal{uuid.uuid4().hex[:8]}"
-        r = setup["admin"].post("/store", json={"content": f"全体の知見 {marker}", "type": "knowledge", "scope": "global"})
+        r = setup["admin"].post("/store", json=with_headline({"content": f"全体の知見 {marker}", "type": "knowledge", "scope": "global"}))
         assert r.status_code == 200
         assert len(self._search(setup["b"], marker)) == 1
 
@@ -4704,8 +4708,8 @@ class TestReadAuthorization:
     def test_auto_changes_only_readable(self, setup):
         actor = f"test-actor-{uuid.uuid4().hex[:6]}"
         r = requests.post(f"{BASE_URL}/store", headers={"X-API-Key": setup["admin"].api_key, "X-ISAC-Actor": actor},
-                          json={"content": f"自動の記録 {setup['marker']}", "type": "work",
-                                "scope": "project", "scope_id": setup["project"]})
+                          json=with_headline({"content": f"自動の記録 {setup['marker']}", "type": "work",
+                                "scope": "project", "scope_id": setup["project"]}))
         assert r.status_code == 200
         params = {"since": "2000-01-01T00:00:00", "actor": actor}
         assert setup["b"].get("/auto-changes", params=params).json()["count"] == 0
@@ -4730,17 +4734,17 @@ class TestSharedScopeWrite:
 
     def test_write_own_team(self, team_user):
         team, client = team_user
-        assert client.post("/store", json={"content": "チームの知見", "type": "knowledge", "scope": "team"}).status_code == 200
+        assert client.post("/store", json=with_headline({"content": "チームの知見", "type": "knowledge", "scope": "team"})).status_code == 200
 
     def test_cannot_write_other_team(self, team_user):
         _, client = team_user
-        r = client.post("/store", json={"content": "よそのチーム", "type": "knowledge", "scope": "team", "scope_id": "other-team"})
+        r = client.post("/store", json=with_headline({"content": "よそのチーム", "type": "knowledge", "scope": "team", "scope_id": "other-team"}))
         assert r.status_code == 403
 
     def test_team_memory_hidden_from_other_users(self, team_user, user_b_client):
         team, client = team_user
         marker = f"authzteam{uuid.uuid4().hex[:8]}"
-        assert client.post("/store", json={"content": f"チームだけ {marker}", "type": "knowledge", "scope": "team"}).status_code == 200
+        assert client.post("/store", json=with_headline({"content": f"チームだけ {marker}", "type": "knowledge", "scope": "team"})).status_code == 200
         found = lambda c: [m for m in c.get("/search", params={"query": marker, "fallback": "false"}).json()["memories"]
                            if marker in m["content"]]
         assert found(user_b_client) == []
@@ -4752,11 +4756,11 @@ class TestSharedScopeWrite:
         assert r.status_code == 200, r.text
         from conftest import APIClient
         viewer = APIClient(api_key=r.json()["api_key"])
-        assert viewer.post("/store", json={"content": "x", "type": "knowledge", "scope": "global"}).status_code == 403
+        assert viewer.post("/store", json=with_headline({"content": "x", "type": "knowledge", "scope": "global"})).status_code == 403
 
     def test_member_can_write_global(self, user_b_client):
         """一般のメンバーは全体共有に書ける（自動要約がプロジェクトをまたぐ知見を global に保存するため）"""
-        assert user_b_client.post("/store", json={"content": "全体の知見", "type": "knowledge", "scope": "global"}).status_code == 200
+        assert user_b_client.post("/store", json=with_headline({"content": "全体の知見", "type": "knowledge", "scope": "global"})).status_code == 200
 
 
 class TestCandidatePressure:
@@ -4766,7 +4770,7 @@ class TestCandidatePressure:
     """
 
     def test_search_records_pressure(self):
-        requests.post(f"{BASE_URL}/store", json={"content": "候補の記録のテスト", "type": "knowledge", "scope": "global"})
+        requests.post(f"{BASE_URL}/store", json=with_headline({"content": "候補の記録のテスト", "type": "knowledge", "scope": "global"}))
         assert requests.get(f"{BASE_URL}/search", params={"query": "候補"}).status_code == 200
         p = requests.get(f"{BASE_URL}/health").json()["candidate_pressure"]
         assert p["search"]["cap"] == 5000
@@ -4775,7 +4779,7 @@ class TestCandidatePressure:
 
     def test_context_records_each_tier(self):
         project = f"cand-{uuid.uuid4().hex[:8]}"
-        requests.post(f"{BASE_URL}/store", json={"content": "最近の作業", "type": "work", "scope": "project", "scope_id": project})
+        requests.post(f"{BASE_URL}/store", json=with_headline({"content": "最近の作業", "type": "work", "scope": "project", "scope_id": project}))
         assert requests.post(f"{BASE_URL}/context/{project}", json={"query": "作業"}).status_code == 200
         p = requests.get(f"{BASE_URL}/health").json()["candidate_pressure"]
         assert p["context:project_recent"]["cap"] == 2000
@@ -4784,7 +4788,7 @@ class TestCandidatePressure:
     def test_health_does_not_leak_project_names(self):
         """/health は認証なしで読めるので、プロジェクト名を載せない（ログにだけ出す）"""
         project = f"secretname-{uuid.uuid4().hex[:8]}"
-        requests.post(f"{BASE_URL}/store", json={"content": "x", "type": "work", "scope": "project", "scope_id": project})
+        requests.post(f"{BASE_URL}/store", json=with_headline({"content": "x", "type": "work", "scope": "project", "scope_id": project}))
         requests.post(f"{BASE_URL}/context/{project}", json={"query": "x"})
         requests.get(f"{BASE_URL}/search", params={"query": "x", "scope_id": project})
         assert project not in requests.get(f"{BASE_URL}/health").text
@@ -4801,8 +4805,8 @@ class TestOthersMemories:
     def setup(self, admin_client, user_a_client, user_b_client, project_with_both_users):
         """user_a と user_b がどちらもメンバーのプロジェクトに、user_a が記憶を書く"""
         key = f"others-{uuid.uuid4().hex[:8]}"
-        r = user_a_client.post("/store", json={"content": "A さんの知見", "type": "knowledge", "key": key,
-                                               "scope": "project", "scope_id": project_with_both_users})
+        r = user_a_client.post("/store", json=with_headline({"content": "A さんの知見", "type": "knowledge", "key": key,
+                                               "scope": "project", "scope_id": project_with_both_users}))
         assert r.status_code == 200, r.text
         return {"project": project_with_both_users, "id": r.json()["id"], "key": key,
                 "admin": admin_client, "a": user_a_client, "b": user_b_client}
@@ -4812,7 +4816,7 @@ class TestOthersMemories:
         return m["content"] == "A さんの知見" and not m.get("deprecated")
 
     def test_patch_others_403(self, setup):
-        assert setup["b"].patch(f"/memory/{setup['id']}", json={"content": "B が書き換え"}).status_code == 403
+        assert setup["b"].patch(f"/memory/{setup['id']}", json=with_headline({"content": "B が書き換え"})).status_code == 403
         assert self._alive(setup)
 
     def test_delete_others_403(self, setup):
@@ -4824,38 +4828,38 @@ class TestOthersMemories:
         assert self._alive(setup)
 
     def test_batch_deprecate_others_403_and_rolls_back(self, setup):
-        r = setup["b"].post("/batch", json={"operations": [
+        r = setup["b"].post("/batch", json=with_headline({"operations": [
             {"op": "store", "entry": {"content": "B の記憶", "type": "work", "scope": "project", "scope_id": setup["project"]}},
-            {"op": "deprecate", "id": setup["id"]}]})
+            {"op": "deprecate", "id": setup["id"]}]}))
         assert r.status_code == 403
         assert r.json()["detail"]["failed_index"] == 1
         assert self._alive(setup)
 
     def test_supersedes_others_is_skipped(self, setup):
-        r = setup["b"].post("/store", json={"content": "B の新しい知見", "type": "knowledge", "scope": "project",
-                                            "scope_id": setup["project"], "supersedes": [setup["id"]]})
+        r = setup["b"].post("/store", json=with_headline({"content": "B の新しい知見", "type": "knowledge", "scope": "project",
+                                            "scope_id": setup["project"], "supersedes": [setup["id"]]}))
         assert r.status_code == 200
         assert r.json()["skipped_supersedes"] == [{"id": setup["id"], "reason": "permission_denied"}]
         assert self._alive(setup)
 
     def test_upsert_others_key_403(self, setup):
         """同じ key で保存しても、他人の記憶は上書きしない（自動要約の key 付きの保存がこの経路）"""
-        r = setup["b"].post("/store", json={"content": "B が key で上書き", "type": "knowledge", "key": setup["key"],
-                                            "scope": "project", "scope_id": setup["project"]})
+        r = setup["b"].post("/store", json=with_headline({"content": "B が key で上書き", "type": "knowledge", "key": setup["key"],
+                                            "scope": "project", "scope_id": setup["project"]}))
         assert r.status_code == 403
         assert self._alive(setup)
 
     def test_owner_can_edit_own(self, setup):
-        assert setup["a"].patch(f"/memory/{setup['id']}", json={"content": "A が直した"}).status_code == 200
+        assert setup["a"].patch(f"/memory/{setup['id']}", json=with_headline({"content": "A が直した"})).status_code == 200
 
     def test_admin_can_deprecate_others(self, setup):
         assert setup["admin"].patch(f"/memory/{setup['id']}/deprecate", json={"deprecated": True}).status_code == 200
 
     def test_non_member_gets_404_not_403(self, admin_client, user_b_client, project_with_user_a):
         """メンバーでないプロジェクトの記憶は、更新・削除・廃止でも存在しない記憶と同じ 404（あることを知らせない）"""
-        mid = admin_client.post("/store", json={"content": "x", "type": "work", "scope": "project",
-                                                "scope_id": project_with_user_a}).json()["id"]
-        assert user_b_client.patch(f"/memory/{mid}", json={"content": "y"}).status_code == 404
+        mid = admin_client.post("/store", json=with_headline({"content": "x", "type": "work", "scope": "project",
+                                                "scope_id": project_with_user_a})).json()["id"]
+        assert user_b_client.patch(f"/memory/{mid}", json=with_headline({"content": "y"})).status_code == 404
         assert user_b_client.delete(f"/memory/{mid}").status_code == 404
         assert user_b_client.patch(f"/memory/{mid}/deprecate", json={"deprecated": True}).status_code == 404
 
@@ -4864,5 +4868,138 @@ class TestTeamScopeWithoutTeam:
     """チームに入っていない利用者は、team スコープに書けない（scope_id を指定しても）"""
 
     def test_user_without_team_cannot_write_team(self, user_b_client):
-        r = user_b_client.post("/store", json={"content": "x", "type": "knowledge", "scope": "team", "scope_id": "some-team"})
+        r = user_b_client.post("/store", json=with_headline({"content": "x", "type": "knowledge", "scope": "team", "scope_id": "some-team"}))
         assert r.status_code == 403
+
+
+class TestHeadlineRequired:
+    """見出し（headline）: todo 以外の保存と、本文を変える PATCH では必須（docs/MEMORY_SERVICE.md）。
+
+    ここでは with_headline を使わず、見出しを明示して送る（無いときに断られることを確かめるため）。
+    """
+
+    GUIDANCE_WORDS = ("headline", "見出し", "何について", "どんなときに要るか", "答え", "80 文字", "1 行")
+
+    def _scope(self):
+        return f"headline-{uuid.uuid4().hex[:8]}"
+
+    def _body(self, scope_id, content="見出しのテストの本文", **extra):
+        return {"content": content, "type": "knowledge", "scope": "project", "scope_id": scope_id, "category": "other", "tags": ["t"], **extra}
+
+    def _count(self, scope_id):
+        return requests.get(f"{BASE_URL}/memories", params={"scope_id": scope_id}).json()["total"]
+
+    def _assert_guidance(self, response):
+        text = json.dumps(response.json()["detail"], ensure_ascii=False)
+        for word in self.GUIDANCE_WORDS:
+            assert word in text, f"detail に「{word}」が無い: {text}"
+
+    @pytest.mark.parametrize("type_", ["knowledge", "decision", "work"])
+    def test_store_without_headline_is_422_with_guidance(self, type_):
+        sid = self._scope()
+        r = requests.post(f"{BASE_URL}/store", json=self._body(sid, type=type_))
+        assert r.status_code == 422
+        self._assert_guidance(r)
+        assert requests.post(f"{BASE_URL}/store", json=self._body(sid, type=type_, headline=None)).status_code == 422
+        assert self._count(sid) == 0
+
+    @pytest.mark.parametrize("bad", ["", "   ", "あ" * 81, "1 行目\n2 行目", "改行\r入り", "NEL\u0085入り", "行区切り\u2028入り", "段落区切り\u2029入り", "\x01\x02"])
+    def test_store_with_invalid_headline_is_422_with_guidance(self, bad):
+        sid = self._scope()
+        r = requests.post(f"{BASE_URL}/store", json=self._body(sid, headline=bad))
+        assert r.status_code == 422
+        self._assert_guidance(r)
+        assert self._count(sid) == 0
+
+    @pytest.mark.parametrize("bad", [5, ["見出し"], {"a": 1}, True])
+    def test_store_with_non_string_headline_is_422(self, bad):
+        """文字列でない見出しは、ほかの項目と同じ形の入力の誤り（loc に headline）"""
+        sid = self._scope()
+        r = requests.post(f"{BASE_URL}/store", json=self._body(sid, headline=bad))
+        assert r.status_code == 422
+        assert r.json()["detail"][0]["loc"] == ["body", "headline"]
+        assert self._count(sid) == 0
+
+    @pytest.mark.parametrize("headline,stored", [
+        ("x", "x"), ("あ" * 80, "あ" * 80), ("😀" * 80, "😀" * 80), ("  前後の空白  ", "前後の空白"),
+        ("'\"<b>&amp;</b> \\ % _ 日本語 😀", "'\"<b>&amp;</b> \\ % _ 日本語 😀"), ("制御\x01文字\x7f", "制御文字"),
+    ])
+    def test_store_with_valid_headline(self, headline, stored):
+        sid = self._scope()
+        r = requests.post(f"{BASE_URL}/store", json=self._body(sid, headline=headline))
+        assert r.status_code == 200, r.text[:300]
+        assert requests.get(f"{BASE_URL}/memory/{r.json()['id']}").json()["headline"] == stored
+
+    def test_todo_without_headline_is_stored(self):
+        sid = self._scope()
+        r = requests.post(f"{BASE_URL}/store", json=self._body(sid, type="todo", metadata={"owner": "headline-tester"}))
+        assert r.status_code == 200, r.text[:300]
+        assert requests.get(f"{BASE_URL}/memory/{r.json()['id']}").json()["headline"] is None
+
+    def test_key_upsert_without_headline_is_422(self):
+        sid = self._scope()
+        key = f"headline-key-{uuid.uuid4().hex[:8]}"
+        first = requests.post(f"{BASE_URL}/store", json=self._body(sid, content="初め", key=key, headline="初めの見出し"))
+        assert first.status_code == 200
+        r = requests.post(f"{BASE_URL}/store", json=self._body(sid, content="上書き", key=key))
+        assert r.status_code == 422
+        self._assert_guidance(r)
+        kept = requests.get(f"{BASE_URL}/memory/{first.json()['id']}").json()
+        assert (kept["content"], kept["headline"]) == ("初め", "初めの見出し")
+
+    def test_batch_with_one_missing_headline_stores_nothing(self):
+        sid = self._scope()
+        r = requests.post(f"{BASE_URL}/batch", json={"operations": [
+            {"op": "store", "entry": self._body(sid, content="1 件目", headline="1 件目の見出し")},
+            {"op": "store", "entry": self._body(sid, content="2 件目")},
+        ]})
+        assert r.status_code == 422
+        assert r.json()["detail"]["failed_index"] == 1
+        self._assert_guidance(r)
+        assert self._count(sid) == 0
+
+    def test_patch_changing_content_requires_headline(self):
+        sid = self._scope()
+        mid = requests.post(f"{BASE_URL}/store", json=self._body(sid, content="元の本文", headline="元の見出し")).json()["id"]
+        for body in ({"content": "新しい本文"}, {"content": "新しい本文", "headline": None}, {"content": "新しい本文", "tags": ["x"]}):
+            r = requests.patch(f"{BASE_URL}/memory/{mid}", json=body)
+            assert r.status_code == 422, body
+            self._assert_guidance(r)
+        kept = requests.get(f"{BASE_URL}/memory/{mid}").json()
+        assert (kept["content"], kept["headline"], kept["revision"]) == ("元の本文", "元の見出し", 1)
+        ok = requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "新しい本文", "headline": "新しい見出し"})
+        assert ok.status_code == 200
+        after = requests.get(f"{BASE_URL}/memory/{mid}").json()
+        assert (after["content"], after["headline"]) == ("新しい本文", "新しい見出し")
+
+    @pytest.mark.parametrize("body", [
+        {"content": "同じ本文"}, {"tags": ["a", "b"]}, {"summary": "要約だけ"}, {"importance": 0.7},
+        {"review_flag": "needs_review", "review_reason": "古いかも"}, {"review_flag": None},
+    ])
+    def test_patch_not_changing_content_does_not_require_headline(self, body):
+        sid = self._scope()
+        mid = requests.post(f"{BASE_URL}/store", json=self._body(sid, content="同じ本文", headline="見出し")).json()["id"]
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json=body)
+        assert r.status_code == 200, r.text[:300]
+        assert requests.get(f"{BASE_URL}/memory/{mid}").json()["headline"] == "見出し"
+
+    def test_patch_todo_content_does_not_require_headline(self):
+        sid = self._scope()
+        mid = requests.post(f"{BASE_URL}/store", json=self._body(sid, type="todo", content="やること",
+                                                                 metadata={"owner": "headline-tester"})).json()["id"]
+        r = requests.patch(f"{BASE_URL}/memory/{mid}", json={"content": "やることを変えた"})
+        assert r.status_code == 200, r.text[:300]
+        assert requests.get(f"{BASE_URL}/memory/{mid}").json()["content"] == "やることを変えた"
+
+    def test_import_drops_invalid_headline_but_keeps_memory(self):
+        sid = self._scope()
+        base = {"scope": "project", "scope_id": sid, "type": "knowledge", "created_at": "2026-01-01T00:00:00"}
+        bad_id, ok_id, none_id = (f"{sid}-{n}" for n in ("bad", "ok", "none"))
+        r = requests.post(f"{BASE_URL}/import", json={"memories": [
+            {**base, "id": bad_id, "content": "長すぎる見出しの記憶", "headline": "あ" * 81},
+            {**base, "id": ok_id, "content": "見出しのある記憶", "headline": "あ" * 80},
+            {**base, "id": none_id, "content": "見出しの無い記憶"},
+        ]})
+        assert r.status_code == 200
+        assert r.json() == {"imported": 3, "headline_dropped": [bad_id]}
+        assert [requests.get(f"{BASE_URL}/memory/{i}").json()["headline"] for i in (bad_id, ok_id, none_id)] == [None, "あ" * 80, None]

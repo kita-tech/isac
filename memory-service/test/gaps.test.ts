@@ -112,7 +112,7 @@ async function raceCase(
   const ids: Record<string, string> = {};
   const store = client(db);
   for (const m of memories) {
-    const r = await store("POST", "/store", { content: sized(m.label, m.tokens), type: "knowledge", scope: "project", scope_id: "p" });
+    const r = await store("POST", "/store", { content: sized(m.label, m.tokens), type: "knowledge", scope: "project", scope_id: "p", headline: "テストの見出し" });
     assert.equal(r.status, 200);
     ids[m.label] = r.body.id;
   }
@@ -414,7 +414,7 @@ function workerClient(extra: Record<string, string> = {}): { call: Call; raw: Da
 }
 
 const admin = { "X-API-Key": ADMIN_KEY };
-const note = (content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: "p", ...extra });
+const note = (content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: "p", headline: "テストの見出し", ...extra });
 
 test("Cloudflare 版の入口: 認証は設定に関わらず有効（REQUIRE_AUTH=false でも、ALLOW_NO_AUTH が true 以外でも）", async () => {
   const forced: Record<string, string>[] = [
@@ -591,7 +591,7 @@ test("Docker 版の入口: マイグレーションを当ててから受け付�
     const service = await startService(path);
     const migrated = service.logs().split("\n").filter((line) => line.startsWith("[migration]"));
     if (first) {
-      assert.deepEqual(migrated, ["[migration] 0001_initial.sql を当てた", "[migration] 0002_derived_columns.sql を当てた"]);
+      assert.deepEqual(migrated, ["[migration] 0001_initial.sql を当てた", "[migration] 0002_derived_columns.sql を当てた", "[migration] 0003_headline.sql を当てた"]);
     } else {
       assert.deepEqual(migrated, [], "2 回目の起動では、当て直さない（検索用の列も埋まっている）");
       assert.equal((await http(service, "GET", "/search?query=SIGTERM&scope_id=p")).body.count, 1, "前回の記憶が残っている");

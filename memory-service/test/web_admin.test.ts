@@ -109,7 +109,7 @@ test("DELETE /admin/users: 利用者とプロジェクトのメンバー情報�
   const db = newDb(); const call = client(db);
   const { alice } = await setupBossAndAlice(call);
   await call("POST", "/projects/p1/members", { key: ADMIN_KEY, json: { user_id: "alice@example.com", role: "admin" } });
-  const saved = await call("POST", "/store", { key: alice, json: { content: "aliceの記憶", scope: "project", scope_id: "p1", category: "other", tags: ["t"] } });
+  const saved = await call("POST", "/store", { key: alice, json: { content: "aliceの記憶", scope: "project", scope_id: "p1", category: "other", tags: ["t"], headline: "テストの見出し" } });
   assert.equal(saved.status, 200);
   assert.equal((await call("GET", "/me", { key: alice })).status, 200);
   const r = await call("DELETE", "/admin/users/alice@example.com", { key: ADMIN_KEY });
@@ -150,7 +150,7 @@ test("DELETE /projects/{p}/members/{u}: 外すと、その人はプロジェク�
   const db = newDb(); const call = client(db);
   const { alice } = await setupBossAndAlice(call);
   await call("POST", "/projects/p1/members", { key: ADMIN_KEY, json: { user_id: "alice@example.com", role: "member" } });
-  const saved = await call("POST", "/store", { key: ADMIN_KEY, json: { content: "p1の記憶", scope: "project", scope_id: "p1", category: "other", tags: ["t"] } });
+  const saved = await call("POST", "/store", { key: ADMIN_KEY, json: { content: "p1の記憶", scope: "project", scope_id: "p1", category: "other", tags: ["t"], headline: "テストの見出し" } });
   assert.equal(saved.status, 200);
   const id = saved.body.id;
   assert.equal((await call("GET", `/memory/${id}`, { key: alice })).status, 200);
@@ -198,7 +198,7 @@ test("DELETE /projects/{p}/members/{u}: p1 の admin は外せる、member・ほ
 
 /** 記憶を 1 件保存して id を返す（順に呼べば created_at が増える。同じ時刻になっても rowid の降順で並ぶ） */
 async function store(call: ReturnType<typeof client>, key: string, json: Record<string, unknown>): Promise<string> {
-  const r = await call("POST", "/store", { key, json: { type: "knowledge", scope: "project", scope_id: "p1", ...json } });
+  const r = await call("POST", "/store", { key, json: { type: "knowledge", scope: "project", scope_id: "p1", headline: "テストの見出し", ...json } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   return r.body.id;
 }
@@ -278,7 +278,7 @@ test("GET /memories: limit は 1〜100、offset は 0 以上。外れたら 422"
 async function seedMemories(call: ReturnType<typeof client>, project: string, contents: string[]): Promise<string[]> {
   const ids: string[] = [];
   for (const content of contents) {
-    const r = await call("POST", "/store", { key: ADMIN_KEY, json: { content, type: "decision", scope: "project", scope_id: project, category: "other", tags: ["t"] } });
+    const r = await call("POST", "/store", { key: ADMIN_KEY, json: { content, type: "decision", scope: "project", scope_id: project, category: "other", tags: ["t"], headline: "テストの見出し" } });
     ids.push(r.body.id);
   }
   return ids;
@@ -521,7 +521,7 @@ test("GET /memories?scope=team: team・project・global を読める人でも、
 test("取り込み: work と完了した todo には既定の有効期限（30 日後）を付け、未完了の todo と decision は期限なし", async () => {
   const db = newDb(); const call = client(db);
   const add = (content: string, type: string, metadata: Record<string, unknown> = {}) =>
-    call("POST", "/store", { key: ADMIN_KEY, json: { content, type, scope: "project", scope_id: "p1", category: "other", tags: ["t"], metadata } });
+    call("POST", "/store", { key: ADMIN_KEY, json: { content, type, scope: "project", scope_id: "p1", category: "other", tags: ["t"], metadata, headline: "テストの見出し" } });
   await add("作業の記録", "work");
   await add("終わった todo", "todo", { owner: "bob@example.com", status: "done" });
   await add("未完了の todo", "todo", { owner: "bob@example.com", status: "pending" });

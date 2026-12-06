@@ -33,7 +33,7 @@ const LAYERS = ["global_knowledge", "team_knowledge", "project_decisions", "proj
 
 /** 記憶を保存して ID を返す */
 async function store(call: ReturnType<typeof client>, content: string, extra: Record<string, unknown> = {}): Promise<string> {
-  const r = await call("POST", "/store", { json: { content, scope: "project", scope_id: "p", category: "process", tags: ["t"], ...extra } });
+  const r = await call("POST", "/store", { json: { content, scope: "project", scope_id: "p", category: "process", tags: ["t"], headline: "テストの見出し", ...extra } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   return r.body.id;
 }

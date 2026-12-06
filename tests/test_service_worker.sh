@@ -135,7 +135,7 @@ check() {
 http_code() {
     curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$@"
 }
-STORE_BODY='{"content": "worker のテスト", "type": "knowledge", "scope": "project", "scope_id": "worker-test"}'
+STORE_BODY='{"headline": "worker のテストの記憶の見出し", "content": "worker のテスト", "type": "knowledge", "scope": "project", "scope_id": "worker-test"}'
 
 # 認証: 外す設定を渡していても有効
 check "認証を外す設定（REQUIRE_AUTH=false・ALLOW_NO_AUTH=1）でも、キーなしの検索は 401" \
@@ -191,7 +191,7 @@ def call(method, path, body):
 
 
 entry = {
-    "content": E * 10000, "summary": E * 500, "type": "knowledge", "scope": "project", "scope_id": E * 128, "category": "other",
+    "content": E * 10000, "summary": E * 500, "headline": E * 80, "type": "knowledge", "scope": "project", "scope_id": E * 128, "category": "other",
     "tags": [E * 49 + chr(0x1F600 + i) for i in range(10)], "metadata": {"k": "'" * 2040},
     "key": E * 200, "source": "a" * 64, "session_id": E * 128, "source_ref": E * 500, "expires_at": "2099-01-01T00:00:00." + "1" * 44,
 }
@@ -202,12 +202,13 @@ mid = stored["id"]
 # PATCH は NUL 以外の制御文字を除かない（/store は除く）。それが列に入っていても、書き出しを戻せることも一緒に確かめる
 # （上限まで使った記憶とは別の記憶に書く。同じ記憶に書くと、その行が短くなって、最長の文を測れない）
 CONTROL = "".join(chr(c) for c in range(1, 32)) + chr(127)
-status, small = call("POST", "/store", {"content": "制御文字の確認", "type": "work", "scope": "project", "scope_id": "worker-control", "category": "other", "tags": ["worker"]})
+status, small = call("POST", "/store", {"content": "制御文字の確認", "headline": "制御文字の確認の見出し", "type": "work", "scope": "project", "scope_id": "worker-control", "category": "other", "tags": ["worker"]})
 if status != 200:
     sys.exit(f"store {status}: {small}")
-for target, body in ((mid, {"content": E * 9999 + "x", "summary": E * 499 + "x"}),     # 上限まで使った前の版が、履歴に残る
+for target, body in ((mid, {"content": E * 9999 + "x", "summary": E * 499 + "x", "headline": E * 79 + "x"}),     # 上限まで使った前の版が、履歴に残る
                      (mid, {"review_flag": "needs_review", "review_reason": E * 200}),
-                     (small["id"], {"content": "制御文字 " + CONTROL + " NUL \x00 の後", "summary": CONTROL + "\x00", "source_ref": CONTROL + "\x00"})):
+                     (small["id"], {"content": "制御文字 " + CONTROL + " NUL \x00 の後", "summary": CONTROL + "\x00", "source_ref": CONTROL + "\x00",
+                                   "headline": "制御文字を書き直した記憶の見出し"})):
     status, res = call("PATCH", f"/memory/{target}", body)
     if status != 200:
         sys.exit(f"patch {status}: {res}")

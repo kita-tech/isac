@@ -258,9 +258,21 @@ case "$EXTENSION" in
         ;;
 esac
 
+# 見出し（headline。Memory Service が必須にしている。1〜80 文字・改行なし）
+# 決まった形「<ファイル名>」の編集の記録。…（ファイル名の制御文字と、行を分ける U+0085・U+2028・U+2029 は空白にする）。80 文字（コードポイント）を超えるときは、ファイル名を先頭から削って … を付ける
+HEADLINE=$(jq -nr --arg name "$FILENAME" '
+    ($name | gsub("[\u0000-\u001f\u007f\u0085\u2028\u2029]"; " ")) as $n
+    | "」の編集の記録。このファイルの変更の経緯を追うときに要る" as $suf
+    | (80 - ("「" | length) - ($suf | length)) as $room
+    | (if ($n | length) <= $room then $n
+       else "…" + $n[(($n | length) - ($room - 1)):] end) as $shown
+    | "「" + $shown + $suf' 2>/dev/null || echo "")
+[ -z "$HEADLINE" ] && HEADLINE="ファイルの編集の記録。このファイルの変更の経緯を追うときに要る"
+
 # Memory Serviceに保存（jqで安全にJSONを構築）
 PAYLOAD=$(jq -n \
     --arg content "$SUMMARY" \
+    --arg headline "$HEADLINE" \
     --arg scope_id "$PROJECT_ID" \
     --arg category "$AUTO_CATEGORY" \
     --argjson tags "$AUTO_TAGS" \
@@ -273,6 +285,7 @@ PAYLOAD=$(jq -n \
     --arg session_id "$SESSION_ID" \
     '{
         content: $content,
+        headline: $headline,
         type: "work",
         importance: 0.3,
         scope: "project",

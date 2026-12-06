@@ -166,6 +166,7 @@ RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
   "category": "backend|frontend|infra|security|database|api|ui|test|docs|architecture|github|tooling|process|operations|other",
   "tags": ["タグ1", "タグ2"],
   "summary": "作業内容の1行要約（50文字以内）",
+  "headline": "何についての記憶か。どんなときに要るか（80文字以内の1行）",
   "importance": 0.5
 }
 ```
@@ -207,6 +208,13 @@ RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
 - 作業種別: bugfix, refactor, feature, optimization
 - ドメイン: auth, payment, user, api
 
+**headline（見出し。必須）:**
+記憶の索引に使う。無いと保存が 422 で断られる。
+「何についての記憶か」と「どんなときに要るか」を 80 文字以内の 1 行で書く。答え（事実・数字・手順・結論）は書かない。
+
+- ×「記憶の本文は 10,000 文字までに決めた」
+- ○「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」
+
 **importance（重要度）:**
 - **0.9-1.0**: 長期的に参照すべき重要な決定
 - **0.6-0.8**: チームで共有すべき知見
@@ -225,6 +233,7 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "summaryの内容" \
+    --arg headline "headlineの値" \
     --arg type "typeの値" \
     --argjson importance 0.5 \
     --arg scope_id "$PROJECT_ID" \
@@ -233,6 +242,7 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
     --argjson supersedes '["廃止対象ID1", "廃止対象ID2"]' \
     '{
       content: $content,
+      headline: $headline,
       type: $type,
       importance: $importance,
       scope: "project",

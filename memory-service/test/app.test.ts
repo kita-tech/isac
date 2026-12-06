@@ -51,7 +51,7 @@ function client(db: SqliteDb, env: Partial<Bindings> = {}) {
   };
 }
 
-const entry = (project: string, content: string, extra: Record<string, unknown> = {}) => ({ content, scope: "project", scope_id: project, ...extra });
+const entry = (project: string, content: string, extra: Record<string, unknown> = {}) => ({ content, scope: "project", scope_id: project, headline: "テストの見出し", ...extra });
 
 test("認証: キーなしは 401、誤ったキーは 401、管理者キーと利用者のキーは通る（X-API-Key と Bearer）", async () => {
   const db = newDb();
@@ -102,9 +102,9 @@ test("権限: 閲覧だけのメンバー（viewer）はプロジェクトに書
   const stored = await call("POST", "/store", { key: writer, json: entry("p1", "読める記憶") });
   assert.equal((await call("POST", "/store", { key: viewer, json: entry("p1", "x") })).status, 403);
   assert.equal((await call("GET", `/memory/${stored.body.id}`, { key: viewer })).status, 200);
-  assert.deepEqual(await call("POST", "/store", { key: viewer, json: { content: "x", scope: "global" } }),
+  assert.deepEqual(await call("POST", "/store", { key: viewer, json: { headline: "テストの見出し", content: "x", scope: "global" } }),
     { status: 403, body: { detail: "Viewers cannot write shared memories" } });
-  assert.equal((await call("POST", "/store", { key: writer, json: { content: "全体共有", scope: "global" } })).status, 200);
+  assert.equal((await call("POST", "/store", { key: writer, json: { headline: "テストの見出し", content: "全体共有", scope: "global" } })).status, 200);
 });
 
 test("権限: チームの記憶は自分のチームにだけ書け、ほかのチームの人には読めない。注入の team_knowledge に入る", async () => {
@@ -113,13 +113,13 @@ test("権限: チームの記憶は自分のチームにだけ書け、ほかの
   const b = await addUser(db, "b", { team: "team-b", projects: { p1: "member" } });
   const loner = await addUser(db, "loner");
   const call = client(db);
-  const stored = await call("POST", "/store", { key: a, json: { content: "チーム A の決まり。デプロイは金曜にしない", scope: "team", type: "knowledge" } });
+  const stored = await call("POST", "/store", { key: a, json: { headline: "テストの見出し", content: "チーム A の決まり。デプロイは金曜にしない", scope: "team", type: "knowledge" } });
   assert.equal(stored.status, 200);
   assert.equal(stored.body.scope_id, "team-a", "scope_id を省くと自分のチームになる");
-  assert.deepEqual(await call("POST", "/store", { key: a, json: { content: "x", scope: "team", scope_id: "team-b" } }),
+  assert.deepEqual(await call("POST", "/store", { key: a, json: { headline: "テストの見出し", content: "x", scope: "team", scope_id: "team-b" } }),
     { status: 403, body: { detail: "No write access to this team" } });
-  assert.deepEqual(await call("POST", "/store", { key: loner, json: { content: "x", scope: "team" } }), { status: 400, body: { detail: "team scope requires scope_id" } });
-  assert.equal((await call("POST", "/store", { key: loner, json: { content: "x", scope: "team", scope_id: "team-a" } })).status, 403);
+  assert.deepEqual(await call("POST", "/store", { key: loner, json: { headline: "テストの見出し", content: "x", scope: "team" } }), { status: 400, body: { detail: "team scope requires scope_id" } });
+  assert.equal((await call("POST", "/store", { key: loner, json: { headline: "テストの見出し", content: "x", scope: "team", scope_id: "team-a" } })).status, 403);
   assert.equal((await call("GET", `/memory/${stored.body.id}`, { key: b })).status, 404);
   const context = (key: string) => call("GET", `/context/p1?query=${encodeURIComponent("デプロイ")}`, { key });
   assert.equal((await context(a)).body.team_knowledge.length, 1);
@@ -300,7 +300,7 @@ test("マイグレーション: 2 回当てても同じ。Python 版が作った
     INSERT INTO memories (id, scope, scope_id, type, content, tags, created_at, metadata) VALUES
       ('old1', 'project', 'legacy', 'decision', 'ＪＷＴ で認証する', '["Auth", "jwt"]', '2026-01-01T00:00:00', '{"a": "\\u65e5\\u672c"}'),
       ('old2', 'project', 'legacy', 'work', 'タグが壊れた行', 'not json', '2026-01-02T00:00:00', NULL);`);
-  assert.deepEqual(applyMigrations(db, MIGRATIONS), ["0001_initial.sql", "0002_derived_columns.sql"]);
+  assert.deepEqual(applyMigrations(db, MIGRATIONS), ["0001_initial.sql", "0002_derived_columns.sql", "0003_headline.sql"]);
   assert.deepEqual(applyMigrations(db, MIGRATIONS), []);
   const call = client(db, { REQUIRE_AUTH: "false" });
   assert.equal((await call("GET", "/health")).body.underived_memories, 2);
@@ -338,7 +338,7 @@ test("入口の形: 違うメソッドは 405（Allow つき）、末尾の / �
   assert.deepEqual(await call("POST", "/search?query=x", { headers: h }), { status: 405, body: { detail: "Method Not Allowed" }, location: null, allow: "GET" });
   assert.deepEqual(await call("DELETE", "/context/p", { headers: h }), { status: 405, body: { detail: "Method Not Allowed" }, location: null, allow: "GET, POST" });
   assert.deepEqual(await call("GET", "/search/?query=x", { headers: h }), { status: 307, body: "", location: "http://test/search?query=x", allow: null });
-  assert.equal((await call("POST", "/store/", { json: { content: "x" }, headers: h })).location, "http://test/store");
+  assert.equal((await call("POST", "/store/", { json: { headline: "テストの見出し", content: "x" }, headers: h })).location, "http://test/store");
   assert.equal((await call("GET", "/context/p/?query=x", { headers: h })).location, "http://test/context/p?query=x");
   assert.equal((await call("GET", "/nope/")).status, 404);
   assert.equal((await call("GET", "/")).status, 404);
@@ -349,8 +349,8 @@ test("本文の読み方: JSON でない Content-Type は断る。JSON の誤り
   const open = client(db, { REQUIRE_AUTH: "false" });
   const form = await open("POST", "/store", { raw: '{"content":"x"}', headers: { "Content-Type": "application/x-www-form-urlencoded" } });
   assert.deepEqual([form.status, form.body.detail[0].type, form.body.detail[0].input], [422, "model_attributes_type", '{"content":"x"}']);
-  assert.equal((await open("POST", "/store", { raw: '{"content":"x"}', headers: { "Content-Type": "application/vnd.x+json; charset=utf-8" } })).status, 200);
-  assert.equal((await open("POST", "/store", { raw: '{"content":"x"}' })).status, 200, "Content-Type が無ければ JSON として読む");
+  assert.equal((await open("POST", "/store", { raw: '{"content":"x","headline":"h"}', headers: { "Content-Type": "application/vnd.x+json; charset=utf-8" } })).status, 200);
+  assert.equal((await open("POST", "/store", { raw: '{"content":"x","headline":"h"}' })).status, 200, "Content-Type が無ければ JSON として読む");
   const closed = client(db);
   const json = { "Content-Type": "application/json" };
   assert.equal((await closed("POST", "/store", { raw: "{bad", headers: json })).body.detail[0].type, "json_invalid");
@@ -403,7 +403,7 @@ test("マイグレーション: 古い版の Python で止まっていた DB（�
       ('t2', 'project', 'old', 'todo', '完了した todo', '2025-01-01T00:00:00', '2025-02-01T00:00:00', '{"status": "done"}'),
       ('d1', 'project', 'old', 'decision', '古い決定', '2025-01-01T00:00:00', '2026-01-01T00:00:00', NULL),
       ('w1', 'project', 'old', 'work', '古い作業', '2025-01-01T00:00:00', '2025-02-01T00:00:00', NULL);`);
-  assert.deepEqual(applyMigrations(db, MIGRATIONS), ["0001_initial.sql", "0002_derived_columns.sql"]);
+  assert.deepEqual(applyMigrations(db, MIGRATIONS), ["0001_initial.sql", "0002_derived_columns.sql", "0003_headline.sql"]);
   assert.equal(backfillDerivedColumns(db), 4);
   const expires = Object.fromEntries((db.raw.prepare("SELECT id, expires_at FROM memories").all() as { id: string; expires_at: string | null }[]).map((r) => [r.id, r.expires_at]));
   assert.deepEqual(expires, { t1: null, t2: "2025-02-01T00:00:00", d1: null, w1: "2025-02-01T00:00:00" });

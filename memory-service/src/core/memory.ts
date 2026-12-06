@@ -1,6 +1,7 @@
 // 記憶の行と応答の変換、保存時に一緒に作る列。
-import { MAX_CONTENT_LENGTH, MAX_METADATA_BYTES, MAX_TAGS, MAX_TAG_LENGTH } from "./constants";
-import { pyLen } from "./py";
+import { sanitizeControlChars } from "./classify";
+import { MAX_CONTENT_LENGTH, MAX_HEADLINE_LENGTH, MAX_METADATA_BYTES, MAX_TAGS, MAX_TAG_LENGTH } from "./constants";
+import { pyLen, pyStrip } from "./py";
 import { normalize } from "./text_match";
 import { countTokens } from "./tokens";
 
@@ -86,6 +87,33 @@ export function metadataTooLarge(metadata: unknown): string | null {
     "長い内容は本文に書き、metadata には状態や担当などの短い値だけを入れてください";
 }
 
+/** 見出しを断るときに添える、書くことの案内（何についてか・いつ要るか、答えは書かない、80 文字以内の 1 行） */
+export const HEADLINE_GUIDANCE =
+  `見出し（headline）には、何についての記憶か・どんなときに要るかを ${MAX_HEADLINE_LENGTH} 文字以内の 1 行で書いてください。` +
+  "答え（事実・数字・手順・結論）は書かず、本文に書きます";
+
+/** 必須の見出しが無いときの 422 の文 */
+export const HEADLINE_REQUIRED = `headline（見出し）が必要です（todo 以外の記憶）。${HEADLINE_GUIDANCE}`;
+
+/**
+ * 見出し（headline）を検査して、保存する値にする。制御文字と NUL を除き（改行は除かずに断る）、前後の空白を除く。
+ * 空・MAX_HEADLINE_LENGTH 文字（コードポイント）を超える・改行（\n・\r）を含むものは不可で、理由（書くことの案内付き）を返す。
+ * 見出しを書く所（保存・まとめて保存・PATCH・取り込み）は、必ずここを通す。
+ */
+export function normalizeHeadline(raw: unknown): { ok: true; value: string } | { ok: false; reason: string } {
+  const bad = (reason: string) => ({ ok: false as const, reason: `${reason}。${HEADLINE_GUIDANCE}` });
+  if (typeof raw !== "string") return bad("headline は文字列で指定してください");
+  const cleaned = sanitizeControlChars(raw);
+  // 改行は \n・\r のほか、行を分ける U+0085（NEL）・U+2028（行区切り）・U+2029（段落区切り）も断る
+  if (/[\n\r\u0085\u2028\u2029]/.test(cleaned)) return bad("headline は 1 行で書いてください（改行を含めない）");
+  const value = pyStrip(cleaned);
+  if (value === "") return bad("headline は空にできません");
+  const length = pyLen(value);
+  if (length > MAX_HEADLINE_LENGTH) {
+    return bad(`headline は ${MAX_HEADLINE_LENGTH} 文字まで（受け取った長さ: ${length}）`);
+  }
+  return { ok: true, value };
+}
 
 export interface MemoryRow {
   id: string;
@@ -94,6 +122,7 @@ export interface MemoryRow {
   type: string;
   content: string;
   summary: string | null;
+  headline: string | null;
   importance: number;
   metadata: string | null;
   category: string | null;
@@ -123,6 +152,8 @@ export interface MemoryResponse {
   type: string;
   content: string;
   summary: string | null;
+  /** 見出し（何についての記憶か・いつ要るか。無ければ null） */
+  headline: string | null;
   importance: number;
   metadata: Record<string, unknown>;
   category: string | null;
@@ -159,6 +190,7 @@ export function rowToMemory(row: MemoryRow): MemoryResponse {
     type: row.type,
     content: row.content,
     summary: row.summary,
+    headline: row.headline ?? null,
     importance: row.importance,
     metadata: JSON.parse(row.metadata || "{}"),
     category: row.category,

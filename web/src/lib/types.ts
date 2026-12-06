@@ -11,6 +11,8 @@ export type Memory = {
   type: string;
   content: string;
   summary: string | null;
+  /** 一覧用の 1 行の見出し（todo と古い記憶では null） */
+  headline: string | null;
   importance: number;
   metadata: Record<string, unknown>;
   category: string | null;

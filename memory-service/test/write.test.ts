@@ -43,7 +43,7 @@ function client(db: SqliteDb, env: Partial<Bindings> = {}) {
   };
 }
 
-const entry = (project: string, content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: project, ...extra });
+const entry = (project: string, content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: project, headline: "テストの見出し", ...extra });
 const count = (db: SqliteDb, sql: string) => (db.raw.prepare(sql).get() as { n: number }).n;
 const search = async (call: ReturnType<typeof client>, project: string, query: string) =>
   (await call("GET", `/search?query=${encodeURIComponent(query)}&scope_id=${project}&fallback=false&include_deprecated=true`)).body.memories.map((m: any) => m.id);
@@ -78,7 +78,7 @@ test("やり直しても重なり続ける PATCH は 409 になり、何も書�
     db.raw.prepare("UPDATE memories SET revision = revision + 1 WHERE id = ?").run(id);
     return realBatch(statements);
   };
-  const result = await call("PATCH", `/memory/${id}`, { json: { content: "書き換え" } });
+  const result = await call("PATCH", `/memory/${id}`, { json: { content: "書き換え", headline: "書き換えの見出し" } });
   db.batch = realBatch;
   assert.deepEqual([result.status, attempts], [409, 3]);
   assert.equal((await call("GET", `/memory/${id}`)).body.content, "最初");
@@ -90,7 +90,7 @@ test("PATCH・/batch で本文やタグを変えると、検索用の列も書�
   const db = newDb();
   const call = client(db, { REQUIRE_AUTH: "false" });
   const id = (await call("POST", "/store", { json: entry("p", "リンゴの話", { key: "k", tags: ["fruit"] }) })).body.id;
-  await call("PATCH", `/memory/${id}`, { json: { content: "ミカンの話", tags: ["citrus"] } });
+  await call("PATCH", `/memory/${id}`, { json: { content: "ミカンの話", tags: ["citrus"], headline: "テストの見出し" } });
   assert.deepEqual([await search(call, "p", "リンゴ"), await search(call, "p", "ミカン"), await search(call, "p", "citrus"), await search(call, "p", "fruit")], [[], [id], [id], []]);
   assert.equal((await call("GET", `/memory/${id}`)).body.tokens, (db.raw.prepare("SELECT tokens FROM memories WHERE id = ?").get(id) as { tokens: number }).tokens);
   await call("PATCH", `/memory/${id}`, { json: { add_tags: ["orange"] } });
@@ -167,12 +167,12 @@ test("権限: 他人の記憶は PATCH・削除・廃止・/batch の廃止が�
   const call = client(db);
   const id = (await call("POST", "/store", { key: alice, json: entry("p1", "アリスの記憶") })).body.id;
   const before = db.raw.prepare("SELECT * FROM memories").all();
-  assert.deepEqual(await call("PATCH", `/memory/${id}`, { key: bob, json: { content: "x" } }), { status: 403, body: { detail: "Cannot edit others' memories" } });
+  assert.deepEqual(await call("PATCH", `/memory/${id}`, { key: bob, json: { content: "x", headline: "テストの見出し" } }), { status: 403, body: { detail: "Cannot edit others' memories" } });
   assert.deepEqual(await call("DELETE", `/memory/${id}`, { key: bob }), { status: 403, body: { detail: "Cannot delete others' memories" } });
   assert.deepEqual(await call("PATCH", `/memory/${id}/deprecate`, { key: bob, json: { deprecated: true } }), { status: 403, body: { detail: "Cannot modify others' memories" } });
   assert.deepEqual(await call("POST", "/batch", { key: bob, json: { operations: [{ op: "store", entry: entry("p1", "ボブの記憶") }, { op: "deprecate", id }] } }),
     { status: 403, body: { detail: { failed_index: 1, op: "deprecate", error: "Cannot deprecate others' memories" } } });
-  for (const [method, path, json] of [["PATCH", `/memory/${id}`, { content: "x" }], ["DELETE", `/memory/${id}`, undefined], ["PATCH", `/memory/${id}/deprecate`, { deprecated: true }],
+  for (const [method, path, json] of [["PATCH", `/memory/${id}`, { content: "x", headline: "テストの見出し" }], ["DELETE", `/memory/${id}`, undefined], ["PATCH", `/memory/${id}/deprecate`, { deprecated: true }],
     ["GET", `/memory/${id}/revisions`, undefined], ["POST", `/memory/${id}/feedback`, { verdict: "useful" }]] as const) {
     assert.deepEqual(await call(method, path, { key: outsider, json }), { status: 404, body: { detail: "Memory not found" } }, `${method} ${path}`);
   }
@@ -228,7 +228,7 @@ test("削除は履歴も消す。廃止済みの記憶の key は、復元のと
   const db = newDb();
   const call = client(db, { REQUIRE_AUTH: "false" });
   const a = (await call("POST", "/store", { json: entry("p", "a", { key: "k" }) })).body.id;
-  await call("PATCH", `/memory/${a}`, { json: { content: "a2" } });
+  await call("PATCH", `/memory/${a}`, { json: { content: "a2", headline: "テストの見出し" } });
   await call("PATCH", `/memory/${a}/deprecate`, { json: { deprecated: true } });
   const b = (await call("POST", "/store", { json: entry("p", "b", { key: "k" }) })).body.id;
   assert.notEqual(a, b);
@@ -245,7 +245,7 @@ test("NUL 文字は書き込みで除く。以前に入った NUL を含む本�
   const call = client(db, { REQUIRE_AUTH: "false" });
   const id = (await call("POST", "/store", { json: entry("p", "x") })).body.id;
   // 書き込みの入口（readBody）で除く。列に入ると、D1 の書き出しを戻せなくなるため
-  await call("PATCH", `/memory/${id}`, { json: { content: "前\u0000後", summary: "\u0000要約" } });
+  await call("PATCH", `/memory/${id}`, { json: { content: "前\u0000後", summary: "\u0000要約", headline: "テストの見出し" } });
   const patched = (await call("GET", `/memory/${id}`)).body;
   assert.deepEqual([patched.content, patched.summary], ["前後", "要約"]);
   // 以前（除く前）に書かれた行には NUL が入っていることがある。読む側は切らずに返す

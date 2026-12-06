@@ -4,7 +4,7 @@ import { requireAdmin, requireProjectAccess } from "../core/auth";
 import { hashApiKey } from "../core/auth-hash";
 import { MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MAX_TAGS, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES } from "../core/constants";
 import { HttpError, validationError } from "../core/errors";
-import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, tagsTooLong } from "../core/memory";
+import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, tagsTooLong } from "../core/memory";
 import { pyLen } from "../core/py";
 import { isEmailUserId, normalizeUserId } from "../core/user_id";
 import { nowIso } from "../core/time";
@@ -211,7 +211,7 @@ export async function exportMemories(c: Ctx): Promise<Response> {
   const projectId = c.req.param("project_id")!;
   await requireProjectAccess(user, projectId);
   const rows = await c.get("db").all<MemoryRow>(
-    `SELECT id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at
+    `SELECT id, scope, scope_id, type, content, summary, headline, importance, metadata, category, tags, created_by, created_at
      FROM memories WHERE (scope_id = ? OR scope = 'global') AND (deprecated IS NULL OR deprecated = FALSE)
        AND (expires_at IS NULL OR expires_at > ?) AND COALESCE(provisional, 0) = 0`, [projectId, nowIso()]);
   const memories = rows.map((row) => ({
@@ -221,6 +221,7 @@ export async function exportMemories(c: Ctx): Promise<Response> {
     type: row.type,
     content: row.content,
     summary: row.summary,
+    headline: row.headline ?? null,
     importance: row.importance,
     metadata: JSON.parse(row.metadata || "{}"),
     category: row.category,
@@ -245,6 +246,10 @@ export interface ImportItem {
   type: string;
   content: string;
   summary: string | null;
+  /** 見出し（無い・不正なら null） */
+  headline: string | null;
+  /** 送られた見出しが不正で、見出しだけを無しにした（記憶は入れる。応答の headline_dropped で知らせる） */
+  headline_dropped: boolean;
   importance: number;
   metadata: Record<string, unknown>;
   category: string | null;
@@ -291,20 +296,23 @@ export function parseImportItem(m: unknown, userId: string): ImportItem | null {
   if (!Array.isArray(tags) || !tags.every((t) => typeof t === "string")) return null;
   // タグは先頭の 10 個まで（/store・PATCH と同じ。11 個以上あっても、記憶ごと飛ばさない）
   tags = tags.slice(0, MAX_TAGS);
-  return { id, scope: scope as string, scope_id: scopeId, type: type as string, content, summary, importance, metadata,
+  // 見出しは任意（以前の書き出しには無い）。あれば保存と同じ検査をし、不正なら見出しだけを無しにする（見出しのせいで記憶を落とさない）
+  const rawHeadline = get("headline", null);
+  const checked = rawHeadline === null ? null : normalizeHeadline(rawHeadline);
+  const headline = checked?.ok ? checked.value : null;
+  const headlineDropped = checked !== null && !checked.ok;
+  return { id, scope: scope as string, scope_id: scopeId, type: type as string, content, summary, headline, headline_dropped: headlineDropped, importance, metadata,
     category: category as string | null, tags: tags as string[], created_by: createdBy, created_at: createdAt };
 }
 
-/** 取り込む 1 件を、同じ id を置き換える書き込みの文にする（形が合わない・長すぎる項目は null） */
-function importStatement(m: unknown, userId: string): Statement | null {
-  const item = parseImportItem(m, userId);
-  if (!item) return null;
+/** 取り込む 1 件を、同じ id を置き換える書き込みの文にする */
+function importStatement(item: ImportItem): Statement {
   const derived = derivedColumns(item.content, item.tags);
   return {
     sql: `INSERT OR REPLACE INTO memories
-          (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at, tokens, content_norm, tags_norm)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    params: [item.id, item.scope, item.scope_id, item.type, item.content, item.summary, item.importance, JSON.stringify(item.metadata), item.category,
+          (id, scope, scope_id, type, content, summary, headline, importance, metadata, category, tags, created_by, created_at, expires_at, tokens, content_norm, tags_norm)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [item.id, item.scope, item.scope_id, item.type, item.content, item.summary, item.headline, item.importance, JSON.stringify(item.metadata), item.category,
       JSON.stringify(item.tags), item.created_by, item.created_at, defaultExpiresAt(item.type, item.metadata), derived.tokens, derived.content_norm, derived.tags_norm],
   };
 }
@@ -335,6 +343,7 @@ export function importTooLong(m: Record<string, unknown>): boolean {
  * 同じ id の記憶は置き換える（版・廃止の印・key は初めの値に戻る。Python 版と同じ）。
  * 本文などが長さの上限を超えて飛ばした項目があれば、その id を応答の skipped_too_long に入れる（id の無い項目は null）。
  * 上限を下げる前に保存された長い記憶が、移すときに黙って消えないようにするため。
+ * 見出しが不正で見出しだけを無しにして入れた項目があれば、その id を応答の headline_dropped に入れる。
  */
 export async function importMemories(c: Ctx): Promise<Response> {
   const { raw } = await readBody<Record<string, unknown>>(c, {}).catch((e) => {
@@ -349,7 +358,9 @@ export async function importMemories(c: Ctx): Promise<Response> {
   const data = raw as Record<string, unknown>;
   const memories = Object.prototype.hasOwnProperty.call(data, "memories") ? data.memories : [];
   if (!Array.isArray(memories)) throw new HttpError(422, "memories は配列で指定してください");
-  const statements = memories.map((m) => importStatement(m, user.userId)).filter((s): s is Statement => s !== null);
+  const items = memories.map((m) => parseImportItem(m, user.userId)).filter((item): item is ImportItem => item !== null);
+  const statements = items.map(importStatement);
+  const headlineDropped = items.filter((item) => item.headline_dropped).map((item) => item.id);
   const tooLong = memories
     .filter((m): m is Record<string, unknown> => isPlainObject(m) && importTooLong(m))
     .map((m) => (typeof m.id === "string" ? m.id : null));
@@ -361,5 +372,9 @@ export async function importMemories(c: Ctx): Promise<Response> {
     imported += chunk.length;
   }
   await db.batch([auditStatement(user.userId, "import_memories", null, null, { imported_count: imported }, null)]);
-  return c.json(tooLong.length > 0 ? { imported, skipped_too_long: tooLong } : { imported });
+  return c.json({
+    imported,
+    ...(tooLong.length > 0 ? { skipped_too_long: tooLong } : {}),
+    ...(headlineDropped.length > 0 ? { headline_dropped: headlineDropped } : {}),
+  });
 }

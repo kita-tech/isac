@@ -281,6 +281,7 @@ test('書き込みの API を別の Origin から呼ぶと 403', async ({ browse
   const { context, page } = await loggedInPage(browser, KEYS.boss);
   const memory = {
     content: 'Origin のテスト',
+    headline: 'Origin のテストの記憶の見出し',
     type: 'knowledge',
     scope: 'project',
     scope_id: 'p-origin',

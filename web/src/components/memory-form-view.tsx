@@ -1,4 +1,4 @@
-// 記憶の作成・編集の入力欄（スコープ・種類・本文・要約・カテゴリ・タグ・重要度）。
+// 記憶の作成・編集の入力欄（スコープ・種類・本文・見出し・要約・カテゴリ・タグ・重要度）。
 // カテゴリは GET /categories から選ぶ。タグは必須（POST /store に category と tags を必ず送る）。編集ではスコープ・種類を変えられない。
 import * as React from 'react';
 import { ErrorAlert } from '@/components/admin-only';
@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { memoryGet } from '@/lib/api';
 import { SCOPE_LABELS, TYPE_LABELS } from '@/lib/labels';
-import { MAX_CONTENT_LENGTH, type MemoryForm, validateMemoryForm } from '@/lib/memory-form';
+import { headlineFieldNote, MAX_CONTENT_LENGTH, MAX_HEADLINE_LENGTH, type MemoryForm, validateMemoryForm } from '@/lib/memory-form';
 import type { Categories, Memory } from '@/lib/types';
 
 export function MemoryFormView({
@@ -107,6 +107,12 @@ export function MemoryFormView({
           rows={10}
           className="border-input focus-visible:border-ring focus-visible:ring-ring/50 w-full rounded-md border bg-transparent px-3 py-2 font-mono text-sm shadow-xs outline-none focus-visible:ring-[3px]"
         />
+      </Field>
+      <Field
+        label={`見出し（${MAX_HEADLINE_LENGTH} 文字まで。1 行。${headlineFieldNote(form.type, mode, original)}）`}
+        htmlFor="m-headline"
+      >
+        <Input id="m-headline" value={form.headline} disabled={busy} onChange={(e) => set('headline', e.target.value)} />
       </Field>
       <Field label={editing ? '要約（500 文字まで）' : '要約（500 文字まで。空なら自動で作る）'} htmlFor="m-summary">
         <Input id="m-summary" value={form.summary} disabled={busy} onChange={(e) => set('summary', e.target.value)} />

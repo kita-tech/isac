@@ -415,7 +415,8 @@ class TestEndToEnd:
     def env(self, W, tmp_path, monkeypatch):
         stub = tmp_path / "claude-stub.sh"
         reply = {"result": "```json\n" + json.dumps({"memories": [
-            {"topic": "jwt-expiry", "type": "knowledge", "content": "JWT の有効期限は 30 日に延長した（auth.py）", "summary": "JWT の期限は30日", "tags": ["auth"]}
+            {"topic": "jwt-expiry", "type": "knowledge", "content": "JWT の有効期限は 30 日に延長した（auth.py）", "summary": "JWT の期限は30日", "tags": ["auth"],
+             "headline": "JWT の有効期限の設定。ログインが切れる期間を変えるときに要る"}
         ]}, ensure_ascii=False) + "\n```", "usage": {"input_tokens": 100, "output_tokens": 20}}
         (tmp_path / "reply.json").write_text(json.dumps(reply, ensure_ascii=False))
         stub.write_text(f'#!/bin/bash\ncat > "{tmp_path}/prompt.txt"\nenv > "{tmp_path}/env.txt"\ncat "{tmp_path}/reply.json"\n')
@@ -615,7 +616,7 @@ if [ -f "{tmp_path}/reply-$ROLE.json" ]; then cat "{tmp_path}/reply-$ROLE.json";
         (env["tmp"] / f"reply-{role}.json").write_text(json.dumps({"result": "```json\n" + json.dumps(obj, ensure_ascii=False) + "\n```"}, ensure_ascii=False))
 
     def store(self, env, content, **extra):
-        body = {"content": content, "type": "knowledge", "scope": "project", "scope_id": env["pid"], **extra}
+        body = {"content": content, "type": "knowledge", "scope": "project", "scope_id": env["pid"], "headline": "テストの記憶の見出し", **extra}
         req = urllib.request.Request(f"{TEST_URL}/store", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
         return json.loads(urllib.request.urlopen(req).read())["id"]
 
@@ -630,7 +631,8 @@ if [ -f "{tmp_path}/reply-$ROLE.json" ]; then cat "{tmp_path}/reply-$ROLE.json";
 
     def summarize(self, env):
         self.reply(env, "summarize", {"memories": [{"topic": "webhook-clock", "type": "knowledge",
-            "content": "Webhook の署名検証の失敗は時刻ずれが原因だった（許容 300 秒）", "summary": "署名検証の失敗は時刻ずれ", "queries": ["Webhook 署名検証"]}]})
+            "content": "Webhook の署名検証の失敗は時刻ずれが原因だった（許容 300 秒）", "summary": "署名検証の失敗は時刻ずれ", "queries": ["Webhook 署名検証"],
+            "headline": "Webhook の署名検証が失敗する原因。本番だけ検証に落ちるときに要る"}]})
 
     def test_overturned_ai_memory_is_superseded(self, env):
         old = self.store(env, "Webhook 署名検証の失敗は秘密鍵の取り違えが原因だった", source="auto-summary")
@@ -801,8 +803,8 @@ class TestScopeEndToEnd:
         sid = f"sess-{uuid.uuid4().hex[:8]}"
         marker = f"ZQX{uuid.uuid4().hex[:6]}"
         reply = {"result": "```json\n" + json.dumps({"memories": [
-            {"topic": "bash-nested", "type": "knowledge", "scope": "global", "content": f"Bash 3.2 は入れ子の $(...) を拒否する {marker}", "summary": f"入れ子の $(...) {marker}"},
-            {"topic": "proj-thing", "type": "knowledge", "scope": "global", "content": "PR#12 で分かったこのリポジトリの事情"},
+            {"topic": "bash-nested", "type": "knowledge", "scope": "global", "content": f"Bash 3.2 は入れ子の $(...) を拒否する {marker}", "summary": f"入れ子の $(...) {marker}", "headline": "Bash の入れ子のコマンド置換の扱い"},
+            {"topic": "proj-thing", "type": "knowledge", "scope": "global", "content": "PR#12 で分かったこのリポジトリの事情", "headline": "このリポジトリの事情"},
         ]}, ensure_ascii=False) + "\n```"}
         (tmp_path / "reply.json").write_text(json.dumps(reply, ensure_ascii=False))
         stub = tmp_path / "stub.sh"
@@ -860,11 +862,11 @@ class TestTypeStickyAndPartialBatch:
     def test_type_is_sticky_per_topic(self, env):
         W, sid = env["W"], f"sess-{uuid.uuid4().hex[:8]}"
         t = write_transcript(env["tmp"] / "t.jsonl", [user("バックアップの話")])
-        self.reply(env, [{"topic": "backup", "type": "knowledge", "content": "バックアップは 14 世代"}])
+        self.reply(env, [{"topic": "backup", "type": "knowledge", "content": "バックアップは 14 世代", "headline": "バックアップの世代数"}])
         W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
         with open(t, "a") as f:
             f.write(json.dumps(user("マージした")) + "\n")
-        self.reply(env, [{"topic": "backup", "type": "work", "content": "バックアップの PR をマージした"}])   # 種類を変えてきた
+        self.reply(env, [{"topic": "backup", "type": "work", "content": "バックアップの PR をマージした", "headline": "バックアップの世代数"}])   # 種類を変えてきた
         r = W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
         assert r.startswith("ok: 記憶 1 件"), r
         m = self.mems(sid)["backup"]
@@ -874,14 +876,14 @@ class TestTypeStickyAndPartialBatch:
         """種類を記録する前の状態のファイルでも、書いた記憶から種類を読み直して固定する"""
         W, sid = env["W"], f"sess-{uuid.uuid4().hex[:8]}"
         t = write_transcript(env["tmp"] / "t.jsonl", [user("バックアップの話")])
-        self.reply(env, [{"topic": "backup", "type": "knowledge", "content": "バックアップは 14 世代"}])
+        self.reply(env, [{"topic": "backup", "type": "knowledge", "content": "バックアップは 14 世代", "headline": "バックアップの世代数"}])
         W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
         st = W.load_state(sid)
         st.pop("key_types")
         W.save_state(sid, st)
         with open(t, "a") as f:
             f.write(json.dumps(user("続き")) + "\n")
-        self.reply(env, [{"topic": "backup", "type": "work", "content": "続き"}])
+        self.reply(env, [{"topic": "backup", "type": "work", "content": "続き", "headline": "バックアップの世代数"}])
         assert W.process_session(sid, t, str(env["proj"]), "pre-compact", {}).startswith("ok: 記憶 1 件")
         assert W.load_state(sid)["key_types"] == {"backup": "knowledge"}
 
@@ -891,11 +893,11 @@ class TestTypeStickyAndPartialBatch:
         # 別のセッションがこの key で work の記憶を書いている（種類の食い違いを起こす）
         key = f"auto-summary:{sid}:clash"
         req = urllib.request.Request(f"{TEST_URL}/store", data=json.dumps({"content": "先に書かれた", "type": "work", "scope": "project",
-                                     "scope_id": env["pid"], "key": key}).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                                     "scope_id": env["pid"], "key": key, "headline": "先に書かれた記憶の見出し"}).encode(), headers={"Content-Type": "application/json"}, method="POST")
         urllib.request.urlopen(req)
         t = write_transcript(env["tmp"] / "t.jsonl", [user("二つの話")])
-        self.reply(env, [{"topic": "clash", "type": "knowledge", "content": "食い違う種類"},
-                         {"topic": "ok-topic", "type": "knowledge", "content": "これは保存できる"}])
+        self.reply(env, [{"topic": "clash", "type": "knowledge", "content": "食い違う種類", "headline": "種類の食い違い"},
+                         {"topic": "ok-topic", "type": "knowledge", "content": "これは保存できる", "headline": "保存できる記憶"}])
         r = W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
         assert "記憶 1 件" in r and "保存できず外した 1 件" in r, r
         assert "ok-topic" in self.mems(sid)
@@ -1094,13 +1096,124 @@ class TestConfigValues:
 
 
 
+# ======================================================================
+# 見出し（headline）: 要約役に記憶ごとの見出しを書かせ、見出しの無い案は保存しない（設計書 2026-12-07-memory-headline）
+# ======================================================================
+
+def _memories_reply(mems):
+    return "```json\n" + json.dumps({"memories": mems}, ensure_ascii=False) + "\n```"
+
+
+class TestHeadline:
+    def test_constants(self, W):
+        assert W.HEADLINE_MAX == 80
+        # 試作で確かめた文をそのまま使う（変えると試作の見出しと基準がずれる）。sha は試作の instructions_sha と同じ値
+        import hashlib
+        assert hashlib.sha256(W.HEADLINE_INSTRUCTIONS.encode("utf-8")).hexdigest()[:12] == "a4b7b25080d7"
+
+    def test_trial_script_reads_worker_constant(self, W):
+        """試作のスクリプトは指示を自分で持たず、ワーカーの定数を読み込む（指示を 1 か所にする）"""
+        path = HOOKS.parent.parent / "scripts" / "trial-memory-headlines.py"
+        assert 'HEADLINE_INSTRUCTIONS = """' not in path.read_text()
+        spec = importlib.util.spec_from_file_location("trial_headlines_for_worker_test", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.HEADLINE_INSTRUCTIONS == W.HEADLINE_INSTRUCTIONS and mod.HEADLINE_MAX == W.HEADLINE_MAX
+
+    def test_instructions_ask_for_headline_of_every_memory(self, W):
+        ins = W.INSTRUCTIONS
+        assert '"headline": "80文字以内の見出し（何についての記憶か・どんなときに要るか。答えは書かない）"' in ins
+        assert "すべての記憶に 1 つずつ見出しを付け" in ins
+        assert "答え（事実・数字・手順・結論）は書かない" in ins
+        # 見出しの決まりは答えの形より前、会話の記録より前にある
+        p = W.build_prompt("会話", {}, "proj", final=False)
+        assert p.index("【見出し（headline）】") < p.index("【出力】") < p.index("<transcript>")
+
+    def test_parse_memories_reads_headline(self, W):
+        mems = W.parse_memories(_memories_reply([
+            {"topic": "a", "type": "knowledge", "content": "c", "headline": "  前後の空白は除く  "},
+            {"topic": "b", "type": "knowledge", "content": "c", "headline": "あ" * 81},
+            {"topic": "c", "type": "knowledge", "content": "c", "headline": "い" * 80},
+            {"topic": "d", "type": "knowledge", "content": "c", "headline": "一行目\n二行目\r\n三行目"},
+            {"topic": "e", "type": "knowledge", "content": "c"},
+            {"topic": "f", "type": "knowledge", "content": "c", "headline": "   "},
+            {"topic": "g", "type": "knowledge", "content": "c", "headline": 123},
+        ]))
+        h = {m["topic"]: m["headline"] for m in mems}
+        assert h["a"] == "前後の空白は除く"
+        assert h["b"] == "あ" * 80                     # 81 文字は 80 文字に切る
+        assert h["c"] == "い" * 80                     # 80 文字はそのまま
+        assert h["d"] == "一行目 二行目 三行目"         # 改行は空白にして 1 行にする
+        assert h["e"] == h["f"] == h["g"] == ""        # 無い・空・文字列でない → 空（保存しない）
+
+    def test_build_operations_sends_headline(self, W):
+        e = W.build_operations([{"topic": "t", "type": "knowledge", "content": "本文", "summary": None, "tags": [],
+                                 "headline": "何についての記憶か"}], "s", "p", "r", provisional=True)[0]["entry"]
+        assert e["headline"] == "何についての記憶か"
+
+    def test_build_operations_masks_and_clips_headline(self, W):
+        secret = "sk-abcdefghijklmnopqrstuvwxyz123456"
+        e = W.build_operations([{"topic": "t", "type": "knowledge", "content": "本文", "summary": None, "tags": [],
+                                 "headline": "鍵 api_key=" + secret + " の扱い" + "あ" * 70}], "s", "p", "r", provisional=True)[0]["entry"]
+        assert secret not in e["headline"] and 0 < len(e["headline"]) <= 80
+
+    def test_drafts_without_headline_are_not_stored(self, W, tmp_path, monkeypatch):
+        """見出しの無い案は保存に回さず、ログに残す（最後の受け皿。代わりの見出しは作らない）"""
+        reply = {"result": _memories_reply([
+            {"topic": "has-headline", "type": "knowledge", "content": "本文1", "headline": "あ" * 90},
+            {"topic": "no-headline", "type": "knowledge", "content": "本文2"},
+        ])}
+        monkeypatch.setattr(W, "call_claude", lambda *a, **k: (reply["result"], {}))
+        monkeypatch.setattr(W, "resolve_project_id", lambda d: "proj")
+        monkeypatch.setattr(W, "reconcile", lambda *a, **k: (set(), [], (0, 0)))
+        sent = []
+
+        def fake_post(url, ops, sid, max_drops=5):
+            sent.extend(ops)
+            return list(range(len(ops)))
+        monkeypatch.setattr(W, "post_batch", fake_post)
+        t = write_transcript(tmp_path / "t.jsonl", [user("話")])
+        r = W.process_session("sess-h", t, str(tmp_path), "pre-compact", {})
+        assert [op["entry"]["key"] for op in sent] == ["auto-summary:sess-h:has-headline"]
+        assert sent[0]["entry"]["headline"] == "あ" * 80
+        assert "見出しが無く保存せず 1 件" in r, r
+        assert "見出しが無いので保存しない" in W.LOG_FILE.read_text() and "no-headline" in W.LOG_FILE.read_text()
+        assert "no-headline" not in W.load_state("sess-h")["keys"]
+        assert W.load_state("sess-h")["processed_lines"] == 1            # 止まり続けない
+
+
+@pytest.mark.skipif(not _service_up(), reason="テスト用の Memory Service に繋がらない")
+class TestHeadlineEndToEnd:
+    def test_headline_is_stored_and_missing_one_is_skipped(self, W, tmp_path, monkeypatch):
+        reply = {"result": _memories_reply([
+            {"topic": "with-headline", "type": "knowledge", "content": "見出しのある記憶", "headline": "長い見出し" + "あ" * 85},
+            {"topic": "without-headline", "type": "knowledge", "content": "見出しの無い記憶"},
+        ])}
+        (tmp_path / "reply.json").write_text(json.dumps(reply, ensure_ascii=False))
+        stub = tmp_path / "stub.sh"
+        stub.write_text(f'#!/bin/bash\ncat > /dev/null\ncat "{tmp_path}/reply.json"\n')
+        stub.chmod(0o755)
+        monkeypatch.setenv("ISAC_AUTO_SUMMARY_CLAUDE_CMD", str(stub))
+        monkeypatch.setenv("MEMORY_SERVICE_URL", TEST_URL)
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        (proj / ".isac.yaml").write_text(f"project_id: headline-test-{uuid.uuid4().hex[:8]}\n")
+        sid = f"sess-{uuid.uuid4().hex[:8]}"
+        t = write_transcript(tmp_path / "t.jsonl", [user("話")])
+        r = W.process_session(sid, t, str(proj), "pre-compact", {})
+        assert r.startswith("ok: 記憶 1 件") and "見出しが無く保存せず 1 件" in r and "保存できず外した" not in r, r
+        mems = json.loads(urllib.request.urlopen(f"{TEST_URL}/search?query=*&session_id={sid}&source=auto-summary").read())["memories"]
+        assert [m["key"].split(":")[-1] for m in mems] == ["with-headline"]
+        assert mems[0]["headline"] == ("長い見出し" + "あ" * 85)[:80]
+
+
 class TestFilterFailClosedEndToEnd:
     """機密情報のフィルタが無いと、要約は保存されず、処理位置も進まない（次のきっかけでやり直す）"""
 
     def test_missing_filter_keeps_offset_and_stores_nothing(self, W, tmp_path, monkeypatch):
         stub = tmp_path / "claude-stub.sh"
         reply = {"result": "```json\n" + json.dumps({"memories": [
-            {"topic": "db-url", "type": "knowledge", "content": "接続先は redis://admin:fakepw123@cache:6379", "tags": []}
+            {"topic": "db-url", "type": "knowledge", "content": "接続先は redis://admin:fakepw123@cache:6379", "tags": [], "headline": "キャッシュの接続先"}
         ]}, ensure_ascii=False) + "\n```", "usage": {"input_tokens": 10, "output_tokens": 5}}
         (tmp_path / "reply.json").write_text(json.dumps(reply, ensure_ascii=False))
         stub.write_text(f'#!/bin/bash\ncat > /dev/null\ncat "{tmp_path}/reply.json"\n')

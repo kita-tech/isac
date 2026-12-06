@@ -554,31 +554,42 @@ rm -rf "$DESC_TMP"
 # コードブロック（``` で囲んだ範囲）の中の保存ごとに見る。保存は「/store の URL があり、同じ行か直前の行に POST がある」行から、
 # 次の保存かブロックの終わりまで。その範囲に、キーの形（category: / "category":）の category と tags が無ければ挙げる。
 # コメントの行と metadata の中（metadata: { ... }）は数えない（metadata.category は分類として使われない）
-store_examples_without_classification() {
-    awk '
-        function check() {
-            if (has_store && !(has_category && has_tags)) printf "%s:%d: %s が無い\n", store_file, store_line, (has_category ? "tags" : (has_tags ? "category" : "category と tags"))
-            has_store = 0; has_category = 0; has_tags = 0
+# examples_missing_keys <store|patch> <キーの並び> <ファイル...>
+#   store: POST /store の範囲に、並びのキーが全部あるかを見る
+#   patch: PATCH /memory/<ID>（/deprecate などの下の URL は除く）の範囲で、本文（content）を送るなら並びのキーが全部あるかを見る
+examples_missing_keys() {
+    local mode="$1" keys="$2"; shift 2
+    awk -v mode="$mode" -v keys="$keys" '
+        BEGIN { nkeys = split(keys, key, " ") }
+        function check(   i, k, missing) {
+            missing = ""
+            if (has_start && (mode == "store" || has_content)) {
+                for (i = 1; i <= nkeys; i++) if (!(key[i] in found)) missing = missing (missing == "" ? "" : " と ") key[i]
+                if (missing != "") printf "%s:%d: %s が無い\n", start_file, start_line, missing
+            }
+            has_start = 0; has_content = 0; for (k in found) delete found[k]
         }
-        FNR == 1 { check(); in_block = 0; in_meta = 0; prev_post = 0 }
-        /^[[:space:]]*```/ { check(); in_block = !in_block; in_meta = 0; prev_post = 0; next }
+        FNR == 1 { check(); in_block = 0; in_meta = 0; prev_verb = 0 }
+        /^[[:space:]]*```/ { check(); in_block = !in_block; in_meta = 0; prev_verb = 0; next }
         !in_block { next }
         {
             line = $0
-            is_post = (line ~ /POST/)
-            if (line ~ /\/store([^a-zA-Z_-]|$)/ && (is_post || prev_post)) { check(); has_store = 1; store_file = FILENAME; store_line = FNR }
-            prev_post = (is_post && line ~ /\\[[:space:]]*$/)
+            is_verb = (mode == "store" ? (line ~ /POST/) : (line ~ /PATCH/))
+            is_url = (mode == "store" ? (line ~ /\/store([^a-zA-Z_-]|$)/) : (line ~ /\/memory\/[^\/[:space:]"]+(["[:space:]]|$)/))
+            if (is_url && (is_verb || prev_verb)) { check(); has_start = 1; start_file = FILENAME; start_line = FNR }
+            prev_verb = (is_verb && line ~ /\\[[:space:]]*$/)
             if (line ~ /^[[:space:]]*#/) next
             # metadata の中は数えない: 1 行で閉じるものは取り除き、複数行のものは閉じる行まで飛ばす
             if (in_meta) { if (line ~ /^[[:space:]]*\}/) in_meta = 0; next }
             gsub(/"?metadata"?[[:space:]]*:[[:space:]]*\{[^}]*\}/, "", line)
             if (line ~ /"?metadata"?[[:space:]]*:[[:space:]]*\{/) { in_meta = 1; sub(/"?metadata"?[[:space:]]*:.*/, "", line) }
-            if (line ~ /(^|[^.a-zA-Z_$])"?category"?[[:space:]]*:/) has_category = 1
-            if (line ~ /(^|[^.a-zA-Z_$])"?tags"?[[:space:]]*:/) has_tags = 1
+            for (i = 1; i <= nkeys; i++) if (line ~ ("(^|[^.a-zA-Z_$])\"?" key[i] "\"?[[:space:]]*:")) found[key[i]] = 1
+            if (line ~ /(^|[^.a-zA-Z_$])"?content"?[[:space:]]*:/) has_content = 1
         }
         END { check() }
     ' "$@"
 }
+store_examples_without_classification() { examples_missing_keys store "category tags" "$@"; }
 UNCLASSIFIED=$(store_examples_without_classification "$SCRIPT_DIR"/.claude/skills/*/SKILL.md "$SCRIPT_DIR"/.claude/agents/*.md)
 STORE_EXAMPLES=$(grep -l -E 'POST.*/store([^a-zA-Z_-]|$)' "$SCRIPT_DIR"/.claude/skills/*/SKILL.md "$SCRIPT_DIR"/.claude/agents/*.md | wc -l | tr -d ' ')
 if [ -z "$UNCLASSIFIED" ] && [ "$STORE_EXAMPLES" -ge 5 ]; then
@@ -625,6 +636,50 @@ else
     test_fail "保存の例の検査" "$(printf '%s\n' "$SE_OUT" | sed "s|^$SE_DIR/||")"
 fi
 rm -rf "$SE_DIR"
+
+# todo 以外の保存（POST /store）と、本文を書き換える PATCH /memory/<ID> のコード例は、見出し（headline）も送る
+# （Memory Service が必須にしていて、無いと 422 で断られる。todo は見出しが任意なので、todo のスキルは対象外）
+HEADLINE_FILES=()
+for f in "$SCRIPT_DIR"/.claude/skills/*/SKILL.md "$SCRIPT_DIR"/.claude/agents/*.md; do
+    case "$f" in */isac-todo/SKILL.md|*/isac-later/SKILL.md) continue ;; esac
+    HEADLINE_FILES+=("$f")
+done
+NO_HEADLINE=$(examples_missing_keys store headline "${HEADLINE_FILES[@]}"; examples_missing_keys patch headline "${HEADLINE_FILES[@]}")
+PATCH_EXAMPLES=$(grep -l -E 'PATCH' "${HEADLINE_FILES[@]}" | xargs grep -l -E '(^|[^.a-zA-Z_$])"?content"?[[:space:]]*:' | wc -l | tr -d ' ')
+if [ -z "$NO_HEADLINE" ] && [ "${#HEADLINE_FILES[@]}" -ge 5 ] && [ "$PATCH_EXAMPLES" -ge 2 ]; then
+    test_pass "todo 以外の保存と本文を書き換える PATCH の例が headline を送る（本文の PATCH の例があるファイル: ${PATCH_EXAMPLES}）"
+else
+    test_fail "headline の無い保存・本文の PATCH の例がある（または本文の PATCH の例が見つからない: ${PATCH_EXAMPLES} ファイル）" "$NO_HEADLINE"
+fi
+# 検査そのものの確認
+HL_DIR=$(mktemp -d)
+hl_file() { local name="$1"; shift; printf '%s\n' "$@" > "$HL_DIR/$name"; }
+HL_POST='isac-curl -s -X POST "$MEMORY_URL/store"'
+HL_PATCH='isac-curl -s -X PATCH "$MEMORY_URL/memory/$ID"'
+# 保存: headline が無い・metadata の中だけ・--arg の名前だけ
+hl_file 01-store-no-headline.md '```bash' "$HL_POST -d \"\$(jq -n '{content: \$c, category: \$x, tags: \$t}')\"" '```'
+hl_file 02-store-meta-only.md '```bash' "$HL_POST -d '{\"content\": \"x\", \"metadata\": {\"headline\": \"x\"}}'" '```'
+hl_file 03-store-arg-only.md '```bash' "$HL_POST -d \"\$(jq -n --arg headline x '{content: \$c}')\"" '```'
+# PATCH: 本文を送るのに headline が無い（1 行・次の行の URL・複数行の JSON）
+hl_file 04-patch-content.md '```bash' "$HL_PATCH -d \"\$(jq -n --arg content x '{content: \$content}')\"" '```'
+hl_file 05-patch-next-line.md '```bash' 'isac-curl -s -X PATCH \' '  "http://localhost:8100/memory/{id}" \' "  -d '{" '    "content": "直した本文",' '    "tags": ["a"]' "  }'" '```'
+# 挙げないもの: 保存も PATCH も headline がある、本文を送らない PATCH（Content-Type のヘッダーは本文と数えない）、/deprecate への PATCH
+hl_file 06-ok.md '```bash' "$HL_POST -d \"\$(jq -n '{content: \$c, headline: \$h}')\"" '```' \
+    '```bash' "$HL_PATCH -H \"Content-Type: application/json\" -d '{\"content\": \"x\", \"headline\": \"y\"}'" '```' \
+    '```bash' "$HL_PATCH -H \"Content-Type: application/json\" -d '{\"tags\": [\"x\"]}'" '```' \
+    '```bash' 'isac-curl -s -X PATCH "$MEMORY_URL/memory/$ID/deprecate" -d '"'"'{"content": "x"}'"'"'' '```'
+HL_OUT=$(examples_missing_keys store headline "$HL_DIR"/*.md; examples_missing_keys patch headline "$HL_DIR"/*.md)
+HL_EXPECTED="01-store-no-headline.md:2: headline が無い
+02-store-meta-only.md:2: headline が無い
+03-store-arg-only.md:2: headline が無い
+04-patch-content.md:2: headline が無い
+05-patch-next-line.md:3: headline が無い"
+if [ "$(printf '%s\n' "$HL_OUT" | sed "s|^$HL_DIR/||")" = "$HL_EXPECTED" ]; then
+    test_pass "headline の検査が、見出しの無い保存・本文の PATCH（metadata の中だけ・--arg の名前だけ・次の行の URL）を見つけ、本文を送らない PATCH と /deprecate は挙げない"
+else
+    test_fail "headline の検査" "$(printf '%s\n' "$HL_OUT" | sed "s|^$HL_DIR/||")"
+fi
+rm -rf "$HL_DIR"
 
 # PR レビューの「実施側の問題点の保存」の節（/isac-pr-review）
 self_issues_block() { sed -n '/<!-- self-issues:begin/,/<!-- self-issues:end -->/p' "$1"; }
