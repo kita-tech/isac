@@ -443,6 +443,9 @@ def test_claude_command_disallows_writes_before_allowed_tools(I, tmp_path):
     i = c.index("--disallowedTools")
     assert i < c.index("--allowedTools")
     assert "Bash(isac-curl * -X *)" in c and "Bash(isac-curl * --data *)" in c
+    for pat in ("Bash(isac-curl -X *)", "Bash(isac-curl --form *)", "Bash(isac-curl *-XPOST*)",
+                "Bash(isac-curl *-XPATCH*)", "Bash(isac-curl *-XDELETE*)", "Bash(isac-curl *--data=*)"):
+        assert pat in c[i:c.index("--allowedTools")]
     assert not any("data-urlencode" in x for x in c[i:c.index("--allowedTools")])
 
 
