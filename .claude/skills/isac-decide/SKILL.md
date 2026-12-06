@@ -49,6 +49,12 @@ fi
 
 重要な決定を記録する際は、以下の形式で Memory Service に保存してください。
 
+**見出し（`headline`）を必ず付ける**（無いと 422 で断られる）。見出しは記憶の索引に使う。
+「何についての記憶か」と「どんなときに要るか」を 80 文字以内の 1 行で書く。答え（事実・数字・手順・結論）は書かない。
+
+- ×「記憶の本文は 10,000 文字までに決めた」
+- ○「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」
+
 **分類は、トップレベルの `category` と `tags` に入れる**（`metadata.category` には入れない。検索の絞り込みやタグの一致に
 使われるのはトップレベルの欄だけで、`metadata` に入れた分類は使われない）。
 
@@ -90,12 +96,14 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "$CONTENT" \
+    --arg headline "認証の方式を決めた経緯。認証やセッションの扱いを変えるときに要る" \
     --arg scope_id "$PROJECT_ID" \
     --arg category "security" \
     --argjson tags '["auth", "jwt"]' \
     --arg decision "JWT採用" \
     '{
       content: $content,
+      headline: $headline,
       type: "decision",
       importance: 0.8,
       scope: "project",
@@ -130,10 +138,12 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "【決定内容】全プロジェクトでPython 3.11以上を使用する" \
+    --arg headline "全プロジェクトで使う Python の版を決めた経緯。環境を作るときや版を上げるときに要る" \
     --arg category "architecture" \
     --argjson tags '["python", "technology-stack"]' \
     '{
       content: $content,
+      headline: $headline,
       type: "decision",
       importance: 0.9,
       scope: "global",

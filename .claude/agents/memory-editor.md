@@ -27,6 +27,8 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 | tags | タグ（配列） | ["python", "api", "refactor"] |
 | importance | 重要度（0.0-1.0） | 0.8 |
 | summary | 要約文 | "認証機能を実装" |
+| content | 本文（直すときは `headline` も必ず送る） | "直した本文" |
+| headline | 見出し（80文字以内の1行） | "認証の方式を決めた経緯。認証の扱いを変えるときに要る" |
 
 ## API
 
@@ -69,12 +71,26 @@ isac-curl -X PATCH "http://localhost:8100/memory/{id}" \
   }'
 ```
 
-### 6. 使用中のタグ一覧
+### 6. 本文を直す（見出しも送る）
+
+本文（`content`）を変えるときは、見出し（`headline`）も一緒に送る（todo 以外は、無いと 422 で断られる）。
+今の見出しを確かめ、直した本文に合わせて作り直す。見出しは「何についての記憶か」と「どんなときに要るか」を
+80 文字以内の 1 行で書き、答え（事実・数字・手順・結論）は書かない。
+×「記憶の本文は 10,000 文字までに決めた」、○「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」
+
+```bash
+isac-curl -X PATCH "http://localhost:8100/memory/{id}" \
+  -H "Content-Type: application/json" \
+  -d "$(jq -n --arg content "直した本文" --arg headline "何についての記憶か。どんなときに要るか" \
+    '{content: $content, headline: $headline}')"
+```
+
+### 7. 使用中のタグ一覧
 ```bash
 isac-curl -s "http://localhost:8100/tags/{project_id}"
 ```
 
-### 7. カテゴリ一覧
+### 8. カテゴリ一覧
 ```bash
 isac-curl -s "http://localhost:8100/categories"
 ```

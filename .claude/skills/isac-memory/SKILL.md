@@ -77,6 +77,10 @@ fi
 
 作業内容を記録:
 
+見出し（`headline`）は必ず付ける（無いと 422 で断られる。todo だけは任意）。
+「何についての記憶か」と「どんなときに要るか」を 80 文字以内の 1 行で書く。答え（事実・数字・手順・結論）は書かない。
+×「記憶の本文は 10,000 文字までに決めた」、○「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」
+
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
@@ -87,11 +91,13 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg content "記録したい内容" \
+    --arg headline "何についての記憶か。どんなときに要るか" \
     --arg scope_id "$PROJECT_ID" \
     --arg category "backend" \
     --argjson tags '["auth", "jwt"]' \
     '{
       content: $content,
+      headline: $headline,
       type: "work",
       importance: 0.5,
       scope: "project",

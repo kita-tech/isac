@@ -532,6 +532,11 @@ fi
 
 - 追記: `MEMORY_ID` に追記先の ID、`BODY` に足す文（`（再発: PR #<番号>、<日付>）…` で始める）
 - 新規: `MEMORY_ID` は空、`BODY` に本文（`【PRレビュー実施側の問題点（PR #<番号>、<日付>）】…` で始める）、`TOPIC_TAGS` に主題の語を 3 つまで
+- `HEADLINE` には、保存した後の記憶全体の見出しを書く（無いと 422 で断られる）。追記のときは、今の見出しを足した内容も含む形に
+  作り直す（本文を変える `PATCH` は見出しも必須）。「何についての記憶か」と「どんなときに要るか」を 80 文字以内の 1 行で書き、
+  答え（事実・数字・手順・結論）は書かない。×「記憶の本文は 10,000 文字までに決めた」、
+  ○「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」。
+  型の記憶なら、例えば「PR レビューで確かめずに断定した型（〜）。レビューで〜を指摘するときに要る」
 - 追記先が他人の記憶で変えられない（403）とき、追記先の本文が 3,000 文字を超えているときは、追記の代わりに新しい記憶を作り、
   本文の最後に `関連: <追記先のID>` を付ける（長い記憶は注入のときに先頭だけに切り詰められ、後ろに足した教訓が読まれないため）
 - 機密情報が見つかったら保存せずに止まる。マスクした文をユーザーに見せ、「マスクして保存」なら `USE_MASKED=1` にして同じブロックを
@@ -542,6 +547,7 @@ MEMORY_ID=""                                  # 追記のときは追記先の I
 BODY="【PRレビュー実施側の問題点（PR #<番号>、<日付>）】何を確かめずに何を断定したか。
 次はどうするか。"
 TOPIC_TAGS='["主題の語"]'                     # 新規のときだけ使う。主題の語を 3 つまで（JSON の配列）
+HEADLINE="何についての記憶か。どんなときに要るか"  # 保存した後の記憶全体の見出し（80 文字以内の 1 行。答えは書かない）
 USE_MASKED=0                                  # 機密情報をマスクして保存するとユーザーが決めたときだけ 1
 
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
@@ -550,6 +556,7 @@ fail() { echo "❌ 実施側の問題点は未保存: $1"; exit 1; }
 
 isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1 || fail "Memory Service に接続できない（${MEMORY_URL}）"
 [ -n "$BODY" ] || fail "本文（BODY）が空"
+[ -n "$HEADLINE" ] || fail "見出し（HEADLINE）が空"
 
 # 追記: 今の本文を取り出す。取り出せなければ止める（空のまま進むと、蓄積した本文が追記の 1 行に置き換わる）
 TEXT="$BODY"
@@ -582,19 +589,23 @@ elif [ "$IS_SENSITIVE" = "true" ]; then
 elif [ "$IS_SENSITIVE" != "false" ]; then
     fail "機密情報のフィルタを通せない（${FILTER}）"
 fi
+# 見出しはマスクせず、機密情報が入っていたら書き直してもらう（見出しに答えや値は書かないため）
+mask_check "$HEADLINE"
+[ "$IS_SENSITIVE" = "false" ] || fail "見出し（HEADLINE）に機密情報がある、またはフィルタを通せない。書き直して再実行する"
 
 store_new() {   # $1: 本文
     isac-curl -s --max-time 10 -X POST "$MEMORY_URL/store" -H "Content-Type: application/json" \
-      -d "$(jq -n --arg content "$1" --argjson topic "$TOPIC_TAGS" \
-        '{content: $content, type: "knowledge", scope: "global", importance: 0.8, category: "process",
+      -d "$(jq -n --arg content "$1" --arg headline "$HEADLINE" --argjson topic "$TOPIC_TAGS" \
+        '{content: $content, headline: $headline, type: "knowledge", scope: "global", importance: 0.8, category: "process",
           tags: (["pr-review", "verification"] + ([$topic[] | select(. != "pr-review" and . != "verification")] | .[0:3]))}')"
 }
 
 DONE="保存"
 if [ -n "$MEMORY_ID" ]; then
-    # 追記: 本文だけを変える（分類・タグ・重要度はそのまま）
+    # 追記: 本文と見出しだけを変える（分類・タグ・重要度はそのまま）
     RESPONSE=$(isac-curl -s --max-time 10 -w '\n%{http_code}' -X PATCH "$MEMORY_URL/memory/$MEMORY_ID" \
-      -H "Content-Type: application/json" -d "$(jq -n --arg content "$TEXT" '{content: $content}')")
+      -H "Content-Type: application/json" \
+      -d "$(jq -n --arg content "$TEXT" --arg headline "$HEADLINE" '{content: $content, headline: $headline}')")
     if [ "$(printf '%s\n' "$RESPONSE" | tail -1)" = "403" ]; then
         RELATED="$MEMORY_ID"; MEMORY_ID=""        # 他人の記憶は変えられない。新規にする
     else
@@ -603,7 +614,7 @@ if [ -n "$MEMORY_ID" ]; then
 fi
 if [ -z "$MEMORY_ID" ]; then
     if [ -n "$RELATED" ]; then
-        # 追記の代わりに作る記憶: 見出しを付け、追記先を示す
+        # 追記の代わりに作る記憶: 本文の先頭に表題を付け、追記先を示す
         BODY="【PRレビュー実施側の問題点】$BODY
 関連: $RELATED"
     fi
