@@ -750,3 +750,26 @@ def test_index_text_must_differs_only_in_guide(I):
     assert I.GUIDE_MUST in m and I.GUIDE_PLAIN not in m
     assert p.replace(I.GUIDE_PLAIN, "") == m.replace(I.GUIDE_MUST, "")
     assert "UserPromptSubmit" in I.hook_settings("idx-must", Path("x"))["hooks"]
+
+
+def _loop_stream(result_text: str, is_error: bool = False) -> list[str]:
+    cmd = 'for id in a1 b2; do isac-curl -s "http://localhost:8100/memory/$id"; done'
+    return [
+        json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "L1", "name": "Bash", "input": {"command": cmd}}]}}),
+        json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "L1", "content": result_text, "is_error": is_error}]}}),
+    ]
+
+
+def test_parse_stream_counts_loop_reads_only_when_body_returned(I):
+    """繰り返しの形（/memory/$id）は、結果の本文に "id": "<ID>" が出た既知の ID だけを読めたと数える"""
+    body = '{"id": "a1", "content": "x"}{"detail": "not found"}'
+    r = I.parse_stream(_loop_stream(body), {"a1", "b2", "zz"})
+    assert r["read_ids"] == ["a1"] and r["pulled_ids"] == ["a1"]
+    assert r["calls"] and "/memory/$id" in r["calls"][0]
+
+
+def test_parse_stream_loop_reads_ignored_on_error(I):
+    r = I.parse_stream(_loop_stream('{"id": "a1"}', is_error=True), {"a1", "b2"})
+    assert r["read_ids"] == []

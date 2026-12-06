@@ -193,6 +193,8 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
     has_init = has_result = False
     search_ids: set[str] = set()  # 結果を読む /search の tool_use の id
     pending_reads: dict[str, list[str]] = {}  # /memory を読む tool_use の id → 読んだ ID
+    var_reads: dict[str, list[str]] = {}  # /memory/$変数 を読む tool_use の id → コマンドに書かれた既知の ID
+    calls: list[str] = []  # isac-curl / curl を呼んだ Bash のコマンド（先頭 300 文字。あとで数え直すため）
 
     def add(i: str, into: list[str]) -> None:
         if i not in known_ids:
@@ -232,7 +234,14 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
                     cmd = (b.get("input") or {}).get("command") or ""
                     if not _CURL_RE.search(cmd):
                         continue
+                    calls.append(cmd[:300])
                     ids = [unquote(m.group(1)) for m in _MEMORY_RE.finditer(cmd)]
+                    if any(i.startswith("$") for i in ids):
+                        # for id in a1 b2; do isac-curl ".../memory/$id"; done の形。コマンドに書かれた既知の ID を候補にし、
+                        # 結果の本文に "id": "<ID>" が出たものだけを読めたと数える（tool_result を見るときに絞る）
+                        cands = [t for t in re.findall(r"[0-9A-Za-z_-]+", cmd) if t in known_ids]
+                        var_reads[b.get("id")] = list(dict.fromkeys(cands))
+                        ids = [i for i in ids if not i.startswith("$")]
                     if ids:
                         pending_reads[b.get("id")] = ids
                     if _SEARCH_ANY_RE.search(cmd):
@@ -249,12 +258,17 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
                     if tid in pending_reads and not _is_failed_read(b):
                         for i in pending_reads[tid]:
                             add(i, reads)
+                    if tid in var_reads and b.get("is_error") is not True:
+                        text = _result_text(b.get("content"))
+                        for i in var_reads[tid]:
+                            if re.search(r'"id"\s*:\s*"' + re.escape(i) + '"', text):
+                                add(i, reads)
                     if tid in search_ids:
                         for i in _search_hits(b):
                             add(i, hits)
     return {"pulled_ids": pulled, "read_ids": reads, "search_hit_ids": hits,
             "searched": searched, "queries": queries, "model": model, "tokens": tokens, "turns": turns,
-            "result_subtype": subtype, "has_init": has_init, "has_result": has_result}
+            "result_subtype": subtype, "has_init": has_init, "has_result": has_result, "calls": calls}
 
 
 def hook_settings(version: str, text_path: Path) -> dict:
@@ -335,7 +349,7 @@ def _run_case(version: str, case: dict, headlines: dict[str, str], base: str, ru
     r.update({"injected_ids": pulled, "read_ids": parsed["read_ids"], "search_hit_ids": parsed["search_hit_ids"],
               "offered_ids": offered, "model": parsed["model"],
               "searched": parsed["searched"], "queries": parsed["queries"],
-              "result_subtype": parsed["result_subtype"], "turns": parsed["turns"],
+              "result_subtype": parsed["result_subtype"], "turns": parsed["turns"], "calls": parsed["calls"],
               "total_tokens": estimate_tokens(index_text), "claude_tokens": parsed["tokens"],
               "memories": memories})
     return r
