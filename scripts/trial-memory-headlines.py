@@ -70,7 +70,7 @@ def headline_command() -> list[str]:
             "--disallowedTools", *_idx.DISALLOWED_TOOLS, "--", "以下の指示に従って JSON を返して"]
 
 
-def run_claude(prompt: str, timeout: int = 180) -> tuple[str, str]:
+def run_claude(prompt: str, timeout: int = 600) -> tuple[str, str]:
     """本物の見出し役: claude -p にプロンプトを標準入力で渡し、（答えのテキスト, 使ったモデル）を返す。失敗は例外。
 
     ISAC_AUTO_SUMMARY_WORKER=1 と disableAllHooks で、ISAC のフックが注入・記録しないようにする。
