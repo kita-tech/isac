@@ -75,6 +75,7 @@ ISAC では、古い記憶を「廃止」することで、この問題を解決
 # POST /store
 {
   "content": "APIエンドポイントは /api/v2/users に変更",
+  "headline": "ユーザー API のエンドポイントの決まり。ユーザー API を呼ぶ・変えるときに要る",
   "type": "decision",
   "scope": "project",
   "scope_id": "my-project",
@@ -249,6 +250,7 @@ POST /store
 | `tags` | No | タグのリスト（10 個、1 個 50 文字まで。指定を推奨。指定すればそれだけを使う。省略時は本文から自動抽出し、応答の `warnings` で知らせる） |
 | `importance` | No | 重要度（0.0-1.0、デフォルト0.5） |
 | `summary` | No | 要約（500 文字まで。省略時は自動生成） |
+| `headline` | todo 以外は Yes | 見出し（何についての記憶か・どんなときに要るか。答えは書かない。前後の空白を除いて 1〜80 文字の 1 行）。todo 以外の記憶（`key` での上書き・`/batch` の保存も）で無い・空・長すぎ・改行入りは 422。検索の照合には使わない。詳しくは [docs/MEMORY_SERVICE.md](../docs/MEMORY_SERVICE.md) の「見出し（headline）」 |
 | `metadata` | No | メタデータ（JSON形式。JSON にして 2,048 バイトまで）。分類は入れない（`metadata.category` / `metadata.tags` は検索に使われず、`warnings` で知らせる） |
 | `expires_at` | No | 有効期限（ISO 8601形式・64 文字まで、省略時は自動TTL計算。work は30日、決定・知見は期限なし、todo は未完了の間は期限なしで完了にしてから30日） |
 | `source` | No | 何が書いたか（`hook:post-edit`、`skill:<スキル名>`、`auto-summary`、`manual`、`import` など。英小文字・数字と `:_-` で64文字まで。後から変更不可） |
@@ -351,6 +353,7 @@ PATCH /memory/{id}
 | `remove_tags` | No | 削除するタグ |
 | `importance` | No | 新しい重要度 |
 | `summary` | No | 新しい要約（500 文字まで） |
+| `headline` | 本文を変えるとき | 新しい見出し（80 文字までの 1 行）。todo 以外で本文の値を変えるときは必須（無いと 422）。それ以外は任意で、省略・`null` は変えない |
 | `metadata` | No | メタデータの更新（既存とマージ。マージした後が 2,048 バイトを超えて大きくなる更新は 422）。更新できるのは `status` / `completed_at` / `priority` / `due_date` だけで、それ以外（`owner` や未知のキー）は反映せず応答の `ignored_fields` で知らせる（全部反映できなければ 400）。todo の `status` は `pending` / `done` だけで、`done` にすると30日の期限が付き、`pending` に戻すと外れる |
 | `provisional` | No | 暫定かどうか（`false` で確定させる） |
 | `source_ref` | No | 根拠の場所 |

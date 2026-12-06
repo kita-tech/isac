@@ -1,7 +1,7 @@
 # ISAC Memory Service 詳細ドキュメント
 
 > このドキュメントは10人の専門家による議論を経て作成されました。
-> 最終更新: 2026-12-05 | バージョン: 3.0.0
+> 最終更新: 2026-12-07 | バージョン: 3.0.0
 
 ---
 
@@ -237,7 +237,7 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
 
 ### データベーススキーマ
 
-スキーマの元は `memory-service/migrations/*.sql`（`0001_initial.sql`・`0002_derived_columns.sql`）。Docker 版は起動時に、まだ当てていない
+スキーマの元は `memory-service/migrations/*.sql`（`0001_initial.sql`・`0002_derived_columns.sql`・`0003_headline.sql`）。Docker 版は起動時に、まだ当てていない
 ファイルを番号順に当て、当てたファイルの名前を `schema_migrations` 表に記録する。下は主な表の抜粋（説明のコメントつき）。
 
 ```sql
@@ -249,6 +249,7 @@ CREATE TABLE memories (
     type TEXT NOT NULL,               -- 'decision' | 'work' | 'knowledge' | 'todo'
     content TEXT NOT NULL,            -- 記憶の本文
     summary TEXT,                     -- 要約（100文字以内）
+    headline TEXT,                    -- 見出し（何についての記憶か・いつ要るか。80 文字以内の 1 行。0003_headline.sql。無ければ NULL）
     importance REAL DEFAULT 0.5,      -- 重要度（0.0〜1.0）
     metadata TEXT,                    -- JSON形式のメタデータ
     category TEXT,                    -- カテゴリ（v2.1.0〜）
@@ -292,6 +293,7 @@ CREATE TABLE memory_revisions (
     content TEXT NOT NULL,
     summary TEXT, category TEXT, tags TEXT, importance REAL, metadata TEXT,
     expires_at TEXT, provisional INTEGER, source_ref TEXT,
+    headline TEXT,                    -- その版の見出し（0003_headline.sql）
     changed_by TEXT,                  -- その版を置き換えた人
     changed_at TEXT NOT NULL,         -- 置き換えた時刻
     PRIMARY KEY (memory_id, revision)
@@ -405,6 +407,7 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
 ```json
 {
   "content": "テストフレームワークにはpytestを採用する。理由: Pythonのデファクトスタンダードで、fixtureが強力。unittestより記述が簡潔。",
+  "headline": "テストフレームワークの選定。テストを書く・道具を足すときに要る",
   "type": "decision",
   "importance": 0.8,
   "category": "test",
@@ -436,6 +439,7 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
 ```json
 {
   "content": "src/api/auth.py を編集: JWTトークンの有効期限を1時間から24時間に変更。ユーザーからのセッション切れ報告が多かったため。",
+  "headline": "JWT の有効期限を変えた作業と理由。セッション切れの問い合わせを調べるときに要る",
   "type": "work",
   "importance": 0.4,
   "category": "security",
@@ -464,6 +468,7 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
 ```json
 {
   "content": "組織全体でPython 3.11以上を使用する。3.10以下はセキュリティサポートが終了するため。",
+  "headline": "組織で使う Python の版の決まり。環境を作る・依存を足すときに要る",
   "type": "knowledge",
   "scope": "global",
   "importance": 0.9,
@@ -552,6 +557,42 @@ NUL 以外の制御文字が列に入っていても戻せる）。URL の中の
 以前に保存された NUL を含む記憶は、そのまま読める。Docker 版から D1 に移すときは、`scripts/export-for-d1.py` が NUL を除いて書き出し、
 どの行から除いたかを知らせる（`PATCH` で本文を書き直しても、書き換える前の版が `memory_revisions` に NUL つきで残る）。
 
+### 見出し（headline）
+
+記憶 1 件ごとの 1 行の見出し（2026-12-07。設計は [superpowers/specs/2026-12-07-memory-headline-design.md](superpowers/specs/2026-12-07-memory-headline-design.md)）。
+「何についての記憶か」と「どんなときに要るか」を書き、**答え（事実・数字・手順・結論）は書かない**（答えが見出しにあると、Claude が本文を開かずに済ませてしまう）。
+注入を「見出し＋ID の索引」にするための準備で、`on-prompt.sh` の注入はまだ変えていない（次の段階）。
+
+- × 答えを書いてしまう例: 「記憶の本文は 10,000 文字までに決めた」
+- ○ 何についてかを書く例: 「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」
+
+**値の決まり**（サーバが検査する。`memory-service/src/core/memory.ts` の `normalizeHeadline`）: 制御文字と NUL を除き、前後の空白を除いた後で、
+1 文字以上・80 文字（コードポイント）以内。改行（`\n`・`\r`）を含むものは除かずに断る。合わなければ 422 で、エラーの文に書くことの案内が付く。
+
+**必須にする所・しない所**:
+
+| 経路 | 扱い |
+|------|------|
+| `POST /store`（todo 以外。`decision`・`knowledge`・`work`） | 必須。無い・空・長すぎ・改行入りは 422 |
+| `POST /store`（todo） | 任意（索引に入れないため）。送られたら同じ検査をして保存する |
+| `key` での上書き（upsert） | `POST /store` と同じ。上書きは見出しも送られた値で置き換える（todo を見出しなしで上書きすると、見出しは無くなる） |
+| `POST /batch` の保存 | `/store` と同じ。1 件でも駄目なら全体を断る |
+| `PATCH /memory/{id}` | todo 以外で**本文の値が実際に変わるときは必須**（古い本文の見出しを残さないため）。本文を変えない更新（同じ本文の再送・タグ・要約・要確認の印など）と todo では任意。送られたら検査して書く。`null`・省略は「変えない」で、見出しを消す方法は無い |
+| `POST /import`・`POST /projects/{project_id}/import` | 任意（以前の書き出しには見出しが無いので、無いまま入れる）。不正な見出しは見出しだけを無しにして記憶は入れ、その ID を応答の `headline_dropped` で知らせる |
+
+- 見出しの検査は、権限の確認より前に行う。書き込めない利用者（viewer など）が見出しなしで保存すると、403 ではなく 422 になる。
+- **検索の対象にしない**: 検索用の列（`derivedColumns`）に入れないので、`/search`・`/context` の照合と順位は変わらない（入れるなら [EVAL_context.md](EVAL_context.md) で前後を測ってから）。
+  `summary` は今の役目（`/context` で予算を超えた記憶の置き換え、管理画面の表示）のまま。
+- **返す所**: 記憶を返すすべての所（`GET /memory/{id}`・`/search`・`/context`・`/memories`・`/my/todos`・`/export` など）と、版の履歴（`GET /memory/{id}/revisions`）で
+  `headline` を返す（無ければ `null`）。
+- **書き手**: スキル（`/isac-decide`・`/isac-save-memory`・`/isac-pr-review` の保存と追記）とサブエージェント（`memory-classifier`・`memory-editor`）は保存・本文の `PATCH` で見出しを送る
+  （`tests/test_cli.sh` が例を検査する。todo の `/isac-todo`・`/isac-later` は対象外）。自動要約は要約役が本文と一緒に書く（[DESIGN_auto_summary.md](DESIGN_auto_summary.md) §8.15）。
+  `post-edit.sh` は LLM を使わないので、ファイル名から決まった形「`「<ファイル名>」の編集の記録。このファイルの変更の経緯を追うときに要る`」を作る
+  （80 文字を超えるときはファイル名の先頭を削って `…` を付ける）。管理画面（`web/`）は作成（todo 以外）と本文の編集で求める。
+- Memory Service は見出しを作らない（LLM を入れない）。見出しに答えが入っていないかの機械的な検査もしない（指示と人の確認に任せる）。
+- 以前に保存された記憶と、取り込みで見出しが無いまま入った記憶には見出しが無い。`scripts/backfill-headlines.py` で付ける（下の「[既存の記憶に見出しを付ける](#既存の記憶に見出しを付けるscriptsbackfill-headlinespy)」）。
+- 手元の ISAC が古い（スキル・フックが見出しを送らない）まま、この版の Memory Service に保存すると 422 になる。ISAC のリポジトリで `git pull` してから `isac update` で更新する。
+
 ### 項目の長さの上限
 
 1 つの記憶の行は、D1 の書き出し（バックアップ・移行）で SQL 文 1 つになり、D1 は 1 つの文が 99,999 バイトまで
@@ -563,6 +604,7 @@ NUL 以外の制御文字が列に入っていても戻せる）。URL の中の
 |------|------|--------|------|
 | `content`（本文） | 10,000 文字 | コードポイント。検索用に正規化（NFKC と小文字化）した後の長さも同じ上限 | 80,000（本文と検索用の写し） |
 | `summary`（要約） | 500 文字 | コードポイント | 2,000 |
+| `headline`（見出し） | 80 文字（1 行。「[見出し](#見出しheadline)」） | コードポイント（前後の空白を除いた後） | 320 |
 | `tags`（タグ） | 10 個、1 個 50 文字 | コードポイント。正規化した後の長さも同じ上限（「㍿」は 4 文字になる） | 約 4,100（タグと検索用の写し） |
 | `metadata`（メタデータ） | 2,048 バイト | JSON にしたときの UTF-8 のバイト数（日本語は 1 文字 3 バイト） | 4,096（引用符は SQL で 2 つになる） |
 | `scope_id`、`supersedes` の ID、廃止の後継の ID、利用者・チーム・プロジェクトの ID、チームの名前 | 128 文字 | コードポイント | 512 |
@@ -573,8 +615,9 @@ NUL 以外の制御文字が列に入っていても戻せる）。URL の中の
 | 要確認の理由（`review_reason`） | 200 文字（以前から） | コードポイント | 800 |
 
 - 超えると 422。`/batch` は 1 件でも超えると全体を断る。`/import` は超える項目を飛ばし、その ID を応答の `skipped_too_long` で知らせる。
-- ✅ どの項目も上限まで、1 文字 4 バイトの文字で埋めた記憶の行は **95,502 バイト**で、書き出したファイルを空の D1 に戻せる
-  （`--local` で確認、2026-12-04。`tests/test_service_worker.sh` が毎回確かめる。⚠️ `--remote` は未確認）。
+- ✅ どの項目も上限まで、1 文字 4 バイトの文字で埋めた記憶の行は **95,833 バイト**で、書き出したファイルを空の D1 に戻せる
+  （`--local` で確認。見出しを足す前は 95,502 バイト（2026-12-04）、足した後が 95,833 バイト（2026-12-07）。`tests/test_service_worker.sh` が毎回確かめる。
+  ⚠️ `--remote` で確かめたのは見出しを足す前の記憶だけ（[TEAM_SHARING.md](TEAM_SHARING.md) 6.4）。
   上限を上げるときは、このテストが通ることを確かめる。
 - 値の根拠: 手元の記憶の最大は、要約 200 文字・メタデータ 247 バイト・タグ 23 文字・`scope_id` 8 文字（2026-12-04）。
   自動要約は、要約を 200 文字・タグを 40 文字で切って送る。
@@ -719,6 +762,32 @@ python3 scripts/prune-memory-fragments.py apply <案のファイル>    # 案を
   フィルタが動かなければその案は作らない。廃止は `PATCH /memory/{id}/deprecate`（論理削除。戻せる）。
 - 前の版は `GET /memory/{id}/revisions` に残る。操作者は `X-ISAC-Actor: prune-memory-fragments`（自動要約の変更の集計には入らない）。
 
+#### 既存の記憶に見出しを付ける（`scripts/backfill-headlines.py`）
+
+見出し（「[見出し（headline）](#見出しheadline)」）を必須にする前に保存された記憶と、取り込み（`/import`・`/projects/{project_id}/import`）で
+見出しが無いまま入った記憶に、見出しを付ける。自動要約と同じ指示（`auto-summary-worker.py` の `HEADLINE_INSTRUCTIONS`。指示を 1 か所にするため、
+ワーカーから読み込む）で、別の Claude（`claude -p`）に 20 件ずつ作らせる。
+
+```bash
+isac backup                                                                     # まとめて変える前にバックアップ
+python3 scripts/backfill-headlines.py plan --project <project_id>               # そのプロジェクトと全体共有の記憶の案を作る（記憶は変えない）
+python3 scripts/backfill-headlines.py plan --project <project_id> --from-trial ~/.isac/eval/headlines.json   # 試作の見出しを使う（任意）
+python3 scripts/backfill-headlines.py apply ~/.isac/headlines/plan-YYYYmmdd-HHMMSS.json   # 人が確かめた案を反映する（見出しだけを PATCH で送る）
+```
+
+- **2 段階**: 作る見出しは実行のたびに変わりうるので、`plan` が案をファイル（`~/.isac/headlines/`。本文の先頭が入る実データなので、ディレクトリ 700・ファイル 600）に書き、
+  `apply` は人が見たその案をそのまま反映する。**人が書いた記憶も含め、案を人が確かめてから `apply` する**（要らない項目・直したい見出しは、案のファイルを直してから）。
+  答えが入った見出し（索引だけで済まされる）が無いかを特に見る。
+- **対象**: 見出しの無い記憶。todo（見出しを使わない）・廃止済み・暫定（ワーカーが見出し付きで書く）は飛ばす。何度流してもよい
+  （`apply` も、すでに見出しのある記憶・todo・廃止済み・暫定になった記憶は飛ばす）。
+- **取ってくる範囲**: `--project` を付けると `GET /export/{project_id}`（そのプロジェクトと全体共有の記憶）から取る。付けないと `GET /search`（`query=*`。読めるすべての記憶）から取るが、
+  `/search` は重要度の高い順に 5,000 件（`SEARCH_MAX_CANDIDATES`）までしか返さず、流し直しても同じ 5,000 件になる。5,000 件に達すると警告が出るので、そのときは `--project` でプロジェクトごとに流す。
+- `--from-trial`: 試作（`scripts/trial-memory-headlines.py`）が書いた `~/.isac/eval/headlines.json` のうち、今と同じ指示で作った見出しを、作り直さずに案に使う。
+- 案は `plan` を流したときの接続先（`memory_url`）を覚えていて、`apply` の接続先が違えば止まる。他人の記憶の `PATCH` は作成者本人か管理者しかできない（403 は失敗に数える）ので、
+  チームの記憶に付けるときは管理者のキーで流す。
+- 本文・要約・カテゴリ・タグは変えない。前の版は `GET /memory/{id}/revisions` に残る。操作者は `X-ISAC-Actor: backfill-headlines`。
+- 終了コード: 0 は成功、1 は見出しを作れなかった記憶（`plan`）・反映の失敗（`apply`）がある、2 は使い方・ファイル・接続の誤り。
+
 #### カテゴリ・タグの付け方
 
 ```
@@ -752,6 +821,7 @@ python3 scripts/prune-memory-fragments.py apply <案のファイル>    # 案を
 ```json
 {
   "content": "認証にはJWTを採用する。理由: ステートレスでスケールしやすい",
+  "headline": "認証の方式の選定。認証の扱いを変えるときに要る",
   "type": "decision",
   "scope": "project",
   "scope_id": "my-project",
@@ -879,6 +949,7 @@ curl -X POST "http://localhost:8100/store" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "フレームワークはNext.js 14を採用。理由: App Router対応、SSR/SSG両対応、Vercelとの親和性が高い",
+    "headline": "フロントエンドのフレームワークの選定。画面を作る・構成を変えるときに要る",
     "type": "decision",
     "scope": "project",
     "scope_id": "webapp",
@@ -906,6 +977,7 @@ curl -X POST "http://localhost:8100/store" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "バックエンドチームの標準スタック: Python 3.11, FastAPI, SQLAlchemy 2.0, PostgreSQL 15。新規プロジェクトはこれに従うこと。",
+    "headline": "バックエンドチームの標準の技術スタック。新しいプロジェクトや API を作るときに要る",
     "type": "knowledge",
     "scope": "team",
     "scope_id": "backend-team",
@@ -971,6 +1043,7 @@ curl -X POST "http://localhost:8100/store" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "すべてのPythonコードはBlackでフォーマット、isortでimportをソート、mypyで型チェックを行うこと。",
+    "headline": "Python のコードの整形と型検査の決まり。Python のコードを書くときに要る",
     "type": "knowledge",
     "scope": "global",
     "importance": 0.95,
@@ -992,6 +1065,7 @@ curl -X POST "http://localhost:8100/store" \
 記録される内容:
 {
   "content": "src/api/users.py を編集: ユーザー一覧APIにページネーションを追加",
+  "headline": "「users.py」の編集の記録。このファイルの変更の経緯を追うときに要る",
   "type": "work",
   "scope": "project",
   "scope_id": "webapp",
@@ -1137,7 +1211,7 @@ TypeScript への書き直し（v3.0.0）で、API の形は変えていない�
 | `/context` の `exclude_ids` | 500 件まで・1 つ 128 文字まで。超えると 422（v3.0.0 より後に足した項目。「[GET / POST /context/{project_id}](#get--post-contextproject_id---コンテキスト取得)」） |
 | 想定外の失敗（500） | 本文が JSON（`{"detail": "Internal Server Error"}`）。以前は素のテキスト |
 | 他人の `key` つきの記憶の置き換え | 同じ `key` で、他人の有効な記憶を `supersedes` して置き換えようとすると 409（以前は 500） |
-| `POST /import` | 本文が上限の 10,000 文字を超える項目・ほかの項目（要約・タグ・メタデータ・ID・`created_at`）が「項目の長さの上限」を超える項目は飛ばし、その ID を応答の `skipped_too_long` で知らせる（無ければこの項目は付かない）。形の合わない項目（本文が文字列でない、タイプ・スコープ・カテゴリが一覧に無い、タグが文字列の配列でない、metadata が辞書でない など）を飛ばす。`memories` が配列でなければ 422。50 件ずつ書くので、取り込み全体は 1 つのトランザクションではない（途中で失敗すると、そこまでの分は入っている） |
+| `POST /import` | 本文が上限の 10,000 文字を超える項目・ほかの項目（要約・タグ・メタデータ・ID・`created_at`）が「項目の長さの上限」を超える項目は飛ばし、その ID を応答の `skipped_too_long` で知らせる（無ければこの項目は付かない）。形の合わない項目（本文が文字列でない、タイプ・スコープ・カテゴリが一覧に無い、タグが文字列の配列でない、metadata が辞書でない など）を飛ばす。見出し（`headline`）が不正な項目は、見出しだけを無しにして入れ、その ID を応答の `headline_dropped` で知らせる（無ければこの項目は付かない。v3.0.0 より後に足した項目）。`memories` が配列でなければ 422。50 件ずつ書くので、取り込み全体は 1 つのトランザクションではない（途中で失敗すると、そこまでの分は入っている） |
 | 小数の書き方 | 値が整数に等しい小数は、JSON で小数点なしで出る（`"importance": 1.0` ではなく `1`）。数としては同じ |
 | 時刻 | タイムゾーンなしの UTC で、小数 6 桁を常に付ける（`2026-12-03T04:05:06.123001`）。以前は、マイクロ秒が 0 のとき小数部が省かれた。以前に保存された記憶の時刻はそのまま |
 | PATCH のタグの順 | 重複を除くとき、入力の順を保つ（以前は順が不定で、10 個を超えたときに残るタグが毎回変わりえた） |
@@ -1159,6 +1233,7 @@ TypeScript への書き直し（v3.0.0）で、API の形は変えていない�
   "scope_id": "my-project", // team または project の場合に必要
   "importance": 0.8,       // 0.0〜1.0（デフォルト: 0.5）
   "summary": "短い要約",    // 省略時は自動生成
+  "headline": "何についての記憶か。どんなときに要るか", // 見出し（todo 以外は必須。80 文字以内の 1 行。答えは書かない。「見出し（headline）」）
   "metadata": {},          // 任意のメタデータ
   "category": "backend",   // カテゴリ（指定を推奨。省略時は本文から自動推定し、warnings で知らせる）
   "tags": ["jwt", "auth"], // タグ（指定を推奨。指定すればそれだけを使う。省略時は本文から自動抽出し、warnings で知らせる）
@@ -1174,6 +1249,7 @@ TypeScript への書き直し（v3.0.0）で、API の形は変えていない�
 （以前の版は `memory_revisions` に残る）。無ければ新しく作る。再試行しても重複しない。
 - `supersedes` に既存の記憶自身を入れたときは、上書きせずに新しい記憶を作り、古い方を廃止する（結論が覆ったときの置き換え）
 - タイプが違う記憶をキーで上書きしようとしたら 409
+- 見出し（`headline`）は新しく作るときと同じく todo 以外は必須で、送った値で置き換わる
 - `source` / `session_id` / 作成者 / 作成日時は、上書きしても変わらない
 - 同じ key への保存が同時に来たら、読み直してやり直す（3 回試しても重なり続けたら 409）
 
@@ -1214,6 +1290,7 @@ TypeScript への書き直し（v3.0.0）で、API の形は変えていない�
 ```
 
 - 1 回の上限は 50 操作（`supersedes` は 1 操作あたり 50 件まで）
+- 保存の `entry` の検査（見出しの必須・長さの上限など）は `/store` と同じで、1 件でも断られたら全体を断る
 - ほかの書き込みと重なったら、全体を読み直してやり直す（3 回試しても重なり続けたら 409 で、何も書かない）
 - 成功: `{"results": [{"index": 0, "op": "store", "id": "...", "created": true, ...}, ...], "count": 2}`
 - 失敗: 失敗した操作の HTTP ステータス（404 / 409 / 422 など）で、`{"detail": {"failed_index": 1, "op": "store", "error": "..."}}`
@@ -1366,6 +1443,7 @@ POST /memory/{id}/feedback
   "remove_tags": ["old-tag"],      // タグを削除（任意）
   "importance": 0.8,               // 新しい重要度（任意）
   "summary": "新しい要約",          // 新しい要約（任意）
+  "headline": "新しい見出し",       // 見出し（todo 以外で本文の値を変えるときは必須。それ以外は任意。null・省略は変えない）
   "metadata": {"status": "done"},  // メタデータの更新（既存とマージ、任意）
   "provisional": false,            // 暫定を確定させる（任意）
   "source_ref": "...",             // 根拠の場所（任意）
@@ -1377,6 +1455,8 @@ POST /memory/{id}/feedback
 
 **注意**:
 - `tags`と`add_tags`/`remove_tags`は同時に指定しないでください
+- todo 以外で本文（`content`）の値を変えるときは、見出し（`headline`）も送る（無いと 422。古い本文の見出しが残らないように）。
+  本文が今と同じなら要らない。見出しだけを送って付け直すこともできる（`scripts/backfill-headlines.py` の `apply` はこの形）
 - `tags`を指定すると既存のタグは完全に置き換わります
 - 最大タグ数は10個です（小文字にして重複を除く。順は入力の順を保ち、先頭の10個が残る）
 - **metadata で更新できるのは `status` / `completed_at` / `priority` / `due_date` だけ**。`owner` などの保護フィールドや未知のキーは
@@ -1581,7 +1661,7 @@ POST /memory/{id}/feedback
   生き返り、書いたセッションでしか使われない暫定の記憶が、確定の記憶として取り込み先の全員の `/context` に入るため）。
   廃止済みなどを含めた全件のバックアップが要るときは、`isac backup`（データベースの写し）か、
   Cloudflare 版なら `wrangler d1 export` を使う（[TEAM_SHARING.md](TEAM_SHARING.md)）
-- `memories` の 1 件の形は、`POST /import`・`POST /projects/{project_id}/import` が受け取る形と同じ
+- `memories` の 1 件の形は、`POST /import`・`POST /projects/{project_id}/import` が受け取る形と同じ（見出し `headline` も入る。無ければ `null`）
 
 #### POST /projects/{project_id}/import - 新しい記憶として取り込む
 
@@ -1593,7 +1673,10 @@ POST /memory/{id}/feedback
 ```
 
 - 取り込む記憶は、新しい ID・スコープ `project`・スコープ ID は URL の `project_id` で作る。`source` は `import`、`source_ref` に元の ID を残す。
-  作成日時・作成者・タイプ・本文・要約・重要度・メタデータ・カテゴリ・タグは元のまま。有効期限は、タイプとメタデータから新しく決める
+  作成日時・作成者・タイプ・本文・要約・見出し・重要度・メタデータ・カテゴリ・タグは元のまま。有効期限は、タイプとメタデータから新しく決める
+- **見出し**: 無い記憶はそのまま（見出しなしで）入れる。不正な見出し（空・80 文字を超える・改行入りなど）は見出しだけを無しにして記憶は入れ、
+  元の ID を `headline_dropped` で知らせる（実際に入れた項目だけ。重複で飛ばした項目は挙げない。無ければこの項目は付かない）。
+  見出しの無い記憶には、後で `scripts/backfill-headlines.py` で付ける
 - スコープが `project` でない記憶（global・team）は飛ばす（`skipped_scope`）。形の合わない項目は飛ばす（`skipped_invalid`）
 - **元の ID（`id`）が無い・空・文字列でない項目は飛ばす**（`skipped_invalid`。重複を確かめられず、取り込むたびに増えるため。
   `POST /import` は今までどおり、ID が無ければ作って入れる）
@@ -1611,6 +1694,8 @@ POST /memory/{id}/feedback
 ```json
 {"imported": 12, "skipped_duplicate": 0, "skipped_scope": 3, "skipped_invalid": 0, "skipped_too_long": []}
 ```
+
+見出しを落とした項目があったときは `"headline_dropped": ["<元の ID>", ...]` が付く。
 
 ---
 
@@ -1920,6 +2005,7 @@ docker logs isac-memory
 - `type` は `decision`, `work`, `knowledge`, `todo` のいずれか
 - `importance` は 0.0〜1.0 の範囲
 - `supersedes` は 50 件まで
+- todo 以外の記憶は見出し（`headline`）が必須（「[見出し（headline）](#見出しheadline)」。エラーの文に書くことの案内が出る）
 
 #### 3. コンテキストが取得できない
 

@@ -117,9 +117,9 @@ isac/
 │   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示（と、compact/clear/startup での注入の覚え書きの数え直し・古い覚え書きの掃除）
 │   │   ├── on-prompt.sh         # 記憶検索（同じセッションで注入済みの記憶は exclude_ids で外す。一部だけ見せた記憶には ID を添える）
 │   │   ├── on-auto-summary.sh   # 自動要約のきっかけ（Stop/PreCompact/SessionEnd/SessionStart。ワーカーを裏で起動するだけ）
-│   │   ├── auto-summary-worker.py # 自動要約のワーカー（会話の記録を別の Claude に要約させて記憶に保存）
+│   │   ├── auto-summary-worker.py # 自動要約のワーカー（会話の記録を別の Claude に要約させて記憶に保存。見出しの指示 HEADLINE_INSTRUCTIONS もここに置く）
 │   │   ├── memory-backup.py     # 記憶のデータベースのバックアップ（isac backup とセッション開始時の自動バックアップ）
-│   │   ├── post-edit.sh         # 記憶保存
+│   │   ├── post-edit.sh         # 記憶保存（編集の記録。見出しはファイル名から決まった形で作る）
 │   │   ├── resolve-project.sh   # プロジェクトID解決
 │   │   └── sensitive-filter.sh  # 機密情報フィルター
 │   ├── skills/            # Skill 定義
@@ -131,7 +131,7 @@ isac/
 ├── templates/             # プロジェクトテンプレート
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
 ├── tests/                 # テストスイート
-└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、記憶の注入を「見出し＋ID の索引」にする使い捨ての試作（記憶の見出しを作る trial-memory-headlines.py・版ごとに claude -p で流して集計する trial-memory-index.py。結果は docs/superpowers/specs/2026-12-06-memory-index-trial-design.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、記憶の注入を「見出し＋ID の索引」にする使い捨ての試作（記憶の見出しを作る trial-memory-headlines.py・版ごとに claude -p で流して集計する trial-memory-index.py。結果は docs/superpowers/specs/2026-12-06-memory-index-trial-design.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、既存の記憶に見出しを付ける（backfill-headlines.py。案を作る plan と反映する apply の 2 段階。docs/MEMORY_SERVICE.md）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定
@@ -377,7 +377,7 @@ Memory Serviceに保存すると即時にチーム共有される。問題があ
 
 ```bash
 # 保存
-curl -X POST http://localhost:8100/store -d '{"content": "...", ...}'
+curl -X POST http://localhost:8100/store -d '{"content": "...", "headline": "...", ...}'
 
 # 問題があれば廃止
 curl -X PATCH http://localhost:8100/memory/{id}/deprecate -d '{"deprecated": true}'
@@ -401,6 +401,9 @@ curl -X PATCH http://localhost:8100/memory/{id}/deprecate -d '{"deprecated": tru
   省略すると本文に出てくる語から推定され、主題とずれた分類が付く。サーバは推定で決めたこと・`metadata.category` が
   使われないことを `warnings` で通知する（[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「分類を指定しなかったときの警告」）。
   スキル・サブエージェントの保存（`POST /store`）のコード例が `category` と `tags` を送っていることは `tests/test_cli.sh` が検査する。
+- todo 以外の保存には、見出し（`headline`）を必ず付ける（無いと 422）。「何についての記憶か」と「どんなときに要るか」を 80 文字以内の 1 行で書き、
+  答え（事実・数字・手順・結論）は書かない。本文を書き換える `PATCH` も見出しを送る（[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「見出し（headline）」）。
+  todo 以外の保存と本文の `PATCH` のコード例が `headline` を送っていることは `tests/test_cli.sh` が検査する。
 
 ### Skill/Hooks の共有（Git PRフロー）
 
@@ -620,7 +623,8 @@ bash tests/run_all_tests.sh --unit-only --coverage
 - `/context` は一致しない層を埋め合わせない。弱い一致はしきい値で落とし（既定は `min_weight` 1。部品の語 1 つだけの一致を落とす）、同じセッションで入れた記憶はフックが `exclude_ids` で外す（2026-12-05。設計は [docs/superpowers/specs/2026-12-05-context-precision-design.md](docs/superpowers/specs/2026-12-05-context-precision-design.md)、しきい値の決め方は [docs/EVAL_context.md](docs/EVAL_context.md)）
 - 記憶のタグは、書き手が `tags` を指定したらそれだけを使う（Memory Service は本文から拾ったタグを足さない。省略時だけ自動抽出）。カテゴリも、主題が分かっている書き手（スキル・自動要約）が指定する。自動要約は一覧から必ず 1 つを送る（決められなければ `other`）。本文の語からの自動推定は「出てくる語」と「主題」を区別できず、環境の説明に出てくるだけの語でカテゴリ・タグがずれて、検索で関係の薄い記憶が上に来ていたため。カテゴリの一覧は `memory-service/src/core/constants.ts` の `MEMORY_CATEGORIES` が元で、自動要約のワーカー（`CATEGORIES`）と一致することをテストが確かめる。既存の記憶は `scripts/retag-memories.py` で付け直す（案を作る plan と反映する apply の 2 段階。人が書いた記憶は 1 件ずつ指定し、案を人が確かめてから反映する）。一覧を変えるときは `/isac-save-memory`・`/isac-decide`・`memory-classifier`・`memory-searcher`・[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) の表も合わせる
 - 記憶の本文は 10,000 文字まで（以前は 65,536 文字。2026-12-04 に決定）。Cloudflare D1 は SQL 文 1 つが 99,999 バイトまでで、これより長い記憶があると D1 の書き出し（バックアップ）を戻せず、Docker 版からの移行もできないため。Docker 版と Cloudflare 版で同じ値にし、書き込むすべての経路（`/store`・`/batch`・`PATCH`・`/import`）で、検索用に正規化した後の長さも同じ上限で見る（`memory-service/src/core/memory.ts` の `contentTooLong`）。上限を変えるときは、上限ちょうどの記憶を書き出して戻せることを確かめる（[docs/TEAM_SHARING.md](docs/TEAM_SHARING.md) 6.4）。以前の上限で保存された長い記憶は読めるが、同じ本文での作り直し（スコープの昇格など）はできないので、先に短くする
-- 本文のほかの項目にも長さの上限がある: 要約 500 文字、タグ 1 個 50 文字（10 個まで）、メタデータは JSON にして 2,048 バイト、ID の類（`scope_id`・利用者やチームの ID など）128 文字、`expires_at` 64 文字（2026-12-04）。1 つの記憶の行が、どの項目を上限まで使っても D1 の SQL 文の上限に収まるように決めた値で、全項目を上限まで使った記憶を書き出して空の D1 に戻せることを `tests/test_service_worker.sh` が確かめる（95,502 バイト）。記憶に列を足す・上限を上げるときは、このテストの記憶にもその項目を上限まで入れて通ることを確かめる。一覧は [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「項目の長さの上限」
+- 本文のほかの項目にも長さの上限がある: 要約 500 文字、タグ 1 個 50 文字（10 個まで）、メタデータは JSON にして 2,048 バイト、ID の類（`scope_id`・利用者やチームの ID など）128 文字、`expires_at` 64 文字（2026-12-04）、見出し 80 文字（2026-12-07）。1 つの記憶の行が、どの項目を上限まで使っても D1 の SQL 文の上限に収まるように決めた値で、全項目を上限まで使った記憶を書き出して空の D1 に戻せることを `tests/test_service_worker.sh` が確かめる（95,833 バイト）。記憶に列を足す・上限を上げるときは、このテストの記憶にもその項目を上限まで入れて通ることを確かめる。一覧は [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「項目の長さの上限」
+- 記憶に見出し（`headline`）を持たせる（2026-12-07）。記憶 1 件ごとの 1 行で、「何についての記憶か」と「どんなときに要るか」を書き、答えは書かない（注入を「見出し＋ID の索引」にするための準備。答えが見出しにあると本文が読まれない）。値は前後の空白を除いて 1〜80 文字の 1 行。todo 以外の `POST /store`・`/batch` の保存・`key` での上書きと、todo 以外の記憶の本文の値を変える `PATCH` では必須（無ければ 422。テストのための逃げ道は作らない）、todo・本文を変えない `PATCH` では任意。`/import`・`/projects/{project_id}/import` は見出しの無い記憶もそのまま入れ、不正な見出しだけを落として `headline_dropped` で知らせる。見出しは書き手が作る（スキル・サブエージェント・自動要約の要約役。`post-edit.sh` はファイル名から決まった形。Memory Service に LLM は入れない）。見出しの指示は自動要約のワーカーの `HEADLINE_INSTRUCTIONS` の 1 か所に置く。検索用の列には入れない（検索の順位を変えない。入れるなら [docs/EVAL_context.md](docs/EVAL_context.md) で前後を測る）。既存の記憶は `scripts/backfill-headlines.py` で付ける（plan → 人が確かめる → apply。先に `isac backup`）。設計は [docs/superpowers/specs/2026-12-07-memory-headline-design.md](docs/superpowers/specs/2026-12-07-memory-headline-design.md)
 - NUL 文字（U+0000）は、すべての書き込みで、どの項目からも除く（JSON の本文を読む `readBody`）。列に入ると D1 の書き出しがその文字で文を切り、戻せなくなるため。ほかの制御文字は、これまでどおり `/store`・`/batch` の本文・要約・メタデータからだけ除く
 - todo は未完了の間は有効期限を付けない（完了にしてから30日）。以前は保存から30日で、未完了の todo が一覧から黙って消えていた
 - 決定（decision）と知見（knowledge）は有効期限で消さない。保存から1年で「要確認」の印を付け、使われるときに人が確かめる（以前は365日で期限切れになり、`/cleanup` で削除されていた）。作業中に古い・誤りと気づいた記憶は `POST /memory/{id}/feedback` で報告する
@@ -646,6 +650,7 @@ bash tests/run_all_tests.sh --unit-only --coverage
 POST /store
 {
   "content": "新しいAPI仕様...",
+  "headline": "API の仕様。API を呼ぶ・変えるときに要る",   # todo 以外は必須
   "category": "api",
   "tags": ["api-spec"],
   "supersedes": ["old_memory_id_1", "old_memory_id_2"]
@@ -681,6 +686,7 @@ GET /context/{project_id}?query=xxx&include_deprecated=true
 POST /store
 {
   "content": "元の記憶と同じ内容",
+  "headline": "元の記憶の見出し",  # todo 以外は必須（元の記憶の見出しを引き継ぐ。無ければ作る）
   "type": "decision",
   "scope": "global",
   "importance": 0.95,
