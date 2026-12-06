@@ -240,3 +240,32 @@ def test_parse_stream_ignores_unknown_ids_and_non_memory_commands(I):
 def test_parse_stream_tolerates_broken_lines(I):
     r = I.parse_stream(["", "not json", "[1]", "{", json.dumps({"type": "result"})] + LINES, {"a1"})
     assert r["pulled_ids"] == ["a1"]
+
+
+def test_parse_stream_ignores_ids_in_non_search_results_and_memory_bodies(I):
+    lines = [
+        _tu("t1", "git log --oneline"), _tr("t1", "zz fix"),
+        _tu("t2", 'isac-curl -s "http://x/memory/a1"'), _tr("t2", '{"id":"a1","content":"b2 を参照"}'),
+    ]
+    assert I.parse_stream(lines, {"a1", "b2", "zz"})["pulled_ids"] == ["a1"]
+
+
+def test_parse_stream_memory_id_stops_at_shell_delimiters(I):
+    for cmd in ["isac-curl -s http://x/memory/a1|jq .", "isac-curl http://x/memory/a1;echo", "(isac-curl http://x/memory/a1)",
+                "isac-curl http://x/memory/a1&", "isac-curl http://x/memory/a1>o", "echo `isac-curl http://x/memory/a1`"]:
+        assert I.parse_stream([_tu("t", cmd)], {"a1"})["pulled_ids"] == ["a1"], cmd
+
+
+def test_parse_stream_memory_subpath_is_not_a_pull(I):
+    r = I.parse_stream([_tu("t", 'isac-curl -X POST "http://x/memory/a1/feedback"')], {"a1"})
+    assert r["pulled_ids"] == []
+
+
+def test_parse_stream_all_searches_and_data_urlencode(I):
+    cmd = ('isac-curl "http://x/search?query=one&scope_id=isac"; isac-curl "http://x/search?query=two%20w"')
+    r = I.parse_stream([_tu("t1", cmd)], set())
+    assert r["queries"] == ["one", "two w"] and r["searched"] is True
+    for c, q in [('isac-curl -G http://x/search --data-urlencode "query=日本 語"', "日本 語"),
+                 ("isac-curl -G http://x/search --data-urlencode query=abc", "abc")]:
+        r = I.parse_stream([_tu("t", c), _tr("t", '{"id":"a1"}')], {"a1"})
+        assert r["searched"] is True and r["queries"] == [q] and r["pulled_ids"] == ["a1"], c

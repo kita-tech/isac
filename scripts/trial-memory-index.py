@@ -23,8 +23,11 @@ GUIDE_STRONG = (
 
 HEADER = "## 📇 記憶の索引"
 
-_MEMORY_RE = re.compile(r"/memory/([^\s\"'/?]+)")
+# /memory/<id> の ID。区切りの文字で止め、/memory/<id>/feedback のような下の道は数えない
+_MEMORY_RE = re.compile(r"/memory/([^\s\"'/?|;&)><`]+)(?=[\s\"'?|;&)><`]|$)")
 _SEARCH_RE = re.compile(r"/search\?([^\s\"']+)")
+_SEARCH_ANY_RE = re.compile(r"/search(?![\w/-])")
+_DATA_QUERY_RE = re.compile(r"--data-urlencode[=\s]+[\"']?query=([^\"'\n]*)")
 _TOKEN_RE = re.compile(r"[0-9A-Za-z_-]+")
 
 
@@ -105,13 +108,15 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
                     cmd = (b.get("input") or {}).get("command") or ""
                     for m in _MEMORY_RE.finditer(cmd):
                         add(unquote(m.group(1)))
-                    sm = _SEARCH_RE.search(cmd)
-                    if sm:
+                    if _SEARCH_ANY_RE.search(cmd):
                         searched = True
                         search_ids.add(b.get("id"))
-                        q = parse_qs(urlparse("x?" + sm.group(1)).query).get("query")
-                        if q:
-                            queries.append(q[0])
+                        for sm in _SEARCH_RE.finditer(cmd):
+                            q = parse_qs(urlparse("x?" + sm.group(1)).query).get("query")
+                            if q:
+                                queries.append(q[0])
+                        for dm in _DATA_QUERY_RE.finditer(cmd):
+                            queries.append(dm.group(1).strip())
                 elif typ == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in search_ids:
                     for tok in _TOKEN_RE.findall(_result_text(b.get("content"))):
                         add(tok)
