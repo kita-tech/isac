@@ -48,6 +48,7 @@ export async function createUser(id: string, role: 'admin' | 'member' | 'viewer'
 export async function storeMemory(scopeId: string, content: string): Promise<string> {
   const r = await api('POST', '/store', KEYS.boss, {
     content,
+    headline: '通しのテストの記憶の見出し',
     type: 'knowledge',
     scope: 'project',
     scope_id: scopeId,

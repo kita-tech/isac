@@ -49,6 +49,10 @@ def call(method: str, url: str, key: str, body: dict | None = None, timeout: flo
         return status, text[:200], elapsed
 
 
+# 計測で書く記憶の見出し（todo 以外の保存と、本文を変える PATCH では必須）
+MEASURE_HEADLINE = "Cloudflare の計測用の記憶。CPU 時間を測るときに要る"
+
+
 def seed(base: str, data_path: str, scopes: list[str]) -> None:
     """記憶を 1 件ずつ /store で入れる。全体共有は管理者のキー、プロジェクトは利用者のキーで書く。"""
     admin, user = os.environ["ISAC_GATE_ADMIN_KEY"], os.environ["ISAC_GATE_USER_KEY"]
@@ -59,8 +63,11 @@ def seed(base: str, data_path: str, scopes: list[str]) -> None:
     rejected: list[int] = []
 
     def store(item: dict) -> tuple[int, float]:
-        entry = {k: item[k] for k in ("scope", "scope_id", "type", "content", "importance", "category", "tags") if item.get(k) is not None}
+        entry = {k: item[k] for k in ("scope", "scope_id", "type", "content", "importance", "category", "tags", "headline")
+                 if item.get(k) is not None}
         entry["source"] = "import"
+        if entry.get("type") != "todo" and not entry.get("headline"):
+            entry["headline"] = MEASURE_HEADLINE  # todo 以外の保存は見出しが必須。データに無ければ計測用の見出しを付ける
         if entry.get("category") == "testing":
             entry["category"] = "test"  # 検証のときの合成データは、一覧に無い testing を使っていた
         key = admin if item["scope"] == "global" else user
@@ -117,7 +124,7 @@ def measure(base: str, data_path: str, rounds: int) -> None:
 def _entry(project: str, text: str, **extra) -> dict:
     """計測用の記憶を 1 件作る（本文は 200 文字ほど）。"""
     return {"content": f"{text} " + "計測用の本文。" * 25, "type": "work", "scope": "project", "scope_id": project,
-            "category": "other", "tags": ["measure"], **extra}
+            "category": "other", "tags": ["measure"], "headline": MEASURE_HEADLINE, **extra}
 
 
 def _batch(base: str, key: str, label: str, operations: list[dict]) -> tuple[int, dict | str, float]:
@@ -153,7 +160,7 @@ def write(base: str, project: str, rounds: int) -> None:
     # 前から書き換え、後ろから消す（同じ記憶に当てない）
     for i in range(min(rounds, len(ids) // 2)):
         target = ids[i]
-        show("patch", call("PATCH", f"{base}/memory/{target}?c=patch", user, {"content": f"書き換え {i} " + "書き換えた本文。" * 25}))
+        show("patch", call("PATCH", f"{base}/memory/{target}?c=patch", user, {"content": f"書き換え {i} " + "書き換えた本文。" * 25, "headline": MEASURE_HEADLINE}))
         show("revisions", call("GET", f"{base}/memory/{target}/revisions?c=revisions", user))
         show("feedback", call("POST", f"{base}/memory/{target}/feedback?c=feedback", user, {"verdict": "stale", "reason": "計測"}))
         show("deprecate", call("PATCH", f"{base}/memory/{target}/deprecate?c=deprecate", user, {"deprecated": True}))

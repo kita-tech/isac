@@ -539,9 +539,9 @@ OUTPUT=$(jq -n --arg p "$LONG_PROMPT" '{prompt: $p}' | GIT_CONFIG_GLOBAL="$TEST_
 assert_contains "$OUTPUT" "署名付きクッキーの有効期限を見直す" "長いプロンプトでもコンテキストを取得"
 # テスト1d: AI の要約には「（AI要約）」、要確認の記憶には「⚠️要確認: 理由」を添える
 echo "project_id: test-on-prompt-flag" > "$TEST_DIR/.isac.yaml"
-FLAG_ID=$(curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"配信はワークツリー方式で行う","type":"decision","scope":"project","scope_id":"test-on-prompt-flag"}' | jq -r '.id')
+FLAG_ID=$(curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"headline":"テストの記憶の見出し","content":"配信はワークツリー方式で行う","type":"decision","scope":"project","scope_id":"test-on-prompt-flag"}' | jq -r '.id')
 curl -s -X POST "$MEMORY_SERVICE_URL/memory/$FLAG_ID/feedback" -H "Content-Type: application/json" -d '{"verdict":"stale","reason":"今は別の方式"}' > /dev/null
-curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"content":"ワークツリーの片付けを自動化した","type":"knowledge","scope":"project","scope_id":"test-on-prompt-flag","source":"auto-summary"}' > /dev/null
+curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d '{"headline":"テストの記憶の見出し","content":"ワークツリーの片付けを自動化した","type":"knowledge","scope":"project","scope_id":"test-on-prompt-flag","source":"auto-summary"}' > /dev/null
 OUTPUT=$(echo '{"prompt":"ワークツリーの件"}' | GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "⚠️要確認: 古い可能性: 今は別の方式" "要確認の記憶に理由を添える"
 assert_contains "$OUTPUT" "（AI要約）" "AIの要約に印を添える"
@@ -966,7 +966,7 @@ sleep 1
 
 # テスト7b: セッション開始時に、直近24時間の AI の記憶整理を 1 行で知らせる（変更が無ければ出さない）
 DIGEST_SID=$(curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -H "X-ISAC-Actor: auto-summary" \
-    -d '{"content":"自動要約が書いた知見（1行まとめのテスト）","type":"knowledge","scope":"project","scope_id":"test-digest"}' | jq -r '.id')
+    -d '{"headline":"テストの記憶の見出し","content":"自動要約が書いた知見（1行まとめのテスト）","type":"knowledge","scope":"project","scope_id":"test-digest"}' | jq -r '.id')
 OUTPUT=$(MEMORY_SERVICE_URL="$MEMORY_SERVICE_URL" ISAC_SKIP_UPDATE_CHECK=1 ISAC_GLOBAL_DIR="$AS_HOME" bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "ISAC: AI の記憶整理（24時間）: 保存" "セッション開始時に自動整理の件数を1行で知らせる"
 assert_contains "$OUTPUT" "/isac-memory changes" "一覧の見方を添える"
@@ -1022,7 +1022,7 @@ INJ_STATE="$INJ_HOME/state/context-injected"
 INJ_TOKEN="ミズナラ橋の補修方針"
 echo "project_id: test-injected" > "$TEST_DIR/.isac.yaml"
 curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" \
-    -d "{\"content\":\"${INJ_TOKEN}は年内に決める\",\"type\":\"decision\",\"scope\":\"project\",\"scope_id\":\"test-injected\",\"category\":\"other\",\"tags\":[\"inj-test\"]}" > /dev/null
+    -d "{\"headline\":\"補修方針の決定の見出し\",\"content\":\"${INJ_TOKEN}は年内に決める\",\"type\":\"decision\",\"scope\":\"project\",\"scope_id\":\"test-injected\",\"category\":\"other\",\"tags\":[\"inj-test\"]}" > /dev/null
 
 # 指定したセッション ID（空なら無し）でプロンプトを 1 回送る。標準出力は注入の本文
 inj_run() {
@@ -1279,11 +1279,11 @@ rm -rf "$NOINJ"
 echo "project_id: test-injected-id" > "$TEST_DIR/.isac.yaml"
 CUT_TOKEN="ハルニレ水門の点検"
 CUT_LONG="${CUT_TOKEN}の長い決定。$(printf 'あ%.0s' $(seq 1 120))末尾の例外"
-CUT_LONG_ID=$(jq -n --arg c "$CUT_LONG" '{content:$c,type:"decision",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
+CUT_LONG_ID=$(jq -n --arg c "$CUT_LONG" '{content:$c,headline:"テストの記憶の見出し",type:"decision",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
     | curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id')
-CUT_SUM_ID=$(jq -n --arg c "${CUT_TOKEN}の要約つきの記憶の本文" '{content:$c,summary:"ハルニレ水門の要約",type:"knowledge",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
+CUT_SUM_ID=$(jq -n --arg c "${CUT_TOKEN}の要約つきの記憶の本文" '{content:$c,headline:"テストの記憶の見出し",summary:"ハルニレ水門の要約",type:"knowledge",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
     | curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id')
-CUT_SHORT_ID=$(jq -n --arg c "${CUT_TOKEN}の短い決定" '{content:$c,type:"decision",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
+CUT_SHORT_ID=$(jq -n --arg c "${CUT_TOKEN}の短い決定" '{content:$c,headline:"テストの記憶の見出し",type:"decision",scope:"project",scope_id:"test-injected-id",category:"other",tags:["inj-test"]}' \
     | curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id')
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${CUT_TOKEN}について" '{prompt:$p}' | ISAC_GLOBAL_DIR="$INJ_HOME" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "(id: ${CUT_LONG_ID})" "本文の先頭だけ見せた記憶には ID を添える"

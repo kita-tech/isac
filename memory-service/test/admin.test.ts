@@ -34,7 +34,7 @@ function client(db: SqliteDb, env: Partial<Bindings> = {}) {
   };
 }
 
-const entry = (project: string, content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: project, ...extra });
+const entry = (project: string, content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: project, headline: "テストの見出し", ...extra });
 const count = (db: SqliteDb, sql: string) => (db.raw.prepare(sql).get() as { n: number }).n;
 
 test("利用者の作成: API キーは応答でだけ返し、DB にはハッシュだけを置く。再発行すると古いキーは使えない", async () => {

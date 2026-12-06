@@ -177,6 +177,26 @@ def _api(method, path, body=None):
     return json.loads(urllib.request.urlopen(req).read())
 
 
+@pytest.mark.parametrize("headline", [None, "", "   "])
+def test_apply_rewrite_skips_memory_without_headline(R, tmp_path, monkeypatch, capsys, headline):
+    """見出しの無い古い記憶は、本文を書き直さずに飛ばす（サーバが断るため。見出しは先に付ける）"""
+    worker = R.load_worker()
+    calls = []
+
+    def fake_http(method, url, body=None, *args, **kwargs):
+        calls.append((method, url, body))
+        return {"id": "m1", "revision": 1, "source": worker.SOURCE, "deprecated": False, "content": "元の本文", "headline": headline}
+
+    monkeypatch.setattr(worker, "http_json", fake_http)
+    monkeypatch.setattr(R, "load_worker", lambda: worker)
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"entries": [{"id": "m1", "revision": 1, "action": "rewrite", "content": "書き直した本文", "summary": "s"}]}))
+    assert R.main(["apply", str(plan)]) == 0
+    out = capsys.readouterr().out
+    assert "見出しが無い" in out and "飛ばした 1 件" in out and "書き直し 0 件" in out
+    assert [c[0] for c in calls] == ["GET"], "PATCH しない"
+
+
 @pytest.mark.skipif(not _service_up(), reason=f"テスト用の Memory Service（{TEST_URL}）が起動していない")
 class TestEndToEnd:
     @pytest.fixture
@@ -185,7 +205,7 @@ class TestEndToEnd:
         pid = f"prune-test-{uuid.uuid4().hex[:8]}"
 
         def store(content, **kw):
-            body = {"content": content, "type": "knowledge", "scope": "project", "scope_id": pid, "source": "auto-summary",
+            body = {"headline": "テストの記憶の見出し", "content": content, "type": "knowledge", "scope": "project", "scope_id": pid, "source": "auto-summary",
                     "category": "test", "tags": ["t"], **kw}
             return _api("POST", "/store", body)["id"]
 
@@ -204,7 +224,7 @@ class TestEndToEnd:
         rw = store("書き直す記憶。カバレッジは 98% → 99%", key="auto-summary:s:topic", summary="古い要約")
         dep = store("全部が作業の記録")
         prov = store("暫定の記憶", provisional=True, session_id="s1")
-        human = _api("POST", "/store", {"content": "人が書いた知見", "type": "knowledge", "scope": "project", "scope_id": pid,
+        human = _api("POST", "/store", {"headline": "テストの記憶の見出し", "content": "人が書いた知見", "type": "knowledge", "scope": "project", "scope_id": pid,
                                         "category": "test", "tags": ["t"]})["id"]
         env["stub"]([{"id": keep, "action": "keep", "reason": "断片なし"},
                      {"id": rw, "action": "rewrite", "reason": "数字", "content": "書き直した記憶", "summary": "新しい要約"},
@@ -249,7 +269,7 @@ class TestEndToEnd:
                      {"id": b, "action": "rewrite", "reason": "r", "content": "案の本文 B", "summary": "s"}])
         plan = tmp / "plan.json"
         assert R.main(["plan", "--project", pid, "--out", str(plan)]) == 0
-        _api("PATCH", f"/memory/{a}", {"content": "人が直した本文"})
+        _api("PATCH", f"/memory/{a}", {"content": "人が直した本文", "headline": "人が直した見出し"})
         _api("PATCH", f"/memory/{b}/deprecate", {"deprecated": True})
         capsys.readouterr()
         assert R.main(["apply", str(plan)]) == 0
@@ -258,10 +278,22 @@ class TestEndToEnd:
         assert _api("GET", f"/memory/{a}")["content"] == "人が直した本文"
         assert _api("GET", f"/memory/{b}")["content"] == "あとで廃止される記憶"
 
+    def test_rewrite_keeps_headline(self, env, capsys):
+        """書き直しは今の見出しをそのまま送る（本文を変える PATCH は見出しが必須。断片を削るだけで主題は変わらない）"""
+        R, tmp, store = env["R"], env["tmp"], env["store"]
+        a = store("見出しのある記憶", headline="見出しのある記憶の見出し")
+        plan = tmp / "plan.json"
+        plan.write_text(json.dumps({"memory_url": TEST_URL, "entries": [
+            {"id": a, "revision": 1, "action": "rewrite", "content": "書き直した本文", "summary": "s"}]}))
+        assert R.main(["apply", str(plan)]) == 0
+        assert "書き直し 1 件" in capsys.readouterr().out
+        after = _api("GET", f"/memory/{a}")
+        assert (after["content"], after["headline"]) == ("書き直した本文", "見出しのある記憶の見出し")
+
     def test_skips_human_disguised(self, env, capsys):
         """案のファイルに人が書いた記憶の ID を手で入れても、apply は変えない"""
         R, tmp, pid = env["R"], env["tmp"], env["pid"]
-        human = _api("POST", "/store", {"content": "人の知見", "type": "knowledge", "scope": "project", "scope_id": pid,
+        human = _api("POST", "/store", {"headline": "テストの記憶の見出し", "content": "人の知見", "type": "knowledge", "scope": "project", "scope_id": pid,
                                         "category": "test", "tags": ["t"]})["id"]
         plan = tmp / "plan.json"
         plan.write_text(json.dumps({"memory_url": TEST_URL, "entries": [

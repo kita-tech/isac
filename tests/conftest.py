@@ -18,6 +18,31 @@ ADMIN_API_KEY = os.getenv("ISAC_TEST_ADMIN_KEY", "isac_test_admin_key_12345")
 DEFAULT_TIMEOUT = 30  # 全リクエストのデフォルトタイムアウト（秒）
 
 
+# テストで保存する記憶の見出し（todo 以外の保存と、本文を変える PATCH では必須。docs/MEMORY_SERVICE.md）
+TEST_HEADLINE = "テストで保存した記憶。テストの動きを確かめるときに要る"
+
+
+def with_headline(payload):
+    """保存の本文に、テスト用の見出しを足して返す（渡した辞書は変えない）。
+
+    - /store・PATCH の本文: content があり、type が todo でなく、headline の項目が無ければ足す
+    - /batch の本文: operations の store 操作の entry に、同じ決まりで足す
+    headline の項目が（null でも）すでにあれば変えない（見出しの無い保存が断られることを確かめるテストのため）。
+    サーバの必須を外す仕組みではない（サーバは見出しの無い保存を、どのテストでも断る）。
+    """
+    if not isinstance(payload, dict):
+        return payload
+    if isinstance(payload.get("operations"), list):
+        operations = [
+            {**op, "entry": with_headline(op["entry"])} if isinstance(op, dict) and isinstance(op.get("entry"), dict) else op
+            for op in payload["operations"]
+        ]
+        return {**payload, "operations": operations}
+    if "content" in payload and payload.get("type") != "todo" and "headline" not in payload:
+        return {**payload, "headline": TEST_HEADLINE}
+    return payload
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _set_default_timeout():
     """全テストの requests 呼び出しにデフォルトタイムアウトを設定"""

@@ -1,5 +1,5 @@
 // 記憶の見出し（headline）: 値の検査（normalizeHeadline）と、書く所・返す所・前の版の記録。
-// 必須にする所（todo 以外の /store・/batch・本文を変える PATCH）の検査は、ここではまだ見ない（docs/superpowers/specs/2026-12-07-memory-headline-design.md）。
+// 必須にする所（todo 以外の /store・/batch・key での上書き・本文を変える PATCH）は、ファイルの後ろの節で見る（docs/superpowers/specs/2026-12-07-memory-headline-design.md）。
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createApp } from "../src/app";
@@ -54,11 +54,12 @@ test("normalizeHeadline: 前後の空白を除き、1〜80 文字（コードポ
   }
 });
 
-test("保存した見出しは、記憶を返すすべての所で同じ値で返る。送らなければ null", async () => {
+test("保存した見出しは、記憶を返すすべての所で同じ値で返る。見出しの無い（古い）記憶は null", async () => {
   const db = newDb();
   const call = client(db);
   const id = (await call("POST", "/store", { json: entry("認証の方式を決めた経緯", { headline: " 認証の方式の決定。ログインを直すときに要る " }) })).body.id;
-  const plain = (await call("POST", "/store", { json: entry("見出しの無い認証の記憶") })).body.id;
+  const plain = (await call("POST", "/store", { json: entry("見出しの無い認証の記憶", { headline: "消す見出し" }) })).body.id;
+  db.raw.prepare("UPDATE memories SET headline = NULL WHERE id = ?").run(plain); // マイグレーション前の行と同じ
   const todo = (await call("POST", "/store", { json: entry("認証の todo", { type: "todo", metadata: { owner: "u" }, headline: "認証の todo の見出し" }) })).body.id;
   const want = "認証の方式の決定。ログインを直すときに要る";
   assert.equal(headlineOf(db, id), want);
@@ -117,7 +118,7 @@ test("/batch の保存も見出しを書き、前後の空白と制御文字を�
   const call = client(db);
   const r = await call("POST", "/batch", { json: { operations: [
     { op: "store", entry: entry("1 件目", { headline: "\t一つ目\x01の見出し " }) },
-    { op: "store", entry: entry("2 件目") },
+    { op: "store", entry: entry("2 件目", { type: "todo", metadata: { owner: "u" } }) },
   ] } });
   assert.equal(r.status, 200);
   assert.equal(headlineOf(db, r.body.results[0].id), "一つ目の見出し");
@@ -193,4 +194,124 @@ test("マイグレーション 0003 は memories と memory_revisions に headli
     assert.ok(headline, `${table} に headline がある`);
     assert.equal(headline!.notnull, 0, "NULL を許す");
   }
+});
+
+// ---- 必須にする所（todo 以外の /store・/batch・key での上書き・本文を変える PATCH） ----
+
+const count = (db: SqliteDb) => (db.raw.prepare("SELECT COUNT(*) AS n FROM memories").get() as { n: number }).n;
+/** 422 の detail が、見出しの語と書くこと（何についてか・いつ要るか・答えは書かない・80 文字以内の 1 行）を含む */
+function assertHeadlineGuidance(detail: unknown): void {
+  const text = typeof detail === "string" ? detail : JSON.stringify(detail);
+  for (const word of ["headline", "見出し", "何について", "どんなときに要るか", "答え", "80 文字", "1 行"]) {
+    assert.ok(text.includes(word), `detail に「${word}」がある: ${text}`);
+  }
+}
+
+test("必須: 見出しの無い /store は todo 以外の型で 422（書くことを detail で伝える）。todo は見出しが無くても保存する", async () => {
+  const db = newDb();
+  const call = client(db);
+  for (const type of ["knowledge", "decision", "work"]) {
+    const r = await call("POST", "/store", { json: entry(`${type} の本文`, { type, headline: undefined }) });
+    assert.equal(r.status, 422, type);
+    assertHeadlineGuidance(r.body.detail);
+    // null を明示しても無いのと同じ
+    assert.equal((await call("POST", "/store", { json: entry(`${type} の本文`, { type, headline: null }) })).status, 422, `${type} null`);
+  }
+  assert.equal(count(db), 0);
+  // 不正な見出しの 422 にも、書くことを入れる
+  assertHeadlineGuidance((await call("POST", "/store", { json: entry("本文", { headline: "a".repeat(81) }) })).body.detail);
+  assertHeadlineGuidance((await call("POST", "/store", { json: entry("本文", { headline: "  " }) })).body.detail);
+
+  const todo = await call("POST", "/store", { json: entry("やること", { type: "todo", metadata: { owner: "u" }, headline: undefined }) });
+  assert.equal(todo.status, 200);
+  assert.equal(headlineOf(db, todo.body.id), null);
+  const ok = await call("POST", "/store", { json: entry("知見", { headline: "知見の見出し。直すときに要る" }) });
+  assert.equal(ok.status, 200);
+});
+
+test("必須: key での上書きでも、2 回目に見出しが無ければ 422 で、元の記憶は変えない", async () => {
+  const db = newDb();
+  const call = client(db);
+  const id = (await call("POST", "/store", { json: entry("初め", { key: "k1", headline: "初めの見出し" }) })).body.id;
+  const r = await call("POST", "/store", { json: entry("上書き", { key: "k1", headline: undefined }) });
+  assert.equal(r.status, 422);
+  assertHeadlineGuidance(r.body.detail);
+  const row = db.raw.prepare("SELECT content, headline FROM memories WHERE id = ?").get(id) as { content: string; headline: string };
+  assert.deepEqual([row.content, row.headline], ["初め", "初めの見出し"]);
+});
+
+test("必須: /batch で 2 件中 1 件に見出しが無ければ 422 で、どちらも保存しない。todo は無くてよい", async () => {
+  const db = newDb();
+  const call = client(db);
+  const b = await call("POST", "/batch", { json: { operations: [
+    { op: "store", entry: entry("1 件目", { headline: "よい見出し" }) },
+    { op: "store", entry: entry("2 件目", { headline: undefined }) },
+  ] } });
+  assert.equal(b.status, 422);
+  assert.equal(b.body.detail.failed_index, 1);
+  assertHeadlineGuidance(b.body.detail);
+  assert.equal(count(db), 0);
+  const ok = await call("POST", "/batch", { json: { operations: [
+    { op: "store", entry: entry("1 件目", { headline: "よい見出し" }) },
+    { op: "store", entry: entry("やること", { type: "todo", metadata: { owner: "u" }, headline: undefined }) },
+  ] } });
+  assert.equal(ok.status, 200);
+  assert.equal(count(db), 2);
+});
+
+test("必須: PATCH で本文の値が変わるとき、todo 以外は見出しが無ければ 422 で、本文は変えない", async () => {
+  const db = newDb();
+  const call = client(db);
+  const id = (await call("POST", "/store", { json: entry("元の本文", { headline: "元の見出し" }) })).body.id;
+  for (const body of [{ content: "新しい本文" }, { content: "新しい本文", headline: null }, { content: "新しい本文", tags: ["x"] }]) {
+    const r = await call("PATCH", `/memory/${id}`, { json: body });
+    assert.equal(r.status, 422, JSON.stringify(body));
+    assertHeadlineGuidance(r.body.detail);
+  }
+  const row = db.raw.prepare("SELECT content, headline, revision FROM memories WHERE id = ?").get(id) as { content: string; headline: string; revision: number };
+  assert.deepEqual([row.content, row.headline, row.revision], ["元の本文", "元の見出し", 1]);
+
+  // 見出しと一緒なら変えられる
+  const ok = await call("PATCH", `/memory/${id}`, { json: { content: "新しい本文", headline: "新しい見出し" } });
+  assert.equal(ok.status, 200);
+  assert.equal(headlineOf(db, id), "新しい見出し");
+});
+
+test("必須でない PATCH: 同じ本文の再送・タグだけ・要確認の印だけは見出しが無くてよい。見出しの無い古い記憶でも同じ", async () => {
+  const db = newDb();
+  const call = client(db);
+  const id = (await call("POST", "/store", { json: entry("同じ本文", { headline: "見出し" }) })).body.id;
+  // 見出しの無い古い記憶（マイグレーション前の行や取り込んだ行）
+  db.raw.prepare("UPDATE memories SET headline = NULL WHERE id = ?").run(id);
+  for (const body of [{ content: "同じ本文" }, { tags: ["a", "b"] }, { review_flag: "needs_review", review_reason: "古いかも" }, { review_flag: null }, { importance: 0.7 }]) {
+    const r = await call("PATCH", `/memory/${id}`, { json: body });
+    assert.equal(r.status, 200, JSON.stringify(body));
+  }
+  assert.equal(headlineOf(db, id), null);
+});
+
+test("必須でない PATCH: todo の本文を変えるのに見出しは要らない", async () => {
+  const db = newDb();
+  const call = client(db);
+  const id = (await call("POST", "/store", { json: entry("やること", { type: "todo", metadata: { owner: "u" }, headline: undefined }) })).body.id;
+  const r = await call("PATCH", `/memory/${id}`, { json: { content: "やることを変えた" } });
+  assert.equal(r.status, 200);
+  assert.equal((db.raw.prepare("SELECT content FROM memories WHERE id = ?").get(id) as { content: string }).content, "やることを変えた");
+});
+
+test("/projects/{id}/import の headline_dropped は、実際に入れた項目だけを挙げる（重複で入らなかったものは挙げない）", async () => {
+  const db = newDb();
+  const call = client(db);
+  const base = { scope: "project", scope_id: "p", type: "knowledge", created_at: "2026-01-01T00:00:00" };
+  const items = [{ ...base, id: "d1", content: "一", headline: "x".repeat(81) }, { ...base, id: "d2", content: "二", headline: "改行\n入り" }];
+  const first = await call("POST", "/projects/q/import", { key: ADMIN_KEY, json: { memories: items } });
+  assert.deepEqual([first.body.imported, first.body.headline_dropped], [2, ["d1", "d2"]]);
+  // 同じものをもう一度: どれも重複で入らないので、headline_dropped は付けない
+  const again = await call("POST", "/projects/q/import", { key: ADMIN_KEY, json: { memories: items } });
+  assert.equal(again.body.imported, 0);
+  assert.equal(again.body.skipped_duplicate, 2);
+  assert.equal("headline_dropped" in again.body, false);
+  // 1 件だけ新しい: その 1 件だけを挙げる
+  const mixed = await call("POST", "/projects/q/import", { key: ADMIN_KEY, json: { memories: [...items, { ...base, id: "d3", content: "三", headline: "" }] } });
+  assert.deepEqual([mixed.body.imported, mixed.body.headline_dropped], [1, ["d3"]]);
 });

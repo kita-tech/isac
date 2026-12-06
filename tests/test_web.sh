@@ -162,7 +162,7 @@ ms_admin POST /projects/p2/members '{"user_id":"dave@example.com","role":"member
 store_memory() {
     # $1 = scope_id、$2 = 本文（JSON の文字列として正しいもの）
     ms_call "${BOSS_KEY}" POST /store \
-        "{\"content\":$2,\"type\":\"knowledge\",\"scope\":\"project\",\"scope_id\":\"$1\",\"category\":\"test\",\"tags\":[\"e2e\"]}" > /dev/null
+        "{\"content\":$2,\"headline\":\"通しのテストの記憶の見出し\",\"type\":\"knowledge\",\"scope\":\"project\",\"scope_id\":\"$1\",\"category\":\"test\",\"tags\":[\"e2e\"]}" > /dev/null
 }
 store_memory p1 '"p1 の記憶 1: 管理画面の通しのテスト"'
 store_memory p1 '"p1 の記憶 2: <b>\"引用\"</b> & \\ 😀\n2 行目"'

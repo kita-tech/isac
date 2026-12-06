@@ -4,7 +4,7 @@ import type { CurrentUser } from "../core/auth";
 import { actorOf, autoDetectCategory, contentNotEmpty, createSummary, mergeTags, sanitizeControlChars, sanitizeMetadata } from "../core/classify";
 import { HttpError } from "../core/errors";
 import { MAX_ID_LENGTH } from "../core/constants";
-import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, tagsTooLong } from "../core/memory";
+import { HEADLINE_REQUIRED, type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, tagsTooLong } from "../core/memory";
 import { pyFalsy, pyLen, pyStrip } from "../core/py";
 import { checkRateLimit } from "../core/state";
 import { daysFromNow, isIsoDatetime, nowIso } from "../core/time";
@@ -84,6 +84,8 @@ export async function prepareEntry(entry: MemoryEntry, user: CurrentUser): Promi
   if (entry.expires_at && !isIsoDatetime(entry.expires_at)) {
     throw new HttpError(422, "expires_at は ISO 8601 形式で指定してください（例: 2025-12-31T23:59:59）");
   }
+  // 見出しは todo 以外で必須（key での上書きも同じ。/batch では 1 件でも欠ければ全体を断る）
+  if (entry.headline === null && entry.type !== "todo") throw new HttpError(422, HEADLINE_REQUIRED);
   if (entry.headline !== null) {
     const headline = normalizeHeadline(entry.headline);
     if (!headline.ok) throw new HttpError(422, headline.reason);

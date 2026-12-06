@@ -298,9 +298,16 @@ def cmd_apply(args: argparse.Namespace) -> int:
             counts["skipped"] += 1
             print(f"⏭  {memory_id}: 自動要約が書いた記憶でない（人が書いた記憶は対象にしない）")
             continue
+        # 本文を変える PATCH は見出しが必須（todo 以外）。書き直しは断片を削るだけで主題は変わらないので、今の見出しをそのまま送る。
+        # 見出しの無い古い記憶は書き直せないので飛ばす（先に scripts/backfill-headlines.py で見出しを付ける）
+        headline = current.get("headline")
+        if action == "rewrite" and not (isinstance(headline, str) and headline.strip()):
+            counts["skipped"] += 1
+            print(f"⏭  {memory_id}: 見出しが無い（本文を書き直すには見出しが要る。先に見出しを付けること）")
+            continue
         try:
             if action == "rewrite":
-                W.http_json("PATCH", path, {"content": e["content"], "summary": e["summary"]})
+                W.http_json("PATCH", path, {"content": e["content"], "summary": e["summary"], "headline": headline})
             else:
                 W.http_json("PATCH", f"{path}/deprecate", {"deprecated": True})
             counts[action] += 1

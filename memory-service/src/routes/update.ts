@@ -5,7 +5,7 @@ import type { CurrentUser } from "../core/auth";
 import { actorOf, contentNotEmpty } from "../core/classify";
 import { MAX_TAGS } from "../core/constants";
 import { HttpError } from "../core/errors";
-import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, tagsTooLong, utf8Bytes } from "../core/memory";
+import { HEADLINE_REQUIRED, type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, tagsTooLong, utf8Bytes } from "../core/memory";
 import { pyPrefix, pyStrip } from "../core/py";
 import { nowIso } from "../core/time";
 import { DeprecateRequestModel, FeedbackRequestModel, MemoryUpdateModel } from "../core/validate";
@@ -105,6 +105,11 @@ export async function updateMemory(c: Ctx): Promise<Response> {
       if (!contentNotEmpty(update.content)) throw new HttpError(422, "コンテンツは空にできません");
       const tooLong = contentTooLong(update.content);
       if (tooLong) throw new HttpError(422, tooLong);
+      // 本文の値が実際に変わるとき、todo 以外は見出しも必須（古い本文の見出しを残さない）。
+      // 比べるのは保存する値どうし（PATCH の本文は readBody が NUL を除いた値をそのまま書く）
+      if (update.content !== row.content && row.type !== "todo" && update.headline === null) {
+        throw new HttpError(422, HEADLINE_REQUIRED);
+      }
       content = update.content;
       set("content = ?", content);
     }

@@ -12,7 +12,7 @@ ISAC Memory Service 権限テスト
 
 import pytest
 import requests
-from conftest import BASE_URL, APIClient, UserInfo
+from conftest import BASE_URL, APIClient, UserInfo, with_headline
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -31,22 +31,22 @@ class TestAuthRequired:
 
     def test_anonymous_access_denied(self, anonymous_client: APIClient):
         """認証なしでのアクセスは拒否される"""
-        response = anonymous_client.post("/store", json={
+        response = anonymous_client.post("/store", json=with_headline({
             "content": "匿名テスト",
             "type": "work",
             "scope": "project",
             "scope_id": "anon-test"
-        })
+        }))
         assert response.status_code == 401
 
     def test_authenticated_access_allowed(self, user_a_client: APIClient, project_with_user_a: str):
         """認証ありでのアクセスは許可される（プロジェクトメンバーとして）"""
-        response = user_a_client.post("/store", json={
+        response = user_a_client.post("/store", json=with_headline({
             "content": "認証済みテスト",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_user_a
-        })
+        }))
         assert response.status_code == 200
 
 
@@ -56,23 +56,23 @@ class TestSupersedersPermission:
     def test_can_supersede_own_memory(self, user_a_client: APIClient, project_with_user_a: str):
         """自分が作成した記憶は廃止できる"""
         # User A が記憶を作成
-        old_response = user_a_client.post("/store", json={
+        old_response = user_a_client.post("/store", json=with_headline({
             "content": "User A の古い記憶",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_user_a
-        })
+        }))
         assert old_response.status_code == 200, f"Failed to create memory: {old_response.text}"
         old_id = old_response.json()["id"]
 
         # User A が自分の記憶を廃止
-        new_response = user_a_client.post("/store", json={
+        new_response = user_a_client.post("/store", json=with_headline({
             "content": "User A の新しい記憶",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_user_a,
             "supersedes": [old_id]
-        })
+        }))
         assert new_response.status_code == 200
         data = new_response.json()
         assert old_id in data["superseded_ids"]
@@ -86,23 +86,23 @@ class TestSupersedersPermission:
     ):
         """他人が作成した記憶は廃止できない"""
         # User A が記憶を作成
-        old_response = user_a_client.post("/store", json={
+        old_response = user_a_client.post("/store", json=with_headline({
             "content": "User A の記憶（他人は廃止不可）",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_both_users
-        })
+        }))
         assert old_response.status_code == 200, f"Failed to create memory: {old_response.text}"
         old_id = old_response.json()["id"]
 
         # User B が User A の記憶を廃止しようとする
-        new_response = user_b_client.post("/store", json={
+        new_response = user_b_client.post("/store", json=with_headline({
             "content": "User B の記憶",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_both_users,
             "supersedes": [old_id]
-        })
+        }))
         assert new_response.status_code == 200
         data = new_response.json()
 
@@ -125,23 +125,23 @@ class TestSupersedersPermission:
     ):
         """Admin は他人の記憶も廃止できる"""
         # User A が記憶を作成
-        old_response = user_a_client.post("/store", json={
+        old_response = user_a_client.post("/store", json=with_headline({
             "content": "User A の記憶（Admin は廃止可能）",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_user_a
-        })
+        }))
         assert old_response.status_code == 200, f"Failed to create memory: {old_response.text}"
         old_id = old_response.json()["id"]
 
         # Admin が User A の記憶を廃止
-        new_response = admin_client.post("/store", json={
+        new_response = admin_client.post("/store", json=with_headline({
             "content": "Admin の記憶",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_user_a,
             "supersedes": [old_id]
-        })
+        }))
         assert new_response.status_code == 200
         data = new_response.json()
         assert old_id in data["superseded_ids"]
@@ -153,12 +153,12 @@ class TestDeprecatePermission:
     def test_can_deprecate_own_memory(self, user_a_client: APIClient, project_with_user_a: str):
         """自分が作成した記憶は手動廃止できる"""
         # User A が記憶を作成
-        create_response = user_a_client.post("/store", json={
+        create_response = user_a_client.post("/store", json=with_headline({
             "content": "手動廃止テスト（自分）",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_user_a
-        })
+        }))
         assert create_response.status_code == 200, f"Failed to create memory: {create_response.text}"
         memory_id = create_response.json()["id"]
 
@@ -178,12 +178,12 @@ class TestDeprecatePermission:
     ):
         """他人が作成した記憶は手動廃止できない"""
         # User A が記憶を作成
-        create_response = user_a_client.post("/store", json={
+        create_response = user_a_client.post("/store", json=with_headline({
             "content": "手動廃止テスト（他人は不可）",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_both_users
-        })
+        }))
         assert create_response.status_code == 200, f"Failed to create memory: {create_response.text}"
         memory_id = create_response.json()["id"]
 
@@ -202,12 +202,12 @@ class TestDeprecatePermission:
     ):
         """Admin は他人の記憶も手動廃止できる"""
         # User A が記憶を作成
-        create_response = user_a_client.post("/store", json={
+        create_response = user_a_client.post("/store", json=with_headline({
             "content": "手動廃止テスト（Admin は可能）",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_user_a
-        })
+        }))
         assert create_response.status_code == 200, f"Failed to create memory: {create_response.text}"
         memory_id = create_response.json()["id"]
 
@@ -226,12 +226,12 @@ class TestDeletePermission:
     def test_can_delete_own_memory(self, user_a_client: APIClient, project_with_user_a: str):
         """自分が作成した記憶は削除できる"""
         # User A が記憶を作成
-        create_response = user_a_client.post("/store", json={
+        create_response = user_a_client.post("/store", json=with_headline({
             "content": "削除テスト（自分）",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_user_a
-        })
+        }))
         assert create_response.status_code == 200, f"Failed to create memory: {create_response.text}"
         memory_id = create_response.json()["id"]
 
@@ -251,12 +251,12 @@ class TestDeletePermission:
     ):
         """他人が作成した記憶は削除できない"""
         # User A が記憶を作成
-        create_response = user_a_client.post("/store", json={
+        create_response = user_a_client.post("/store", json=with_headline({
             "content": "削除テスト（他人は不可）",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_both_users
-        })
+        }))
         assert create_response.status_code == 200, f"Failed to create memory: {create_response.text}"
         memory_id = create_response.json()["id"]
 
@@ -276,12 +276,12 @@ class TestDeletePermission:
     ):
         """Admin は他人の記憶も削除できる"""
         # User A が記憶を作成
-        create_response = user_a_client.post("/store", json={
+        create_response = user_a_client.post("/store", json=with_headline({
             "content": "削除テスト（Admin は可能）",
             "type": "work",
             "scope": "project",
             "scope_id": project_with_user_a
-        })
+        }))
         assert create_response.status_code == 200, f"Failed to create memory: {create_response.text}"
         memory_id = create_response.json()["id"]
 
@@ -416,10 +416,10 @@ class TestListMemories:
 
     def test_user_cannot_see_others_project_memories(self, admin_client: APIClient, user_a_client: APIClient, user_b_client: APIClient, project_with_user_a: str):
         """メンバーでないプロジェクトの記憶は一覧に出ず、メンバーには出る。タグの絞り込みも同じ"""
-        stored = admin_client.post("/store", json={
+        stored = admin_client.post("/store", json=with_headline({
             "content": "一覧の権限テスト", "type": "work", "scope": "project", "scope_id": project_with_user_a,
             "category": "other", "tags": ["perm-list"],
-        })
+        }))
         assert stored.status_code == 200, stored.text
         memory_id = stored.json()["id"]
         for qs in (f"?scope_id={project_with_user_a}", f"?scope_id={project_with_user_a}&tag=perm-list"):

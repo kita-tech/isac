@@ -130,7 +130,7 @@ def seeded(E):
 
     def store(content, **kw):
         r = requests.post(f"{BASE_URL}/store", json={"content": content, "type": "knowledge", "scope": "project",
-                                                     "scope_id": project, **kw})
+                                                     "scope_id": project, "headline": "評価の記憶。注入の評価で使う", **kw})
         assert r.status_code == 200, r.text
         return r.json()["id"]
 

@@ -90,6 +90,7 @@ echo "----------------------------------------"
 DECISION_RESPONSE=$(curl -s -X POST "$MEMORY_SERVICE_URL/store" \
     -H "Content-Type: application/json" \
     -d '{
+        "headline": "テストフレームワークの選定。テストを書くときに要る",
         "content": "テストフレームワークにはpytestを採用する。理由: Pythonデファクトスタンダードで、fixtureが強力",
         "type": "decision",
         "importance": 0.8,
@@ -131,6 +132,7 @@ echo "----------------------------------------"
 WORK_RESPONSE=$(curl -s -X POST "$MEMORY_SERVICE_URL/store" \
     -H "Content-Type: application/json" \
     -d '{
+        "headline": "test_main.py の作成の記録",
         "content": "テストファイル test_main.py を作成",
         "type": "work",
         "importance": 0.4,

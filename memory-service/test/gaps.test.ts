@@ -112,7 +112,7 @@ async function raceCase(
   const ids: Record<string, string> = {};
   const store = client(db);
   for (const m of memories) {
-    const r = await store("POST", "/store", { content: sized(m.label, m.tokens), type: "knowledge", scope: "project", scope_id: "p" });
+    const r = await store("POST", "/store", { content: sized(m.label, m.tokens), type: "knowledge", scope: "project", scope_id: "p", headline: "テストの見出し" });
     assert.equal(r.status, 200);
     ids[m.label] = r.body.id;
   }
@@ -414,7 +414,7 @@ function workerClient(extra: Record<string, string> = {}): { call: Call; raw: Da
 }
 
 const admin = { "X-API-Key": ADMIN_KEY };
-const note = (content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: "p", ...extra });
+const note = (content: string, extra: Record<string, unknown> = {}) => ({ content, type: "knowledge", scope: "project", scope_id: "p", headline: "テストの見出し", ...extra });
 
 test("Cloudflare 版の入口: 認証は設定に関わらず有効（REQUIRE_AUTH=false でも、ALLOW_NO_AUTH が true 以外でも）", async () => {
   const forced: Record<string, string>[] = [

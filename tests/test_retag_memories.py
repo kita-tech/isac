@@ -181,7 +181,7 @@ class TestEndToEnd:
         source = f"auto-summary"
 
         def store(content, **kw):
-            body = {"content": content, "type": "knowledge", "scope": "project", "scope_id": pid, "source": source, **kw}
+            body = {"headline": "テストの記憶の見出し", "content": content, "type": "knowledge", "scope": "project", "scope_id": pid, "source": source, **kw}
             return _api("POST", "/store", body)["id"]
 
         def stub(items, name="stub.sh"):
@@ -198,7 +198,7 @@ class TestEndToEnd:
         a = store("使い捨ての MySQL と Redis でテストを回す", category="database", tags=["mysql", "redis", "decision-candidate"])
         b = store("bash 3.2 のはまり方", category="test", tags=["bash"])
         prov = store("暫定の記憶", provisional=True, session_id="s1")
-        human = _api("POST", "/store", {"content": "人が書いた決定", "type": "decision", "scope": "project", "scope_id": pid})["id"]
+        human = _api("POST", "/store", {"headline": "テストの記憶の見出し", "content": "人が書いた決定", "type": "decision", "scope": "project", "scope_id": pid})["id"]
         env["stub"]([{"id": a, "category": "test", "tags": ["test-env"]}, {"id": b, "category": "test", "tags": ["bash"]},
                      {"id": prov, "category": "docs", "tags": []}, {"id": human, "category": "docs", "tags": []}])
         plan = tmp / "plan.json"
@@ -236,7 +236,7 @@ class TestEndToEnd:
 
     def test_human_needs_flag_at_plan_and_apply(self, env, capsys):
         R, tmp, pid = env["R"], env["tmp"], env["pid"]
-        human = _api("POST", "/store", {"content": "【決定内容】PR の前に README を読む", "type": "decision", "scope": "project",
+        human = _api("POST", "/store", {"headline": "テストの記憶の見出し", "content": "【決定内容】PR の前に README を読む", "type": "decision", "scope": "project",
                                         "scope_id": pid, "metadata": {"category": "git-workflow"}})["id"]
         env["stub"]([{"id": human, "category": "process", "tags": ["git-workflow", "readme"]}])
         plan = tmp / "plan.json"
@@ -289,7 +289,7 @@ class TestEndToEnd:
     def test_apply_refuses_human_memory_disguised_as_ai(self, env, capsys):
         """案のファイルで human を false に書き換えても、今の記憶が人のものなら反映しない"""
         R, tmp, pid = env["R"], env["tmp"], env["pid"]
-        human = _api("POST", "/store", {"content": "人の決定", "type": "decision", "scope": "project", "scope_id": pid})["id"]
+        human = _api("POST", "/store", {"headline": "テストの記憶の見出し", "content": "人の決定", "type": "decision", "scope": "project", "scope_id": pid})["id"]
         plan = tmp / "plan.json"
         plan.write_text(json.dumps({"memory_url": TEST_URL, "entries": [
             {"id": human, "revision": 1, "human": False, "new": {"category": "test", "tags": ["x"]}}]}))

@@ -615,7 +615,7 @@ if [ -f "{tmp_path}/reply-$ROLE.json" ]; then cat "{tmp_path}/reply-$ROLE.json";
         (env["tmp"] / f"reply-{role}.json").write_text(json.dumps({"result": "```json\n" + json.dumps(obj, ensure_ascii=False) + "\n```"}, ensure_ascii=False))
 
     def store(self, env, content, **extra):
-        body = {"content": content, "type": "knowledge", "scope": "project", "scope_id": env["pid"], **extra}
+        body = {"content": content, "type": "knowledge", "scope": "project", "scope_id": env["pid"], "headline": "テストの記憶の見出し", **extra}
         req = urllib.request.Request(f"{TEST_URL}/store", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
         return json.loads(urllib.request.urlopen(req).read())["id"]
 
@@ -891,7 +891,7 @@ class TestTypeStickyAndPartialBatch:
         # 別のセッションがこの key で work の記憶を書いている（種類の食い違いを起こす）
         key = f"auto-summary:{sid}:clash"
         req = urllib.request.Request(f"{TEST_URL}/store", data=json.dumps({"content": "先に書かれた", "type": "work", "scope": "project",
-                                     "scope_id": env["pid"], "key": key}).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                                     "scope_id": env["pid"], "key": key, "headline": "先に書かれた記憶の見出し"}).encode(), headers={"Content-Type": "application/json"}, method="POST")
         urllib.request.urlopen(req)
         t = write_transcript(env["tmp"] / "t.jsonl", [user("二つの話")])
         self.reply(env, [{"topic": "clash", "type": "knowledge", "content": "食い違う種類"},
