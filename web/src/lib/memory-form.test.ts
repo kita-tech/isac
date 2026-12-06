@@ -116,6 +116,11 @@ describe('見出し（headline）の検査', () => {
     expect(validateMemoryForm({ ...valid, headline: 'a\nb' }, 'create')).toEqual(['見出しに改行は使えません']);
     expect(validateMemoryForm({ ...valid, headline: 'a\rb' }, 'create')).toEqual(['見出しに改行は使えません']);
   });
+  test('編集: 本文を変えずに見出しだけを 81 文字にするとエラー（80 文字は通る）', () => {
+    const f = formFromMemory(memory);
+    expect(validateMemoryForm({ ...f, headline: 'あ'.repeat(81) }, 'edit', memory)).toEqual(['見出しは 80 文字までです']);
+    expect(validateMemoryForm({ ...f, headline: 'あ'.repeat(80) }, 'edit', memory)).toEqual([]);
+  });
   test('編集: 本文を変えて見出しを消すとエラー。本文を変えなければ空でもよい', () => {
     const f = formFromMemory(memory);
     expect(validateMemoryForm({ ...f, content: '新', headline: '' }, 'edit', memory)).toEqual(['見出しを入力してください']);

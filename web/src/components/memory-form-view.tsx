@@ -109,7 +109,7 @@ export function MemoryFormView({
         />
       </Field>
       <Field
-        label={`見出し（${MAX_HEADLINE_LENGTH} 文字まで。1 行。${form.type === 'todo' ? '省略できる' : '必須'}）`}
+        label={`見出し（${MAX_HEADLINE_LENGTH} 文字まで。1 行。${form.type === 'todo' ? '省略できる' : editing ? '本文を変えるときは必須' : '必須'}）`}
         htmlFor="m-headline"
       >
         <Input id="m-headline" value={form.headline} disabled={busy} onChange={(e) => set('headline', e.target.value)} />
