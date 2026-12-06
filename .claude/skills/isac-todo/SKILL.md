@@ -1,6 +1,6 @@
 ---
 name: isac-todo
-description: 個人の未完了タスクを管理します。翌日の作業継続に便利です。
+description: 自分の未完了タスクを管理する（add・list・done・clear）。日やセッションをまたいで作業を続けたいとき、またはユーザーが「やることリストを見せて」「残りのタスクは」「〜を todo に追加して」「このタスク完了にして」「昨日の続き」と言ったときに使う。作業中に「後でやる」を1行残すだけなら /isac-later、チームで共有するタスクは /isac-decide か GitHub Issues。
 effort: low
 ---
 

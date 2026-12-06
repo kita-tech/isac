@@ -1,6 +1,6 @@
 ---
 name: isac-later
-description: 「後でやる」タスクを素早く記録します。/isac-todo add のエイリアスです。
+description: 今の作業を止めずに「後でやる」ことを自分の todo に1行で残す（/isac-todo add と同じ）。作業中に別の課題や直したい所に気づいたとき、またはユーザーが「後でやる」「あとで直す」「メモしといて」「忘れないように残して」と言ったときに使う。一覧や完了は /isac-todo。
 effort: low
 ---
 

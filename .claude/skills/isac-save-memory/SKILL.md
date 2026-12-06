@@ -1,6 +1,6 @@
 ---
 name: isac-save-memory
-description: タスク完了時に、AIが作業内容を分析し、記憶/Skill/Hooksのどれで保存すべきか提案します。
+description: 作業で得た知見を、記憶・Skill・Hooks のどれで残すべきか判断して保存する。タスクや PR が一段落したとき、またはユーザーが「今回の内容を残して」「覚えておいて」「記憶に保存して」「ナレッジにして」「次も使えるようにして」と言ったときに使う。決定は /isac-decide、後でやることは /isac-later。
 effort: medium
 ---
 

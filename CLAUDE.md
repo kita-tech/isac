@@ -308,13 +308,18 @@ Claude Code CLI がスキルを認識するには、ディレクトリ構造と 
 ```markdown
 ---
 name: isac-pr-review
-description: GitHub PRを /code-review（バグ探し）＋多レンズでレビューし、独立検証を通した指摘を提示します。
+description: "GitHub の PR を徹底的にレビューする（…）。PR の番号や URL を示されてレビューや意見を求められたとき、またはユーザーが「PR #12 をレビューして」「この PR どう思う」…と言ったときに使う。手元の差分の軽い確認は /code-review。"   # 省略例。実物は SKILL.md
 effort: high
 ---
 
 # ISAC PR Review Skill
 ...
 ```
+
+`description` は、Claude がスキルを使うかを決めるときに読む。何をするかを短く書いたうえで、**いつ使うか**（「〜とき、またはユーザーが「…」と言ったときに使う」）と、
+ユーザーが実際に口にする日本語の言い回しを入れ、紛らわしいスキルがあれば使い分けを一言添える。手順の要約は書かない（description だけを見て手順を済ませ、本文を読まなくなるため）。
+description は 1 行で書き、値に「空白の後の `#`」や「`: `」があるときは、全体を `"` で囲む（YAML では `#` からがコメント、`: ` が区切りになり、説明が途中で切れる）。
+isac スキルの description がこの形であることは `tests/test_cli.sh` が検査する。
 
 ### Skill ごとの effort（思考エフォート）
 
@@ -440,7 +445,7 @@ gh pr create --title "Add [hook-name] hook" --body "..."
 #### 4. チェックリスト
 
 **Skill の場合:**
-- [ ] SKILL.md のフロントマター（name, description）が正しいか
+- [ ] SKILL.md のフロントマター（name, description）が正しいか（description に、いつ使うかとユーザーの言い回しがあるか）
 - [ ] 手順が再現可能か
 - [ ] 機密情報が含まれていないか
 
