@@ -32,7 +32,11 @@ docs/superpowers/specs/2026-12-07-memory-headline-design.md「既存の記憶に
   python3 scripts/backfill-headlines.py plan --project isac --from-trial ~/.isac/eval/headlines.json
   python3 scripts/backfill-headlines.py apply ~/.isac/headlines/plan-20261207-120000.json
 
-終了コード: 0 成功、1 見出しを作れなかった記憶（plan）・反映の失敗（apply）がある、2 使い方・ファイル・接続の誤り
+apply は、編集を許されない記憶（PATCH が 403。ほかの人が書いた記憶は、書いた本人か管理者しか編集できない）を
+失敗ではなく「飛ばした」に数えて理由を出す。ほかの HTTP のエラー・接続の失敗は「失敗」に数える。
+
+終了コード: 0 成功（403 で飛ばした記憶だけなら 0）、1 見出しを作れなかった記憶（plan）・反映の失敗（apply）がある、
+2 使い方・ファイル・接続の誤り
 """
 
 from __future__ import annotations
@@ -61,6 +65,7 @@ PAGE = 100                     # /search の limit の上限
 SEARCH_MAX = 5000              # /search が候補に取る記憶の上限（Memory Service の SEARCH_MAX_CANDIDATES。これを超える分は offset でも取れない）
 PLAN_DIR = Path(os.environ.get("ISAC_GLOBAL_DIR", str(Path.home() / ".isac"))) / "headlines"
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_LINE_BREAK_RE = re.compile("[\n\r\x85\u2028\u2029]")   # Memory Service が見出しに許さない改行（normalizeHeadline と同じ）
 
 
 def _load_worker() -> ModuleType:
@@ -104,9 +109,10 @@ def describe_error(err: Exception) -> str:
 def clean_headline(value: object) -> str | None:
     """見出しを Memory Service と同じ決まりで確かめる。使える見出しなら整えた値、使えなければ None。
 
-    改行（\\n・\\r）を含むものは断り、ほかの制御文字は除いてから前後の空白を除く。1〜HEADLINE_MAX 文字（コードポイント）。
+    改行（\\n・\\r と、行を分ける U+0085・U+2028・U+2029）を含むものは断り、ほかの制御文字は除いてから前後の空白を除く。
+    1〜HEADLINE_MAX 文字（コードポイント）。
     """
-    if not isinstance(value, str) or "\n" in value or "\r" in value:
+    if not isinstance(value, str) or _LINE_BREAK_RE.search(value):
         return None
     h = _CONTROL_RE.sub("", value).strip()
     return h if 0 < len(h) <= HEADLINE_MAX else None
@@ -365,6 +371,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
         try:
             http_json("PATCH", mem_url, {"headline": headline})   # 見出しだけを送る（本文を送ると本文の変更になる）
             counts["updated"] += 1
+        except urllib.error.HTTPError as err:
+            if err.code == 403:   # ほかの人が書いた記憶（書いた本人か管理者しか編集できない）。失敗ではなく飛ばす
+                counts["skipped"] += 1
+                print(f"⏭  {memory_id}: 編集できない（HTTP 403。ほかの人の記憶。書いた本人か管理者が流すこと）")
+            else:
+                counts["failed"] += 1
+                print(f"✗ {memory_id}: 更新できない（{describe_error(err)}）")
         except (OSError, ValueError) as err:
             counts["failed"] += 1
             print(f"✗ {memory_id}: 更新できない（{describe_error(err)}）")

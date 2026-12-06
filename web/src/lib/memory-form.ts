@@ -39,6 +39,14 @@ export const MAX_ID_LENGTH = 128;
 // 文字数は Memory Service（Python の len と同じ数え方）に合わせ、コードポイントで数える
 const len = (s: string) => [...s].length;
 
+// 見出しの前後の空白は Memory Service と同じ文字で除く（memory-service/src/core/py.ts の pyStrip。Python の str.strip() が
+// 空白とみなす文字で、JavaScript の trim() とは集合が違う。\x1c〜\x1f と \x85 を含み、U+FEFF を含まない）
+const PY_SPACE = '\\t\\n\\x0b\\x0c\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
+const PY_STRIP_RE = new RegExp(`^[${PY_SPACE}]+|[${PY_SPACE}]+$`, 'g');
+const pyStrip = (s: string) => s.replace(PY_STRIP_RE, '');
+// 見出しに使えない改行（Memory Service の normalizeHeadline と同じ。\n・\r と、行を分ける U+0085・U+2028・U+2029）
+const HEADLINE_LINE_BREAK_RE = /[\n\r\u0085\u2028\u2029]/;
+
 /** タグの入力（カンマ・読点・改行区切り）を配列にする。前後の空白と空を除き、大文字小文字を区別せずに重複を除く（先のものを残す）。 */
 export function parseTags(text: string): string[] {
   const seen = new Set<string>();
@@ -80,14 +88,14 @@ export function validateMemoryForm(form: MemoryForm, mode: 'create' | 'edit', or
     errors.push(`本文は ${MAX_CONTENT_LENGTH} 文字までです`);
   }
   // 見出し: todo 以外は、作成では必須、編集では本文を変えたときに必須（Memory Service と同じ）。入っていれば、変えたときだけ形を見る
-  const headline = form.headline.trim();
+  const headline = pyStrip(form.headline);
   const contentChanged = !!base && form.content !== base.content;
   const headlineRequired = (form.type !== 'todo') && (!base || contentChanged);
   if (!headline) {
-    if (base && (base.headline ?? '').trim() !== '') errors.push('見出しは空にできません');
+    if (base && pyStrip(base.headline ?? '') !== '') errors.push('見出しは空にできません');
     else if (headlineRequired) errors.push('見出しを入力してください');
-  } else if (!base || contentChanged || headline !== (base.headline ?? '').trim()) {
-    if (/[\r\n]/.test(headline)) errors.push('見出しに改行は使えません');
+  } else if (!base || contentChanged || headline !== pyStrip(base.headline ?? '')) {
+    if (HEADLINE_LINE_BREAK_RE.test(headline)) errors.push('見出しに改行は使えません');
     else if (len(headline) > MAX_HEADLINE_LENGTH) errors.push(`見出しは ${MAX_HEADLINE_LENGTH} 文字までです`);
   }
   const summary = form.summary.trim();
@@ -105,6 +113,16 @@ export function validateMemoryForm(form: MemoryForm, mode: 'create' | 'edit', or
   return errors;
 }
 
+/**
+ * 見出しの欄の説明（必須かどうか）。validateMemoryForm と同じ決まり: 見出しのある記憶の編集では空にできない（todo でも）、
+ * todo は省略できる、そのほかの編集では本文を変えるときに必須、作成では必須。
+ */
+export function headlineFieldNote(type: string, mode: 'create' | 'edit', original?: Memory): string {
+  if (mode === 'edit' && original && pyStrip(original.headline ?? '') !== '') return '空にできない';
+  if (type === 'todo') return '省略できる';
+  return mode === 'edit' ? '本文を変えるときは必須' : '必須';
+}
+
 /** POST /store の本文。category と tags は必ず送る。要約が空なら送らない（Memory Service が作る）。source は manual。 */
 export function storeBody(form: MemoryForm): Record<string, unknown> {
   const body: Record<string, unknown> = {
@@ -114,7 +132,7 @@ export function storeBody(form: MemoryForm): Record<string, unknown> {
   };
   if (form.scope !== 'global') body.scope_id = form.scopeId.trim();
   body.importance = parseImportance(form.importance);
-  const headline = form.headline.trim();
+  const headline = pyStrip(form.headline);
   if (headline) body.headline = headline;
   const summary = form.summary.trim();
   if (summary) body.summary = summary;
@@ -147,8 +165,8 @@ export function patchBody(m: Memory, form: MemoryForm): Record<string, unknown> 
   const body: Record<string, unknown> = {};
   if (form.content !== m.content) body.content = form.content;
   // 見出しは、前と変わったとき、または本文を変えたとき（Memory Service が要る）に送る。空は送らない
-  const headline = form.headline.trim();
-  if (headline && (headline !== (m.headline ?? '').trim() || form.content !== m.content)) body.headline = headline;
+  const headline = pyStrip(form.headline);
+  if (headline && (headline !== pyStrip(m.headline ?? '') || form.content !== m.content)) body.headline = headline;
   const summary = form.summary.trim();
   if (summary && summary !== (m.summary ?? '').trim()) body.summary = summary;
   if (form.category !== (m.category ?? '')) body.category = form.category;

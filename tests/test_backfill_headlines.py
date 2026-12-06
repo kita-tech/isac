@@ -80,7 +80,7 @@ class TestCleanHeadline:
         assert B.clean_headline("😀" * 80) == "😀" * 80                      # 文字（コードポイント）で数える
         assert B.clean_headline("タブ\tと\x00NUL") == "タブとNUL"              # 制御文字は除く
 
-    @pytest.mark.parametrize("value", ["", "   ", "あ" * 81, "1 行目\n2 行目", "改行\r", None, 3, ["x"], "\x00\x01"])
+    @pytest.mark.parametrize("value", ["", "   ", "あ" * 81, "1 行目\n2 行目", "改行\r", "NEL\x85あり", "行区切り\u2028あり", "段落区切り\u2029あり", None, 3, ["x"], "\x00\x01"])
     def test_invalid(self, B, value):
         assert B.clean_headline(value) is None
 
@@ -301,6 +301,7 @@ class FakeService:
         self.memories = {m["id"]: dict(m) for m in memories}
         self.calls: list[tuple] = []
         self.fail_patch: set[str] = set()
+        self.forbid_patch: set[str] = set()
 
     def __call__(self, method, url, body=None):
         self.calls.append((method, url, body))
@@ -312,6 +313,8 @@ class FakeService:
         if method == "PATCH":
             if memory_id in self.fail_patch:
                 raise urllib.error.HTTPError(url, 422, "Unprocessable", {}, None)
+            if memory_id in self.forbid_patch:
+                raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
             self.memories[memory_id].update(body)
             return dict(self.memories[memory_id])
         raise AssertionError(method)
@@ -371,6 +374,30 @@ class TestApply:
         assert svc.memories["a"]["headline"] == "a の見出し"        # 失敗があっても残りは続ける
         assert "反映 1 件・飛ばした 0 件・失敗 3 件" in capsys.readouterr().out
         assert not any(c[1].endswith("/a2") for c in svc.calls)     # 読めない見出しは送らない
+
+    def test_forbidden_is_skipped_not_failed(self, B, tmp_path, monkeypatch, capsys):
+        """ほかの人の記憶（PATCH が 403）は、飛ばした件に数えて理由を出す。それだけでは終了コード 1 にしない"""
+        svc = FakeService([mem("a"), mem("other")])
+        svc.forbid_patch.add("other")
+        monkeypatch.setattr(B, "http_json", svc)
+        plan = write_plan(tmp_path, [{"id": "other", "headline": "ほかの人の記憶", "content_head": ""},
+                                     {"id": "a", "headline": "a の見出し", "content_head": ""}])
+        assert B.main(["apply", str(plan)]) == 0
+        out = capsys.readouterr().out
+        assert "other: 編集できない（HTTP 403" in out
+        assert "反映 1 件・飛ばした 1 件・失敗 0 件" in out
+        assert svc.memories["a"]["headline"] == "a の見出し"
+
+    def test_forbidden_with_other_failure_exit_1(self, B, tmp_path, monkeypatch, capsys):
+        """403 は飛ばすが、ほかの HTTP のエラー（422 など）は失敗のまま"""
+        svc = FakeService([mem("other"), mem("bad")])
+        svc.forbid_patch.add("other")
+        svc.fail_patch.add("bad")
+        monkeypatch.setattr(B, "http_json", svc)
+        plan = write_plan(tmp_path, [{"id": "other", "headline": "ほかの人の記憶", "content_head": ""},
+                                     {"id": "bad", "headline": "失敗する", "content_head": ""}])
+        assert B.main(["apply", str(plan)]) == 1
+        assert "反映 0 件・飛ばした 1 件・失敗 1 件" in capsys.readouterr().out
 
     def test_other_service_or_broken_plan(self, B, tmp_path, monkeypatch):
         monkeypatch.setattr(B, "http_json", FakeService([mem("a")]))

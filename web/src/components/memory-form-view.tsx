@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { memoryGet } from '@/lib/api';
 import { SCOPE_LABELS, TYPE_LABELS } from '@/lib/labels';
-import { MAX_CONTENT_LENGTH, MAX_HEADLINE_LENGTH, type MemoryForm, validateMemoryForm } from '@/lib/memory-form';
+import { headlineFieldNote, MAX_CONTENT_LENGTH, MAX_HEADLINE_LENGTH, type MemoryForm, validateMemoryForm } from '@/lib/memory-form';
 import type { Categories, Memory } from '@/lib/types';
 
 export function MemoryFormView({
@@ -109,7 +109,7 @@ export function MemoryFormView({
         />
       </Field>
       <Field
-        label={`見出し（${MAX_HEADLINE_LENGTH} 文字まで。1 行。${form.type === 'todo' ? '省略できる' : editing ? '本文を変えるときは必須' : '必須'}）`}
+        label={`見出し（${MAX_HEADLINE_LENGTH} 文字まで。1 行。${headlineFieldNote(form.type, mode, original)}）`}
         htmlFor="m-headline"
       >
         <Input id="m-headline" value={form.headline} disabled={busy} onChange={(e) => set('headline', e.target.value)} />

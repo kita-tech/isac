@@ -104,7 +104,8 @@ export function normalizeHeadline(raw: unknown): { ok: true; value: string } | {
   const bad = (reason: string) => ({ ok: false as const, reason: `${reason}。${HEADLINE_GUIDANCE}` });
   if (typeof raw !== "string") return bad("headline は文字列で指定してください");
   const cleaned = sanitizeControlChars(raw);
-  if (/[\n\r]/.test(cleaned)) return bad("headline は 1 行で書いてください（改行を含めない）");
+  // 改行は \n・\r のほか、行を分ける U+0085（NEL）・U+2028（行区切り）・U+2029（段落区切り）も断る
+  if (/[\n\r\u0085\u2028\u2029]/.test(cleaned)) return bad("headline は 1 行で書いてください（改行を含めない）");
   const value = pyStrip(cleaned);
   if (value === "") return bad("headline は空にできません");
   const length = pyLen(value);

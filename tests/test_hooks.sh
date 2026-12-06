@@ -680,6 +680,18 @@ else
     echo -e "${RED}✗ FAIL${NC}: 長いファイル名の見出しが期待と違う（len=$LONG_LEN headline=$LONG_HL）"
     FAILED=$((FAILED + 1))
 fi
+# ファイル名に行を分ける文字（U+0085・U+2028・U+2029）があっても、空白にして 1 行の見出しで保存する（サーバが断らない）
+echo "project_id: test-post-edit-lsep" > "$TEST_DIR/.isac.yaml"
+echo '{"session_id":"sess-pe-lsep","tool_input":{"file_path":"/path/to/lsep\u0085a\u2028b\u2029c.py"}}' | bash "$HOOKS_DIR/post-edit.sh" 2>/dev/null
+sleep 1
+LSEP_HL=$(curl -s "$MEMORY_SERVICE_URL/search?query=Python&scope_id=test-post-edit-lsep&session_id=sess-pe-lsep&fallback=false" | jq -r '.memories[0].headline // ""')
+if [ "$LSEP_HL" = "「lsep a b c.py」の編集の記録。このファイルの変更の経緯を追うときに要る" ]; then
+    echo -e "${GREEN}✓ PASS${NC}: ファイル名の U+0085・U+2028・U+2029 を空白にした見出しで記録"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: 行を分ける文字のあるファイル名の見出しが期待と違う（headline=$LSEP_HL）"
+    FAILED=$((FAILED + 1))
+fi
 echo "project_id: test-post-edit" > "$TEST_DIR/.isac.yaml"
 
 # テスト1c: 自動要約が有効なら、編集の記録は保存しない（作業の中身は自動要約が書く）

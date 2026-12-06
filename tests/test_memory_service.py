@@ -4903,7 +4903,7 @@ class TestHeadlineRequired:
         assert requests.post(f"{BASE_URL}/store", json=self._body(sid, type=type_, headline=None)).status_code == 422
         assert self._count(sid) == 0
 
-    @pytest.mark.parametrize("bad", ["", "   ", "あ" * 81, "1 行目\n2 行目", "改行\r入り", "\x01\x02"])
+    @pytest.mark.parametrize("bad", ["", "   ", "あ" * 81, "1 行目\n2 行目", "改行\r入り", "NEL\u0085入り", "行区切り\u2028入り", "段落区切り\u2029入り", "\x01\x02"])
     def test_store_with_invalid_headline_is_422_with_guidance(self, bad):
         sid = self._scope()
         r = requests.post(f"{BASE_URL}/store", json=self._body(sid, headline=bad))

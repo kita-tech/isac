@@ -47,7 +47,7 @@ test("normalizeHeadline: 前後の空白を除き、1〜80 文字（コードポ
   assert.deepEqual(normalizeHeadline("x"), { ok: true, value: "x" }, "1 文字は通す");
   assert.deepEqual(normalizeHeadline("見\x01出\x00し\x7f"), { ok: true, value: "見出し" }, "制御文字と NUL は除く");
   assert.deepEqual(normalizeHeadline("タブ\tあり"), { ok: true, value: "タブ\tあり" }, "タブは改行ではない");
-  for (const bad of ["a".repeat(81), "😀".repeat(81), "", "   ", "　", "x\ny", "x\ry", "x\r\ny", "見出し\n", "\x01\x02", 1, null, undefined, ["a"], { a: 1 }]) {
+  for (const bad of ["a".repeat(81), "😀".repeat(81), "", "   ", "　", "x\ny", "x\ry", "x\r\ny", "見出し\n", "x\u0085y", "x\u2028y", "x\u2029y", "見出し\u2028", "\x01\x02", 1, null, undefined, ["a"], { a: 1 }]) {
     const r = normalizeHeadline(bad);
     assert.equal(r.ok, false, `不可のはず: ${JSON.stringify(bad)}`);
     if (!r.ok) assert.ok(r.reason.length > 0, "理由がある");
