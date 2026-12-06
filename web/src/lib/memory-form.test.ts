@@ -16,6 +16,7 @@ const valid: MemoryForm = {
   scopeId: 'p1',
   type: 'decision',
   content: '本文',
+  headline: '見出し',
   category: 'backend',
   tags: 'api, auth',
   importance: '0.8',
@@ -28,6 +29,7 @@ const memory: Memory = {
   type: 'decision',
   content: '本文',
   summary: '要約',
+  headline: '見出し',
   importance: 0.8,
   metadata: {},
   category: 'backend',
@@ -103,10 +105,30 @@ describe('validateMemoryForm', () => {
   });
 });
 
+describe('見出し（headline）の検査', () => {
+  test('作成（knowledge）で空ならエラー。todo なら不要', () => {
+    expect(validateMemoryForm({ ...valid, type: 'knowledge', headline: ' ' }, 'create')).toEqual(['見出しを入力してください']);
+    expect(validateMemoryForm({ ...valid, type: 'todo', headline: '' }, 'create')).toEqual([]);
+  });
+  test('80 文字（コードポイント）まで。改行は不可', () => {
+    expect(validateMemoryForm({ ...valid, headline: '😀'.repeat(80) }, 'create')).toEqual([]);
+    expect(validateMemoryForm({ ...valid, headline: '😀'.repeat(81) }, 'create')).toEqual(['見出しは 80 文字までです']);
+    expect(validateMemoryForm({ ...valid, headline: 'a\nb' }, 'create')).toEqual(['見出しに改行は使えません']);
+    expect(validateMemoryForm({ ...valid, headline: 'a\rb' }, 'create')).toEqual(['見出しに改行は使えません']);
+  });
+  test('編集: 本文を変えて見出しを消すとエラー。本文を変えなければ空でもよい', () => {
+    const f = formFromMemory(memory);
+    expect(validateMemoryForm({ ...f, content: '新', headline: '' }, 'edit', memory)).toEqual(['見出しを入力してください']);
+    expect(validateMemoryForm({ ...f, headline: '' }, 'edit', { ...memory, headline: null })).toEqual([]);
+    expect(validateMemoryForm({ ...f, type: 'todo', content: '新', headline: '' }, 'edit', { ...memory, type: 'todo' })).toEqual([]);
+  });
+});
+
 describe('storeBody（POST /store）', () => {
   test('category と tags を必ず送る。空の要約は送らない。global には scope_id を送らない', () => {
     expect(storeBody(valid)).toEqual({
       content: '本文',
+      headline: '見出し',
       type: 'decision',
       scope: 'project',
       scope_id: 'p1',
@@ -117,6 +139,7 @@ describe('storeBody（POST /store）', () => {
     });
     expect(storeBody({ ...valid, scope: 'global', scopeId: 'x', summary: ' 要約 ' })).toEqual({
       content: '本文',
+      headline: '見出し',
       type: 'decision',
       scope: 'global',
       importance: 0.8,
@@ -140,6 +163,7 @@ describe('formFromMemory / patchBody（PATCH /memory/{id}）', () => {
       scopeId: 'p1',
       type: 'decision',
       content: '本文',
+      headline: '見出し',
       summary: '要約',
       category: 'backend',
       tags: 'api, auth',
@@ -157,7 +181,7 @@ describe('formFromMemory / patchBody（PATCH /memory/{id}）', () => {
   test('変えた項目だけを送る。何も変えなければ null', () => {
     const f = formFromMemory(memory);
     expect(patchBody(memory, f)).toBeNull();
-    expect(patchBody(memory, { ...f, content: '新しい本文' })).toEqual({ content: '新しい本文' });
+    expect(patchBody(memory, { ...f, content: '新しい本文' })).toEqual({ content: '新しい本文', headline: '見出し' });
     expect(patchBody(memory, { ...f, tags: 'auth, api' })).toEqual({ tags: ['auth', 'api'] });
     expect(patchBody(memory, { ...f, tags: 'API, auth' })).toBeNull(); // Memory Service は小文字にする
     expect(patchBody(memory, { ...f, category: 'infra', importance: '0.3', summary: '新しい要約' })).toEqual({
@@ -169,7 +193,7 @@ describe('formFromMemory / patchBody（PATCH /memory/{id}）', () => {
 
   test('スコープ・種類は送らない（変えられない）', () => {
     const body = patchBody(memory, { ...formFromMemory(memory), scope: 'global', type: 'work', content: 'x' });
-    expect(body).toEqual({ content: 'x' });
+    expect(body).toEqual({ content: 'x', headline: '見出し' });
   });
 });
 
@@ -202,5 +226,23 @@ describe('validateMemoryForm（編集。元の記憶と比べる）', () => {
 
   test('patchBody は空の要約を送らない', () => {
     expect(patchBody(memory, { ...formFromMemory(memory), summary: '' })).toBeNull();
+  });
+});
+
+describe('patchBody の見出し', () => {
+  test('タグだけ変えたら headline を送らない', () => {
+    expect(patchBody(memory, { ...formFromMemory(memory), tags: 'x' })).toEqual({ tags: ['x'] });
+  });
+  test('見出しを変えたら送る（前後の空白は除く）', () => {
+    expect(patchBody(memory, { ...formFromMemory(memory), headline: ' 新見出し ' })).toEqual({ headline: '新見出し' });
+  });
+  test('本文を変えたら、見出しが同じでも送る', () => {
+    expect(patchBody(memory, { ...formFromMemory(memory), content: '新' })).toEqual({ content: '新', headline: '見出し' });
+  });
+});
+
+describe('storeBody の見出し', () => {
+  test('空の見出し（todo）は送らない', () => {
+    expect(storeBody({ ...valid, type: 'todo', headline: '' })).not.toHaveProperty('headline');
   });
 });

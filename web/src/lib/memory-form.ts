@@ -10,6 +10,7 @@ export type MemoryForm = {
   scopeId: string;
   type: string;
   content: string;
+  headline: string;
   summary: string;
   category: string;
   tags: string;
@@ -21,6 +22,7 @@ export const EMPTY_MEMORY_FORM: MemoryForm = {
   scopeId: '',
   type: 'knowledge',
   content: '',
+  headline: '',
   summary: '',
   category: '',
   tags: '',
@@ -28,6 +30,7 @@ export const EMPTY_MEMORY_FORM: MemoryForm = {
 };
 
 export const MAX_CONTENT_LENGTH = 10000;
+export const MAX_HEADLINE_LENGTH = 80;
 export const MAX_SUMMARY_LENGTH = 500;
 export const MAX_TAGS = 10;
 export const MAX_TAG_LENGTH = 50;
@@ -76,6 +79,16 @@ export function validateMemoryForm(form: MemoryForm, mode: 'create' | 'edit', or
   else if ((!base || form.content !== base.content) && len(form.content) > MAX_CONTENT_LENGTH) {
     errors.push(`本文は ${MAX_CONTENT_LENGTH} 文字までです`);
   }
+  // 見出し: todo 以外は、作成では必須、編集では本文を変えたときに必須（Memory Service と同じ）。入っていれば、変えたときだけ形を見る
+  const headline = form.headline.trim();
+  const contentChanged = !!base && form.content !== base.content;
+  const headlineRequired = (form.type !== 'todo') && (!base || contentChanged);
+  if (!headline) {
+    if (headlineRequired) errors.push('見出しを入力してください');
+  } else if (!base || contentChanged || headline !== (base.headline ?? '').trim()) {
+    if (/[\r\n]/.test(headline)) errors.push('見出しに改行は使えません');
+    else if (len(headline) > MAX_HEADLINE_LENGTH) errors.push(`見出しは ${MAX_HEADLINE_LENGTH} 文字までです`);
+  }
   const summary = form.summary.trim();
   if (base && !summary && (base.summary ?? '').trim() !== '') errors.push('要約は空にできません');
   else if ((!base || summary !== (base.summary ?? '').trim()) && len(summary) > MAX_SUMMARY_LENGTH) {
@@ -100,6 +113,8 @@ export function storeBody(form: MemoryForm): Record<string, unknown> {
   };
   if (form.scope !== 'global') body.scope_id = form.scopeId.trim();
   body.importance = parseImportance(form.importance);
+  const headline = form.headline.trim();
+  if (headline) body.headline = headline;
   const summary = form.summary.trim();
   if (summary) body.summary = summary;
   body.category = form.category;
@@ -115,6 +130,7 @@ export function formFromMemory(m: Memory): MemoryForm {
     scopeId: m.scope_id ?? '',
     type: m.type,
     content: m.content,
+    headline: m.headline ?? '',
     summary: m.summary ?? '',
     category: m.category ?? '',
     tags: m.tags.join(', '),
@@ -123,12 +139,15 @@ export function formFromMemory(m: Memory): MemoryForm {
 }
 
 /**
- * PATCH /memory/{id} の本文。変えた項目（本文・要約・カテゴリ・タグ・重要度）だけ。何も変えていなければ null。スコープ・種類は送らない。
+ * PATCH /memory/{id} の本文。変えた項目（本文・見出し・要約・カテゴリ・タグ・重要度）だけ。何も変えていなければ null。スコープ・種類は送らない。
  * 空の要約は送らない（validateMemoryForm が先に止める）。
  */
 export function patchBody(m: Memory, form: MemoryForm): Record<string, unknown> | null {
   const body: Record<string, unknown> = {};
   if (form.content !== m.content) body.content = form.content;
+  // 見出しは、前と変わったとき、または本文を変えたとき（Memory Service が要る）に送る。空は送らない
+  const headline = form.headline.trim();
+  if (headline && (headline !== (m.headline ?? '').trim() || form.content !== m.content)) body.headline = headline;
   const summary = form.summary.trim();
   if (summary && summary !== (m.summary ?? '').trim()) body.summary = summary;
   if (form.category !== (m.category ?? '')) body.category = form.category;

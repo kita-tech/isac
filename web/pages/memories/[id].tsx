@@ -98,6 +98,9 @@ function MemoryDetail({ id }: { id: string }) {
               {memory.content}
             </pre>
           </Section>
+          <Section title="見出し">
+            <p className="text-sm" data-testid="memory-headline">{memory.headline || '—'}</p>
+          </Section>
           <Section title="要約">
             <p className="text-sm whitespace-pre-wrap">{memory.summary || '—'}</p>
           </Section>
