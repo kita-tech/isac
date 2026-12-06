@@ -77,6 +77,11 @@ for (const [name, model] of Object.entries(MODELS)) {
     const r = V.validate<Record<string, unknown>>(model, input);
     // ContextRequest の exclude_ids・record_access・min_score・min_ratio・min_weight は、Python 版の後で足した項目（正解データに無い）。test/context.test.ts が確かめる
     if (r.ok && name === "ContextRequest") { for (const k of ["exclude_ids", "record_access", "min_score", "min_ratio", "min_weight"]) delete r.value[k]; }
+    // MemoryEntry・MemoryUpdate の headline も、Python 版の後で足した項目（正解データに無い）。test/headline.test.ts が確かめる
+    if (r.ok && (name === "MemoryEntry" || name === "MemoryUpdate")) delete r.value.headline;
+    if (r.ok && name === "BatchRequest") {
+      for (const op of r.value.operations as Record<string, any>[]) if (op?.entry) delete op.entry.headline;
+    }
     return r.ok ? { ok: true, value: r.value } : { ok: false, errors: r.errors.map((e) => ({ type: e.type, loc: e.loc, msg: e.msg })) };
   });
 }

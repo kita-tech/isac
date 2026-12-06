@@ -20,12 +20,12 @@ function newMemoryStatement(item: ImportItem, projectId: string, newId: string):
   const derived = derivedColumns(item.content, item.tags);
   return {
     sql: `INSERT INTO memories
-          (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at,
+          (id, scope, scope_id, type, content, summary, headline, importance, metadata, category, tags, created_by, created_at, expires_at,
            source, source_ref, tokens, content_norm, tags_norm)
-          SELECT ?, 'project', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'import', ?, ?, ?, ?
+          SELECT ?, 'project', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'import', ?, ?, ?, ?
           WHERE NOT EXISTS (SELECT 1 FROM memories WHERE scope = 'project' AND scope_id = ? AND source = 'import' AND source_ref = ?
                             AND (deprecated IS NULL OR deprecated = FALSE))`,
-    params: [newId, projectId, item.type, item.content, item.summary, item.importance, JSON.stringify(item.metadata), item.category,
+    params: [newId, projectId, item.type, item.content, item.summary, item.headline, item.importance, JSON.stringify(item.metadata), item.category,
       JSON.stringify(item.tags), item.created_by, item.created_at, defaultExpiresAt(item.type, item.metadata), item.id,
       derived.tokens, derived.content_norm, derived.tags_norm, projectId, item.id],
   };
@@ -54,6 +54,7 @@ function chunkAuditStatement(userId: string, projectId: string, newIds: string[]
  * POST /projects/{project_id}/import（全体の管理者だけ）。本文 { memories: [...] } は GET /export の memories の形。
  * 元の記憶は変えず、project の記憶だけを新しい id で取り込む。同じ元の id（source_ref）が取り込み先に有効な記憶としてあれば重複として飛ばす。
  * 元の id が無い（空・文字列でない）項目は、重複を確かめられず取り込むたびに増えるので skipped_invalid にする（POST /import とは違う）。
+ * 見出しが不正で見出しだけを無しにした項目があれば、その元の id を応答の headline_dropped に入れる（重複で入らなかったものも含む）。
  */
 export async function importAsNew(c: Ctx): Promise<Response> {
   const { raw } = await readBody<Record<string, unknown>>(c, {});
@@ -93,5 +94,9 @@ export async function importAsNew(c: Ctx): Promise<Response> {
     imported += results.slice(0, statements.length).reduce((n, r) => n + r.changes, 0);
   }
   const skippedDuplicate = candidates.length - imported;
-  return c.json({ imported, skipped_duplicate: skippedDuplicate, skipped_scope: skippedScope, skipped_invalid: skippedInvalid, skipped_too_long: skippedTooLong });
+  const headlineDropped = candidates.filter((item) => item.headline_dropped).map((item) => item.id);
+  return c.json({
+    imported, skipped_duplicate: skippedDuplicate, skipped_scope: skippedScope, skipped_invalid: skippedInvalid, skipped_too_long: skippedTooLong,
+    ...(headlineDropped.length > 0 ? { headline_dropped: headlineDropped } : {}),
+  });
 }

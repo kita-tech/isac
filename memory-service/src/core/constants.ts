@@ -18,6 +18,8 @@ export const MAX_TAGS = 10;
 // 上限を上げるときは、全部の項目を上限まで使った記憶を書き出して戻せることを確かめる（tests/test_service_worker.sh が流す）
 /** 要約（文字数） */
 export const MAX_SUMMARY_LENGTH = 500;
+/** 見出し（文字数。前後の空白を除いた後のコードポイントの数。1 行で、改行を含まない。core/memory.ts の normalizeHeadline） */
+export const MAX_HEADLINE_LENGTH = 80;
 /** タグ 1 個（文字数。検索用に正規化した後の長さも） */
 export const MAX_TAG_LENGTH = 50;
 /** メタデータ（JSON にしたときの UTF-8 のバイト数） */
