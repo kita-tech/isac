@@ -257,8 +257,60 @@ def save_results(version: str, results: list[dict], cases_file: Path, params: di
     return path
 
 
+def trial_metrics(results: list[dict]) -> dict:
+    """試作の結果から、引いた割合などを数える（error の結果は割合の分母に入れず、errors に数える）。
+
+    - pull_rate: 1 件以上引いたケースの割合
+    - search_rate: /search を使ったケースの割合（searched の無い結果＝base は数えない）
+    - offered_pull_ratio: 引いた ID のうち索引に出した ID の数 ÷ 索引に出した ID の数
+      （offered_ids の無い結果は数えない。出した ID が 0 件なら None）
+    - models: モデルごとの件数
+    該当する結果が 1 件も無い項目は None。
+    """
+    ok = [r for r in results if "error" not in r]
+    errors = len(results) - len(ok)
+    pull_rate = (sum(1 for r in ok if r.get("injected_ids")) / len(ok)) if ok else None
+    searched = [r["searched"] for r in ok if "searched" in r]
+    search_rate = (sum(1 for s in searched if s) / len(searched)) if searched else None
+    offered = [r for r in ok if "offered_ids" in r]
+    n_offered = sum(len(set(r["offered_ids"])) for r in offered)
+    n_hit = sum(len(set(r.get("injected_ids") or []) & set(r["offered_ids"])) for r in offered)
+    ratio = (n_hit / n_offered) if n_offered else None
+    models: dict[str, int] = {}
+    for r in ok:
+        if r.get("model"):
+            models[r["model"]] = models.get(r["model"], 0) + 1
+    return {"pull_rate": pull_rate, "search_rate": search_rate, "offered_pull_ratio": ratio,
+            "models": models, "errors": errors}
+
+
+def _fmt(v: float | None) -> str:
+    """割合を表に出す形にする（無いときは -）"""
+    return "-" if v is None else f"{v:.3f}"
+
+
+def report(paths: list[Path]) -> int:
+    """結果ファイルごとに試作の指標の表を出し、続けて eval-context.py の report（再現率・要らない記憶・トークン）を出す"""
+    rows = []
+    for path in paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            results = data["results"]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"結果を読めない: {path}（{e}）", file=sys.stderr)
+            return 2
+        rows.append((data.get("label") or path.stem, trial_metrics(results)))
+    print(f"{'label':<16}{'pull_rate':>10}{'search_rate':>13}{'offered_pull':>14}{'errors':>8}  models")
+    for label, m in rows:
+        models = ", ".join(f"{k}:{v}" for k, v in m["models"].items()) or "-"
+        print(f"{label:<16}{_fmt(m['pull_rate']):>10}{_fmt(m['search_rate']):>13}"
+              f"{_fmt(m['offered_pull_ratio']):>14}{m['errors']:>8}  {models}")
+    print()
+    return _ec.report(paths, "base", 0.05)
+
+
 def main(argv: list[str], run: Callable = subprocess.run) -> int:
-    """run サブコマンド: 版を流して結果を保存する"""
+    """サブコマンド: run（版を流して結果を保存する）・report（結果を集計する）"""
     ap = argparse.ArgumentParser(description="記憶の索引の試作を流す")
     sub = ap.add_subparsers(dest="cmd", required=True)
     rp = sub.add_parser("run", help="版を流して結果を保存する")
@@ -267,7 +319,11 @@ def main(argv: list[str], run: Callable = subprocess.run) -> int:
     rp.add_argument("--jobs", type=int, default=4)
     rp.add_argument("--cases", type=Path, default=None)
     rp.add_argument("--headlines", type=Path, default=None)
+    gp = sub.add_parser("report", help="保存した結果を集計する")
+    gp.add_argument("results", nargs="+", type=Path)
     args = ap.parse_args(argv)
+    if args.cmd == "report":
+        return report(args.results)
     cases_file = args.cases or _ec.DEFAULT_CASES
     headlines_file = args.headlines or (_ec.EVAL_DIR / "headlines.json")
     try:

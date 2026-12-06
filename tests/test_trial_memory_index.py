@@ -461,3 +461,60 @@ def test_run_version_recomputes_hit_fields_from_pulled(R):
 def test_run_version_hit_fields_when_expected_pulled(R):
     r = R.run_version("idx-plain", [CASE], HEADLINES, run=_Stub())[0]
     assert r["injected"] == ["a1"] and r["missed"] == [] and r["ranks"] == {"a1": 1} and r["injected_count"] == 3
+
+
+# ---- 集計 ----
+
+def test_trial_metrics_pull_rate_and_models(I):
+    rs = [{"name": "c1", "injected_ids": ["a1"], "offered_ids": ["a1", "b2"], "searched": False, "model": "m"},
+          {"name": "c2", "injected_ids": [], "offered_ids": ["a1"], "searched": True, "model": "m"},
+          {"name": "c3", "error": "x"}]
+    m = I.trial_metrics(rs)
+    assert m["pull_rate"] == 0.5 and m["search_rate"] == 0.5 and m["offered_pull_ratio"] == 1 / 3
+    assert m["models"] == {"m": 2} and m["errors"] == 1
+
+
+def test_trial_metrics_on_base_results_without_trial_fields(I):
+    # base の結果（offered_ids・searched・model が無い）は該当の項目を None にし、落ちない
+    m = I.trial_metrics([{"name": "c1", "injected_ids": ["a"]}, {"name": "c2", "injected_ids": []}])
+    assert m["pull_rate"] == 0.5
+    assert m["search_rate"] is None and m["offered_pull_ratio"] is None
+    assert m["models"] == {} and m["errors"] == 0
+
+
+def test_trial_metrics_empty_and_all_errors(I):
+    for rs in ([], [{"error": "x"}, {"error": "y"}]):
+        m = I.trial_metrics(rs)
+        assert m["pull_rate"] is None and m["search_rate"] is None and m["offered_pull_ratio"] is None
+    assert I.trial_metrics([{"error": "x"}])["errors"] == 1
+
+
+def test_trial_metrics_ignores_pulled_outside_offered_and_empty_offer(I):
+    rs = [{"injected_ids": ["z", "a"], "offered_ids": ["a"], "searched": True, "model": "m"},
+          {"injected_ids": [], "offered_ids": [], "searched": False, "model": "n"}]
+    m = I.trial_metrics(rs)
+    assert m["offered_pull_ratio"] == 1.0 and m["models"] == {"m": 1, "n": 1}
+    # 索引に出した ID が 1 件も無ければ割れないので None
+    assert I.trial_metrics([{"injected_ids": [], "offered_ids": []}])["offered_pull_ratio"] is None
+
+
+def test_report_prints_table_per_label_and_calls_eval_report(I, tmp_path, capsys, monkeypatch):
+    def save(label, results):
+        p = tmp_path / f"{label}.json"
+        p.write_text(json.dumps({"label": label, "mode": "trial", "results": results}))
+        return str(p)
+    a = save("base", [{"name": "c1", "injected_ids": ["a"]}])
+    b = save("idx-plain", [{"name": "c1", "injected_ids": ["a"], "offered_ids": ["a", "b"],
+                            "searched": True, "model": "m1"}])
+    called = {}
+    monkeypatch.setattr(I._ec, "report", lambda paths, baseline, max_drop: called.update(
+        paths=paths, baseline=baseline, max_drop=max_drop) or 0)
+    assert I.main(["report", a, b]) == 0
+    out = capsys.readouterr().out
+    assert "base" in out and "idx-plain" in out and "m1" in out and "pull_rate" in out
+    assert called["baseline"] == "base" and called["max_drop"] == 0.05
+    assert [str(x) for x in called["paths"]] == [a, b]
+
+
+def test_report_unreadable_file_returns_2(I, tmp_path):
+    assert I.main(["report", str(tmp_path / "none.json")]) == 2
