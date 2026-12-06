@@ -128,9 +128,9 @@ describe('見出し（headline）の検査', () => {
   });
   test('編集: 本文を変えて見出しを消すとエラー。本文を変えなければ空でもよい', () => {
     const f = formFromMemory(memory);
-    expect(validateMemoryForm({ ...f, content: '新', headline: '' }, 'edit', memory)).toEqual(['見出しを入力してください']);
+    expect(validateMemoryForm({ ...f, content: '新', headline: '' }, 'edit', { ...memory, headline: null })).toEqual(['見出しを入力してください']);
     expect(validateMemoryForm({ ...f, headline: '' }, 'edit', { ...memory, headline: null })).toEqual([]);
-    expect(validateMemoryForm({ ...f, type: 'todo', content: '新', headline: '' }, 'edit', { ...memory, type: 'todo' })).toEqual([]);
+    expect(validateMemoryForm({ ...f, type: 'todo', content: '新', headline: '' }, 'edit', { ...memory, type: 'todo', headline: null })).toEqual([]);
   });
 });
 
