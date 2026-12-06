@@ -2935,9 +2935,11 @@ class TestFieldLengthLimits:
     def test_deeply_nested_body_is_422(self):
         """入れ子がとても深い本文は 422（NUL を除く処理が落ちて 500 や「JSON として読めない」にならない）"""
         depth = 20000
-        body = '{"content": "x", "metadata": {"k": ' + "[" * depth + "]" * depth + "}}"
-        r = requests.post(f"{BASE_URL}/store", data=body, headers={"Content-Type": "application/json"})
+        # 見出しを付ける（無いと、見出しの必須の 422 になって、入れ子の検査を確かめられない）
+        body = '{"content": "x", "headline": "入れ子の深い本文の見出し", "metadata": {"k": ' + "[" * depth + "]" * depth + "}}"
+        r = requests.post(f"{BASE_URL}/store", data=body.encode(), headers={"Content-Type": "application/json"})
         assert r.status_code == 422 and "json_invalid" not in r.text
+        assert r.json()["detail"] == "本文の入れ子が深すぎる"
 
     @pytest.mark.parametrize("fit,over", [("x" * 2040, "x" * 2041), ("あ" * 680, "あ" * 680 + "x"), ("'" * 2040, "'" * 2041)])
     def test_metadata_boundary(self, fit, over):
