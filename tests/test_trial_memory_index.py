@@ -155,3 +155,88 @@ def test_main_project_option(H, monkeypatch):
     calls = _stub_export(H, monkeypatch, [])
     H.main(["--project", "other"], run_claude=_answer_all)
     assert calls[0][1].endswith("/export/other")
+
+
+# ---- trial-memory-index.py（純粋な関数） ----
+
+@pytest.fixture
+def I():
+    """索引の試験スクリプト（読み込むだけで副作用が無いこと）"""
+    return load_script("trial_memory_index", SCRIPTS / "trial-memory-index.py")
+
+
+def _tu(tid: str, cmd: str) -> str:
+    return json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd}}]}})
+
+
+def _tr(tid: str, content) -> str:
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": content}]}})
+
+
+LINES = [
+    json.dumps({"type": "system", "subtype": "init", "model": "claude-x"}),
+    _tu("t1", 'isac-curl -s "http://localhost:8100/memory/a1"'),
+    _tr("t1", '{"id": "a1", "content": "本文"}'),
+    _tu("t2", 'isac-curl -s "$MEMORY_URL/memory/b2" | jq .content'),
+    _tr("t2", [{"type": "text", "text": "本文"}]),
+    _tu("t3", 'isac-curl -s "http://localhost:8100/search?query=rc%20mode&scope_id=isac"'),
+    _tr("t3", [{"type": "text", "text": '{"results":[{"id":"c3"},{"id":"a1"},{"id":"nope"}]}'}]),
+    json.dumps({"type": "result", "num_turns": 4, "usage": {
+        "input_tokens": 10, "output_tokens": 5,
+        "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20}}),
+]
+
+
+def test_index_text_lists_headline_and_id_and_guide(I):
+    t = I.build_index_text("idx-plain", ["a1"], {"a1": "見出し"}, "http://localhost:8100")
+    assert "- 見出し (id: a1)" in t and I.GUIDE_PLAIN in t and "http://localhost:8100/memory/" in t
+
+
+def test_index_text_strong_differs_only_in_guide(I):
+    p = I.build_index_text("idx-plain", ["a1"], {"a1": "見"}, "u")
+    s = I.build_index_text("idx-strong", ["a1"], {"a1": "見"}, "u")
+    assert p != s
+    assert p.replace(I.GUIDE_PLAIN, "") == s.replace(I.GUIDE_STRONG, "")
+
+
+def test_index_text_all_uses_plain_guide(I):
+    a = I.build_index_text("idx-all", ["a1"], {"a1": "見"}, "u")
+    assert I.GUIDE_PLAIN in a and I.GUIDE_STRONG not in a
+
+
+def test_index_text_skips_ids_without_headline_and_empty_is_empty(I):
+    assert I.build_index_text("idx-plain", ["a1", "b2"], {"a1": "見"}, "u").count("(id:") == 1
+    assert I.build_index_text("idx-plain", [], {}, "u") == ""
+    assert I.build_index_text("idx-plain", ["zz"], {"a1": "見"}, "u") == ""
+
+
+def test_index_text_header_and_search_hint(I):
+    t = I.build_index_text("idx-plain", ["a1"], {"a1": "見"}, "http://h")
+    assert t.startswith("## 📇 記憶の索引")
+    assert 'isac-curl "http://h/search?query=' in t
+
+
+def test_parse_stream_finds_memory_reads_in_various_forms(I):
+    r = I.parse_stream(LINES, {"a1", "b2", "c3", "zz"})
+    assert r["pulled_ids"] == ["a1", "b2", "c3"]
+    assert r["searched"] is True and r["queries"] == ["rc mode"]
+    assert r["model"] == "claude-x" and r["tokens"] == 135 and r["turns"] == 4
+
+
+def test_parse_stream_ignores_unknown_ids_and_non_memory_commands(I):
+    lines = [
+        _tu("t1", "git log --oneline"),
+        _tr("t1", "a1b2c3d fix\nzz9 other"),
+        _tu("t2", 'isac-curl -s "http://x/memory/unknown1"'),
+        _tr("t2", "x"),
+    ]
+    r = I.parse_stream(lines, {"a1", "zz"})
+    assert r["pulled_ids"] == [] and r["searched"] is False and r["queries"] == []
+    assert r["model"] is None and r["tokens"] == 0 and r["turns"] == 0
+
+
+def test_parse_stream_tolerates_broken_lines(I):
+    r = I.parse_stream(["", "not json", "[1]", "{", json.dumps({"type": "result"})] + LINES, {"a1"})
+    assert r["pulled_ids"] == ["a1"]
