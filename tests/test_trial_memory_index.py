@@ -741,3 +741,12 @@ def test_run_version_passes_cwd_to_subprocess(R, tmp_path):
     stub2 = _Stub()
     R.run_version("idx-plain", [CASE], HEADLINES, run=stub2)
     assert stub2.calls[0][1]["cwd"] == str(R.REPO_ROOT)
+
+
+def test_index_text_must_differs_only_in_guide(I):
+    """idx-must は案内だけが違い、選び方と注入のきっかけは idx-plain と同じ"""
+    p = I.build_index_text("idx-plain", ["a1"], {"a1": "見"}, "u")
+    m = I.build_index_text("idx-must", ["a1"], {"a1": "見"}, "u")
+    assert I.GUIDE_MUST in m and I.GUIDE_PLAIN not in m
+    assert p.replace(I.GUIDE_PLAIN, "") == m.replace(I.GUIDE_MUST, "")
+    assert "UserPromptSubmit" in I.hook_settings("idx-must", Path("x"))["hooks"]

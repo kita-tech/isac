@@ -75,12 +75,19 @@ DISALLOWED_TOOLS = [
 # Bash 全体を許し、上の禁止で書き込みを止める
 ALLOWED_TOOLS = ["Bash", "Read", "Grep", "Glob"]
 
-VERSIONS = ("idx-plain", "idx-strong", "idx-all")
+VERSIONS = ("idx-plain", "idx-strong", "idx-all", "idx-must")
 
 GUIDE_PLAIN = "関係しそうな記憶の索引。要るものは全文を読める。"
 GUIDE_STRONG = (
     "これは関連する記憶の索引である。作業を始める前に、要るものを必ず全文で読み、"
     "索引に無いものは検索せよ。"
+)
+
+# 「必ず確認して、取捨選択の結果を報告して」の版（idx-must）。確かめることと、選んだ結果の報告を義務にする
+GUIDE_MUST = (
+    "これは今の発言に関係しうる記憶の索引である。返答や作業を始める前に、必ず索引を確認し、"
+    "今の作業に要る記憶を選んで全文で読め。そのうえで、返答の最初に取捨選択の結果を報告せよ"
+    "（読んだ記憶と読まなかった記憶の ID ごとに、使う・使わないとその理由を 1 行で。要る記憶が無ければ「要る記憶なし」と書く）。"
 )
 
 HEADER = "## 📇 記憶の索引"
@@ -99,12 +106,12 @@ _CURL_RE = re.compile(r"(?<![\w-])(?:isac-)?curl(?![\w-])")
 def build_index_text(version: str, ids: list[str], headlines: dict[str, str], memory_url: str) -> str:
     """索引の注入文を作る。見出しの無い ID は飛ばし、1 件も無ければ空文字を返す。
 
-    idx-strong だけ案内が強い言い方になる（idx-plain と idx-all は同じ案内）。
+    idx-strong は強い言い方、idx-must は確認と取捨選択の結果の報告を義務にする言い方（idx-plain と idx-all は同じ案内）。
     """
     rows = [f"- {headlines[i]} (id: {i})" for i in ids if i in headlines]
     if not rows:
         return ""
-    guide = GUIDE_STRONG if version == "idx-strong" else GUIDE_PLAIN
+    guide = {"idx-strong": GUIDE_STRONG, "idx-must": GUIDE_MUST}.get(version, GUIDE_PLAIN)
     how = (
         f'全文: isac-curl "{memory_url}/memory/{{id}}"\n'
         f'探す: isac-curl "{memory_url}/search?query=...&scope_id=isac&fallback=false&limit=5"'
