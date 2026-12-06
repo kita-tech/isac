@@ -345,7 +345,7 @@ def test_claude_command_limits_tools_and_turns(I, tmp_path):
     c = I.claude_command(tmp_path / "s.json")
     assert c[:2] == ["claude", "-p"] and "stream-json" in c and "--verbose" in c
     assert c[c.index("--max-turns") + 1] == "6" and c[c.index("--permission-mode") + 1] == "dontAsk"
-    assert c[c.index("--allowedTools") + 1:][:4] == ["Bash(isac-curl:*)", "Read", "Grep", "Glob"]
+    assert c[c.index("--allowedTools") + 1:][:4] == ["Bash", "Read", "Grep", "Glob"]
     assert c[-1] == "--"
 
 
@@ -698,3 +698,46 @@ def test_main_empty_project_writes_empty_file_and_returns_0(H, tmp_path, monkeyp
     _stub_export(H, monkeypatch, [])
     assert H.main([], run_claude=_answer_all) == 0
     assert json.loads((tmp_path / "isac" / "eval" / "headlines.json").read_text())["headlines"] == {}
+
+
+# ---- Bash を広く許し、使い捨ての worktree で流す ----
+
+
+def test_allowed_tools_exact_and_new_denials(I):
+    assert I.ALLOWED_TOOLS == ["Bash", "Read", "Grep", "Glob"]
+    for t in ("python", "python3", "node", "npx", "npm", "wget", "nc", "ssh", "scp", "docker", "sqlite3",
+              "isac", "bash", "sh", "zsh", "eval", "sudo", "perl", "ruby"):
+        assert f"Bash({t}:*)" in I.DISALLOWED_TOOLS, t
+
+
+def test_multiline_skill_command_get_not_denied_but_python_and_git_are(I):
+    rules = [r for r in I.DISALLOWED_TOOLS if r.startswith("Bash(")]
+    get_line = 'isac-curl -s "$MEMORY_URL/memory/a1"'
+    assert not [r for r in rules if _rule_matches(r, get_line)]
+    for cmd in ("python3 -c 'print(1)'", "git push origin main", "bash -c 'x'", "sudo ls"):
+        assert any(_rule_matches(r, cmd) for r in rules), cmd
+
+
+def test_trial_worktree_adds_and_removes_even_on_error(I, tmp_path):
+    calls = []
+
+    def runner(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    with pytest.raises(RuntimeError):
+        with I.trial_worktree(tmp_path, run=runner) as wt:
+            assert wt.name == "wt"
+            raise RuntimeError("boom")
+    assert calls[0][:3] == ["git", "-C", str(tmp_path)] and calls[0][3:6] == ["worktree", "add", "--detach"]
+    assert calls[1][3:6] == ["worktree", "remove", "--force"] and calls[1][6] == calls[0][6]
+    assert calls[2][3:5] == ["worktree", "prune"]
+
+
+def test_run_version_passes_cwd_to_subprocess(R, tmp_path):
+    stub = _Stub()
+    R.run_version("idx-plain", [CASE], HEADLINES, run=stub, cwd=tmp_path)
+    assert stub.calls[0][1]["cwd"] == str(tmp_path)
+    stub2 = _Stub()
+    R.run_version("idx-plain", [CASE], HEADLINES, run=stub2)
+    assert stub2.calls[0][1]["cwd"] == str(R.REPO_ROOT)

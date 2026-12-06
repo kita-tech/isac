@@ -26,7 +26,8 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlparse
 
 _spec = importlib.util.spec_from_file_location("eval_context_for_index", Path(__file__).resolve().parent / "eval-context.py")
@@ -64,8 +65,15 @@ DISALLOWED_TOOLS = [
     "Bash(isac-curl *--config*)", "Bash(isac-curl --config*)",
     "Bash(isac-curl *-d'*)", "Bash(isac-curl *-d\"*)", "Bash(isac-curl *-d@*)", "Bash(isac-curl *-d{*)",
     "Bash(isac-curl -d'*)", "Bash(isac-curl -d\"*)", "Bash(isac-curl -d@*)", "Bash(isac-curl -d{*)",
+    # Bash を広く許す代わりに、外へ書ける・別のコードを動かせる入口を止める（使い捨ての worktree で流す）
+    "Bash(python:*)", "Bash(python3:*)", "Bash(node:*)", "Bash(npx:*)", "Bash(npm:*)",
+    "Bash(wget:*)", "Bash(nc:*)", "Bash(ssh:*)", "Bash(scp:*)", "Bash(docker:*)", "Bash(sqlite3:*)",
+    "Bash(isac:*)", "Bash(bash:*)", "Bash(sh:*)", "Bash(zsh:*)", "Bash(eval:*)", "Bash(sudo:*)",
+    "Bash(perl:*)", "Bash(ruby:*)",
 ]
-ALLOWED_TOOLS = ["Bash(isac-curl:*)", "Read", "Grep", "Glob"]
+# /isac-memory スキルのコマンドは複数行（cd・変数代入・isac-curl）なので Bash(isac-curl:*) では通らない。
+# Bash 全体を許し、上の禁止で書き込みを止める
+ALLOWED_TOOLS = ["Bash", "Read", "Grep", "Glob"]
 
 VERSIONS = ("idx-plain", "idx-strong", "idx-all")
 
@@ -258,7 +266,25 @@ def claude_command(settings_path: Path) -> list[str]:
             "--allowedTools", *ALLOWED_TOOLS, "--"]
 
 
-def _run_case(version: str, case: dict, headlines: dict[str, str], base: str, run: Callable) -> dict:
+@contextmanager
+def trial_worktree(repo: Path, run: Callable = subprocess.run) -> Iterator[Path]:
+    """claude -p を流す使い捨ての git worktree（detached HEAD）を作り、抜けるときに必ず消す"""
+    tmp = Path(tempfile.mkdtemp(prefix="trial-wt-"))
+    os.chmod(tmp, 0o700)
+    wt = tmp / "wt"
+    try:
+        run(["git", "-C", str(repo), "worktree", "add", "--detach", str(wt), "HEAD"],
+            capture_output=True, text=True, check=True)
+        yield wt
+    finally:
+        run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)],
+            capture_output=True, text=True)
+        run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True, text=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _run_case(version: str, case: dict, headlines: dict[str, str], base: str, run: Callable,
+              cwd: Path = REPO_ROOT) -> dict:
     """1 ケースを流す。/context の評価の結果を、引いた記憶などで上書きして返す"""
     r = _ec.evaluate_case(base, case)
     if "error" in r:
@@ -275,7 +301,7 @@ def _run_case(version: str, case: dict, headlines: dict[str, str], base: str, ru
         settings_path.write_text(json.dumps(hook_settings(version, text_path)), encoding="utf-8")
         env = dict(os.environ, ISAC_AUTO_SUMMARY_WORKER="1")
         p = run(claude_command(settings_path), input=case["prompt"], capture_output=True, text=True,
-                env=env, cwd=str(REPO_ROOT), timeout=CLAUDE_TIMEOUT)
+                env=env, cwd=str(cwd), timeout=CLAUDE_TIMEOUT)
         parsed = parse_stream((p.stdout or "").splitlines(), known)
         # --max-turns に達すると終了コード 1（result の subtype が error_max_turns）になる。
         # そのときも途中までに引いた記憶は数える。init も result も無いときだけ失敗にする
@@ -310,7 +336,8 @@ def _run_case(version: str, case: dict, headlines: dict[str, str], base: str, ru
 
 def run_version(version: str, cases: list[dict], headlines: dict[str, str],
                 run: Callable = subprocess.run, jobs: int = 4,
-                on_progress: Callable[[list[dict]], None] | None = None) -> list[dict]:
+                on_progress: Callable[[list[dict]], None] | None = None,
+                cwd: Path = REPO_ROOT) -> list[dict]:
     """版 1 つを全ケースで流す（並列。結果はケースの順）。1 ケースの失敗は "error" に残して続ける。
 
     on_progress があれば、1 ケース終わるごとに、終わったケースの結果（ケースの順）を渡して呼ぶ（途中の保存用）。
@@ -321,7 +348,7 @@ def run_version(version: str, cases: list[dict], headlines: dict[str, str],
 
     def one(case: dict) -> dict:
         try:
-            return _run_case(version, case, headlines, base, run)
+            return _run_case(version, case, headlines, base, run, cwd)
         except Exception as e:  # noqa: BLE001 1 ケースの失敗で全体を止めない（時間切れ・起動失敗など）
             return {"name": case.get("name", ""), "prompt_key": _ec.prompt_key(case.get("prompt", "")),
                     "session": case.get("session", ""), "order": case.get("order", 0),
@@ -445,8 +472,15 @@ def main(argv: list[str], run: Callable = subprocess.run) -> int:
     _ec.private_dir(_ec.RESULTS_DIR)
     path = _ec.save_path(args.version)
     # 1 ケース終わるごとに同じファイルへ書き直す（途中で止まっても終わったケースは残る）
-    results = run_version(args.version, cases, headlines, run=run, jobs=args.jobs,
-                          on_progress=lambda done: save_results(args.version, done, cases_file, params, path))
+    # git の操作は本物の subprocess.run で行う（run は claude -p 用で、テストではスタブに差し替わる）。
+    # スタブのときは worktree を作らず REPO_ROOT で流す
+    if run is subprocess.run:
+        with trial_worktree(REPO_ROOT) as wt:
+            results = run_version(args.version, cases, headlines, run=run, jobs=args.jobs, cwd=wt,
+                                  on_progress=lambda done: save_results(args.version, done, cases_file, params, path))
+    else:
+        results = run_version(args.version, cases, headlines, run=run, jobs=args.jobs,
+                              on_progress=lambda done: save_results(args.version, done, cases_file, params, path))
     save_results(args.version, results, cases_file, params, path)
     errors = sum(1 for r in results if "error" in r)
     print(f"{args.version}: {len(results)} ケース（エラー {errors}）。保存: {path}")
