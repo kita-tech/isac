@@ -1059,6 +1059,11 @@ class TestFragmentRules:
         assert "既知の問題は上の書き方で" not in W.INSTRUCTIONS
         assert "案がある。未実装" not in W.INSTRUCTIONS
 
+    def test_write_section_does_not_ask_for_work_log(self, W):
+        """【書くもの】が「やったことの記録」を求めない（決まり 1 と逆の指示になるため）"""
+        write = W.INSTRUCTIONS[W.INSTRUCTIONS.index("【書くもの"):W.INSTRUCTIONS.index("【書かないもの】")]
+        assert "やったことの記録" not in write
+
     def test_rules_not_in_retag_rules(self, W):
         assert "未修正" not in W.CATEGORY_RULES + W.TAG_RULES
 

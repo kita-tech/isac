@@ -98,6 +98,14 @@ class TestParseReply:
         assert set(out) == {"a"}
         assert R.CONTENT_LIMIT == 1500 and R.SUMMARY_LIMIT == 200
 
+    def test_rewrite_needs_summary(self, R, W):
+        """要約が無い書き直しは捨てる（古い要約に断片が残り、/context で要約が使われると断片が注入され続けるため）"""
+        out = R.parse_reply(reply([
+            {"id": "a", "action": "rewrite", "content": "新しい本文"},
+            {"id": "b", "action": "rewrite", "content": "新しい本文", "summary": "  "},
+        ]), [mem("a"), mem("b")], W)
+        assert out == {}
+
     def test_errors(self, R, W):
         assert R.parse_reply("JSON はありません", [mem("a")], W) == {}
         assert R.parse_reply('```json\n{"items": "x"}\n```', [mem("a")], W) == {}
@@ -111,6 +119,12 @@ class TestPlanEntry:
                          {"action": "rewrite", "reason": "r", "content": "秘密の本文", "summary": "秘密の要約"}, W)
         assert e["content"] == "***の本文" and e["summary"] == "***の要約"
         assert e["revision"] == 3 and e["old_head"] == "元の 本文 です" and e["action"] == "rewrite"
+        assert e["old_content"] == "元の 本文\nです"                  # 人が新旧を見比べられるように全文を残す
+
+    def test_over_limit_after_filter_drops(self, R, W, monkeypatch):
+        monkeypatch.setattr(W, "filter_sensitive", lambda t: t + "x" * 10)
+        body = "あ" * (R.CONTENT_LIMIT - 5)
+        assert R.plan_entry(mem("a"), {"action": "rewrite", "reason": "r", "content": body, "summary": "s"}, W) is None
 
     def test_filter_failure_drops(self, R, W, monkeypatch):
         def boom(_):
@@ -208,7 +222,8 @@ class TestEndToEnd:
         assert human not in prompts and prov not in prompts           # 判定役にも渡さない
         assert _api("GET", f"/memory/{rw}")["content"].startswith("書き直す記憶")   # plan は記憶を変えない
 
-        capsys.readouterr()
+        printed = capsys.readouterr().out
+        assert "書き直す記憶。カバレッジは 98% → 99%" in printed and "書き直した記憶" in printed   # 新旧を見比べられる
         assert R.main(["apply", str(plan)]) == 0
         assert "書き直し 1 件・廃止 1 件・変更なし 1 件・飛ばした 0 件・失敗 0 件" in capsys.readouterr().out
         after = _api("GET", f"/memory/{rw}")
@@ -273,13 +288,14 @@ class TestEndToEnd:
             {"id": a, "revision": 1, "action": "rewrite"},                                 # 本文が無い
             {"id": a, "revision": 1, "action": "rewrite", "content": "  "},                # 本文が空
             {"id": a, "revision": 1, "action": "rewrite", "content": "あ" * 1501},        # 上限超え
+            {"id": a, "revision": 1, "action": "rewrite", "content": "本文"},              # 要約が無い
             {"revision": 1, "action": "deprecate"},                                        # ID が無い
             {"id": "nonexistent-id", "revision": 1, "action": "deprecate"},                # 取得できない
         ]}))
         capsys.readouterr()
         assert R.main(["apply", str(plan)]) == 1
         out = capsys.readouterr().out
-        assert "案の形が崩れている" in out and "取得できない" in out and "失敗 6 件" in out
+        assert "案の形が崩れている" in out and "取得できない" in out and "失敗 7 件" in out
         assert _api("GET", f"/memory/{a}")["revision"] == 1
 
     def test_unreachable_service(self, env, monkeypatch, capsys):

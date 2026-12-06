@@ -102,7 +102,8 @@ def build_prompt(batch: list[dict], W: ModuleType) -> str:
 def parse_reply(text: str, batch: list[dict], W: ModuleType) -> dict[str, dict]:
     """返事から {id: {"action", "reason", "content"?, "summary"?}} を取り出す。
 
-    捨てるもの: 渡していない id・一覧に無い action・rewrite で content が文字列でない・上限を超える本文や要約。
+    捨てるもの: 渡していない id・一覧に無い action・rewrite で content が文字列でない・要約が無い・上限を超える本文や要約
+    （要約が無いと古い要約が残り、/context で要約が使われると断片が注入され続けるため）。
     rewrite で本文が空か元と同じ（前後の空白の違いだけを含む）なら keep に直す。返事に JSON が無ければ空。
     """
     try:
@@ -121,10 +122,10 @@ def parse_reply(text: str, batch: list[dict], W: ModuleType) -> dict[str, dict]:
         entry = {"action": action, "reason": str(item.get("reason") or "")[:200]}
         if action == "rewrite":
             content, summary = item.get("content"), item.get("summary")
-            if not isinstance(content, str) or (summary is not None and not isinstance(summary, str)):
+            if not isinstance(content, str) or not isinstance(summary, str):
                 continue
-            content, summary = content.strip(), (summary or "").strip()
-            if len(content) > CONTENT_LIMIT or len(summary) > SUMMARY_LIMIT:
+            content, summary = content.strip(), summary.strip()
+            if len(content) > CONTENT_LIMIT or not summary or len(summary) > SUMMARY_LIMIT:
                 continue
             if not content or content == str(wanted[item["id"]].get("content", "")).strip():
                 entry = {"action": "keep", "reason": entry["reason"]}
@@ -135,7 +136,8 @@ def parse_reply(text: str, batch: list[dict], W: ModuleType) -> dict[str, dict]:
 
 
 def plan_entry(mem: dict, item: dict, W: ModuleType) -> dict | None:
-    """案の 1 件。書き直しの本文と要約は機密情報のフィルタに通す（フィルタが動かなければ None）"""
+    """案の 1 件。書き直しの本文と要約は機密情報のフィルタに通す（フィルタが動かない・伏せた後に上限を超えるなら None）。
+    書き直しは、人が新旧を見比べられるように元の本文の全文も残す"""
     entry = {
         "id": mem["id"], "scope": mem.get("scope"), "scope_id": mem.get("scope_id"), "type": mem.get("type"),
         "revision": mem.get("revision"), "action": item["action"], "reason": item.get("reason", ""),
@@ -144,10 +146,14 @@ def plan_entry(mem: dict, item: dict, W: ModuleType) -> dict | None:
     if item["action"] == "rewrite":
         try:
             entry["content"] = W.filter_sensitive(item["content"])
-            entry["summary"] = W.filter_sensitive(item["summary"]) if item.get("summary") else ""
+            entry["summary"] = W.filter_sensitive(item["summary"])
         except W.SensitiveFilterError as e:
             print(f"  {mem['id']}: 機密情報のフィルタを通せない（{e}）。案を作らない", file=sys.stderr)
             return None
+        if len(entry["content"]) > CONTENT_LIMIT or len(entry["summary"]) > SUMMARY_LIMIT:
+            print(f"  {mem['id']}: 機密情報を伏せた後に上限を超えた。案を作らない", file=sys.stderr)
+            return None
+        entry["old_content"] = str(mem.get("content", ""))
     return entry
 
 
@@ -177,7 +183,8 @@ def print_plan(entries: list[dict], skipped: list[dict]) -> None:
     print(f"\n残す {count['keep']} 件・書き直す {count['rewrite']} 件・廃止 {count['deprecate']} 件・飛ばした {len(skipped)} 件\n")
     for e in entries:
         if e["action"] == "rewrite":
-            print(f"✏️  {e['id']} {e['old_head']}\n     理由: {e['reason']}\n     新しい本文: {e['content']}\n")
+            print(f"✏️  {e['id']}\n     理由: {e['reason']}\n     元の本文: {e['old_content']}\n     新しい本文: {e['content']}\n"
+                  f"     新しい要約: {e['summary']}\n")
         elif e["action"] == "deprecate":
             print(f"🗑  {e['id']} {e['old_head']}\n     理由: {e['reason']}\n")
     for s in skipped:
@@ -256,8 +263,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
             if action not in ACTIONS:
                 raise ValueError(action)
             if action == "rewrite" and (not isinstance(e["content"], str) or not e["content"].strip()
-                                        or len(e["content"]) > CONTENT_LIMIT or len(e.get("summary") or "") > SUMMARY_LIMIT):
-                raise ValueError("本文が空か上限を超える")
+                                        or len(e["content"]) > CONTENT_LIMIT
+                                        or not isinstance(e["summary"], str) or not e["summary"].strip()
+                                        or len(e["summary"]) > SUMMARY_LIMIT):
+                raise ValueError("本文・要約が空か上限を超える")
         except (KeyError, TypeError, ValueError):
             counts["failed"] += 1
             print(f"✗ 案の形が崩れている: {str(e)[:80]}")
@@ -291,10 +300,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             continue
         try:
             if action == "rewrite":
-                body = {"content": e["content"]}
-                if e.get("summary"):
-                    body["summary"] = e["summary"]
-                W.http_json("PATCH", path, body)
+                W.http_json("PATCH", path, {"content": e["content"], "summary": e["summary"]})
             else:
                 W.http_json("PATCH", f"{path}/deprecate", {"deprecated": True})
             counts[action] += 1
