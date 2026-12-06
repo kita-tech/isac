@@ -672,11 +672,12 @@ sleep 1
 LONG_RESULT=$(curl -s "$MEMORY_SERVICE_URL/search?query=Python&scope_id=test-post-edit-longname&session_id=sess-pe-long&fallback=false" 2>/dev/null)
 LONG_HL=$(printf '%s\n' "$LONG_RESULT" | jq -r '.memories[0].headline // ""')
 LONG_LEN=$(printf '%s\n' "$LONG_HL" | jq -R 'length')
-if [ -n "$LONG_HL" ] && [ "$LONG_LEN" -le 80 ] && [ "$LONG_LEN" -gt 0 ]; then
-    echo -e "${GREEN}✓ PASS${NC}: 長いファイル名でも見出しが 80 文字以内で保存される（${LONG_LEN}文字）"
+case "$LONG_HL" in "「…"*".py」の編集の記録。"*) LONG_SHAPE=ok ;; *) LONG_SHAPE=ng ;; esac
+if [ "$LONG_LEN" -eq 80 ] && [ "$LONG_SHAPE" = "ok" ]; then
+    echo -e "${GREEN}✓ PASS${NC}: 長いファイル名の見出しがちょうど 80 文字で、先頭が「… で拡張子が残る（${LONG_LEN}文字）"
     PASSED=$((PASSED + 1))
 else
-    echo -e "${RED}✗ FAIL${NC}: 長いファイル名の記憶が保存されない／見出しが長い（len=$LONG_LEN）"
+    echo -e "${RED}✗ FAIL${NC}: 長いファイル名の見出しが期待と違う（len=$LONG_LEN headline=$LONG_HL）"
     FAILED=$((FAILED + 1))
 fi
 echo "project_id: test-post-edit" > "$TEST_DIR/.isac.yaml"
