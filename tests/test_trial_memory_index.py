@@ -114,7 +114,7 @@ def test_main_batches_by_20_and_retries_once_then_skips(H, tmp_path, monkeypatch
             return "読めない", "stub-model"
         return _answer_all(prompt)
 
-    assert H.main([], run_claude=run) == 0
+    assert H.main([], run_claude=run) == 1  # 一部を飛ばしたので 1（ファイルは書く）
     # 20 件 → 5 件（失敗）→ 5 件（やり直し・失敗）
     assert seen == [20, 5, 5]
     data = json.loads((tmp_path / "isac" / "eval" / "headlines.json").read_text(encoding="utf-8"))
@@ -141,9 +141,9 @@ def test_main_survives_run_claude_exception(H, tmp_path, monkeypatch):
     def boom(prompt):
         raise RuntimeError("失敗")
 
-    assert H.main([], run_claude=boom) == 0
-    data = json.loads((tmp_path / "isac" / "eval" / "headlines.json").read_text(encoding="utf-8"))
-    assert data["headlines"] == {}
+    # 見出しが 1 件もできなければ、ファイルを書かずに 1
+    assert H.main([], run_claude=boom) == 1
+    assert not (tmp_path / "isac" / "eval" / "headlines.json").exists()
 
 
 def test_main_export_failure_returns_error(H, monkeypatch):
@@ -182,8 +182,8 @@ LINES = [
     _tu("t2", 'isac-curl -s "$MEMORY_URL/memory/b2" | jq .content'),
     _tr("t2", [{"type": "text", "text": "本文"}]),
     _tu("t3", 'isac-curl -s "http://localhost:8100/search?query=rc%20mode&scope_id=isac"'),
-    _tr("t3", [{"type": "text", "text": '{"results":[{"id":"c3"},{"id":"a1"},{"id":"nope"}]}'}]),
-    json.dumps({"type": "result", "num_turns": 4, "usage": {
+    _tr("t3", [{"type": "text", "text": '{"memories":[{"id":"c3"},{"id":"a1"},{"id":"nope"}],"count":3}'}]),
+    json.dumps({"type": "result", "subtype": "success", "num_turns": 4, "usage": {
         "input_tokens": 10, "output_tokens": 5,
         "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20}}),
 ]
@@ -221,8 +221,10 @@ def test_index_text_header_and_search_hint(I):
 def test_parse_stream_finds_memory_reads_in_various_forms(I):
     r = I.parse_stream(LINES, {"a1", "b2", "c3", "zz"})
     assert r["pulled_ids"] == ["a1", "b2", "c3"]
+    assert r["read_ids"] == ["a1", "b2"] and r["search_hit_ids"] == ["c3", "a1"]
     assert r["searched"] is True and r["queries"] == ["rc mode"]
     assert r["model"] == "claude-x" and r["tokens"] == 135 and r["turns"] == 4
+    assert r["result_subtype"] == "success" and r["has_init"] is True and r["has_result"] is True
 
 
 def test_parse_stream_ignores_unknown_ids_and_non_memory_commands(I):
@@ -253,7 +255,7 @@ def test_parse_stream_ignores_ids_in_non_search_results_and_memory_bodies(I):
 def test_parse_stream_memory_id_stops_at_shell_delimiters(I):
     for cmd in ["isac-curl -s http://x/memory/a1|jq .", "isac-curl http://x/memory/a1;echo", "(isac-curl http://x/memory/a1)",
                 "isac-curl http://x/memory/a1&", "isac-curl http://x/memory/a1>o", "echo `isac-curl http://x/memory/a1`"]:
-        assert I.parse_stream([_tu("t", cmd)], {"a1"})["pulled_ids"] == ["a1"], cmd
+        assert I.parse_stream([_tu("t", cmd), _tr("t", "本文")], {"a1"})["pulled_ids"] == ["a1"], cmd
 
 
 def test_parse_stream_memory_subpath_is_not_a_pull(I):
@@ -267,7 +269,7 @@ def test_parse_stream_all_searches_and_data_urlencode(I):
     assert r["queries"] == ["one", "two w"] and r["searched"] is True
     for c, q in [('isac-curl -G http://x/search --data-urlencode "query=日本 語"', "日本 語"),
                  ("isac-curl -G http://x/search --data-urlencode query=abc", "abc")]:
-        r = I.parse_stream([_tu("t", c), _tr("t", '{"id":"a1"}')], {"a1"})
+        r = I.parse_stream([_tu("t", c), _tr("t", '{"memories":[{"id":"a1"}],"count":1}')], {"a1"})
         assert r["searched"] is True and r["queries"] == [q] and r["pulled_ids"] == ["a1"], c
 
 
@@ -304,7 +306,7 @@ class _Stub:
         self.calls.append((cmd, kw))
         self.env = kw.get("env")
         b = self.behaviors.pop(0) if self.behaviors else None
-        if isinstance(b, Exception):
+        if isinstance(b, BaseException):
             raise b
         return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(LINES), stderr="")
 
@@ -354,7 +356,9 @@ def test_run_version_result_shape_matches_eval_context(R):
         assert k in r
     assert r["injected_ids"] == ["a1", "b2", "c3"]  # 引いた記憶（Bash の読み取りと検索結果）
     assert r["offered_ids"] == ["b2"] and r["model"] == "claude-x"
-    assert r["total_tokens"] == 135 and r["searched"] is True and r["queries"] == ["rc mode"]
+    assert r["claude_tokens"] == 135 and r["searched"] is True and r["queries"] == ["rc mode"]
+    assert r["read_ids"] == ["a1", "b2"] and r["search_hit_ids"] == ["c3", "a1"]
+    assert r["result_subtype"] == "success" and r["turns"] == 4
     assert stub.env["ISAC_AUTO_SUMMARY_WORKER"] == "1"
     assert stub.calls[0][1]["input"] == CASE["prompt"]
     assert "本文 a1" in r["memories"]["a1"]
@@ -512,9 +516,185 @@ def test_report_prints_table_per_label_and_calls_eval_report(I, tmp_path, capsys
     assert I.main(["report", a, b]) == 0
     out = capsys.readouterr().out
     assert "base" in out and "idx-plain" in out and "m1" in out and "pull_rate" in out
-    assert called["baseline"] == "base" and called["max_drop"] == 0.05
+    assert called["baseline"] is None and called["max_drop"] == 0.05
     assert [str(x) for x in called["paths"]] == [a, b]
 
 
 def test_report_unreadable_file_returns_2(I, tmp_path):
     assert I.main(["report", str(tmp_path / "none.json")]) == 2
+
+
+# ---- 最終レビューの指摘への対応 ----
+
+import re  # noqa: E402
+
+
+def _rule_matches(rule: str, cmd: str) -> bool:
+    """Bash(...) のルールがコマンドに当たるか（試験用の近似: X:* は前方一致、* は任意の文字列）"""
+    m = re.fullmatch(r"Bash\((.*)\)", rule)
+    if not m:
+        return False
+    pat = m.group(1)
+    if pat.endswith(":*"):
+        return re.fullmatch(re.escape(pat[:-2]) + r"(\s.*)?", cmd, re.S) is not None
+    return re.fullmatch(".*".join(re.escape(x) for x in pat.split("*")), cmd, re.S) is not None
+
+
+def test_disallowed_tools_block_repo_and_file_writes(I):
+    for t in ("Bash(git:*)", "Bash(gh:*)", "Bash(curl:*)", "Bash(chmod:*)", "Bash(rm:*)", "Bash(mv:*)",
+              "Edit", "Write", "NotebookEdit"):
+        assert t in I.DISALLOWED_TOOLS, t
+    c = I.claude_command(Path("/s.json"))
+    assert set(I.DISALLOWED_TOOLS) <= set(c[c.index("--disallowedTools"):c.index("--allowedTools")])
+
+
+def test_headline_command_uses_same_disallowed_tools(H):
+    c = H.headline_command()
+    i = c.index("--disallowedTools")
+    assert c[i + 1:i + 1 + len(H._idx.DISALLOWED_TOOLS)] == H._idx.DISALLOWED_TOOLS
+    assert "Bash(git:*)" in c and "Edit" in c
+    # 可変長の --disallowedTools がプロンプトを食わないように -- で閉じる
+    assert c[-2] == "--" and c[-1] == "以下の指示に従って JSON を返して"
+
+
+def test_disallowed_patterns_block_writes_but_not_reads(I):
+    rules = [r for r in I.DISALLOWED_TOOLS if r.startswith("Bash(")]
+    for pat in ("--request=*", "--data-binary", "--data-ascii", "--upload-file", "--config", "--json=*",
+                " -T ", " -K ", "-d'", '-d"', "-d@", "-d{"):
+        assert any(pat in r for r in rules), pat
+    reads = ['isac-curl -s -G "$URL/search" --data-urlencode "query=x"',
+             'isac-curl -s "http://localhost:8100/memory/a1"',
+             'isac-curl -s "http://localhost:8100/search?query=X-Tool&scope_id=isac&fallback=false&limit=5"']
+    for cmd in reads:
+        assert not [r for r in rules if _rule_matches(r, cmd)], cmd
+    writes = ["isac-curl --request=DELETE http://x/memory/a1",
+              "isac-curl http://x/store -d'{}'",
+              "isac-curl http://x/store --data-binary '{}'",
+              "isac-curl -X POST u",
+              "isac-curl http://x/store -T f.json",
+              "isac-curl --json='{}' http://x/store",
+              "git push origin main", "gh pr merge 1", "curl -X POST http://localhost:8100/store"]
+    for cmd in writes:
+        assert any(_rule_matches(r, cmd) for r in rules), cmd
+
+
+def test_index_text_search_hint_disables_fallback(I):
+    t = I.build_index_text("idx-strong", ["a1"], {"a1": "見"}, "http://h")
+    assert "/search?query=...&scope_id=isac&fallback=false&limit=5" in t
+
+
+def test_parse_stream_search_counts_only_memories_ids(I):
+    lines = [_tu("t1", 'isac-curl -s "http://x/search?query=a"'),
+             _tr("t1", '{"memories":[{"id":"c3","content":"a1 と b2"}],"count":1}'),
+             _tu("t2", 'isac-curl -s "http://x/search?query=b"'), _tr("t2", "a1 b2 読めない本文"),
+             _tu("t3", 'isac-curl -s "http://x/search?query=c"'),
+             _tr("t3", '{"memories":[{"id":"zz"}]}') .replace('"type": "tool_result"', '"type": "tool_result", "is_error": true')]
+    r = I.parse_stream(lines, {"a1", "b2", "c3", "zz"})
+    assert r["pulled_ids"] == ["c3"] and r["search_hit_ids"] == ["c3"] and r["read_ids"] == []
+
+
+def test_parse_stream_failed_memory_reads_are_not_pulled(I):
+    err = json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": "Exit code 22"}]}})
+    lines = [_tu("t1", 'isac-curl -sf "http://x/memory/a1"'), err,
+             _tu("t2", 'isac-curl -s "http://x/memory/b2"'), _tr("t2", '{"detail":"Memory not found"}'),
+             _tu("t3", 'isac-curl -s "http://x/memory/c3"'),  # 結果が無い（ターンの上限で切れた）
+             _tu("t4", 'isac-curl -s "http://x/memory/zz"'), _tr("t4", '{"id":"zz","detail":"x"}')]
+    r = I.parse_stream(lines, {"a1", "b2", "c3", "zz"})
+    assert r["pulled_ids"] == ["zz"] and r["read_ids"] == ["zz"]
+
+
+MAX_TURNS_LINES = [
+    json.dumps({"type": "system", "subtype": "init", "model": "claude-x"}),
+    _tu("t1", 'isac-curl -s "http://localhost:8100/memory/a1"'), _tr("t1", '{"id": "a1"}'),
+    json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 7,
+                "usage": {"input_tokens": 3, "output_tokens": 1}}),
+]
+
+
+def test_run_version_max_turns_exit_1_keeps_pulled(R):
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, stdout="\n".join(MAX_TURNS_LINES), stderr="")
+
+    r = R.run_version("idx-plain", [CASE], HEADLINES, run=run)[0]
+    assert "error" not in r
+    assert r["injected_ids"] == ["a1"] and r["result_subtype"] == "error_max_turns" and r["turns"] == 7
+    assert r["injected"] == ["a1"] and r["claude_tokens"] == 4
+
+
+def test_run_version_total_tokens_is_index_estimate(R):
+    r = R.run_version("idx-plain", [CASE], HEADLINES, run=_Stub())[0]
+    text = R.build_index_text("idx-plain", ["b2"], HEADLINES, "http://stub.invalid")
+    assert r["total_tokens"] == R.estimate_tokens(text) == len(text) // 2 and r["total_tokens"] > 0
+    assert r["claude_tokens"] == 135
+    assert R.estimate_tokens("") == 0 and R.estimate_tokens("あい") == 1
+
+
+def test_run_version_does_not_refetch_known_bodies(R, monkeypatch):
+    fetched = []
+    monkeypatch.setattr(R._ec, "http_json", lambda m, u, b=None: fetched.append(u) or (200, {"content": "新"}))
+    r = R.run_version("idx-plain", [CASE], HEADLINES, run=_Stub())[0]
+    assert r["memories"]["b2"] == "x"  # /context の評価で取った本文のまま
+    assert not any(u.endswith("/memory/b2") for u in fetched)
+    assert any(u.endswith("/memory/a1") for u in fetched)
+
+
+def test_main_saves_incrementally_and_keeps_completed_cases(R, tmp_path):
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"cases": [CASE, dict(CASE, name="c2", order=1), dict(CASE, name="c3", order=2)]}))
+    hl = tmp_path / "h.json"
+    hl.write_text(json.dumps({"model": "m1", "instructions_sha": "abc", "headlines": HEADLINES}))
+    stub = _Stub([None, KeyboardInterrupt()])
+    with pytest.raises(KeyboardInterrupt):
+        R.main(["run", "--version", "idx-plain", "--jobs", "1", "--cases", str(cases), "--headlines", str(hl)], run=stub)
+    files = list(R._ec.RESULTS_DIR.glob("*.json"))
+    assert len(files) == 1 and stat.S_IMODE(files[0].stat().st_mode) == 0o600
+    data = json.loads(files[0].read_text())
+    assert [r["name"] for r in data["results"]] == ["c1"]
+    assert not list(R._ec.RESULTS_DIR.glob("*.tmp"))
+
+
+def test_main_incremental_save_final_file_in_case_order(R, tmp_path):
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"cases": [dict(CASE, name=f"c{i}", order=i) for i in range(5)]}))
+    hl = tmp_path / "h.json"
+    hl.write_text(json.dumps({"headlines": HEADLINES}))
+    assert R.main(["run", "--version", "idx-plain", "--jobs", "3", "--cases", str(cases), "--headlines", str(hl)],
+                  run=_Stub()) == 0
+    files = list(R._ec.RESULTS_DIR.glob("*.json"))
+    assert len(files) == 1
+    assert [r["name"] for r in json.loads(files[0].read_text())["results"]] == [f"c{i}" for i in range(5)]
+
+
+def test_run_version_on_progress_called_per_case(R):
+    seen = []
+    R.run_version("idx-plain", [CASE, dict(CASE, name="c2", order=1)], HEADLINES, run=_Stub(), jobs=1,
+                  on_progress=lambda done: seen.append([r["name"] for r in done]))
+    assert seen == [["c1"], ["c1", "c2"]]
+
+
+def test_main_skips_todo_memories(H, tmp_path, monkeypatch):
+    mems = [{"id": "k1", "type": "knowledge", "content": "知見"}, {"id": "t1", "type": "todo", "content": "やること"}]
+    _stub_export(H, monkeypatch, mems)
+    prompts = []
+    assert H.main([], run_claude=lambda p: prompts.append(p) or _answer_all(p)) == 0
+    data = json.loads((tmp_path / "isac" / "eval" / "headlines.json").read_text(encoding="utf-8"))
+    assert data["headlines"] == {"k1": "見出しk1"}
+    assert all('<memory id="t1">' not in p for p in prompts)
+
+
+def test_main_partial_headlines_written_and_returns_1(H, tmp_path, monkeypatch):
+    _stub_export(H, monkeypatch, _memories(21))
+
+    def run(prompt):
+        return ("読めない", "m") if '<memory id="m20">' in prompt else _answer_all(prompt)
+
+    assert H.main([], run_claude=run) == 1
+    data = json.loads((tmp_path / "isac" / "eval" / "headlines.json").read_text(encoding="utf-8"))
+    assert len(data["headlines"]) == 20
+
+
+def test_main_empty_project_writes_empty_file_and_returns_0(H, tmp_path, monkeypatch):
+    _stub_export(H, monkeypatch, [])
+    assert H.main([], run_claude=_answer_all) == 0
+    assert json.loads((tmp_path / "isac" / "eval" / "headlines.json").read_text())["headlines"] == {}

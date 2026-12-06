@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -36,9 +36,36 @@ _spec.loader.exec_module(_ec)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLAUDE_TIMEOUT = 300    # claude -p 1 回の時間切れ（秒）
 MAX_TURNS = 6
-# 共有の記憶への書き込み（POST・PATCH など）になる isac-curl の形。パターンで止めるだけで、安全の境界ではない
-# （--data-urlencode は -G の GET 検索に使うので止めない）
+# claude -p は cwd がリポジトリなので、プロジェクトの .claude/settings.json の許可（git・gh・curl・chmod など）も効く。
+# ケースのプロンプトには作業の指示も入っているので、ブランチ・PR・ファイル・Memory Service を変えうるものを止める。
+# どれもパターンで止めるだけで、安全の境界ではない
 DISALLOWED_TOOLS = [
+    "Bash(git:*)", "Bash(gh:*)", "Bash(curl:*)", "Bash(chmod:*)", "Bash(rm:*)", "Bash(mv:*)",
+    "Edit", "Write", "NotebookEdit",
+    # 共有の記憶への書き込み（POST・PATCH など）になる isac-curl の形
+    # （--data-urlencode は -G の GET 検索に使うので止めない）
+    "Bash(isac-curl * -X *)", "Bash(isac-curl * --request *)", "Bash(isac-curl * -d *)",
+    "Bash(isac-curl * --data *)", "Bash(isac-curl * --data-raw *)", "Bash(isac-curl * --json *)",
+    "Bash(isac-curl * -F *)", "Bash(isac-curl * --form *)",
+    "Bash(isac-curl * -T *)", "Bash(isac-curl * -K *)",
+    # フラグが先頭に来る形（* が空に当たらない場合に備える）
+    "Bash(isac-curl -X *)", "Bash(isac-curl --request *)", "Bash(isac-curl -d *)",
+    "Bash(isac-curl --data *)", "Bash(isac-curl --data-raw *)", "Bash(isac-curl --json *)",
+    "Bash(isac-curl -F *)", "Bash(isac-curl --form *)",
+    "Bash(isac-curl -T *)", "Bash(isac-curl -K *)",
+    # 値をくっつけた形・= でつないだ形と、ほかの書き込みのフラグ（途中と先頭）
+    "Bash(isac-curl *-XPOST*)", "Bash(isac-curl *-XPATCH*)", "Bash(isac-curl *-XDELETE*)", "Bash(isac-curl *-XPUT*)",
+    "Bash(isac-curl *--data=*)", "Bash(isac-curl --data=*)",
+    "Bash(isac-curl *--request=*)", "Bash(isac-curl --request=*)",
+    "Bash(isac-curl *--json=*)", "Bash(isac-curl --json=*)",
+    "Bash(isac-curl *--data-binary*)", "Bash(isac-curl --data-binary*)",
+    "Bash(isac-curl *--data-ascii*)", "Bash(isac-curl --data-ascii*)",
+    "Bash(isac-curl *--upload-file*)", "Bash(isac-curl --upload-file*)",
+    "Bash(isac-curl *--config*)", "Bash(isac-curl --config*)",
+    "Bash(isac-curl *-d'*)", "Bash(isac-curl *-d\"*)", "Bash(isac-curl *-d@*)", "Bash(isac-curl *-d{*)",
+    "Bash(isac-curl -d'*)", "Bash(isac-curl -d\"*)", "Bash(isac-curl -d@*)", "Bash(isac-curl -d{*)",
+]
+ALLOWED_TOOLS = [
     "Bash(isac-curl * -X *)", "Bash(isac-curl * --request *)", "Bash(isac-curl * -d *)",
     "Bash(isac-curl * --data *)", "Bash(isac-curl * --data-raw *)", "Bash(isac-curl * --json *)",
     "Bash(isac-curl * -F *)", "Bash(isac-curl * --form *)",
@@ -71,7 +98,6 @@ _DATA_QUERY_RE = re.compile(
 )
 # 記憶の呼び出しとみなすのは isac-curl / curl を呼ぶ Bash だけ（grep "/search" などは数えない）
 _CURL_RE = re.compile(r"(?<![\w-])(?:isac-)?curl(?![\w-])")
-_TOKEN_RE = re.compile(r"[0-9A-Za-z_-]+")
 
 
 def build_index_text(version: str, ids: list[str], headlines: dict[str, str], memory_url: str) -> str:
@@ -85,9 +111,44 @@ def build_index_text(version: str, ids: list[str], headlines: dict[str, str], me
     guide = GUIDE_STRONG if version == "idx-strong" else GUIDE_PLAIN
     how = (
         f'全文: isac-curl "{memory_url}/memory/{{id}}"\n'
-        f'探す: isac-curl "{memory_url}/search?query=...&scope_id=isac"'
+        f'探す: isac-curl "{memory_url}/search?query=...&scope_id=isac&fallback=false&limit=5"'
     )
     return "\n".join([HEADER, *rows, "", guide, how]) + "\n"
+
+
+def estimate_tokens(text: str) -> int:
+    """注入文のトークン数のおおよそ（文字数 ÷ 2）。
+
+    索引の文は日本語が多く、cl100k_base では日本語 1 文字がおおむね 1 トークン前後、英数字は数文字で 1 トークンなので、
+    その間を取った粗い見積もり。Python 側に tiktoken は無く、eval-context.py にも見積もりの関数は無いため。
+    base（/context）の total_tokens（サービスが数えた記憶のトークン）との比較は目安にしかならない。
+    """
+    return len(text) // 2
+
+
+def _is_failed_read(block: dict) -> bool:
+    """/memory の tool_result が読めなかった結果か（is_error、または id の無い {"detail": ...} の 404 の本文）"""
+    if block.get("is_error") is True:
+        return True
+    try:
+        body = json.loads(_result_text(block.get("content")))
+    except (ValueError, TypeError):
+        return False
+    return isinstance(body, dict) and "detail" in body and "id" not in body
+
+
+def _search_hits(block: dict) -> list[str]:
+    """/search の tool_result から memories[].id を出す（JSON でなければ何も出さない）"""
+    if block.get("is_error") is True:
+        return []
+    try:
+        body = json.loads(_result_text(block.get("content")))
+    except (ValueError, TypeError):
+        return []
+    mems = body.get("memories") if isinstance(body, dict) else None
+    if not isinstance(mems, list):
+        return []
+    return [m["id"] for m in mems if isinstance(m, dict) and isinstance(m.get("id"), str)]
 
 
 def _result_text(content: Any) -> str:
@@ -104,24 +165,38 @@ def _result_text(content: Any) -> str:
 def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
     """claude -p --output-format stream-json の行から、引いた記憶などを読み取る。
 
-    - pulled_ids: Bash の `/memory/<id>` の ID と、/search の tool_result に出た known_ids の ID
-      （出てきた順・重複なし。known_ids に無い ID は数えない）。/memory の結果の本文は見ない
+    - read_ids: Bash の `/memory/<id>` の ID。その tool_result がエラー（is_error）や 404 の本文
+      （id の無い {"detail": ...}）なら数えない。結果の無い呼び出しも数えない。/memory の結果の本文の中の ID は見ない
+    - search_hit_ids: /search の tool_result を JSON として読み、memories[].id だけを数える（読めなければ何も数えない）
+    - pulled_ids: read_ids と search_hit_ids を合わせたもの（結果が出た順・重複なし）
+      どれも known_ids に無い ID は数えない
     - searched / queries: /search を呼んだか、その query（URL デコード済み）
     - model: system/init の model。tokens: result の usage の
       input_tokens + output_tokens + cache_creation_input_tokens + cache_read_input_tokens
-      （キャッシュ分も実際に処理された入力なので含める）。turns: num_turns
+      （キャッシュ分も実際に処理された入力なので含める）。turns: num_turns。
+      result_subtype: result の subtype（"success"・"error_max_turns" など。result が無ければ None）
+    - has_init / has_result: system/init・result の行があったか
     JSON でない行は黙って飛ばす。
     """
     pulled: list[str] = []
+    reads: list[str] = []
+    hits: list[str] = []
     queries: list[str] = []
     searched = False
     model: str | None = None
     tokens = 0
     turns = 0
-    search_ids: set[str] = set()  # 結果を読む対象の tool_use の id
+    subtype: str | None = None
+    has_init = has_result = False
+    search_ids: set[str] = set()  # 結果を読む /search の tool_use の id
+    pending_reads: dict[str, list[str]] = {}  # /memory を読む tool_use の id → 読んだ ID
 
-    def add(i: str) -> None:
-        if i in known_ids and i not in pulled:
+    def add(i: str, into: list[str]) -> None:
+        if i not in known_ids:
+            return
+        if i not in into:
+            into.append(i)
+        if i not in pulled:
             pulled.append(i)
 
     for line in lines:
@@ -133,13 +208,16 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
             continue
         typ = ev.get("type")
         if typ == "system" and ev.get("subtype") == "init":
+            has_init = True
             model = ev.get("model") or model
         elif typ == "result":
+            has_result = True
             u = ev.get("usage") or {}
             tokens = sum(int(u.get(k) or 0) for k in (
                 "input_tokens", "output_tokens",
                 "cache_creation_input_tokens", "cache_read_input_tokens"))
             turns = int(ev.get("num_turns") or 0)
+            subtype = ev.get("subtype") if isinstance(ev.get("subtype"), str) else None
         elif typ in ("assistant", "user"):
             content = (ev.get("message") or {}).get("content")
             if not isinstance(content, list):
@@ -151,8 +229,9 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
                     cmd = (b.get("input") or {}).get("command") or ""
                     if not _CURL_RE.search(cmd):
                         continue
-                    for m in _MEMORY_RE.finditer(cmd):
-                        add(unquote(m.group(1)))
+                    ids = [unquote(m.group(1)) for m in _MEMORY_RE.finditer(cmd)]
+                    if ids:
+                        pending_reads[b.get("id")] = ids
                     if _SEARCH_ANY_RE.search(cmd):
                         searched = True
                         search_ids.add(b.get("id"))
@@ -162,11 +241,17 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
                                 queries.append(q[0])
                         for dm in _DATA_QUERY_RE.finditer(cmd):
                             queries.append(next(g for g in dm.groups() if g is not None).strip())
-                elif typ == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in search_ids:
-                    for tok in _TOKEN_RE.findall(_result_text(b.get("content"))):
-                        add(tok)
-    return {"pulled_ids": pulled, "searched": searched, "queries": queries,
-            "model": model, "tokens": tokens, "turns": turns}
+                elif typ == "user" and b.get("type") == "tool_result":
+                    tid = b.get("tool_use_id")
+                    if tid in pending_reads and not _is_failed_read(b):
+                        for i in pending_reads[tid]:
+                            add(i, reads)
+                    if tid in search_ids:
+                        for i in _search_hits(b):
+                            add(i, hits)
+    return {"pulled_ids": pulled, "read_ids": reads, "search_hit_ids": hits,
+            "searched": searched, "queries": queries, "model": model, "tokens": tokens, "turns": turns,
+            "result_subtype": subtype, "has_init": has_init, "has_result": has_result}
 
 
 def hook_settings(version: str, text_path: Path) -> dict:
@@ -193,22 +278,27 @@ def _run_case(version: str, case: dict, headlines: dict[str, str], base: str, ru
     ctx_ids = list(r.get("injected_ids") or [])
     offered = list(headlines) if version == "idx-all" else ctx_ids
     known = set(headlines) | set(ctx_ids) | set(r.get("search_ids") or [])
+    index_text = build_index_text(version, offered, headlines, base)
     tmp = Path(tempfile.mkdtemp(prefix="trial-index-"))
     try:
         os.chmod(tmp, 0o700)
         text_path, settings_path = tmp / "index.txt", tmp / "settings.json"
-        text_path.write_text(build_index_text(version, offered, headlines, base), encoding="utf-8")
+        text_path.write_text(index_text, encoding="utf-8")
         settings_path.write_text(json.dumps(hook_settings(version, text_path)), encoding="utf-8")
         env = dict(os.environ, ISAC_AUTO_SUMMARY_WORKER="1")
         p = run(claude_command(settings_path), input=case["prompt"], capture_output=True, text=True,
                 env=env, cwd=str(REPO_ROOT), timeout=CLAUDE_TIMEOUT)
-        if p.returncode != 0:
-            raise RuntimeError(f"claude -p が失敗した（終了コード {p.returncode}）: {(p.stderr or '')[-300:]}")
         parsed = parse_stream((p.stdout or "").splitlines(), known)
+        # --max-turns に達すると終了コード 1（result の subtype が error_max_turns）になる。
+        # そのときも途中までに引いた記憶は数える。init も result も無いときだけ失敗にする
+        if p.returncode != 0 and not (parsed["has_init"] or parsed["has_result"]):
+            raise RuntimeError(f"claude -p が失敗した（終了コード {p.returncode}）: {(p.stderr or '')[-300:]}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     memories = dict(r.get("memories") or {})
     for mid in parsed["pulled_ids"]:
+        if mid in memories:
+            continue
         code, m = _ec.http_json("GET", f"{base}/memory/{urllib.parse.quote(mid)}")
         if code == 200 and isinstance(m, dict):
             memories[mid] = m.get("content") or ""
@@ -219,15 +309,24 @@ def _run_case(version: str, case: dict, headlines: dict[str, str], base: str, ru
               "in_top5": [m for m in live if m in pulled[:_ec.TOP_K]],
               "ranks": {m: pulled.index(m) + 1 for m in live if m in pulled}, "tiers": {},
               "injected_count": len(pulled)})
-    r.update({"injected_ids": pulled, "offered_ids": offered, "model": parsed["model"],
+    # total_tokens は注入した索引の文の見積もり（base の /context の total_tokens と同じく「注入した量」）。
+    # claude -p 全体の使用量は claude_tokens に分ける
+    r.update({"injected_ids": pulled, "read_ids": parsed["read_ids"], "search_hit_ids": parsed["search_hit_ids"],
+              "offered_ids": offered, "model": parsed["model"],
               "searched": parsed["searched"], "queries": parsed["queries"],
-              "total_tokens": parsed["tokens"], "memories": memories})
+              "result_subtype": parsed["result_subtype"], "turns": parsed["turns"],
+              "total_tokens": estimate_tokens(index_text), "claude_tokens": parsed["tokens"],
+              "memories": memories})
     return r
 
 
 def run_version(version: str, cases: list[dict], headlines: dict[str, str],
-                run: Callable = subprocess.run, jobs: int = 4) -> list[dict]:
-    """版 1 つを全ケースで流す（並列。結果はケースの順）。1 ケースの失敗は "error" に残して続ける"""
+                run: Callable = subprocess.run, jobs: int = 4,
+                on_progress: Callable[[list[dict]], None] | None = None) -> list[dict]:
+    """版 1 つを全ケースで流す（並列。結果はケースの順）。1 ケースの失敗は "error" に残して続ける。
+
+    on_progress があれば、1 ケース終わるごとに、終わったケースの結果（ケースの順）を渡して呼ぶ（途中の保存用）。
+    """
     if version not in VERSIONS:
         raise ValueError(f"知らない版: {version}")
     base = _ec.memory_url()
@@ -240,20 +339,37 @@ def run_version(version: str, cases: list[dict], headlines: dict[str, str],
                     "session": case.get("session", ""), "order": case.get("order", 0),
                     "error": f"{type(e).__name__}: {e}"}
 
-    with ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
-        return list(ex.map(one, cases))
+    done: list[dict | None] = [None] * len(cases)
+    ex = ThreadPoolExecutor(max_workers=max(1, jobs))
+    try:
+        futures = {ex.submit(one, c): i for i, c in enumerate(cases)}
+        for fut in as_completed(futures):
+            done[futures[fut]] = fut.result()  # KeyboardInterrupt などはここで上に出る
+            if on_progress is not None:
+                on_progress([r for r in done if r is not None])
+    finally:
+        ex.shutdown(wait=True, cancel_futures=True)
+    return [r for r in done if r is not None]
 
 
-def save_results(version: str, results: list[dict], cases_file: Path, params: dict) -> Path:
-    """eval-context.py --save と同じ形で結果を残す（ファイルは 600）"""
+def save_results(version: str, results: list[dict], cases_file: Path, params: dict,
+                 path: Path | None = None) -> Path:
+    """eval-context.py --save と同じ形で結果を残す（ファイルは 600。一時ファイルに書いて置き換える）。
+
+    path を渡すとそのファイルに上書きする（途中の保存で同じファイルを書き直すため）。
+    """
     out = {"at": datetime.now().isoformat(timespec="seconds"), "label": version, "mode": "trial",
            "cases_file": str(cases_file), "session_id": None, "params": params,
            "summary": _ec.summarize(results), "results": results}
     _ec.private_dir(_ec.RESULTS_DIR)
     os.chmod(_ec.EVAL_DIR, 0o700)
-    path = _ec.save_path(version)
-    path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.chmod(path, 0o600)
+    path = path or _ec.save_path(version)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(out, ensure_ascii=False, indent=2))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
     return path
 
 
@@ -306,7 +422,8 @@ def report(paths: list[Path]) -> int:
         print(f"{label:<16}{_fmt(m['pull_rate']):>10}{_fmt(m['search_rate']):>13}"
               f"{_fmt(m['offered_pull_ratio']):>14}{m['errors']:>8}  {models}")
     print()
-    return _ec.report(paths, "base", 0.05)
+    # しきい値を選ぶ文（baseline からの落ち幅）はこの試作では意味が無いので、baseline は渡さない
+    return _ec.report(paths, None, 0.05)
 
 
 def main(argv: list[str], run: Callable = subprocess.run) -> int:
@@ -335,14 +452,17 @@ def main(argv: list[str], run: Callable = subprocess.run) -> int:
         return 2
     if args.limit is not None:
         cases = cases[:max(0, args.limit)]
-    results = run_version(args.version, cases, headlines, run=run, jobs=args.jobs)
     params = {"headlines_model": hl.get("model"), "instructions_sha": hl.get("instructions_sha"),
               "jobs": args.jobs, "limit": args.limit}
-    path = save_results(args.version, results, cases_file, params)
+    _ec.private_dir(_ec.RESULTS_DIR)
+    path = _ec.save_path(args.version)
+    # 1 ケース終わるごとに同じファイルへ書き直す（途中で止まっても終わったケースは残る）
+    results = run_version(args.version, cases, headlines, run=run, jobs=args.jobs,
+                          on_progress=lambda done: save_results(args.version, done, cases_file, params, path))
+    save_results(args.version, results, cases_file, params, path)
     errors = sum(1 for r in results if "error" in r)
     print(f"{args.version}: {len(results)} ケース（エラー {errors}）。保存: {path}")
     return 0 if errors == 0 else 1
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

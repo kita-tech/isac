@@ -8,7 +8,8 @@
     {"model": "...", "instructions_sha": "<HEADLINE_INSTRUCTIONS の sha256 の先頭 12 文字>",
      "headlines": {"<記憶の ID>": "<見出し>"}}
 
-- 記憶は GET /export/{project_id} の memories から取る（記憶の使われた回数は増えない）
+- 記憶は GET /export/{project_id} の memories から取る（記憶の使われた回数は増えない）。todo は見出しを作らない
+  （/context の層と同じく、索引に todo を入れないため）
 - 20 件ずつ claude -p に渡す。答えが読めないまとまりは 1 回だけやり直し、それでも駄目ならその ID を飛ばす
 - claude -p には ISAC_AUTO_SUMMARY_WORKER=1 を付け、フックも止める（見出しの作成の中で記憶を注入・記録しない）
 
@@ -32,6 +33,10 @@ from typing import Callable
 _spec = importlib.util.spec_from_file_location("eval_context_for_headlines", Path(__file__).resolve().parent / "eval-context.py")
 _ec = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_ec)
+# 止めるツールの一覧は索引の試作と同じものを使う（読み込むだけで副作用は無い）
+_ispec = importlib.util.spec_from_file_location("trial_index_for_headlines", Path(__file__).resolve().parent / "trial-memory-index.py")
+_idx = importlib.util.module_from_spec(_ispec)
+_ispec.loader.exec_module(_idx)
 
 HEADLINE_MAX = 80       # 見出しの長さの上限（文字）
 BATCH_SIZE = 20         # claude -p 1 回に渡す記憶の件数
@@ -57,6 +62,14 @@ def instructions_sha() -> str:
     return hashlib.sha256(HEADLINE_INSTRUCTIONS.encode("utf-8")).hexdigest()[:12]
 
 
+def headline_command() -> list[str]:
+    """見出し役の claude -p の引数。書き込みになりうるツールは索引の試作と同じ一覧で止める
+    （--disallowedTools は可変長なので、最後のプロンプトの前を -- で閉じる）"""
+    return ["claude", "-p", "--settings", '{"disableAllHooks": true}', "--permission-mode", "dontAsk",
+            "--max-turns", "2", "--output-format", "stream-json", "--verbose",
+            "--disallowedTools", *_idx.DISALLOWED_TOOLS, "--", "以下の指示に従って JSON を返して"]
+
+
 def run_claude(prompt: str, timeout: int = 180) -> tuple[str, str]:
     """本物の見出し役: claude -p にプロンプトを標準入力で渡し、（答えのテキスト, 使ったモデル）を返す。失敗は例外。
 
@@ -64,10 +77,7 @@ def run_claude(prompt: str, timeout: int = 180) -> tuple[str, str]:
     モデルは stream-json の system/init の model から取る（取れなければ空文字）。
     """
     env = dict(os.environ, ISAC_AUTO_SUMMARY_WORKER="1")
-    p = subprocess.run(["claude", "-p", "--settings", '{"disableAllHooks": true}', "--permission-mode", "dontAsk",
-                        "--max-turns", "2", "--output-format", "stream-json", "--verbose",
-                        "以下の指示に従って JSON を返して"],
-                       input=prompt, capture_output=True, text=True, env=env, timeout=timeout)
+    p = subprocess.run(headline_command(), input=prompt, capture_output=True, text=True, env=env, timeout=timeout)
     if p.returncode != 0:
         raise RuntimeError(f"claude -p が失敗した（終了コード {p.returncode}）: {p.stderr[-300:]}")
     model, text = "", ""
@@ -172,7 +182,10 @@ def save_headlines(data: dict, path: Path) -> None:
 
 
 def main(argv: list[str], run_claude: Callable[[str], tuple[str, str]] = run_claude) -> int:
-    """記憶を取り、見出しを作って ~/.isac/eval/headlines.json に書く"""
+    """記憶を取り、見出しを作って ~/.isac/eval/headlines.json に書く。
+
+    見出しが 1 件もできなければ（記憶があるのに）書かずに 1。一部を飛ばしたときは書いて 1。
+    """
     ap = argparse.ArgumentParser(description="記憶の見出しを作る（試作）")
     ap.add_argument("--project", default=DEFAULT_PROJECT)
     args = ap.parse_args(argv)
@@ -181,11 +194,15 @@ def main(argv: list[str], run_claude: Callable[[str], tuple[str, str]] = run_cla
     if status != 200 or not isinstance(memories, list):
         print(f"記憶を取れなかった（HTTP {status}）", file=sys.stderr)
         return 1
+    memories = [m for m in memories if isinstance(m, dict) and m.get("type") != "todo"]
     headlines, model = make_headlines(memories, run_claude)
     path = _ec.EVAL_DIR / "headlines.json"
+    if memories and not headlines:
+        print("見出しが 1 件もできなかったので書かない", file=sys.stderr)
+        return 1
     save_headlines({"model": model, "instructions_sha": instructions_sha(), "headlines": headlines}, path)
     print(f"{len(headlines)}/{len(memories)} 件の見出しを {path} に書いた")
-    return 0
+    return 0 if len(headlines) == len(memories) else 1
 
 
 if __name__ == "__main__":
