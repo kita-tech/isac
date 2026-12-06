@@ -656,6 +656,29 @@ else
     echo -e "${RED}✗ FAIL${NC}: post-edit.shの source/session_id が期待と違う（source=$SRC session_id=$SID）"
     FAILED=$((FAILED + 1))
 fi
+# 見出し（headline）: 普通のファイル名は決まった形、長い名前は 80 文字以内に収めて保存する
+HL=$(printf '%s\n' "$SRC_RESULT" | jq -r '.memories[0].headline // ""')
+if [ "$HL" = "「source_check.py」の編集の記録。このファイルの変更の経緯を追うときに要る" ]; then
+    echo -e "${GREEN}✓ PASS${NC}: post-edit.shが決まった形の見出しを付けて記録"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: post-edit.shの見出しが期待と違う（headline=$HL）"
+    FAILED=$((FAILED + 1))
+fi
+echo "project_id: test-post-edit-longname" > "$TEST_DIR/.isac.yaml"
+LONG_JA=$(python3 -c 'print("あ"*200 + ".py")')
+printf '{"session_id":"sess-pe-long","tool_input":{"file_path":"/path/to/%s"}}' "$LONG_JA" | bash "$HOOKS_DIR/post-edit.sh" 2>/dev/null
+sleep 1
+LONG_RESULT=$(curl -s "$MEMORY_SERVICE_URL/search?query=Python&scope_id=test-post-edit-longname&session_id=sess-pe-long&fallback=false" 2>/dev/null)
+LONG_HL=$(printf '%s\n' "$LONG_RESULT" | jq -r '.memories[0].headline // ""')
+LONG_LEN=$(printf '%s\n' "$LONG_HL" | jq -R 'length')
+if [ -n "$LONG_HL" ] && [ "$LONG_LEN" -le 80 ] && [ "$LONG_LEN" -gt 0 ]; then
+    echo -e "${GREEN}✓ PASS${NC}: 長いファイル名でも見出しが 80 文字以内で保存される（${LONG_LEN}文字）"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: 長いファイル名の記憶が保存されない／見出しが長い（len=$LONG_LEN）"
+    FAILED=$((FAILED + 1))
+fi
 echo "project_id: test-post-edit" > "$TEST_DIR/.isac.yaml"
 
 # テスト1c: 自動要約が有効なら、編集の記録は保存しない（作業の中身は自動要約が書く）
