@@ -27,7 +27,11 @@ HEADER = "## 📇 記憶の索引"
 _MEMORY_RE = re.compile(r"/memory/([^\s\"'/?|;&)><`]+)(?=[\s\"'?|;&)><`]|$)")
 _SEARCH_RE = re.compile(r"/search\?([^\s\"']+)")
 _SEARCH_ANY_RE = re.compile(r"/search(?![\w/-])")
-_DATA_QUERY_RE = re.compile(r"--data-urlencode[=\s]+[\"']?query=([^\"'\n]*)")
+_DATA_QUERY_RE = re.compile(
+    r"--data-urlencode[=\s]+(?:\"query=([^\"]*)\"|'query=([^']*)'|query=([^\s|;&)><`\"']*))"
+)
+# 記憶の呼び出しとみなすのは isac-curl / curl を呼ぶ Bash だけ（grep "/search" などは数えない）
+_CURL_RE = re.compile(r"(?<![\w-])(?:isac-)?curl(?![\w-])")
 _TOKEN_RE = re.compile(r"[0-9A-Za-z_-]+")
 
 
@@ -106,6 +110,8 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
                     continue
                 if typ == "assistant" and b.get("type") == "tool_use" and b.get("name") == "Bash":
                     cmd = (b.get("input") or {}).get("command") or ""
+                    if not _CURL_RE.search(cmd):
+                        continue
                     for m in _MEMORY_RE.finditer(cmd):
                         add(unquote(m.group(1)))
                     if _SEARCH_ANY_RE.search(cmd):
@@ -116,7 +122,7 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
                             if q:
                                 queries.append(q[0])
                         for dm in _DATA_QUERY_RE.finditer(cmd):
-                            queries.append(dm.group(1).strip())
+                            queries.append(next(g for g in dm.groups() if g is not None).strip())
                 elif typ == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in search_ids:
                     for tok in _TOKEN_RE.findall(_result_text(b.get("content"))):
                         add(tok)

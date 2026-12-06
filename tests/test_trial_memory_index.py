@@ -269,3 +269,17 @@ def test_parse_stream_all_searches_and_data_urlencode(I):
                  ("isac-curl -G http://x/search --data-urlencode query=abc", "abc")]:
         r = I.parse_stream([_tu("t", c), _tr("t", '{"id":"a1"}')], {"a1"})
         assert r["searched"] is True and r["queries"] == [q] and r["pulled_ids"] == ["a1"], c
+
+
+def test_parse_stream_unquoted_data_urlencode_stops_at_delimiters(I):
+    for c in ["isac-curl -G http://x/search --data-urlencode query=abc && echo done",
+              'isac-curl -G http://x/search --data-urlencode query=abc -H "X: y"',
+              "isac-curl -G http://x/search --data-urlencode query=abc | jq ."]:
+        assert I.parse_stream([_tu("t", c)], set())["queries"] == ["abc"], c
+
+
+def test_parse_stream_only_curl_commands_count(I):
+    lines = [_tu("t1", 'grep -rn "/search" docs'), _tr("t1", "docs/x.md: a1"),
+             _tu("t2", "cat x | grep /memory/a1")]
+    r = I.parse_stream(lines, {"a1"})
+    assert r["searched"] is False and r["pulled_ids"] == [] and r["queries"] == []
