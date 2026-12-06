@@ -131,7 +131,7 @@ isac/
 ├── templates/             # プロジェクトテンプレート
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
 ├── tests/                 # テストスイート
-└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定

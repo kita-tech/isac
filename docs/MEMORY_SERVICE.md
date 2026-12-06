@@ -700,6 +700,25 @@ python3 scripts/eval-context.py --save --compare        # 注入の評価で前�
 - 変えるのはカテゴリとタグだけ。前の版は `GET /memory/{id}/revisions` に残る。操作者は `X-ISAC-Actor: retag-memories`
   （自動要約の変更の集計には入らない）。印のタグ `decision-candidate` は残す。
 
+#### 自動要約の記憶の断片の整理（`scripts/prune-memory-fragments.py`）
+
+自動要約の指示に断片を書かない決まり（作業の記録・その時点の数字・経緯・リポジトリの内容の写し・未修正の既知の問題。
+[DESIGN_auto_summary.md](DESIGN_auto_summary.md) §8.14）を入れる前に書かれた記憶から、断片を取り除く。同じ決まり（`FRAGMENT_RULES`）で
+別の Claude に 1 件ずつ判定させ、残す（keep）・断片だけを削って書き直す（rewrite）・廃止する（deprecate）のどれかにする。
+
+```bash
+isac backup                                                      # まとめて変える前にバックアップ
+python3 scripts/prune-memory-fragments.py plan                   # 自動要約の記憶すべての案を作る（記憶は変えない）
+python3 scripts/prune-memory-fragments.py apply <案のファイル>    # 案を反映する（人が外したい項目は案のファイルから消してから）
+```
+
+- **2 段階**: `plan` が案をファイル（`~/.isac/prune/`。実データなので本人だけが読める）に書き、`apply` は人が見たその案をそのまま反映する。
+- **対象**: 自動要約の記憶（`source=auto-summary`）だけ。人が書いた記憶は、オプションでも対象にできない（原則 9 の例外 (3)）。
+  廃止済み・暫定・todo は飛ばす。`plan` の後で変わった記憶（版の番号が違う）と、自動要約が書いたものでない記憶は `apply` が飛ばす。
+- 書き直しは本文と要約だけを `PATCH` で変える（タグ・カテゴリ・key は変えない）。書き直した本文と要約は機密情報のフィルタに通し、
+  フィルタが動かなければその案は作らない。廃止は `PATCH /memory/{id}/deprecate`（論理削除。戻せる）。
+- 前の版は `GET /memory/{id}/revisions` に残る。操作者は `X-ISAC-Actor: prune-memory-fragments`（自動要約の変更の集計には入らない）。
+
 #### カテゴリ・タグの付け方
 
 ```

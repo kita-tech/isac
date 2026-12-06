@@ -241,7 +241,7 @@ if [ "${RUN_FULL}" = true ]; then
     echo ""
     echo "--- Memory Service を使うほかのテスト（認証なしで起動した Cloudflare 版に） ---"
     ISAC_TEST_URL="${URL}" MEMORY_SERVICE_URL="${URL}" pytest tests/test_auto_summary_worker.py tests/test_eval_context.py \
-        tests/test_retag_memories.py -q --tb=short -p no:cacheprovider || STATUS=1
+        tests/test_retag_memories.py tests/test_prune_memory_fragments.py -q --tb=short -p no:cacheprovider || STATUS=1
     for name in test_hooks test_integration test_todo; do
         LOG=$(mktemp)
         if MEMORY_SERVICE_URL="${URL}" bash "${SCRIPT_DIR}/${name}.sh" > "${LOG}" 2>&1; then
