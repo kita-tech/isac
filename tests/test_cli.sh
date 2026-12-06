@@ -502,6 +502,53 @@ else
     test_fail "素の curl のコマンドが残っている" "$RAW"
 fi
 
+# スキルの description は、いつ使うか（「〜ときに使う」）と、ユーザーが口にする言い回し（「…」）を含み、YAML として途中で切れない
+# （引用符で囲まない値では、空白の後の # からがコメント、": " が区切りとして読まれ、スキル一覧の説明が途中で切れるため）
+bad_skill_descriptions() {
+    local f desc
+    for f in "$@"; do
+        desc=$(sed -n '2,/^---$/{/^description:/{s/^description:[[:space:]]*//;p;q;};}' "$f")
+        if [ -z "$desc" ]; then echo "$f: description が無い"; continue; fi
+        case "$desc" in
+            '>'*|'|'*) echo "$f: description は 1 行で書く（> や | の複数行は検査できない）"; continue ;;
+            \"*\") printf '%s' "${desc:1:${#desc}-2}" | grep -q '"' && echo "$f: \" で囲んだ値の中に \" がある" ;;
+            \'*\') ;;
+            *) if printf '%s' "$desc" | grep -q -E '[[:space:]]#|:[[:space:]]|:$|^[]#[{}*&!%@`,?-]'; then echo "$f: 引用符なしの値に「 #」「: 」や YAML の記号がある"; fi ;;
+        esac
+        printf '%s' "$desc" | grep -q 'ときに使う' || echo "$f: いつ使うか（〜ときに使う）が無い"
+        printf '%s' "$desc" | grep -q '「[^」]*」' || echo "$f: ユーザーの言い回し（「…」）が無い"
+    done
+}
+BAD_DESC=$(bad_skill_descriptions "$SCRIPT_DIR"/.claude/skills/isac-*/SKILL.md)
+if [ -z "$BAD_DESC" ]; then
+    test_pass "isac スキルの description が、いつ使うかと言い回しを含み、YAML で途中で切れない"
+else
+    test_fail "isac スキルの description に足りないものがある" "$BAD_DESC"
+fi
+# 検査そのものが、切れる書き方・条件の無い書き方を見逃さない
+DESC_TMP=$(mktemp -d)
+printf -- '---\nname: a\ndescription: 「PR #12 を見て」と言ったときに使う。\n---\n' > "$DESC_TMP/hash.md"
+printf -- '---\nname: b\ndescription: 種類: 記憶。「残して」と言ったときに使う。\n---\n' > "$DESC_TMP/colon.md"
+printf -- '---\nname: c\ndescription: 記憶を管理します。\n---\n' > "$DESC_TMP/none.md"
+printf -- '---\nname: d\ndescription: "「PR #12 を見て」と言ったときに使う。"\n---\n' > "$DESC_TMP/quoted.md"
+printf -- '---\nname: e\n---\n# 本文\ndescription: 「x」と言ったときに使う。\n' > "$DESC_TMP/body.md"
+printf -- '---\nname: f\ndescription: 「残して」と言ったときに使う。手順:\n---\n' > "$DESC_TMP/tailcolon.md"
+printf -- "---\nname: g\ndescription: '「PR #12 を見て」と言ったときに使う。'\n---\n" > "$DESC_TMP/single.md"
+printf -- '---\nname: h\ndescription: >\n  「x」と言ったときに使う。\n---\n' > "$DESC_TMP/block.md"
+printf -- '---\nname: i\ndescription: "「"PR" を見て」と言ったときに使う。"\n---\n' > "$DESC_TMP/innerquote.md"
+DESC_OUT=$(bad_skill_descriptions "$DESC_TMP"/hash.md "$DESC_TMP"/colon.md "$DESC_TMP"/none.md "$DESC_TMP"/quoted.md "$DESC_TMP"/body.md \
+    "$DESC_TMP"/tailcolon.md "$DESC_TMP"/single.md "$DESC_TMP"/block.md "$DESC_TMP"/innerquote.md)
+if printf '%s\n' "$DESC_OUT" | grep -q 'hash.md: 引用符なし' && printf '%s\n' "$DESC_OUT" | grep -q 'colon.md: 引用符なし' \
+   && printf '%s\n' "$DESC_OUT" | grep -q 'none.md: いつ使うか' && printf '%s\n' "$DESC_OUT" | grep -q 'none.md: ユーザーの言い回し' \
+   && ! printf '%s\n' "$DESC_OUT" | grep -q '/quoted.md' && printf '%s\n' "$DESC_OUT" | grep -q 'body.md: description が無い' \
+   && printf '%s\n' "$DESC_OUT" | grep -q 'tailcolon.md: 引用符なし' && ! printf '%s\n' "$DESC_OUT" | grep -q 'single.md' \
+   && printf '%s\n' "$DESC_OUT" | grep -q 'block.md: description は 1 行' && printf '%s\n' "$DESC_OUT" | grep -q 'innerquote.md: " で囲んだ値の中'; then
+    test_pass "description の検査が、# や : で切れる値・中に \" のある値・複数行・条件の無い値・本文にだけある description を挙げ、引用符で囲んだ値は通す"
+else
+    test_fail "description の検査の自己確認" "$DESC_OUT"
+fi
+rm -rf "$DESC_TMP"
+
 # スキル・定義ファイルの保存（POST /store）のコード例は、category と tags をトップレベルで送る
 # （省略すると Memory Service が本文に出てくる語から推定し、主題とずれた分類が付くため）
 # コードブロック（``` で囲んだ範囲）の中の保存ごとに見る。保存は「/store の URL があり、同じ行か直前の行に POST がある」行から、
