@@ -283,3 +283,156 @@ def test_parse_stream_only_curl_commands_count(I):
              _tu("t2", "cat x | grep /memory/a1")]
     r = I.parse_stream(lines, {"a1"})
     assert r["searched"] is False and r["pulled_ids"] == [] and r["queries"] == []
+
+
+# ---- trial-memory-index.py（流す部分） ----
+
+import subprocess  # noqa: E402
+
+CASE = {"kind": "real", "name": "c1", "order": 0, "project_id": "isac", "prompt": "rc を起動したい", "session": "s1"}
+HEADLINES = {"a1": "rc の起動の注意", "b2": "別の話"}
+
+
+class _Stub:
+    """claude -p のスタブ。呼ばれた引数・環境・入力を覚える"""
+    def __init__(self, behaviors=None):
+        self.behaviors = list(behaviors or [])
+        self.calls = []
+        self.env = None
+
+    def __call__(self, cmd, **kw):
+        self.calls.append((cmd, kw))
+        self.env = kw.get("env")
+        b = self.behaviors.pop(0) if self.behaviors else None
+        if isinstance(b, Exception):
+            raise b
+        return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(LINES), stderr="")
+
+
+@pytest.fixture
+def R(I, tmp_path, monkeypatch):
+    """Memory Service を使わず、evaluate_case と http_json をスタブにした版"""
+    def fake_eval(base, case, *a, **k):
+        return {"name": case["name"], "kind": case["kind"], "prompt_key": "pk", "session": case["session"],
+                "order": case["order"], "expected": ["a1"], "stale": [], "provisional": [], "injected": ["a1"],
+                "missed": [], "in_top5": ["a1"], "in_search_top5": [], "ranks": {}, "tiers": {},
+                "injected_count": 1, "injected_ids": ["b2"], "search_ids": ["c3"], "total_tokens": 7,
+                "memories": {"b2": "x"}}
+    monkeypatch.setattr(I._ec, "evaluate_case", fake_eval)
+    monkeypatch.setattr(I._ec, "http_json", lambda m, u, b=None: (200, {"content": "本文 " + u.rsplit("/", 1)[-1]}))
+    monkeypatch.setattr(I._ec, "memory_url", lambda: "http://stub.invalid")
+    monkeypatch.setattr(I._ec, "EVAL_DIR", tmp_path / "eval")
+    monkeypatch.setattr(I._ec, "RESULTS_DIR", tmp_path / "eval" / "results")
+    return I
+
+
+def test_hook_settings_per_prompt_vs_session_start(I, tmp_path):
+    p = tmp_path / "t.txt"
+    assert "UserPromptSubmit" in I.hook_settings("idx-plain", p)["hooks"]
+    assert "UserPromptSubmit" in I.hook_settings("idx-strong", p)["hooks"]
+    assert "SessionStart" in I.hook_settings("idx-all", p)["hooks"]
+    assert str(p) in json.dumps(I.hook_settings("idx-all", p))
+
+
+def test_hook_settings_quotes_path_with_single_quote(I, tmp_path):
+    cmd = I.hook_settings("idx-plain", Path("/a/b'c/t.txt"))["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+    assert cmd == "cat '/a/b'\\''c/t.txt'"
+
+
+def test_claude_command_limits_tools_and_turns(I, tmp_path):
+    c = I.claude_command(tmp_path / "s.json")
+    assert c[:2] == ["claude", "-p"] and "stream-json" in c and "--verbose" in c
+    assert c[c.index("--max-turns") + 1] == "6" and c[c.index("--permission-mode") + 1] == "dontAsk"
+    assert c[c.index("--allowedTools") + 1:][:4] == ["Bash(isac-curl:*)", "Read", "Grep", "Glob"]
+    assert c[-1] == "--"
+
+
+def test_run_version_result_shape_matches_eval_context(R):
+    stub = _Stub()
+    r = R.run_version("idx-plain", [CASE], HEADLINES, run=stub)[0]
+    for k in ("name", "prompt_key", "session", "order", "injected_ids", "search_ids", "memories", "total_tokens"):
+        assert k in r
+    assert r["injected_ids"] == ["a1", "b2", "c3"]  # 引いた記憶（Bash の読み取りと検索結果）
+    assert r["offered_ids"] == ["b2"] and r["model"] == "claude-x"
+    assert r["total_tokens"] == 135 and r["searched"] is True and r["queries"] == ["rc mode"]
+    assert stub.env["ISAC_AUTO_SUMMARY_WORKER"] == "1"
+    assert stub.calls[0][1]["input"] == CASE["prompt"]
+    assert "本文 a1" in r["memories"]["a1"]
+
+
+def test_run_version_idx_all_offers_all_headline_ids(R):
+    r = R.run_version("idx-all", [CASE], HEADLINES, run=_Stub())[0]
+    assert r["offered_ids"] == ["a1", "b2"]
+
+
+def test_run_version_cleans_temp_files(R):
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(Path(cmd[cmd.index("--settings") + 1]))
+        assert seen[-1].exists()
+        return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(LINES), stderr="")
+
+    R.run_version("idx-plain", [CASE], HEADLINES, run=run)
+    assert not seen[0].exists() and not seen[0].parent.exists()
+
+
+def test_run_version_records_error_and_continues(R):
+    c2 = dict(CASE, name="c2", order=1)
+    stub = _Stub([subprocess.TimeoutExpired("claude", 300)])
+    res = R.run_version("idx-plain", [CASE, c2], HEADLINES, run=stub, jobs=1)
+    assert "error" in res[0] and res[0]["name"] == "c1" and "prompt_key" in res[0]
+    assert "error" not in res[1] and res[1]["name"] == "c2"
+
+
+def test_run_version_nonzero_exit_is_error(R):
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom")
+
+    r = R.run_version("idx-plain", [CASE], HEADLINES, run=run)[0]
+    assert "boom" in r["error"]
+
+
+def test_run_version_keeps_case_order_in_parallel(R):
+    cases = [dict(CASE, name=f"c{i}", order=i) for i in range(6)]
+    res = R.run_version("idx-plain", cases, HEADLINES, run=_Stub(), jobs=4)
+    assert [r["name"] for r in res] == [f"c{i}" for i in range(6)]
+
+
+def test_run_version_unknown_version_raises(R):
+    with pytest.raises(ValueError):
+        R.run_version("idx-x", [CASE], HEADLINES, run=_Stub())
+
+
+def test_report_metrics_work_on_trial_results(R):
+    res = R.run_version("idx-plain", [CASE], HEADLINES, run=_Stub())
+    ec = R._ec
+    m = ec.version_metrics(res, {"c1": {"a1"}}, {})
+    assert m["cases"] == 1 and m["recall"] == 1.0
+
+
+def test_main_saves_eval_shaped_file_readable_by_report(R, tmp_path, capsys):
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"cases": [CASE, dict(CASE, name="c2", order=1)]}))
+    hl = tmp_path / "h.json"
+    hl.write_text(json.dumps({"model": "m1", "instructions_sha": "abc", "headlines": HEADLINES}))
+    rc = R.main(["run", "--version", "idx-strong", "--limit", "1", "--cases", str(cases), "--headlines", str(hl)],
+                run=_Stub())
+    assert rc == 0
+    files = list(R._ec.RESULTS_DIR.glob("*.json"))
+    assert len(files) == 1 and stat.S_IMODE(files[0].stat().st_mode) == 0o600
+    data = json.loads(files[0].read_text())
+    for k in ("at", "cases_file", "label", "mode", "params", "results", "session_id", "summary"):
+        assert k in data
+    assert data["label"] == "idx-strong" and data["mode"] == "trial" and len(data["results"]) == 1
+    assert data["params"]["headlines_model"] == "m1" and data["params"]["instructions_sha"] == "abc"
+    # eval-context.py --report が読める（判定は無いので 2 で止まるが、読み込みの段階は通る）
+    R._ec.JUDGMENTS_FILE = tmp_path / "none.json"
+    R._ec.load_judgments = lambda path=None: {}
+    assert R._ec.report([files[0]], None, 0.05) in (0, 2)
+    assert "読めない" not in capsys.readouterr().err
+
+
+def test_main_bad_inputs_return_2(R, tmp_path):
+    assert R.main(["run", "--version", "idx-plain", "--cases", str(tmp_path / "no.json"),
+                   "--headlines", str(tmp_path / "no2.json")]) == 2

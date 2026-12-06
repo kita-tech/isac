@@ -3,15 +3,40 @@
 記憶の注入を「見出し＋ID」にする試作（使い捨て）: 索引の注入文の組み立てと、claude -p の
 stream-json から「引いた記憶」を読み取る関数。
 
-このファイルを読み込んでも副作用は無い（実行用の部分は後の Task で足す）。
+このファイルを読み込んでも副作用は無い（eval-context.py を読み込むだけ）。
+
+使い方（先に scripts/trial-memory-headlines.py で ~/.isac/eval/headlines.json を作っておく）:
+  python3 scripts/trial-memory-index.py run --version idx-plain [--limit N] [--jobs 4]
+    [--cases FILE] [--headlines FILE]
+結果は eval-context.py --save と同じ形（label = 版の名前、mode = "trial"）で ~/.isac/eval/results/ に残る。
 """
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import json
+import os
 import re
-from typing import Any
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
+
+_spec = importlib.util.spec_from_file_location("eval_context_for_index", Path(__file__).resolve().parent / "eval-context.py")
+_ec = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ec)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CLAUDE_TIMEOUT = 300    # claude -p 1 回の時間切れ（秒）
+MAX_TURNS = 6
+ALLOWED_TOOLS = ["Bash(isac-curl:*)", "Read", "Grep", "Glob"]
 
 VERSIONS = ("idx-plain", "idx-strong", "idx-all")
 
@@ -128,3 +153,118 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
                         add(tok)
     return {"pulled_ids": pulled, "searched": searched, "queries": queries,
             "model": model, "tokens": tokens, "turns": turns}
+
+
+def hook_settings(version: str, text_path: Path) -> dict:
+    """索引の文（text_path）を cat で注入するフックだけの settings。
+    idx-plain / idx-strong は毎プロンプト（UserPromptSubmit）、idx-all はセッション開始（SessionStart）に入れる"""
+    event = "SessionStart" if version == "idx-all" else "UserPromptSubmit"
+    cmd = "cat '" + str(text_path).replace("'", "'\\''") + "'"
+    return {"hooks": {event: [{"hooks": [{"type": "command", "command": cmd}]}]}}
+
+
+def claude_command(settings_path: Path) -> list[str]:
+    """claude -p の引数。--allowedTools は可変長なので最後に置き、-- で閉じる（プロンプトは標準入力）"""
+    return ["claude", "-p", "--settings", str(settings_path), "--permission-mode", "dontAsk",
+            "--output-format", "stream-json", "--verbose", "--max-turns", str(MAX_TURNS),
+            "--allowedTools", *ALLOWED_TOOLS, "--"]
+
+
+def _run_case(version: str, case: dict, headlines: dict[str, str], base: str, run: Callable) -> dict:
+    """1 ケースを流す。/context の評価の結果を、引いた記憶などで上書きして返す"""
+    r = _ec.evaluate_case(base, case)
+    if "error" in r:
+        return r
+    ctx_ids = list(r.get("injected_ids") or [])
+    offered = list(headlines) if version == "idx-all" else ctx_ids
+    known = set(headlines) | set(ctx_ids) | set(r.get("search_ids") or [])
+    tmp = Path(tempfile.mkdtemp(prefix="trial-index-"))
+    try:
+        os.chmod(tmp, 0o700)
+        text_path, settings_path = tmp / "index.txt", tmp / "settings.json"
+        text_path.write_text(build_index_text(version, offered, headlines, base), encoding="utf-8")
+        settings_path.write_text(json.dumps(hook_settings(version, text_path)), encoding="utf-8")
+        env = dict(os.environ, ISAC_AUTO_SUMMARY_WORKER="1")
+        p = run(claude_command(settings_path), input=case["prompt"], capture_output=True, text=True,
+                env=env, cwd=str(REPO_ROOT), timeout=CLAUDE_TIMEOUT)
+        if p.returncode != 0:
+            raise RuntimeError(f"claude -p が失敗した（終了コード {p.returncode}）: {(p.stderr or '')[-300:]}")
+        parsed = parse_stream((p.stdout or "").splitlines(), known)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    memories = dict(r.get("memories") or {})
+    for mid in parsed["pulled_ids"]:
+        code, m = _ec.http_json("GET", f"{base}/memory/{urllib.parse.quote(mid)}")
+        if code == 200 and isinstance(m, dict):
+            memories[mid] = m.get("content") or ""
+    r.update({"injected_ids": parsed["pulled_ids"], "offered_ids": offered, "model": parsed["model"],
+              "searched": parsed["searched"], "queries": parsed["queries"],
+              "total_tokens": parsed["tokens"], "memories": memories})
+    return r
+
+
+def run_version(version: str, cases: list[dict], headlines: dict[str, str],
+                run: Callable = subprocess.run, jobs: int = 4) -> list[dict]:
+    """版 1 つを全ケースで流す（並列。結果はケースの順）。1 ケースの失敗は "error" に残して続ける"""
+    if version not in VERSIONS:
+        raise ValueError(f"知らない版: {version}")
+    base = _ec.memory_url()
+
+    def one(case: dict) -> dict:
+        try:
+            return _run_case(version, case, headlines, base, run)
+        except Exception as e:  # noqa: BLE001 1 ケースの失敗で全体を止めない（時間切れ・起動失敗など）
+            return {"name": case.get("name", ""), "prompt_key": _ec.prompt_key(case.get("prompt", "")),
+                    "session": case.get("session", ""), "order": case.get("order", 0),
+                    "error": f"{type(e).__name__}: {e}"}
+
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
+        return list(ex.map(one, cases))
+
+
+def save_results(version: str, results: list[dict], cases_file: Path, params: dict) -> Path:
+    """eval-context.py --save と同じ形で結果を残す（ファイルは 600）"""
+    out = {"at": datetime.now().isoformat(timespec="seconds"), "label": version, "mode": "trial",
+           "cases_file": str(cases_file), "session_id": None, "params": params,
+           "summary": _ec.summarize(results), "results": results}
+    _ec.private_dir(_ec.RESULTS_DIR)
+    os.chmod(_ec.EVAL_DIR, 0o700)
+    path = _ec.save_path(version)
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.chmod(path, 0o600)
+    return path
+
+
+def main(argv: list[str], run: Callable = subprocess.run) -> int:
+    """run サブコマンド: 版を流して結果を保存する"""
+    ap = argparse.ArgumentParser(description="記憶の索引の試作を流す")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    rp = sub.add_parser("run", help="版を流して結果を保存する")
+    rp.add_argument("--version", required=True, choices=VERSIONS)
+    rp.add_argument("--limit", type=int, help="先頭の N ケースだけ流す")
+    rp.add_argument("--jobs", type=int, default=4)
+    rp.add_argument("--cases", type=Path, default=None)
+    rp.add_argument("--headlines", type=Path, default=None)
+    args = ap.parse_args(argv)
+    cases_file = args.cases or _ec.DEFAULT_CASES
+    headlines_file = args.headlines or (_ec.EVAL_DIR / "headlines.json")
+    try:
+        cases = json.loads(cases_file.read_text(encoding="utf-8"))["cases"]
+        hl = json.loads(headlines_file.read_text(encoding="utf-8"))
+        headlines = hl["headlines"]
+    except (OSError, ValueError, KeyError) as e:
+        print(f"ケースか見出しを読めない（{e}）", file=sys.stderr)
+        return 2
+    if args.limit is not None:
+        cases = cases[:max(0, args.limit)]
+    results = run_version(args.version, cases, headlines, run=run, jobs=args.jobs)
+    params = {"headlines_model": hl.get("model"), "instructions_sha": hl.get("instructions_sha"),
+              "jobs": args.jobs, "limit": args.limit}
+    path = save_results(args.version, results, cases_file, params)
+    errors = sum(1 for r in results if "error" in r)
+    print(f"{args.version}: {len(results)} ケース（エラー {errors}）。保存: {path}")
+    return 0 if errors == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
