@@ -84,7 +84,8 @@ export function validateMemoryForm(form: MemoryForm, mode: 'create' | 'edit', or
   const contentChanged = !!base && form.content !== base.content;
   const headlineRequired = (form.type !== 'todo') && (!base || contentChanged);
   if (!headline) {
-    if (headlineRequired) errors.push('見出しを入力してください');
+    if (base && (base.headline ?? '').trim() !== '') errors.push('見出しは空にできません');
+    else if (headlineRequired) errors.push('見出しを入力してください');
   } else if (!base || contentChanged || headline !== (base.headline ?? '').trim()) {
     if (/[\r\n]/.test(headline)) errors.push('見出しに改行は使えません');
     else if (len(headline) > MAX_HEADLINE_LENGTH) errors.push(`見出しは ${MAX_HEADLINE_LENGTH} 文字までです`);

@@ -121,6 +121,11 @@ describe('見出し（headline）の検査', () => {
     expect(validateMemoryForm({ ...f, headline: 'あ'.repeat(81) }, 'edit', memory)).toEqual(['見出しは 80 文字までです']);
     expect(validateMemoryForm({ ...f, headline: 'あ'.repeat(80) }, 'edit', memory)).toEqual([]);
   });
+  test('編集: 見出しのある記憶の見出しを空にするとエラー（本文を変えなくても。todo でも）', () => {
+    const f = formFromMemory(memory);
+    expect(validateMemoryForm({ ...f, headline: ' ' }, 'edit', memory)).toEqual(['見出しは空にできません']);
+    expect(validateMemoryForm({ ...f, type: 'todo', headline: '' }, 'edit', { ...memory, type: 'todo' })).toEqual(['見出しは空にできません']);
+  });
   test('編集: 本文を変えて見出しを消すとエラー。本文を変えなければ空でもよい', () => {
     const f = formFromMemory(memory);
     expect(validateMemoryForm({ ...f, content: '新', headline: '' }, 'edit', memory)).toEqual(['見出しを入力してください']);
