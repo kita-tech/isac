@@ -221,6 +221,46 @@ class TestPlan:
         assert not (B.PLAN_DIR).exists() or not list(B.PLAN_DIR.glob("plan-*.json"))
 
 
+class TestFetchMemories:
+    def paged(self, B, monkeypatch, sizes):
+        calls = []
+
+        def fake(method, url, body=None):
+            calls.append(url)
+            n = sizes[len(calls) - 1]
+            start = (len(calls) - 1) * B.PAGE
+            return {"memories": [mem(f"m{start + i}") for i in range(n)]}
+
+        monkeypatch.setattr(B, "http_json", fake)
+        return calls
+
+    def test_search_pages_until_short_page(self, B, monkeypatch, capsys):
+        calls = self.paged(B, monkeypatch, [100, 100, 0])
+        out = B.fetch_memories("http://stub.invalid", None)
+        assert len(out) == 200 and len(calls) == 3
+        assert "offset=0" in calls[0] and "offset=100" in calls[1] and "offset=200" in calls[2]
+        assert "query=%2A" in calls[0] or "query=*" in calls[0]
+        assert "警告" not in capsys.readouterr().err
+
+    def test_search_limit_warns(self, B, monkeypatch, capsys):
+        calls = self.paged(B, monkeypatch, [100] * 60)
+        out = B.fetch_memories("http://stub.invalid", None)
+        assert len(out) == 5000 and len(calls) == 50          # 5000 件で止める（それより先は /search が返さない）
+        err = capsys.readouterr().err
+        assert "警告" in err and "--project" in err
+
+    def test_just_under_limit_does_not_warn(self, B, monkeypatch, capsys):
+        self.paged(B, monkeypatch, [100] * 49 + [99])
+        assert len(B.fetch_memories("http://stub.invalid", None)) == 4999
+        assert "警告" not in capsys.readouterr().err
+
+    def test_export_when_project(self, B, monkeypatch):
+        calls = []
+        monkeypatch.setattr(B, "http_json", lambda m, u, b=None: calls.append(u) or {"memories": [mem("a")]})
+        assert [m["id"] for m in B.fetch_memories("http://stub.invalid", "p q")] == ["a"]
+        assert calls == ["http://stub.invalid/export/p%20q"]
+
+
 class TestFromTrial:
     def write_trial(self, tmp_path, headlines, sha):
         path = tmp_path / "headlines.json"
@@ -285,6 +325,28 @@ def write_plan(tmp_path, items, url="http://stub.invalid"):
 
 
 class TestApply:
+    def test_rechecks_todo_and_provisional(self, B, tmp_path, monkeypatch, capsys):
+        svc = FakeService([mem("t", type="todo"), mem("pv", provisional=True)])
+        monkeypatch.setattr(B, "http_json", svc)
+        plan = write_plan(tmp_path, [{"id": "t", "headline": "手で足した todo", "content_head": ""},
+                                     {"id": "pv", "headline": "手で足した暫定", "content_head": ""}])
+        assert B.main(["apply", str(plan)]) == 0
+        assert not [c for c in svc.calls if c[0] == "PATCH"]
+        assert "反映 0 件・飛ばした 2 件・失敗 0 件" in capsys.readouterr().out
+
+    def test_non_json_response_is_a_failure(self, B, tmp_path, monkeypatch, capsys):
+        def fake(method, url, body=None):
+            if url.endswith("/a") and method == "GET":
+                raise json.JSONDecodeError("Expecting value", "<html>", 0)
+            if url.endswith("/b") and method == "PATCH":
+                raise ValueError("JSON ではない")
+            return mem(url.rsplit("/", 1)[1])
+
+        monkeypatch.setattr(B, "http_json", fake)
+        plan = write_plan(tmp_path, [{"id": i, "headline": f"{i} の見出し", "content_head": ""} for i in ("a", "b", "c")])
+        assert B.main(["apply", str(plan)]) == 1                   # 途中で止まらず、最後まで数える
+        assert "反映 1 件・飛ばした 0 件・失敗 2 件" in capsys.readouterr().out
+
     def test_sends_only_headline_and_skips_existing(self, B, tmp_path, monkeypatch, capsys):
         svc = FakeService([mem("a"), mem("b", headline="人が付けた見出し"), mem("dep", deprecated=True)])
         monkeypatch.setattr(B, "http_json", svc)

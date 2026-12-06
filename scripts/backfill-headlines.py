@@ -17,7 +17,9 @@ docs/superpowers/specs/2026-12-07-memory-headline-design.md「既存の記憶に
 何度流してもよい（見出しの無い記憶だけが対象。apply も、すでに見出しのある記憶は飛ばす）。
 
 記憶は、--project を付けると GET /export/{project}（そのプロジェクトと全体共有の記憶。廃止済み・期限切れ・暫定を含まない）
-から、付けないと GET /search（query=*。すべてのプロジェクト）から取る。
+から、付けないと GET /search（query=*。すべてのプロジェクト）から取る。/search は重要度の高い順に 5,000 件
+（SEARCH_MAX_CANDIDATES）までしか返さず、再実行しても同じ 5,000 件になる。5,000 件に達したら警告を出すので、
+そのときは --project でプロジェクトごとに流すこと。
 
 --from-trial には、試作（scripts/trial-memory-headlines.py）が書いた ~/.isac/eval/headlines.json を渡せる。
 今と同じ指示（instructions_sha が同じ）で作った見出しだけを、作り直さずに案に使う（読めない見出しは作り直す）。
@@ -56,6 +58,7 @@ BATCH_SIZE = 20                # claude -p 1 回に渡す記憶の件数
 MAX_TEXT = 4000                # 見出し役に見せる本文の長さ（文字）
 CONTENT_HEAD = 200             # 案のファイルに残す本文の先頭（人が確かめるため）
 PAGE = 100                     # /search の limit の上限
+SEARCH_MAX = 5000              # /search が候補に取る記憶の上限（Memory Service の SEARCH_MAX_CANDIDATES。これを超える分は offset でも取れない）
 PLAN_DIR = Path(os.environ.get("ISAC_GLOBAL_DIR", str(Path.home() / ".isac"))) / "headlines"
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -93,7 +96,7 @@ def http_json(method: str, url: str, body: dict | None = None) -> dict:
     return _W.http_json(method, url, body)
 
 
-def describe_error(err: OSError) -> str:
+def describe_error(err: Exception) -> str:
     """Memory Service の呼び出しの失敗を短く（HTTP の状態、または接続・タイムアウトの種類）"""
     return f"HTTP {err.code}" if isinstance(err, urllib.error.HTTPError) else f"{type(err).__name__}: {str(err)[:80]}"
 
@@ -142,9 +145,13 @@ def fetch_memories(url: str, project: str | None) -> list[dict]:
         params = {"query": "*", "limit": PAGE, "offset": offset}
         page = http_json("GET", f"{url}/search?{urllib.parse.urlencode(params)}").get("memories", [])
         out += page
-        if len(page) < PAGE:
-            return out
+        if len(page) < PAGE or len(out) >= SEARCH_MAX:
+            break
         offset += PAGE
+    if len(out) >= SEARCH_MAX:
+        print(f"警告: /search は {SEARCH_MAX} 件までしか返さないので、すべての記憶を取れていないかもしれない"
+              "（再実行しても同じ記憶になる）。--project でプロジェクトごとに流すこと", file=sys.stderr)
+    return out
 
 
 def claude_command() -> list[str]:
@@ -340,7 +347,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
         mem_url = f"{url}/memory/{urllib.parse.quote(memory_id, safe='')}"
         try:
             current = http_json("GET", mem_url)
-        except OSError as err:   # HTTP のエラーのほか、接続できない・タイムアウトも（1 件の失敗で全体を止めない）
+        except (OSError, ValueError) as err:   # HTTP のエラーのほか、接続できない・タイムアウトも（1 件の失敗で全体を止めない）
             counts["failed"] += 1
             print(f"✗ {memory_id}: 取得できない（{describe_error(err)}）")
             continue
@@ -348,14 +355,17 @@ def cmd_apply(args: argparse.Namespace) -> int:
             counts["skipped"] += 1
             print(f"⏭  {memory_id}: すでに見出しがある")
             continue
-        if current.get("deprecated"):
+        # 案を手で直した場合に備えて、plan と同じ対象外の記憶をもう一度確かめる
+        reason = ("廃止済み" if current.get("deprecated") else "todo（見出しを使わない）" if current.get("type") == "todo"
+                  else "暫定（ワーカーが見出し付きで書く）" if current.get("provisional") else None)
+        if reason:
             counts["skipped"] += 1
-            print(f"⏭  {memory_id}: 廃止済み")
+            print(f"⏭  {memory_id}: {reason}")
             continue
         try:
             http_json("PATCH", mem_url, {"headline": headline})   # 見出しだけを送る（本文を送ると本文の変更になる）
             counts["updated"] += 1
-        except OSError as err:
+        except (OSError, ValueError) as err:
             counts["failed"] += 1
             print(f"✗ {memory_id}: 更新できない（{describe_error(err)}）")
     print(f"反映 {counts['updated']} 件・飛ばした {counts['skipped']} 件・失敗 {counts['failed']} 件")
