@@ -65,18 +65,6 @@ DISALLOWED_TOOLS = [
     "Bash(isac-curl *-d'*)", "Bash(isac-curl *-d\"*)", "Bash(isac-curl *-d@*)", "Bash(isac-curl *-d{*)",
     "Bash(isac-curl -d'*)", "Bash(isac-curl -d\"*)", "Bash(isac-curl -d@*)", "Bash(isac-curl -d{*)",
 ]
-ALLOWED_TOOLS = [
-    "Bash(isac-curl * -X *)", "Bash(isac-curl * --request *)", "Bash(isac-curl * -d *)",
-    "Bash(isac-curl * --data *)", "Bash(isac-curl * --data-raw *)", "Bash(isac-curl * --json *)",
-    "Bash(isac-curl * -F *)", "Bash(isac-curl * --form *)",
-    # フラグが先頭に来る形（* が空に当たらない場合に備える）
-    "Bash(isac-curl -X *)", "Bash(isac-curl --request *)", "Bash(isac-curl -d *)",
-    "Bash(isac-curl --data *)", "Bash(isac-curl --data-raw *)", "Bash(isac-curl --json *)",
-    "Bash(isac-curl -F *)", "Bash(isac-curl --form *)",
-    # 値をくっつけた形
-    "Bash(isac-curl *-XPOST*)", "Bash(isac-curl *-XPATCH*)", "Bash(isac-curl *-XDELETE*)",
-    "Bash(isac-curl *--data=*)",
-]
 ALLOWED_TOOLS = ["Bash(isac-curl:*)", "Read", "Grep", "Glob"]
 
 VERSIONS = ("idx-plain", "idx-strong", "idx-all")
