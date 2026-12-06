@@ -706,7 +706,7 @@ def test_main_empty_project_writes_empty_file_and_returns_0(H, tmp_path, monkeyp
 def test_allowed_tools_exact_and_new_denials(I):
     assert I.ALLOWED_TOOLS == ["Bash", "Read", "Grep", "Glob"]
     for t in ("python", "python3", "node", "npx", "npm", "wget", "nc", "ssh", "scp", "docker", "sqlite3",
-              "isac", "bash", "sh", "zsh", "eval", "sudo", "perl", "ruby"):
+              "isac", "bash", "sh", "zsh", "eval", "sudo", "perl", "ruby", "env", "xargs", "command", "exec"):
         assert f"Bash({t}:*)" in I.DISALLOWED_TOOLS, t
 
 

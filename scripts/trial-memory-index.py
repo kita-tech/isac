@@ -70,6 +70,8 @@ DISALLOWED_TOOLS = [
     "Bash(wget:*)", "Bash(nc:*)", "Bash(ssh:*)", "Bash(scp:*)", "Bash(docker:*)", "Bash(sqlite3:*)",
     "Bash(isac:*)", "Bash(bash:*)", "Bash(sh:*)", "Bash(zsh:*)", "Bash(eval:*)", "Bash(sudo:*)",
     "Bash(perl:*)", "Bash(ruby:*)",
+    # 別のコマンドを包んで動かす形（env curl ... などで上の禁止をくぐらないように）
+    "Bash(env:*)", "Bash(xargs:*)", "Bash(command:*)", "Bash(exec:*)",
 ]
 # /isac-memory スキルのコマンドは複数行（cd・変数代入・isac-curl）なので Bash(isac-curl:*) では通らない。
 # Bash 全体を許し、上の禁止で書き込みを止める
@@ -273,7 +275,7 @@ def parse_stream(lines: list[str], known_ids: set[str]) -> dict:
 
 def hook_settings(version: str, text_path: Path) -> dict:
     """索引の文（text_path）を cat で注入するフックだけの settings。
-    idx-plain / idx-strong は毎プロンプト（UserPromptSubmit）、idx-all はセッション開始（SessionStart）に入れる"""
+    idx-all はセッション開始（SessionStart）、ほか（idx-plain・idx-strong・idx-must）は毎プロンプト（UserPromptSubmit）に入れる"""
     event = "SessionStart" if version == "idx-all" else "UserPromptSubmit"
     cmd = "cat '" + str(text_path).replace("'", "'\\''") + "'"
     return {"hooks": {event: [{"hooks": [{"type": "command", "command": cmd}]}]}}
