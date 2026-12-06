@@ -411,7 +411,7 @@ def test_report_metrics_work_on_trial_results(R):
     assert m["cases"] == 1 and m["recall"] == 1.0
 
 
-def test_main_saves_eval_shaped_file_readable_by_report(R, tmp_path, capsys):
+def test_main_saves_eval_shaped_file_readable_by_report(R, tmp_path, capsys, monkeypatch):
     cases = tmp_path / "cases.json"
     cases.write_text(json.dumps({"cases": [CASE, dict(CASE, name="c2", order=1)]}))
     hl = tmp_path / "h.json"
@@ -427,8 +427,8 @@ def test_main_saves_eval_shaped_file_readable_by_report(R, tmp_path, capsys):
     assert data["label"] == "idx-strong" and data["mode"] == "trial" and len(data["results"]) == 1
     assert data["params"]["headlines_model"] == "m1" and data["params"]["instructions_sha"] == "abc"
     # eval-context.py --report が読める（判定は無いので 2 で止まるが、読み込みの段階は通る）
-    R._ec.JUDGMENTS_FILE = tmp_path / "none.json"
-    R._ec.load_judgments = lambda path=None: {}
+    monkeypatch.setattr(R._ec, "JUDGMENTS_FILE", tmp_path / "none.json")
+    monkeypatch.setattr(R._ec, "load_judgments", lambda path=None: {})
     assert R._ec.report([files[0]], None, 0.05) in (0, 2)
     assert "読めない" not in capsys.readouterr().err
 
@@ -436,3 +436,25 @@ def test_main_saves_eval_shaped_file_readable_by_report(R, tmp_path, capsys):
 def test_main_bad_inputs_return_2(R, tmp_path):
     assert R.main(["run", "--version", "idx-plain", "--cases", str(tmp_path / "no.json"),
                    "--headlines", str(tmp_path / "no2.json")]) == 2
+
+
+def test_claude_command_disallows_writes_before_allowed_tools(I, tmp_path):
+    c = I.claude_command(tmp_path / "s.json")
+    i = c.index("--disallowedTools")
+    assert i < c.index("--allowedTools")
+    assert "Bash(isac-curl * -X *)" in c and "Bash(isac-curl * --data *)" in c
+    assert not any("data-urlencode" in x for x in c[i:c.index("--allowedTools")])
+
+
+def test_run_version_recomputes_hit_fields_from_pulled(R):
+    def run(cmd, **kw):  # 何も引かない
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"type": "system", "subtype": "init", "model": "m"}), stderr="")
+
+    r = R.run_version("idx-plain", [CASE], HEADLINES, run=run)[0]  # /context は b2 を注入、期待は a1
+    assert r["injected_ids"] == [] and r["injected"] == [] and r["injected_count"] == 0
+    assert r["missed"] == ["a1"] and r["in_top5"] == [] and r["ranks"] == {}
+
+
+def test_run_version_hit_fields_when_expected_pulled(R):
+    r = R.run_version("idx-plain", [CASE], HEADLINES, run=_Stub())[0]
+    assert r["injected"] == ["a1"] and r["missed"] == [] and r["ranks"] == {"a1": 1} and r["injected_count"] == 3

@@ -36,6 +36,13 @@ _spec.loader.exec_module(_ec)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLAUDE_TIMEOUT = 300    # claude -p 1 回の時間切れ（秒）
 MAX_TURNS = 6
+# 共有の記憶への書き込み（POST・PATCH など）になる isac-curl の形。パターンで止めるだけで、安全の境界ではない
+# （--data-urlencode は -G の GET 検索に使うので止めない）
+DISALLOWED_TOOLS = [
+    "Bash(isac-curl * -X *)", "Bash(isac-curl * --request *)", "Bash(isac-curl * -d *)",
+    "Bash(isac-curl * --data *)", "Bash(isac-curl * --data-raw *)", "Bash(isac-curl * --json *)",
+    "Bash(isac-curl * -F *)", "Bash(isac-curl * --form *)",
+]
 ALLOWED_TOOLS = ["Bash(isac-curl:*)", "Read", "Grep", "Glob"]
 
 VERSIONS = ("idx-plain", "idx-strong", "idx-all")
@@ -167,6 +174,7 @@ def claude_command(settings_path: Path) -> list[str]:
     """claude -p の引数。--allowedTools は可変長なので最後に置き、-- で閉じる（プロンプトは標準入力）"""
     return ["claude", "-p", "--settings", str(settings_path), "--permission-mode", "dontAsk",
             "--output-format", "stream-json", "--verbose", "--max-turns", str(MAX_TURNS),
+            "--disallowedTools", *DISALLOWED_TOOLS,
             "--allowedTools", *ALLOWED_TOOLS, "--"]
 
 
@@ -197,7 +205,14 @@ def _run_case(version: str, case: dict, headlines: dict[str, str], base: str, ru
         code, m = _ec.http_json("GET", f"{base}/memory/{urllib.parse.quote(mid)}")
         if code == 200 and isinstance(m, dict):
             memories[mid] = m.get("content") or ""
-    r.update({"injected_ids": parsed["pulled_ids"], "offered_ids": offered, "model": parsed["model"],
+    pulled = parsed["pulled_ids"]
+    live = [m for m in r.get("expected") or [] if m not in (r.get("stale") or []) and m not in (r.get("provisional") or [])]
+    # /context の選び方ではなく、モデルが引いた記憶で測り直す（summarize がこの試作の結果を表すように）
+    r.update({"injected": [m for m in live if m in pulled], "missed": [m for m in live if m not in pulled],
+              "in_top5": [m for m in live if m in pulled[:_ec.TOP_K]],
+              "ranks": {m: pulled.index(m) + 1 for m in live if m in pulled}, "tiers": {},
+              "injected_count": len(pulled)})
+    r.update({"injected_ids": pulled, "offered_ids": offered, "model": parsed["model"],
               "searched": parsed["searched"], "queries": parsed["queries"],
               "total_tokens": parsed["tokens"], "memories": memories})
     return r
