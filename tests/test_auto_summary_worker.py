@@ -1028,13 +1028,39 @@ class TestSummaryInstructions:
         日付の形（YYYY-MM-DD）と「今日の日付」で示す"""
         import re
         assert re.findall(r"\d{4}-\d{1,2}-\d{1,2}|\d{4}年|\d{4}/\d|\d{1,2}月\d{1,2}日|\d{1,2}/\d{1,2}", W.INSTRUCTIONS) == []
-        assert "（YYYY-MM-DD 時点）" in W.INSTRUCTIONS and "今日の日付を添えて" in W.INSTRUCTIONS
         # 会話の記録の中の日付はそのまま渡る（指示だけを見ている）
         assert "2026-12-01" in W.build_prompt("user: 2026-12-01 に決めた", {}, "p", final=False)
 
     def test_retag_does_not_get_planning_rule(self, W):
         """付け直し（scripts/retag-memories.py）と共有する分類・タグの説明には、要約だけの決まりを混ぜない"""
         assert "企画段階" not in W.CATEGORY_RULES + W.TAG_RULES
+
+
+class TestFragmentRules:
+    """断片（作業の記録・その時点の数字・経緯・リポジトリの写し・未修正の既知の問題）を書かない決まり
+    （docs/DESIGN_auto_summary.md §8.14）。決まりが実際に効くかは §8.14 の実機での比較"""
+
+    def test_rules_cover_five_types(self, W):
+        r = W.FRAGMENT_RULES
+        for phrase in ("やった作業の記録", "前後の差", "経緯", "言い直さない", "未修正"):
+            assert phrase in r, phrase
+        # 例外: 「X はしない（理由）」という結論・場所を指すこと・出典の PR 番号は書いてよい
+        assert "X はしない" in r and "詳しくは docs/" in r and "(PR #" in r
+        assert r.count("×") >= 5 and r.count("○") >= 5   # 型ごとに例がある
+
+    def test_instructions_include_rules_once(self, W):
+        assert W.INSTRUCTIONS.count(W.FRAGMENT_RULES) == 1
+        prompt = W.build_prompt("user: x", {}, "p", final=True)
+        assert prompt.index(W.FRAGMENT_RULES) < prompt.index("<transcript>")
+
+    def test_no_permission_for_known_issues(self, W):
+        """未修正の既知の問題を「（日付）時点」で書いてよいという古い文が残っていない（型 5 と食い違う）"""
+        assert "時点）" not in W.INSTRUCTIONS
+        assert "既知の問題は上の書き方で" not in W.INSTRUCTIONS
+        assert "案がある。未実装" not in W.INSTRUCTIONS
+
+    def test_rules_not_in_retag_rules(self, W):
+        assert "未修正" not in W.CATEGORY_RULES + W.TAG_RULES
 
 
 class TestConfigValues:
