@@ -1709,7 +1709,7 @@ chmod +x "$CLAUDE_STUB/claude"
 STUB_PROJ="$TEST_DIR/stub-init-proj"
 mkdir -p "$STUB_PROJ"
 (cd "$STUB_PROJ" && PATH="$CLAUDE_STUB:$PATH" isac_cli init test-stub-home --yes > /dev/null 2>&1)
-if [ -s "$CLAUDE_STUB/homes" ] && ! grep -qvx "$TEST_DIR/cli-home" "$CLAUDE_STUB/homes"; then
+if [ -s "$CLAUDE_STUB/homes" ] && ! grep -qvxF "$TEST_DIR/cli-home" "$CLAUDE_STUB/homes"; then
     echo -e "${GREEN}✓ PASS${NC}: isac init の claude は一時的な HOME で動く（本物の ~/.claude.json に触れない）"
     PASSED=$((PASSED + 1))
 else

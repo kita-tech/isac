@@ -21,8 +21,11 @@ declare -i FAILED=0
 
 # 環境変数
 # 接続先は ISAC_TEST_URL だけで決める（MEMORY_SERVICE_URL を見ると、本番に向けている人のテストが本番に書き込む。tests/_isolate.sh）
+# ~/.isac とキーの環境変数も使わない（今は curl だけだが、フックや isac-curl を呼ぶようになっても本物のキーを送らないように）
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_isolate.sh"
-MEMORY_URL="$(isac_test_url)"
+ISO_DIR=$(mktemp -d)
+isac_test_isolate "$ISO_DIR"
+MEMORY_URL="$MEMORY_SERVICE_URL"
 PROJECT_ID="test-todo-$$"
 USER_EMAIL="test-user-$$@example.com"
 
@@ -61,6 +64,7 @@ assert_greater_than() {
 
 # クリーンアップ関数
 cleanup() {
+    rm -rf "$ISO_DIR"
     echo ""
     echo -e "${YELLOW}クリーンアップ中...${NC}"
     # テストで作成したtodoを削除

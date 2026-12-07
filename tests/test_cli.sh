@@ -548,11 +548,15 @@ else
 fi
 rm -rf "$ISO_DIR"
 # シェルのテストは、接続先を MEMORY_SERVICE_URL から決めない（本番に向けている人のテストが本番に書き込むため）
-RAW=$(grep -n 'MEMORY_SERVICE_URL:-' "$SCRIPT_DIR"/tests/test_hooks.sh "$SCRIPT_DIR"/tests/test_integration.sh "$SCRIPT_DIR"/tests/test_todo.sh || true)
+# （${MEMORY_SERVICE_URL:-…}・${MEMORY_SERVICE_URL-…}・${MEMORY_SERVICE_URL:=…} などの既定つきの読み方と、
+#   シェルのテストを流す側が MEMORY_SERVICE_URL で接続先を渡す書き方の、どちらも残っていない）
+RAW=$(grep -n -E '\$\{MEMORY_SERVICE_URL:?[-=]' "$SCRIPT_DIR"/tests/test_hooks.sh "$SCRIPT_DIR"/tests/test_integration.sh "$SCRIPT_DIR"/tests/test_todo.sh || true)
+RAW="$RAW$(grep -n -E 'MEMORY_SERVICE_URL=[^ ]* +bash .*(test_hooks|test_integration|test_todo|\$\{name\})' "$SCRIPT_DIR"/tests/*.sh || true)"
 MISSING=""
-for f in test_hooks.sh test_integration.sh test_todo.sh test_cli.sh; do
-    grep -q '_isolate.sh' "$SCRIPT_DIR/tests/$f" || MISSING="$MISSING $f"
+for f in test_hooks.sh test_integration.sh test_todo.sh; do
+    grep -q '^isac_test_isolate ' "$SCRIPT_DIR/tests/$f" || MISSING="$MISSING $f"
 done
+grep -q 'MEMORY_SERVICE_URL="$(isac_test_url)"' "$SCRIPT_DIR/tests/test_cli.sh" || MISSING="$MISSING test_cli.sh"
 if [ -z "$RAW" ] && [ -z "$MISSING" ]; then
     test_pass "シェルのテストは _isolate.sh を読み、接続先を MEMORY_SERVICE_URL から決めない"
 else
