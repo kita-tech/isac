@@ -12,3 +12,20 @@ migrations_dir = "migrations"
 
 # ADMIN_API_KEY はこのファイルには書かない。タグでの自動デプロイでは GitHub の Secrets の値がデプロイのたびに入る（docs/TEAM_SHARING.md の 6.8）。
 # 手でデプロイするときは `wrangler secret put ADMIN_API_KEY` で入れる
+
+# Workers Logs / Traces (ダッシュボードで有効化した設定を設定ファイル側にも反映。CI は本ファイルから wrangler.prod.toml を生成するため、ここに書かないと再デプロイで失われうる)
+[observability]
+enabled = false
+head_sampling_rate = 1
+redact_query_string = false
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+persist = true
