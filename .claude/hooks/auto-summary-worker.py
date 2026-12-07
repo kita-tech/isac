@@ -266,6 +266,47 @@ def read_delta(transcript: Path, start_line: int) -> dict:
     return {"lines": total, "chunks": chunks, "user_turns": user_turns, "edits": edits, "unparsable": unparsable}
 
 
+PROVENANCE_KEYS = ("origin", "turnOrigin", "promptSource")
+
+
+def has_human_turn(transcript: Path) -> bool:
+    """会話の記録に人の発言があるか（人がいた会話か）を返す。
+
+    Remote Control の会話は CLAUDE_CODE_ENTRYPOINT が claude -p と同じ sdk-cli になるので、記録の出どころの項目で分ける
+    （設計書 docs/superpowers/specs/2026-12-07-auto-summary-human-session-design.md）。
+      1. origin.kind が human の行がある → 人がいた（そこで読むのをやめる）
+      2. 1 が無く、出どころの項目（origin・turnOrigin・promptSource）を持つ行がある → 人はいない
+      3. 出どころの項目が無い古い記録 → entrypoint を持つ行があり、どれも cli でなければ人はいない。それ以外は人がいたとみなす
+         （形式が分からないときに黙って止めないため）
+    """
+    has_provenance = False
+    entrypoints: set[str] = set()
+    with transcript.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            origin = obj.get("origin")
+            if isinstance(origin, dict) and origin.get("kind") == "human":
+                return True
+            if any(k in obj for k in PROVENANCE_KEYS):
+                has_provenance = True
+            ep = obj.get("entrypoint")
+            if isinstance(ep, str):
+                entrypoints.add(ep)
+    if has_provenance:
+        return False
+    return not entrypoints or "cli" in entrypoints
+
+
+def include_headless(cfg: dict) -> bool:
+    """auto_summary_include_headless が有効なら、人の発言が無い会話（claude -p など）も要約する"""
+    return str(cfg.get("auto_summary_include_headless", "")).lower() in ("1", "true", "yes")
+
+
 def count_lines(transcript: Path) -> int:
     with transcript.open(encoding="utf-8", errors="replace") as f:
         return sum(1 for _ in f)
@@ -1010,6 +1051,17 @@ def catchup(cfg: dict, exclude_session: str | None) -> list[str]:
 HANDOFF_MAX_PASSES = 20
 
 
+def housekeeping(cfg: dict, exclude_session: str) -> None:
+    """残った仕上げの依頼と、仕上げの済んでいない古いセッションを処理する。人のいる会話のワーカーの終わりにだけ呼ぶ。"""
+    for r in handoff_finalize(cfg):
+        log(f"handoff {r}")
+    for r in catchup(cfg, exclude_session):
+        log(f"catchup {r}")
+    # 拾い直しがロックを持っている間に届いた依頼を拾う
+    for r in handoff_finalize(cfg):
+        log(f"handoff {r}")
+
+
 def handoff_finalize(cfg: dict) -> list[str]:
     """残っている SessionEnd の仕上げの依頼を処理する。ロックを外したあと（main・catchup の後）に呼ぶ。
 
@@ -1068,19 +1120,26 @@ def main(argv: list[str]) -> int:
     cfg = load_config()
 
     if args.event == "session-start":
-        for r in handoff_finalize(cfg):
-            log(f"handoff {r}")
-        for r in catchup(cfg, args.session_id):
-            log(f"catchup {r}")
-        # 拾い直しがロックを持っている間に届いた依頼を拾う
-        for r in handoff_finalize(cfg):
-            log(f"handoff {r}")
+        # セッション開始では何もしない。拾い直し・引き継ぎは、人のいる会話のワーカーの終わりに行う（housekeeping）。
+        # 開始の時点では人がいた会話かを判定できず、claude -p の起動のたびに（PR の作業ツリーの版のワーカーで）
+        # 本物の会話を拾い直して本番に書いてしまうため（2026-12-07。docs/DESIGN_auto_summary.md §8.16）
         return 0
 
     transcript = Path(args.transcript)
     if not transcript.is_file():
         log(f"{args.session_id} {args.event} skip: 会話の記録が無い ({args.transcript})")
         return 0
+    # 人の発言が無い会話（claude -p など）は要約しない。状態・ロック・仕上げの依頼を作る前に判定する
+    # （作ると、セッション開始の拾い直しが拾ってしまう）。すでに要約を始めた会話は判定しない
+    if not include_headless(cfg) and not state_path(args.session_id).exists():
+        try:
+            attended = has_human_turn(transcript)
+        except OSError as e:
+            log(f"{args.session_id} {args.event} skip: 会話の記録を読めない ({type(e).__name__}: {str(e)[:200]})")
+            return 0
+        if not attended:
+            log(f"{args.session_id} {args.event} skip: 人の発言が無い（ヘッドレス）")
+            return 0
     # SessionEnd は先に仕上げの依頼を残す。ロックが取れなければ、処理中のワーカーが終わり際に引き継ぐ
     # （以前は飛ばして、次のセッション開始の拾い直しまで記憶が暫定のまま残っていた。2026-12-01 に観測）
     marker = request_finalize(args.session_id, transcript, args.project_dir) if args.event == "session-end" else None
@@ -1100,8 +1159,7 @@ def main(argv: list[str]) -> int:
     finally:
         lock.unlink(missing_ok=True)
     log(f"{args.session_id} {args.event} {result}")
-    for r in handoff_finalize(cfg):
-        log(f"handoff {r}")
+    housekeeping(cfg, args.session_id)
     return 0
 
 

@@ -245,6 +245,155 @@ class TestMainSkips:
         assert W.load_state("s").get("processed_lines", 0) == 0   # 次回に持ち越す
 
 
+# ======================================================================
+# 人がいた会話か（記録の出どころの項目で判定。Remote Control の会話も CLAUDE_CODE_ENTRYPOINT が sdk-cli になるため。
+# 設計書 2026-12-07-auto-summary-human-session）
+# ======================================================================
+
+def _row(text, **fields):
+    """実物の記録の形にそろえた user の行（fields で出どころの項目を足す）"""
+    return {"type": "user", "message": {"role": "user", "content": text}, "userType": "external", **fields}
+
+
+TERMINAL = {"origin": {"kind": "human"}, "promptSource": "typed", "turnOrigin": "human", "entrypoint": "cli"}
+BRIDGE = {"origin": {"kind": "human"}, "promptSource": "sdk", "turnOrigin": "human", "entrypoint": "sdk-cli"}
+HEADLESS = {"promptSource": "sdk", "turnOrigin": "sdk", "entrypoint": "sdk-cli", "permissionMode": "dontAsk"}
+
+
+class TestAttended:
+    def _t(self, tmp_path, rows):
+        return write_transcript(tmp_path / "t.jsonl", rows)
+
+    def test_terminal_session_is_attended(self, W, tmp_path):
+        assert W.has_human_turn(self._t(tmp_path, [_row("こんにちは", **TERMINAL)])) is True
+
+    def test_bridge_session_is_attended(self, W, tmp_path):
+        # Remote Control の会話の先頭は origin の無い isMeta の行
+        t = self._t(tmp_path, [_row("<caveat>", isMeta=True, entrypoint="sdk-cli"), _row("todo を見せて", **BRIDGE)])
+        assert W.has_human_turn(t) is True
+
+    def test_headless_session_is_not_attended(self, W, tmp_path):
+        assert W.has_human_turn(self._t(tmp_path, [_row("要約して", **HEADLESS), assistant({"type": "text", "text": "ok"})])) is False
+
+    def test_provenance_wins_over_entrypoint(self, W, tmp_path):
+        # 出どころの項目があれば entrypoint は見ない（entrypoint が cli・無い でも、人の発言が無ければ人はいない）
+        sdk = {"promptSource": "sdk", "turnOrigin": "sdk"}
+        assert W.has_human_turn(self._t(tmp_path, [_row("要約して", entrypoint="cli", **sdk)])) is False
+        assert W.has_human_turn(self._t(tmp_path, [_row("要約して", **sdk)])) is False
+
+    def test_task_notification_only_is_not_attended(self, W, tmp_path):
+        t = self._t(tmp_path, [_row("通知", origin={"kind": "task-notification"}, promptSource="system",
+                                    turnOrigin="task_notification", entrypoint="sdk-cli")])
+        assert W.has_human_turn(t) is False
+
+    def test_human_later_in_session_is_attended(self, W, tmp_path):
+        # スケジュールで始まった会話に、後から人が発言した
+        assert W.has_human_turn(self._t(tmp_path, [_row("定期の確認", **HEADLESS), _row("続けて", **BRIDGE)])) is True
+
+    def test_legacy_cli_is_attended(self, W, tmp_path):
+        assert W.has_human_turn(self._t(tmp_path, [_row("古い形式", entrypoint="cli")])) is True
+
+    def test_legacy_sdk_cli_is_not_attended(self, W, tmp_path):
+        assert W.has_human_turn(self._t(tmp_path, [_row("古い形式", entrypoint="sdk-cli")])) is False
+
+    def test_no_provenance_no_entrypoint_is_attended(self, W, tmp_path):
+        # 形式が分からないときは黙って止めない（既存のテストの記録もこの形）
+        assert W.has_human_turn(self._t(tmp_path, [user("出どころの項目が無い")])) is True
+
+    def test_broken_lines_do_not_raise(self, W, tmp_path):
+        rows = ["{broken", "[1]", "", {"type": "user", "origin": "human"}, {"origin": None}]
+        assert W.has_human_turn(self._t(tmp_path, rows + [_row("人", **TERMINAL)])) is True
+        assert W.has_human_turn(self._t(tmp_path, rows + [_row("機械", **HEADLESS)])) is False
+
+    def test_stops_at_first_human_line(self, W, tmp_path):
+        # 人の発言が見つかった所で読むのをやめる（後ろの行は判定に効かない）
+        t = self._t(tmp_path, [_row("前置き", **HEADLESS), _row("人", **BRIDGE)] + ["{broken"] * 100000 + [_row("x", entrypoint="sdk-cli")])
+        assert W.has_human_turn(t) is True
+
+    @pytest.mark.parametrize("value,expected", [
+        ("true", True), ("1", True), ("yes", True), ("TRUE", True),
+        ("false", False), ("", False), (None, False),
+    ])
+    def test_include_headless(self, W, value, expected):
+        cfg = {} if value is None else {"auto_summary_include_headless": value}
+        assert W.include_headless(cfg) is expected
+
+    def test_headless_skips_and_leaves_no_state(self, W, tmp_path):
+        t = self._t(tmp_path, [_row("要約して", **HEADLESS)])
+        for event in ("stop", "pre-compact", "session-end"):
+            assert W.main(["--event", event, "--session-id", "hl", "--transcript", str(t)]) == 0
+            assert f"hl {event} skip: 人の発言が無い（ヘッドレス）" in W.LOG_FILE.read_text()
+        # 状態・ロック・仕上げの依頼のどれも残さない（セッション開始の拾い直しが拾わない）
+        assert not W.STATE_DIR.exists() or not list(W.STATE_DIR.glob("hl*"))
+
+    def test_include_headless_summarizes_headless(self, W, tmp_path):
+        W.ISAC_GLOBAL_DIR.mkdir(parents=True, exist_ok=True)
+        (W.ISAC_GLOBAL_DIR / "config.yaml").write_text("auto_summary_include_headless: true\n", encoding="utf-8")
+        t = self._t(tmp_path, [_row("要約して", **HEADLESS)])
+        assert W.main(["--event", "stop", "--session-id", "hl", "--transcript", str(t)]) == 0
+        log_text = W.LOG_FILE.read_text()
+        assert "人の発言が無い" not in log_text and "hl stop skip: 間引き" in log_text
+
+    def test_bridge_session_is_processed(self, W, tmp_path):
+        t = self._t(tmp_path, [_row("todo を見せて", **BRIDGE)])
+        assert W.main(["--event", "stop", "--session-id", "br", "--transcript", str(t)]) == 0
+        assert "br stop skip: 間引き" in W.LOG_FILE.read_text()
+
+    # 拾い直し（catchup）と引き継ぎは、人のいる会話のワーカーの後でだけ動く。セッション開始では動かない
+    # （claude -p の起動のたびに、PR の作業ツリーの版のワーカーが本物の会話を拾い直して本番に書くのを防ぐ。§8.16）
+    def _idle_unfinished(self, W, tmp_path, sid="old"):
+        t = write_transcript(tmp_path / f"{sid}.jsonl", [_row("前の会話", **BRIDGE)])
+        W.save_state(sid, {"processed_lines": 0, "transcript_path": str(t), "project_dir": ""})
+        old = time.time() - W.CATCHUP_IDLE_SECONDS - 10
+        os.utime(t, (old, old))
+        return t
+
+    @pytest.fixture
+    def processed(self, W, monkeypatch):
+        rec = []
+        monkeypatch.setattr(W, "process_session", lambda sid, t, pd, ev, cfg: rec.append((sid, ev)) or "ok: stub")
+        return rec
+
+    def test_session_start_does_not_catch_up(self, W, tmp_path, processed):
+        self._idle_unfinished(W, tmp_path)
+        W.request_finalize("pending", self._t(tmp_path, [_row("a", **BRIDGE)]), "")
+        assert W.main(["--event", "session-start", "--session-id", "new"]) == 0
+        assert processed == [] and W.finalize_marker("pending").exists()
+
+    def test_attended_stop_catches_up(self, W, tmp_path, processed):
+        self._idle_unfinished(W, tmp_path)
+        t = write_transcript(tmp_path / "new.jsonl", [_row("続き", **BRIDGE)])
+        assert W.main(["--event", "stop", "--session-id", "new", "--transcript", str(t)]) == 0
+        assert processed == [("new", "stop"), ("old", "session-end")]
+        assert "catchup old: ok: stub" in W.LOG_FILE.read_text()
+
+    def test_headless_stop_does_not_catch_up(self, W, tmp_path, processed):
+        self._idle_unfinished(W, tmp_path)
+        W.request_finalize("pending", self._t(tmp_path, [_row("a", **BRIDGE)]), "")
+        t = write_transcript(tmp_path / "hl.jsonl", [_row("要約して", **HEADLESS)])
+        assert W.main(["--event", "session-end", "--session-id", "hl", "--transcript", str(t)]) == 0
+        assert processed == [] and W.finalize_marker("pending").exists()
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root は読む権限の無いファイルも読める")
+    def test_unreadable_transcript_is_logged(self, W, tmp_path):
+        # 記録を読めないときも、黙って落ちずにログに残す
+        t = self._t(tmp_path, [_row("todo を見せて", **BRIDGE)])
+        t.chmod(0)
+        try:
+            assert W.main(["--event", "stop", "--session-id", "ur", "--transcript", str(t)]) == 0
+        finally:
+            t.chmod(0o600)
+        assert "ur stop skip: 会話の記録を読めない" in W.LOG_FILE.read_text()
+
+    def test_existing_state_skips_check(self, W, tmp_path):
+        # すでに要約を始めた会話は、判定せずに続ける
+        W.save_state("hl", {"processed_lines": 0})
+        t = self._t(tmp_path, [_row("要約して", **HEADLESS)])
+        assert W.main(["--event", "stop", "--session-id", "hl", "--transcript", str(t)]) == 0
+        log_text = W.LOG_FILE.read_text()
+        assert "人の発言が無い" not in log_text and "hl stop skip: 間引き" in log_text
+
+
 class TestFinalizeHandoff:
     """SessionEnd がロックを取れなかったとき、仕上げを処理中のワーカーに引き継ぐ（2026-12-01 に観測した取りこぼしの対策）"""
 
@@ -296,14 +445,14 @@ class TestFinalizeHandoff:
         assert not list(W.STATE_DIR.glob("*.finalize"))
         assert "s1 pre-compact skip:" in W.LOG_FILE.read_text()
 
-    def test_concurrency_limit_then_session_start_takes_over(self, W, tmp_path, calls):
+    def test_concurrency_limit_then_next_worker_takes_over(self, W, tmp_path, calls):
         t = write_transcript(tmp_path / "t.jsonl", [user("a")])
         a, b = W.acquire_lock("a"), W.acquire_lock("b")   # 同時実行の上限
         self._end(W, "c", t)
         assert calls == [] and W.finalize_marker("c").exists()
         a.unlink(); b.unlink()
-        W.main(["--event", "session-start", "--session-id", "new"])
-        assert [(c[0], c[1]) for c in calls] == [("c", "session-end")]
+        W.main(["--event", "stop", "--session-id", "new", "--transcript", str(t)])   # 次の人のいる会話のワーカー
+        assert [(c[0], c[1]) for c in calls] == [("new", "stop"), ("c", "session-end")]
 
     def test_request_is_not_taken_while_session_is_locked(self, W, tmp_path, calls):
         t = write_transcript(tmp_path / "t.jsonl", [user("a")])
@@ -334,7 +483,7 @@ class TestFinalizeHandoff:
         z.unlink()
 
     def test_request_arriving_during_catchup_is_taken(self, W, tmp_path, monkeypatch):
-        """拾い直しがロックを持っている間に届いた依頼も、セッション開始のワーカーが拾い直しの後に拾う"""
+        """拾い直しがロックを持っている間に届いた依頼も、拾い直しをしたワーカーが拾い直しの後に拾う"""
         t = write_transcript(tmp_path / "t.jsonl", [user("a")])
         rec = []
 
@@ -347,8 +496,8 @@ class TestFinalizeHandoff:
             return []
         monkeypatch.setattr(W, "catchup", fake_catchup)
         monkeypatch.setattr(W, "process_session", lambda sid, *a: rec.append(sid) or "ok")
-        W.main(["--event", "session-start", "--session-id", "new"])
-        assert rec == ["D"] and not W.finalize_marker("D").exists()
+        W.main(["--event", "stop", "--session-id", "new", "--transcript", str(t)])
+        assert rec == ["new", "D"] and not W.finalize_marker("D").exists()
 
     def test_handoff_passes_are_bounded(self, W, tmp_path, monkeypatch):
         """処理のたびに新しい依頼が届き続けても、読み直しは上限で止まる"""
@@ -483,7 +632,8 @@ class TestEndToEnd:
         W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
         old = time.time() - W.CATCHUP_IDLE_SECONDS - 10
         os.utime(t, (old, old))
-        assert W.main(["--event", "session-start", "--session-id", "other"]) == 0
+        other = write_transcript(tmp / "other.jsonl", [user("別の会話")])   # 人のいる別の会話のワーカーが拾い直す
+        assert W.main(["--event", "stop", "--session-id", "other", "--transcript", str(other)]) == 0
         assert W.load_state(sid)["finalized"] is True
         assert self._search(env["pid"], sid)[0]["provisional"] is False
 
@@ -497,7 +647,8 @@ class TestEndToEnd:
         W.main(["--event", "session-end", "--session-id", sid, "--transcript", str(t), "--project-dir", str(env["proj"])])
         assert self._search(env["pid"], sid)[0]["provisional"] is True
         lock.unlink()
-        assert W.main(["--event", "session-start", "--session-id", "other"]) == 0
+        other = write_transcript(tmp / "other.jsonl", [user("別の会話")])
+        assert W.main(["--event", "stop", "--session-id", "other", "--transcript", str(other)]) == 0
         assert W.load_state(sid)["finalized"] is True
         assert self._search(env["pid"], sid)[0]["provisional"] is False
         assert f"handoff {sid}: skip: 差分なし、確定 1 件" in W.LOG_FILE.read_text()
