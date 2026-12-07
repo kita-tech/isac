@@ -807,3 +807,26 @@ def test_http_json_sends_isac_user_agent(E, monkeypatch):
     ua = sent[0].get_header("User-agent")
     assert ua == "isac-scripts"
     assert not ua.lower().startswith("python")
+
+
+def test_http_json_keeps_error_body(E, monkeypatch):
+    """エラーの応答の本文の先頭を返す（Cloudflare の「error code: 1010」のように、原因の手がかりを捨てない）"""
+    import io
+    import urllib.error
+
+    def fail(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(b"error code: 1010"))
+    monkeypatch.setattr(E.urllib.request, "urlopen", fail)
+    assert E.http_json("GET", "https://memory.example/health") == (403, {"error_body": "error code: 1010"})
+
+
+def test_http_json_error_body_is_clipped(E, monkeypatch):
+    """長いエラーの本文は 200 文字で切る"""
+    import io
+    import urllib.error
+
+    def fail(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 500, "x", {}, io.BytesIO(b"a" * 1000))
+    monkeypatch.setattr(E.urllib.request, "urlopen", fail)
+    code, body = E.http_json("GET", "https://memory.example/x")
+    assert code == 500 and body["error_body"] == "a" * 200

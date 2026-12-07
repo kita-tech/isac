@@ -122,7 +122,8 @@ def http_json(method: str, url: str, body: dict | None = None) -> tuple[int, dic
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.status, json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
-        return e.code, {}
+        # 本文の先頭を残す（Cloudflare の断り「error code: 1010」のように、原因の手がかりになる。呼び出し側はステータスを先に見る）
+        return e.code, {"error_body": (e.read() or b"").decode(errors="replace")[:200]}
 
 
 def injected_ranking(context: dict) -> list[dict]:
@@ -164,7 +165,7 @@ def evaluate_case(base: str, case: dict, max_tokens: int = 2000, session_id: str
     code, ctx = http_json("POST", f"{base}/context/{project}", body)
     if code != 200:
         return {"name": case["name"], "prompt_key": prompt_key(case["prompt"]), "session": case.get("session", ""),
-                "order": case.get("order", 0), "error": f"/context が {code}"}
+                "order": case.get("order", 0), "error": f"/context が {code} {ctx.get('error_body', '')}".rstrip()}
     ranking = injected_ranking(ctx)
     injected_ids = [x["id"] for x in ranking]
     top_ids = injected_ids[:TOP_K]
