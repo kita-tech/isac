@@ -30,7 +30,7 @@ PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//'
 決定の記録・検索の前に、Memory Service の接続を確認する。
 
 ```bash
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url) || { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # 接続確認（3秒タイムアウト）
 if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
@@ -84,7 +84,7 @@ fi
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url) || { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
@@ -130,7 +130,7 @@ fi
 組織全体に影響する決定は`scope: global`で保存:
 
 ```bash
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url) || { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
@@ -176,7 +176,7 @@ fi
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url) || { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 

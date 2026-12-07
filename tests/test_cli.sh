@@ -471,14 +471,68 @@ else
 fi
 rm -rf "$KC_DIR"
 
+# isac-memory-url: Memory Service の URL を、環境変数 → config.yaml → 既定 の順で出す（スキル・サブエージェントが使う）
+MU_DIR=$(mktemp -d)
+mu() { env -u MEMORY_SERVICE_URL ISAC_GLOBAL_DIR="$MU_DIR" "$@" "$SCRIPT_DIR/bin/isac-memory-url"; }
+printf 'memory_service_url: https://cfg.example.dev\n' > "$MU_DIR/config.yaml"
+OUT=$(mu)
+if [ "$OUT" = "https://cfg.example.dev" ]; then
+    test_pass "isac-memory-url が config.yaml の memory_service_url を出す"
+else
+    test_fail "isac-memory-url（config.yaml）" "$OUT"
+fi
+OUT=$(mu MEMORY_SERVICE_URL=https://env.example.dev)
+if [ "$OUT" = "https://env.example.dev" ]; then
+    test_pass "isac-memory-url は環境変数 MEMORY_SERVICE_URL を優先する"
+else
+    test_fail "isac-memory-url（環境変数）" "$OUT"
+fi
+printf 'memory_service_url: "https://cfg.example.dev/"   # Cloudflare\r\n' > "$MU_DIR/config.yaml"
+OUT=$(mu)
+if [ "$OUT" = "https://cfg.example.dev" ]; then
+    test_pass "isac-memory-url は config.yaml の行末コメント・引用符・CRLF・末尾の / を取り除く"
+else
+    test_fail "isac-memory-url（行末コメント）" "$(printf '%s' "$OUT" | od -c | head -3)"
+fi
+printf 'memory_service_url: https://crlf.example.dev\r\n' > "$MU_DIR/config.yaml"
+OUT=$(mu)
+if [ "$OUT" = "https://crlf.example.dev" ]; then
+    test_pass "isac-memory-url は、コメントの無い行の行末の CR も取り除く"
+else
+    test_fail "isac-memory-url（CRLF）" "$(printf '%s' "$OUT" | od -c | head -3)"
+fi
+printf "memory_service_url: 'https://single.example.dev//'\n" > "$MU_DIR/config.yaml"
+OUT=$(mu)
+if [ "$OUT" = "https://single.example.dev" ]; then
+    test_pass "isac-memory-url は一重引用符と、続いた末尾の / も取り除く"
+else
+    test_fail "isac-memory-url（一重引用符）" "$OUT"
+fi
+printf '# memory_service_url: https://commented.example.dev\nmemory_service_url:\n' > "$MU_DIR/config.yaml"
+OUT=$(mu)
+if [ "$OUT" = "http://localhost:8100" ]; then
+    test_pass "isac-memory-url は、コメントの行と値の無い行を読まず、既定の http://localhost:8100 を出す"
+else
+    test_fail "isac-memory-url（値なし）" "$OUT"
+fi
+rm -f "$MU_DIR/config.yaml"
+OUT=$(mu)
+if [ "$OUT" = "http://localhost:8100" ]; then
+    test_pass "config.yaml が無ければ、isac-memory-url は http://localhost:8100 を出す"
+else
+    test_fail "isac-memory-url（config.yaml なし）" "$OUT"
+fi
+rm -rf "$MU_DIR"
+
 # isac update が ~/.local/bin に isac と isac-curl へのリンクを置く（Claude Code の Bash ツールは ~/.zshrc の PATH を読まないため）。
 # リンクではない実ファイルは上書きしない
 LB_DIR=$(mktemp -d)
 printf 'my own isac\n' > "$LB_DIR/isac"
 ISAC_LOCAL_BIN_DIR="$LB_DIR" "$ISAC_CMD" update > /dev/null 2>&1
-if [ -L "$LB_DIR/isac-curl" ] && [ "$(readlink "$LB_DIR/isac-curl")" = "$SCRIPT_DIR/bin/isac-curl" ] && [ ! -L "$LB_DIR/isac" ] \
+if [ -L "$LB_DIR/isac-curl" ] && [ "$(readlink "$LB_DIR/isac-curl")" = "$SCRIPT_DIR/bin/isac-curl" ] \
+   && [ -L "$LB_DIR/isac-memory-url" ] && [ "$(readlink "$LB_DIR/isac-memory-url")" = "$SCRIPT_DIR/bin/isac-memory-url" ] && [ ! -L "$LB_DIR/isac" ] \
    && [ "$(cat "$LB_DIR/isac")" = "my own isac" ]; then
-    test_pass "isac update が ~/.local/bin に isac-curl のリンクを置き、既存の実ファイルは上書きしない"
+    test_pass "isac update が ~/.local/bin に isac-curl と isac-memory-url のリンクを置き、既存の実ファイルは上書きしない"
 else
     test_fail "~/.local/bin へのリンク" "$(ls -la "$LB_DIR")"
 fi
@@ -500,6 +554,26 @@ if [ -z "$RAW" ]; then
     test_pass "スキル・定義ファイルに素の curl のコマンドが無い（Memory Service は isac-curl で呼ぶ）"
 else
     test_fail "素の curl のコマンドが残っている" "$RAW"
+fi
+
+# スキル・定義ファイルは、Memory Service の URL を isac-memory-url で取る（config.yaml の接続先に従うように。環境変数だけを見ない・手元の URL を直に書かない）
+RAW=$(grep -n -E '\$\{MEMORY_SERVICE_URL:-|https?://localhost:8100/' "$SCRIPT_DIR"/.claude/skills/*/SKILL.md "$SCRIPT_DIR"/.claude/agents/*.md 2>/dev/null || true)
+if [ -z "$RAW" ]; then
+    test_pass "スキル・定義ファイルが Memory Service の URL を isac-memory-url で取る（環境変数だけの既定・手元の URL の直書きが無い）"
+else
+    test_fail "Memory Service の URL を isac-memory-url で取っていない" "$RAW"
+fi
+# isac-memory-url が無い（isac update 前）ときは、手元の URL に黙って戻さず、isac update を促して止める
+RAW=$(grep -n 'MEMORY_URL=\$(isac-memory-url)' "$SCRIPT_DIR"/.claude/skills/*/SKILL.md | grep -v '|| { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }' || true)
+LINE=$(grep -h -m1 'MEMORY_URL=\$(isac-memory-url)' "$SCRIPT_DIR"/.claude/skills/isac-todo/SKILL.md)
+NB_DIR=$(mktemp -d)
+OUT=$(PATH="$NB_DIR" /bin/bash -c "$LINE"'
+echo "続いた: $MEMORY_URL"' 2>&1); RC=$?
+rm -rf "$NB_DIR"
+if [ -z "$RAW" ] && [ -n "$LINE" ] && [ "$RC" = "1" ] && echo "$OUT" | grep -q "isac update を流してください" && ! echo "$OUT" | grep -q "続いた"; then
+    test_pass "isac-memory-url が無ければ、スキルは isac update を促して止まる（手元の URL に戻さない）"
+else
+    test_fail "isac-memory-url が無いときのスキル" "RC=$RC OUT=$OUT RAW=$RAW"
 fi
 
 # スキルの description は、いつ使うか（「〜ときに使う」）と、ユーザーが口にする言い回し（「…」）を含み、YAML として途中で切れない
@@ -1041,6 +1115,11 @@ if jq -e '.permissions.allow | index("Bash(isac-curl:*)")' .claude/settings.json
     test_pass "settings.json に isac-curl の許可が配布される"
 else
     test_fail "isac-curl の許可" "$(jq -c '.permissions.allow' .claude/settings.json)"
+fi
+if jq -e '.permissions.allow | index("Bash(isac-memory-url)") and index("Bash(isac-memory-url:*)")' .claude/settings.json >/dev/null 2>&1; then
+    test_pass "settings.json に isac-memory-url の許可が配布される（MEMORY_URL=\$(isac-memory-url) で確認が出ない）"
+else
+    test_fail "isac-memory-url の許可" "$(jq -c '.permissions.allow' .claude/settings.json)"
 fi
 
 # 12-13. 新規作成の settings.json に、自動要約のフック（Stop / PreCompact / SessionEnd / SessionStart）が入る

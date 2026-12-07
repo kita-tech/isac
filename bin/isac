@@ -144,14 +144,14 @@ get_remote_version() {
 }
 
 # グローバルインストール
-# ~/.local/bin に isac と isac-curl へのリンクを置く。
+# ~/.local/bin に isac・isac-curl・isac-memory-url へのリンクを置く。
 # Claude Code の Bash ツールは ~/.zshrc を読まないので、そこで PATH に足した ISAC の bin が見えない（スキルのコード例が使う
-# isac-curl が「command not found」になる）。~/.local/bin はネイティブインストールの Claude Code 本体の置き場所で、
+# isac-curl・isac-memory-url が「command not found」になる）。~/.local/bin はネイティブインストールの Claude Code 本体の置き場所で、
 # Bash ツールの PATH に入っている。既にある実ファイル（リンクではないもの）は上書きしない
 link_commands_to_local_bin() {
     local dir="${ISAC_LOCAL_BIN_DIR:-$HOME/.local/bin}" name target
     mkdir -p "${dir}"
-    for name in isac isac-curl; do
+    for name in isac isac-curl isac-memory-url; do
         target="${ISAC_SOURCE_DIR}/bin/${name}"
         [ -f "${target}" ] || continue
         if [ -e "${dir}/${name}" ] && [ ! -L "${dir}/${name}" ]; then
@@ -160,7 +160,7 @@ link_commands_to_local_bin() {
         fi
         ln -sfn "${target}" "${dir}/${name}"
     done
-    echo -e "  Linked isac and isac-curl into ${dir}"
+    echo -e "  Linked isac, isac-curl and isac-memory-url into ${dir}"
 }
 
 # ISAC のソースの場所を ~/.isac/.source_dir に書き残す。
@@ -812,6 +812,8 @@ isac_permissions_json() {
             "Bash(gh auth status:*)",
             "Bash(curl http://localhost:8100/*)",
             "Bash(isac-curl:*)",
+            "Bash(isac-memory-url)",
+            "Bash(isac-memory-url:*)",
             "Bash(jq:*)",
             "Bash(grep:*)",
             "Bash(sed:*)",

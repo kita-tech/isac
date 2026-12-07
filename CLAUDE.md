@@ -108,7 +108,8 @@ claude doctor
 isac/
 ├── bin/
 │   ├── isac               # メインCLI
-│   └── isac-curl          # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける）
+│   ├── isac-curl          # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける）
+│   └── isac-memory-url    # Memory Service の URL を出す（環境変数 MEMORY_SERVICE_URL → ~/.isac/config.yaml の memory_service_url → http://localhost:8100）
 ├── .claude/               # Claude Code CLI 設定
 │   ├── hooks/
 │   │   ├── _log.sh                  # 共有ログ関数
@@ -152,7 +153,7 @@ isac/
 
 ```bash
 isac install            # グローバルインストール
-isac update             # グローバル設定を更新（~/.local/bin に isac と isac-curl へのリンクも置く。Claude Code の Bash ツールから見えるように）
+isac update             # グローバル設定を更新（~/.local/bin に isac・isac-curl・isac-memory-url へのリンクも置く。Claude Code の Bash ツールから見えるように）
 isac init               # プロジェクト初期化（既存プロジェクトで再実行すると、増えたスキル等のリンク追加と許可設定のマージだけを非破壊で行う）
 isac status             # 状態表示（バージョン情報含む）
 isac status --no-cache  # キャッシュを使わず最新情報を取得
@@ -256,6 +257,10 @@ JSON を読む場合は `python3 -c 'import sys,json; d=json.loads(sys.stdin.rea
 `isac-curl` は API キー（環境変数 `ISAC_MEMORY_API_KEY` → `~/.isac/config.yaml` の `memory_api_key`）があれば `X-API-Key` を付けるので、
 Memory Service で認証を有効にしても動く。フックは `.claude/hooks/_memory.sh` の `isac_curl` を使う。
 素の `curl` のコマンドが残っていないことは `tests/test_cli.sh` が検査する。
+URL は **`isac-memory-url`** で取る（スキルは `MEMORY_URL=$(isac-memory-url)`、サブエージェントは Bash の呼び出しごとにシェルが変わるので `"$(isac-memory-url)/..."`）。
+フックと同じく環境変数 `MEMORY_SERVICE_URL` → `~/.isac/config.yaml` の `memory_service_url` → `http://localhost:8100` の順で探すので、
+接続先（例: Cloudflare）は `config.yaml` を書き換えるだけで変わる（環境変数を足さなくてよい）。
+`${MEMORY_SERVICE_URL:-…}` や `http://localhost:8100/` の直書きが残っていないことも `tests/test_cli.sh` が検査する。
 
 ## 禁止事項
 

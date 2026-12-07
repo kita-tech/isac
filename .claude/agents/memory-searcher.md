@@ -12,7 +12,9 @@ tools: Bash, Read, Glob
 
 ## 環境情報
 
-Memory Service URL: `http://localhost:8100`
+Memory Service の URL は `isac-memory-url` で取る（`~/.isac/config.yaml` の `memory_service_url`。環境変数 `MEMORY_SERVICE_URL` が優先、どちらも無ければ `http://localhost:8100`）。
+下のコマンドは URL を `"$(isac-memory-url)/..."` で組み立てる（Bash の呼び出しごとにシェルが変わり、前の呼び出しで入れた変数は残らないため）。
+`isac-memory-url: command not found` になったら、呼び出し元に「`isac update` を流してください」と返して止める（手元の URL に書き換えて続けない。接続先が Cloudflare の人の記憶を手元に書いてしまうため）。
 
 プロジェクトIDは以下で取得:
 ```bash
@@ -24,41 +26,41 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 
 ### 1. キーワード検索
 ```bash
-isac-curl -s "http://localhost:8100/search?query={検索キーワード}&scope=project&scope_id={project_id}&limit=10"
+isac-curl -s "$(isac-memory-url)/search?query={検索キーワード}&scope=project&scope_id={project_id}&limit=10"
 ```
 
 ### 2. カテゴリフィルタ検索
 ```bash
-isac-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&category={category}"
+isac-curl -s "$(isac-memory-url)/search?query={query}&scope=project&scope_id={project_id}&category={category}"
 ```
 カテゴリ: backend, frontend, infra, security, database, api, ui, test, docs, architecture, github, tooling, process, operations, other
 
 ### 3. タグフィルタ検索
 ```bash
-isac-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&tags={tag1,tag2}"
+isac-curl -s "$(isac-memory-url)/search?query={query}&scope=project&scope_id={project_id}&tags={tag1,tag2}"
 ```
 
 ### 4. タイプフィルタ検索
 ```bash
-isac-curl -s "http://localhost:8100/search?query={query}&scope=project&scope_id={project_id}&type={type}"
+isac-curl -s "$(isac-memory-url)/search?query={query}&scope=project&scope_id={project_id}&type={type}"
 ```
 タイプ: decision, work, knowledge
 
 ### 5. コンテキスト取得（推奨）
 ```bash
-isac-curl -s "http://localhost:8100/context/{project_id}?query={query}&max_tokens=2000"
+isac-curl -s "$(isac-memory-url)/context/{project_id}?query={query}&max_tokens=2000"
 ```
 クエリに一致した記憶だけを層ごとに返す（一致が無い層は空。部品の語 1 つだけの弱い一致も入らない）。全部の層が空（各層の件数の合計が 0）なら、
 記憶が無いとは限らないので、1 のキーワード検索（`/search`）で探し直す。
 
 ### 6. 使用中タグ一覧
 ```bash
-isac-curl -s "http://localhost:8100/tags/{project_id}"
+isac-curl -s "$(isac-memory-url)/tags/{project_id}"
 ```
 
 ### 7. カテゴリ一覧
 ```bash
-isac-curl -s "http://localhost:8100/categories"
+isac-curl -s "$(isac-memory-url)/categories"
 ```
 
 ## 出力形式
