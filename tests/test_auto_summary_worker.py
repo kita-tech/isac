@@ -339,6 +339,17 @@ class TestAttended:
         assert W.main(["--event", "stop", "--session-id", "br", "--transcript", str(t)]) == 0
         assert "br stop skip: 間引き" in W.LOG_FILE.read_text()
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root は読む権限の無いファイルも読める")
+    def test_unreadable_transcript_is_logged(self, W, tmp_path):
+        # 記録を読めないときも、黙って落ちずにログに残す
+        t = self._t(tmp_path, [_row("todo を見せて", **BRIDGE)])
+        t.chmod(0)
+        try:
+            assert W.main(["--event", "stop", "--session-id", "ur", "--transcript", str(t)]) == 0
+        finally:
+            t.chmod(0o600)
+        assert "ur stop skip: 会話の記録を読めない" in W.LOG_FILE.read_text()
+
     def test_existing_state_skips_check(self, W, tmp_path):
         # すでに要約を始めた会話は、判定せずに続ける
         W.save_state("hl", {"processed_lines": 0})

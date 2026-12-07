@@ -1124,9 +1124,15 @@ def main(argv: list[str]) -> int:
         return 0
     # 人の発言が無い会話（claude -p など）は要約しない。状態・ロック・仕上げの依頼を作る前に判定する
     # （作ると、セッション開始の拾い直しが拾ってしまう）。すでに要約を始めた会話は判定しない
-    if not include_headless(cfg) and not state_path(args.session_id).exists() and not has_human_turn(transcript):
-        log(f"{args.session_id} {args.event} skip: 人の発言が無い（ヘッドレス）")
-        return 0
+    if not include_headless(cfg) and not state_path(args.session_id).exists():
+        try:
+            attended = has_human_turn(transcript)
+        except OSError as e:
+            log(f"{args.session_id} {args.event} skip: 会話の記録を読めない ({type(e).__name__}: {str(e)[:200]})")
+            return 0
+        if not attended:
+            log(f"{args.session_id} {args.event} skip: 人の発言が無い（ヘッドレス）")
+            return 0
     # SessionEnd は先に仕上げの依頼を残す。ロックが取れなければ、処理中のワーカーが終わり際に引き継ぐ
     # （以前は飛ばして、次のセッション開始の拾い直しまで記憶が暫定のまま残っていた。2026-12-01 に観測）
     marker = request_finalize(args.session_id, transcript, args.project_dir) if args.event == "session-end" else None
