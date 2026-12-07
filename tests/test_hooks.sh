@@ -972,12 +972,10 @@ assert_contains "$(cat "$AS_LOG" 2>/dev/null)" "session-end skip" "config.yaml �
 run_auto_summary stop "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=cli ISAC_AUTO_SUMMARY_WORKER=1"
 assert_file_not_exists "$AS_LOG" "ワーカーの中では何もしない（再帰の防止）"
 
-# テスト5: ヘッドレス（claude -p）のセッションは既定で要約しない
+# テスト5: CLAUDE_CODE_ENTRYPOINT が sdk-cli（Remote Control の会話も claude -p と同じ値）でもワーカーを起動する
+# （人がいた会話かどうかはワーカーが会話の記録で判定する。tests/test_auto_summary_worker.py の TestAttended）
 run_auto_summary stop "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=sdk-cli"
-assert_file_not_exists "$AS_LOG" "ヘッドレスのセッションは要約しない"
-printf 'auto_summary_enabled: true\nauto_summary_include_headless: true\n' > "$AS_HOME/config.yaml"
-run_auto_summary stop "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=sdk-cli"
-assert_contains "$(cat "$AS_LOG" 2>/dev/null)" "skip" "auto_summary_include_headless で含められる"
+assert_contains "$(cat "$AS_LOG" 2>/dev/null)" "hook-as-1 stop skip: 会話の記録が無い" "sdk-cli でもワーカーを起動する"
 
 # テスト6: Stop フックによる継続中・不明なイベント・セッション ID なしでは何もしない
 run_auto_summary stop '{"session_id":"x","stop_hook_active":true}' "CLAUDE_CODE_ENTRYPOINT=cli"

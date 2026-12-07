@@ -187,9 +187,9 @@ SessionStart（次の開始時）─┘   ← 前回動かなかったセッシ�
 ## 8.5 PR 2 で実装した形（2026-12-01）
 
 - フック: `.claude/hooks/on-auto-summary.sh <stop|pre-compact|session-end|session-start>`。何もしない条件（無効・ワーカーの中・
-  ヘッドレス（`CLAUDE_CODE_ENTRYPOINT` が `cli` 以外。✅ 実機で `claude -p` は `sdk-cli`、対話は `cli`）・`stop_hook_active`）を
-  先に判定し、ワーカーを `nohup` で起動して戻る（✅ テストで 47ms）。既存のフック（on-session-start / on-prompt / post-edit）にも
-  `ISAC_AUTO_SUMMARY_WORKER=1` のガードを入れた。
+  `stop_hook_active`）を先に判定し、ワーカーを `nohup` で起動して戻る（✅ テストで 47ms）。既存のフック（on-session-start / on-prompt / post-edit）にも
+  `ISAC_AUTO_SUMMARY_WORKER=1` のガードを入れた。ヘッドレスの `claude -p` を要約しない判定は、当初はフックで
+  `CLAUDE_CODE_ENTRYPOINT` が `cli` 以外なら何もしないとしていたが、2026-12-07 にワーカーの判定に移した（§8.16）。
 - ワーカー: `.claude/hooks/auto-summary-worker.py`（`isac update` で `~/.isac/hooks/` に配布）。間引き（編集3回・発言5回・10分）は
   ワーカーが判定し、間引いたときは処理位置を進めない（差分を次回に持ち越す）。最後の部分は最初から確定として保存する
   （確定のためだけの上書きで版を増やさない）。
@@ -197,7 +197,7 @@ SessionStart（次の開始時）─┘   ← 前回動かなかったセッシ�
 - 有効化: `~/.isac/config.yaml` の `auto_summary_enabled: true`（既定は無効）。
   有効かどうかは、ステータスラインに `[Summary:ON]` / `[Summary:OFF]` と出る（`statusline/statusline-command.sh`。フックと同じ規則で
   環境変数 `ISAC_AUTO_SUMMARY` → 設定の順に読む。設定が有効かを示すだけで、要約が保存できているかは示さない。
-  ヘッドレスのセッションや python3 が無い環境のように、フックが何もしない条件も表示には入らない）。
+  ヘッドレスのセッション（ワーカーが飛ばす）や python3 が無い環境のように、要約が動かない条件も表示には入らない）。
 - 実測（✅ 合成した 5 発言の会話で、実際の `claude -p`）: 症状・原因・はまった点・解決・教訓に整理された記憶が 1 件保存され、会話に
   出た人名は書かれなかった。1 回あたり入力約 1.2 万トークン（大半は Claude Code 自体の前置き）、出力約 500 トークン。
 
@@ -388,6 +388,23 @@ Memory Service が todo 以外の記憶に見出し（`headline`）を必須に�
 - **ワーカーの扱い**: 改行と続く空白は 1 つの空白にして 1 行にし、80 文字で切る（`clip_headline`）。機密情報のフィルタは本文・要約と同じく見出しにも通し、伏せた後に切り直す。
   それでも見出しが無い・空の案は**保存せず、ログに残す**（`見出しが無いので保存しない topic=…`。処理の終わりのログの行にも「見出しが無く保存せず N 件」）。
   Memory Service が断るので、代わりの見出しは作らない（最後の受け皿）。保存する前に外すので、`/batch` を断られて 1 件ずつ外す処理（§8.10）には入らない。
+
+## 8.16 人がいた会話かどうかを記録で判定する（2026-12-07）
+
+**見えたこと**: Remote Control（`claude remote-control`）で使い始めた 2026-12-06 の昼から、自動要約が一度も動いていなかった。
+Remote Control の会話は `claude --print --sdk-url …` で起動され、`CLAUDE_CODE_ENTRYPOINT` が `claude -p` と同じ `sdk-cli` になる。
+フックは `cli` 以外をヘッドレスとみなしてログを書かずに終わっていたので、1 日気づかなかった。
+`CLAUDE_CODE_ENVIRONMENT_KIND=bridge` も、Remote Control の会話から起動した `claude -p` に受け継がれるので使えない（✅ 実行で確かめた）。
+
+**対応**（設計は [superpowers/specs/2026-12-07-auto-summary-human-session-design.md](superpowers/specs/2026-12-07-auto-summary-human-session-design.md)）:
+
+- フックは `CLAUDE_CODE_ENTRYPOINT` を見ない。ワーカーが、ロック・状態のファイル・仕上げの依頼を作る前に、会話の記録に人の発言があるかを判定する
+  （`has_human_turn`）。無ければ `skip: 人の発言が無い（ヘッドレス）` をログに書いて終わる（状態を作らないので、セッション開始の拾い直しにも入らない）。
+  すでに状態のファイルがある会話は判定しない。`auto_summary_include_headless: true` なら判定しない。
+- 判定の規則: (1) `origin.kind == "human"` の行があれば人がいた。(2) 無く、出どころの項目（`origin`・`turnOrigin`・`promptSource`）がどこかにあれば人はいない。
+  (3) 出どころの項目が無い古い記録は、`entrypoint` がどれも `cli` 以外なら人はいない。`cli` がある・`entrypoint` も無いなら人がいたとみなす（黙って止めない）。
+  ✅ 実物の記録（ターミナル・Remote Control・`claude -p`、Claude Code 2.1.337）で確かめた。記憶の注入の評価のケース作り（[EVAL_context.md](EVAL_context.md)）も同じ規則で人のプロンプトを選んでいる。
+- 弱いところ: `origin`・`turnOrigin` は記録の内部の項目（§2「会話の記録は内部形式」）。版が上がって変わると人がいた会話も飛ばされるが、理由がログに出る。
 
 ## 9. レビューでの指摘と対応（2026-12-01、/isac-review インライン 4 ペルソナ）
 

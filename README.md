@@ -260,7 +260,7 @@ memory_service_url: http://localhost:8100
 # 自動要約（作業の区切りごとに、裏で別の Claude が会話の記録を要約して記憶に残す。既定は無効）
 # auto_summary_enabled: true
 # auto_summary_model: sonnet            # 省略時は Claude Code の既定のモデル
-# auto_summary_include_headless: false  # claude -p（ヘッドレス）のセッションも要約するか
+# auto_summary_include_headless: false  # 人の発言が無い会話（claude -p など）も要約するか
 
 # 記憶のデータベースの自動バックアップ（セッション開始時に24時間ごと。既定は有効）
 # memory_backup_enabled: false          # 止めるとき
@@ -269,7 +269,7 @@ memory_service_url: http://localhost:8100
 
 **自動要約**（[docs/DESIGN_auto_summary.md](docs/DESIGN_auto_summary.md)）: 有効にすると、Stop（作業の区切り。編集3回・発言5回・10分のどれかで間引く）、
 コンテキストの圧縮の直前、セッションの終わりに、会話の記録の未処理の部分を別の Claude（`claude -p`）が読み、話題ごとの記憶
-（`source: auto-summary`）として保存する。プロジェクトに依らないツールや環境の知見（Claude Code・シェル・git の挙動など）は
+（`source: auto-summary`）として保存する。対象は人の発言がある会話（ターミナル・Remote Control など）で、`/code-review` の中のようなヘッドレスの `claude -p` の会話は要約しない。プロジェクトに依らないツールや環境の知見（Claude Code・シェル・git の挙動など）は
 全プロジェクト共有（global）にし、それ以外はプロジェクトの記憶にする（PR・チケット番号やプロジェクト名を含むものは必ずプロジェクトの記憶）。同じ話題の続きは同じ記憶を育て、セッションの終わりに確定する。人名・顧客の情報・
 社内データの中身は書かせない。「PR #N はマージ済み」「次は〜」のような経過の報告も書かせず、今の仕組みとその理由を書かせる（すぐ古くなるため）。まだ決まっていない構想・企画の話も書かせない（注入されると確定した前提として読まれるため。本人の todo に置く）。書くときに既存の記憶と突き合わせ、同じ内容は保存せず、覆った AI の記憶は置き換え、
 食い違う人の記憶（決定を含む）には「要確認」の印を付ける（置き換え・印付けは、別の Claude が会話の記録とリポジトリで裏を取ったものだけ）。

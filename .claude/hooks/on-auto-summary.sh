@@ -13,9 +13,12 @@
 # 何もしない条件:
 #   - 自動要約が無効（~/.isac/config.yaml の auto_summary_enabled が true でない。環境変数 ISAC_AUTO_SUMMARY=1 で有効にもできる）
 #   - ワーカーが動かしている claude -p の中（ISAC_AUTO_SUMMARY_WORKER=1。再帰の防止）
-#   - 対話セッションではない（CLAUDE_CODE_ENTRYPOINT が cli 以外。/isac-pr-review の /code-review など、
-#     ヘッドレスの claude -p まで要約しない。auto_summary_include_headless: true で含める）
 #   - Stop で stop_hook_active が true（Stop フックによる継続中）
+#
+# 人がいた会話かどうか（/isac-pr-review の /code-review などのヘッドレスの claude -p を要約しない）は、ここでは見ない。
+# ワーカーが会話の記録の出どころの項目で判定する（auto_summary_include_headless: true で含める）。
+# CLAUDE_CODE_ENTRYPOINT では分けられない: Remote Control の会話も claude -p と同じ sdk-cli になる（2026-12-07。
+# docs/superpowers/specs/2026-12-07-auto-summary-human-session-design.md）
 
 EVENT="${1:-}"
 INPUT=$(cat 2>/dev/null || echo "")
@@ -34,13 +37,6 @@ case "$ENABLED" in
     1|true|yes) ;;
     *) exit 0 ;;
 esac
-
-if [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" != "cli" ]; then
-    case "$(config_value auto_summary_include_headless)" in
-        1|true|yes) ;;
-        *) exit 0 ;;
-    esac
-fi
 
 case "$EVENT" in
     stop|pre-compact|session-end|session-start) ;;
