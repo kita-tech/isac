@@ -1,0 +1,18 @@
+#!/bin/bash
+# isac-memory-url - Memory Service の URL を 1 行で出す（スキル・サブエージェントのコード例から使う）
+#
+# 探す順はフックと同じ: 環境変数 MEMORY_SERVICE_URL → ~/.isac/config.yaml の memory_service_url → http://localhost:8100。
+# config.yaml の読み方は isac-curl の memory_api_key と同じ（行末のコメント・引用符・CR を除く。CR は行末の空白として除く）。
+# 末尾の / は除く（スキルは "$MEMORY_URL/health" のようにつなぐため）。
+# 使い方: MEMORY_URL=$(isac-memory-url)
+
+url="${MEMORY_SERVICE_URL:-}"
+if [ -z "${url}" ]; then
+    url=$(grep -E '^memory_service_url:' "${ISAC_GLOBAL_DIR:-$HOME/.isac}/config.yaml" 2>/dev/null | head -1 \
+        | sed 's/^memory_service_url:[[:space:]]*//; s/[[:space:]]\{1,\}#.*$//; s/[[:space:]]*$//' | tr -d '"'"'" || true)
+fi
+url="${url:-http://localhost:8100}"
+while [ "${url%/}" != "${url}" ]; do
+    url="${url%/}"
+done
+printf '%s\n' "${url:-http://localhost:8100}"

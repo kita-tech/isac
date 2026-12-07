@@ -54,7 +54,7 @@ effort: low
 # プロジェクトIDとユーザーを取得
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "default")
 USER_EMAIL=$(git config user.email || echo "${USER:-unknown}")
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 TASK_CONTENT="$1"  # 引数からタスク内容を取得
 # 分類: 例の値のまま使わず、このタスクの主題で必ず置き換える（/isac-todo の「分類（category・tags）を必ず付ける」の一覧から 1 つ）
 CATEGORY="<主題に合う category>"   # 例: test

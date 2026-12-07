@@ -23,7 +23,7 @@ PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//'
 全操作の実行前に、Memory Service の接続を確認する。
 
 ```bash
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # 接続確認（3秒タイムアウト）
 if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
@@ -54,7 +54,7 @@ fi
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
@@ -83,7 +83,7 @@ fi
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
@@ -147,7 +147,7 @@ fi
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
@@ -178,7 +178,7 @@ fi
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
@@ -203,7 +203,7 @@ fi
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
@@ -231,7 +231,7 @@ fi
 ### changes — 自動で行った変更の一覧
 
 ```bash
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 DAYS=1   # 引数の日数
 SINCE=$(date -u -v-${DAYS}d +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d "${DAYS} days ago" +%Y-%m-%dT%H:%M:%S)
 RESULT=$(isac-curl -s --get "$MEMORY_URL/auto-changes" --data-urlencode "since=$SINCE" --data-urlencode "limit=100")
@@ -247,7 +247,7 @@ printf '%s\n' "$RESULT" | jq -r '.changes[] | "- \(.at[0:16]) \(.kind) \(.memory
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 RESULT=$(isac-curl -s --get "$MEMORY_URL/search" --data-urlencode "query=*" --data-urlencode "scope_id=$PROJECT_ID" \
   --data-urlencode "review_flag=needs_review" --data-urlencode "limit=100")
 printf '%s\n' "$RESULT" | jq -r '.memories[] | "- [\(.type)] \(.summary // .content[0:80]) (ID: \(.id))\n    理由: \(.review_reason // "なし")"'
@@ -267,7 +267,7 @@ printf '%s\n' "$RESULT" | jq -r '.memories[] | "- [\(.type)] \(.summary // .cont
 自動の置き換えを始めるのは、置き換えの誤りの率が十分低いと確かめてから）。
 
 ```bash
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 N=5   # 引数の件数
 SINCE=$(date -u -v-30d +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d "30 days ago" +%Y-%m-%dT%H:%M:%S)
 SAMPLE=$(isac-curl -s --get "$MEMORY_URL/auto-changes/sample" --data-urlencode "since=$SINCE" --data-urlencode "n=$N")

@@ -108,12 +108,14 @@ memory_api_key: isac_xxxxxxxx      # 受け取ったキー
 
 ```bash
 chmod 600 ~/.isac/config.yaml   # キーがあるので本人だけが読めるようにする
-isac update                     # isac-curl を ~/.local/bin に置く（スキルが API キーを付けて呼ぶため）
+isac update                     # isac-curl と isac-memory-url を ~/.local/bin に置く（スキルが config.yaml の URL に API キーを付けて呼ぶため）
 isac init                       # 各プロジェクトで（フックと許可設定）
 isac status                     # "Auth: required | API key: config.yaml" と出ること
 ```
 
-環境変数 `ISAC_MEMORY_API_KEY` でも渡せる（`config.yaml` より優先）。
+環境変数 `ISAC_MEMORY_API_KEY` でも渡せる（`config.yaml` より優先）。URL も環境変数 `MEMORY_SERVICE_URL` が優先するが、普段は要らない
+（フック・スキル（`isac-memory-url`）・サブエージェント・自動要約・`isac` コマンドは、どれも `config.yaml` の `memory_service_url` を読む。
+接続先を変えるときは `config.yaml` を書き換え、Claude Code のセッションを開き直す）。
 ISAC のフック・スキル（`isac-curl`）・自動要約・`isac` コマンドは、キーがあれば `X-API-Key` ヘッダを付けて呼ぶ（キーはコマンドラインに載せない）。
 
 ## 5. 手元の記憶をサーバーに移す（任意）

@@ -506,7 +506,7 @@ PR レビューを実施したら、その回で分かった**レビューする
 
 ```bash
 QUERY="問題点の主な語 2〜3語"
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 RESULT=$(isac-curl -s --max-time 10 --get "$MEMORY_URL/search" \
   --data-urlencode "query=$QUERY" \
@@ -553,7 +553,7 @@ HEADLINE="何についての記憶か。どんなときに要るか"  # 保存�
 NEW_HEADLINE=""                               # 追記のときだけ: 追記できずに新しい記憶を作るときの見出し（BODY と「関連」だけに合うもの）
 USE_MASKED=0                                  # 機密情報をマスクして保存するとユーザーが決めたときだけ 1
 
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
+MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 MAX_APPEND_CHARS=3000
 fail() { echo "❌ 実施側の問題点は未保存: $1"; exit 1; }
 

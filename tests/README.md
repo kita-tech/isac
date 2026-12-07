@@ -291,7 +291,7 @@ workerd の中で動いた分（`test_service_worker.sh`）は入らない。Doc
 - `TestOthersMemories`: 管理者でない利用者が、他人の記憶を PATCH・DELETE・/deprecate・/batch の廃止・supersedes・同じ key の上書きで
   変えられない。メンバーでないプロジェクトの記憶は 404
 - `TestTeamScopeWithoutTeam`: チームに入っていない利用者は team スコープに書けない
-- `TestConfigValues`（ワーカー）・`test_keep_from_config_with_comment`（バックアップ）・`test_cli.sh` の isac-curl・`test_hooks.sh` テスト1d3:
+- `TestConfigValues`（ワーカー）・`test_keep_from_config_with_comment`（バックアップ）・`test_cli.sh` の isac-curl と isac-memory-url・`test_hooks.sh` テスト1d3:
   config.yaml の値の行末コメント・CRLF・引用符を取り除く
 - `TestFilterFailClosedEndToEnd`: 機密情報のフィルタが無いと、要約を保存せず処理位置も進めない
 - `test_hooks.sh` テスト1d2: 誤った API キー（401）でもフックは 0 で終わる

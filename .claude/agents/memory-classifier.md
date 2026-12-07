@@ -12,7 +12,8 @@ tools: Bash, Read
 
 ## 環境情報
 
-Memory Service URL: `http://localhost:8100`
+Memory Service の URL は `isac-memory-url` で取る（`~/.isac/config.yaml` の `memory_service_url`。環境変数 `MEMORY_SERVICE_URL` が優先、どちらも無ければ `http://localhost:8100`）。
+下のコマンドは URL を `"$(isac-memory-url)/..."` で組み立てる（Bash の呼び出しごとにシェルが変わり、前の呼び出しで入れた変数は残らないため）。
 
 プロジェクトIDは以下で取得:
 ```bash
@@ -91,7 +92,7 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 
 ```bash
 # project スコープの場合
-isac-curl -X POST "http://localhost:8100/store" \
+isac-curl -X POST "$(isac-memory-url)/store" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "作業内容の要約",
@@ -105,7 +106,7 @@ isac-curl -X POST "http://localhost:8100/store" \
   }'
 
 # global スコープの場合（scope_id は null）
-isac-curl -X POST "http://localhost:8100/store" \
+isac-curl -X POST "$(isac-memory-url)/store" \
   -H "Content-Type: application/json" \
   -d '{
     "content": "汎用的な技術知見",

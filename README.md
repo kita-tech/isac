@@ -91,7 +91,7 @@ claude
 | コマンド | 説明 | 使うタイミング |
 |---------|------|---------------|
 | `isac install` | ~/.isac/ にhooksとskillsをインストール | 初回のみ |
-| `isac update` | ISACを更新した後、グローバル設定を最新化。`~/.local/bin` に `isac` と `isac-curl` へのリンクも置く（Claude Code の Bash ツールは `~/.zshrc` の PATH を読まないため。既存の実ファイルは上書きしない） | ISACをgit pullした後 |
+| `isac update` | ISACを更新した後、グローバル設定を最新化。`~/.local/bin` に `isac`・`isac-curl`・`isac-memory-url` へのリンクも置く（Claude Code の Bash ツールは `~/.zshrc` の PATH を読まないため。既存の実ファイルは上書きしない） | ISACをgit pullした後 |
 | `isac init` | プロジェクト初期化。既存プロジェクトで再実行すると、足りないリンクの追加と、許可設定・フック登録のマージだけを行う（非破壊） | 新しいプロジェクトを始めるとき／ISAC に新しいスキル等が増えたとき |
 | `isac init --yes` | 確認なしで初期化（CI/CD向け） | 自動化スクリプトで使う |
 | `isac init --force` | `settings.json` を作り直して再初期化（既存は `settings.json.isac-bak` に退避）。別の場所を指すリンクも張り替える | 設定をリセットしたいとき |
@@ -290,7 +290,7 @@ memory_service_url: http://localhost:8100
    `127.0.0.1:8100:8000` から公開する形（例 `8100:8000`）に変える。既定はこのマシン自身からしか届かない設定で、認証なしの
    Memory Service はキーを送らない呼び出しをすべて管理者として扱うため、認証なしで公開すると同じネットワークの誰でも記憶の
    読み書き・削除やユーザーの作成ができてしまう
-2. 各メンバーの `~/.isac/config.yaml` でURLを設定:
+2. 各メンバーの `~/.isac/config.yaml` でURLを設定（フック・スキル・サブエージェント・自動要約・`isac` コマンドのすべてがこの値を読む。環境変数は要らない）:
 
 ```yaml
 memory_service_url: http://shared-server:8100
@@ -364,7 +364,8 @@ curl -X POST http://shared-server:8100/projects/shared-project/members -H "X-API
 isac/
 ├── bin/
 │   ├── isac                    # メインCLI
-│   └── isac-curl               # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける。スキル・サブエージェントのコード例はすべてこれを使う）
+│   ├── isac-curl               # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける。スキル・サブエージェントのコード例はすべてこれを使う）
+│   └── isac-memory-url         # Memory Service の URL を出す（環境変数 → config.yaml → 既定の順。スキル・サブエージェントはこれで URL を取る）
 ├── .claude/
 │   ├── settings.json           # Hooks設定（MCPサーバーは~/.claude.jsonで管理）
 │   ├── hooks/
@@ -442,7 +443,7 @@ isac/
 
 | 変数 | デフォルト | 説明 |
 |------|-----------|------|
-| `MEMORY_SERVICE_URL` | http://localhost:8100 | Memory Service URL |
+| `MEMORY_SERVICE_URL` | （なし） | Memory Service の URL（`~/.isac/config.yaml` の `memory_service_url` より優先。どちらも無ければ http://localhost:8100。普段は config.yaml に書けば足りる） |
 | `ISAC_GLOBAL_DIR` | ~/.isac | グローバル設定ディレクトリ |
 | `ISAC_MEMORY_API_KEY` | （なし） | Memory Service の API キー（`~/.isac/config.yaml` の `memory_api_key` より優先） |
 | `MEMORY_MAX_TOKENS` | 2000 | コンテキスト取得時の最大トークン数（1〜100000。範囲の外は、フックが範囲に丸める） |
