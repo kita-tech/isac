@@ -25,7 +25,7 @@ effort: medium
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "default")
 USER_EMAIL=$(git config user.email || echo "${USER:-unknown}")
-MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
+MEMORY_URL=$(isac-memory-url) || { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（3秒タイムアウト）
 MEMORY_CONNECTED=false

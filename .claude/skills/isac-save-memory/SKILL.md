@@ -23,7 +23,7 @@ PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//'
 記憶の検索・保存の前に、Memory Service の接続を確認する。
 
 ```bash
-MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
+MEMORY_URL=$(isac-memory-url) || { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # 接続確認（3秒タイムアウト）
 if ! isac-curl -s --max-time 3 "$MEMORY_URL/health" > /dev/null 2>&1; then
@@ -104,7 +104,7 @@ Step 1 で「📝 記憶として保存」が選択された場合、保存前�
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
+MEMORY_URL=$(isac-memory-url) || { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 
@@ -225,7 +225,7 @@ RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
 
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
-MEMORY_URL=$(isac-memory-url)   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
+MEMORY_URL=$(isac-memory-url) || { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
 
 # Memory Service 接続確認（上記「Memory Service 接続確認」セクション参照）
 

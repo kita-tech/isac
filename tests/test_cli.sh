@@ -563,6 +563,18 @@ if [ -z "$RAW" ]; then
 else
     test_fail "Memory Service の URL を isac-memory-url で取っていない" "$RAW"
 fi
+# isac-memory-url が無い（isac update 前）ときは、手元の URL に黙って戻さず、isac update を促して止める
+RAW=$(grep -n 'MEMORY_URL=\$(isac-memory-url)' "$SCRIPT_DIR"/.claude/skills/*/SKILL.md | grep -v '|| { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }' || true)
+LINE=$(grep -h -m1 'MEMORY_URL=\$(isac-memory-url)' "$SCRIPT_DIR"/.claude/skills/isac-todo/SKILL.md)
+NB_DIR=$(mktemp -d)
+OUT=$(PATH="$NB_DIR" /bin/bash -c "$LINE"'
+echo "続いた: $MEMORY_URL"' 2>&1); RC=$?
+rm -rf "$NB_DIR"
+if [ -z "$RAW" ] && [ -n "$LINE" ] && [ "$RC" = "1" ] && echo "$OUT" | grep -q "isac update を流してください" && ! echo "$OUT" | grep -q "続いた"; then
+    test_pass "isac-memory-url が無ければ、スキルは isac update を促して止まる（手元の URL に戻さない）"
+else
+    test_fail "isac-memory-url が無いときのスキル" "RC=$RC OUT=$OUT RAW=$RAW"
+fi
 
 # スキルの description は、いつ使うか（「〜ときに使う」）と、ユーザーが口にする言い回し（「…」）を含み、YAML として途中で切れない
 # （引用符で囲まない値では、空白の後の # からがコメント、": " が区切りとして読まれ、スキル一覧の説明が途中で切れるため）

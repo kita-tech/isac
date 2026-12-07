@@ -115,7 +115,7 @@ isac status                     # "Auth: required | API key: config.yaml" と出
 
 環境変数 `ISAC_MEMORY_API_KEY` でも渡せる（`config.yaml` より優先）。URL も環境変数 `MEMORY_SERVICE_URL` が優先するが、普段は要らない
 （フック・スキル（`isac-memory-url`）・サブエージェント・自動要約・`isac` コマンドは、どれも `config.yaml` の `memory_service_url` を読む。
-接続先を変えるときは `config.yaml` を書き換え、Claude Code のセッションを開き直す）。
+接続先を変えるときは `config.yaml` を書き換えるだけでよい（呼ぶたびに読むので、セッションの開き直しは要らない。環境変数で渡すときだけ、開き直しが要る）。
 ISAC のフック・スキル（`isac-curl`）・自動要約・`isac` コマンドは、キーがあれば `X-API-Key` ヘッダを付けて呼ぶ（キーはコマンドラインに載せない）。
 
 ## 5. 手元の記憶をサーバーに移す（任意）

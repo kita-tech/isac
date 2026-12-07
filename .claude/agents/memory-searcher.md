@@ -14,6 +14,7 @@ tools: Bash, Read, Glob
 
 Memory Service の URL は `isac-memory-url` で取る（`~/.isac/config.yaml` の `memory_service_url`。環境変数 `MEMORY_SERVICE_URL` が優先、どちらも無ければ `http://localhost:8100`）。
 下のコマンドは URL を `"$(isac-memory-url)/..."` で組み立てる（Bash の呼び出しごとにシェルが変わり、前の呼び出しで入れた変数は残らないため）。
+`isac-memory-url: command not found` になったら、呼び出し元に「`isac update` を流してください」と返して止める（手元の URL に書き換えて続けない。接続先が Cloudflare の人の記憶を手元に書いてしまうため）。
 
 プロジェクトIDは以下で取得:
 ```bash
