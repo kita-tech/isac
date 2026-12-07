@@ -24,7 +24,8 @@ pip install -r tests/requirements.txt
 > 管理画面のテスト（下の「管理画面のテスト」）は、ポート **8220**（Memory Service）と **5320**（管理画面）を使います。
 
 > **別の URL のサービスに向ける**: pytest のテストは、環境変数 `ISAC_TEST_URL` で向き先を変えられます
-> （例: `ISAC_TEST_URL=http://localhost:8787 pytest tests/test_memory_service.py`）。シェルのテストは `MEMORY_SERVICE_URL` です。
+> （例: `ISAC_TEST_URL=http://localhost:8787 pytest tests/test_memory_service.py`）。シェルのテストも同じ `ISAC_TEST_URL` です
+> （`MEMORY_SERVICE_URL` は見ない。下の「個人の設定から切り離す」）。
 > Cloudflare のローカル環境（`wrangler dev`）など、別の環境で動かした Memory Service に同じテストを当てるために使います
 > （Cloudflare のローカル環境に向けて流すところまでは、`tests/test_service_worker.sh` が自動で行います）。
 
@@ -39,6 +40,15 @@ pip install -r tests/requirements.txt
 > # 停止時も同じプロジェクト名を指定
 > docker compose -p isac-memory-test -f docker-compose.test.yml down -v
 > ```
+
+> **個人の設定から切り離す**: テストは、流す人の ISAC の設定を使わない。本番（Cloudflare など）に向けている人がテストを流しても、
+> 本番に書き込まず、本物のキーを送らず、本物の `~/.claude.json` を変えないようにするため。
+> - シェルのテスト（`test_hooks.sh`・`test_integration.sh`・`test_todo.sh`）は `tests/_isolate.sh` を読み、接続先を `ISAC_TEST_URL`（無ければ 8200）にし、
+>   `ISAC_GLOBAL_DIR` を一時的なディレクトリにし（`~/.isac/config.yaml` の `memory_service_url`・`memory_api_key` を読まない）、
+>   `ISAC_MEMORY_API_KEY`・`NOTION_API_TOKEN`・`CONTEXT7_API_KEY` を消す。`test_hooks.sh` の `isac init` は一時的な HOME で動かす
+>   （`claude plugin list`・`claude mcp add` が本物の `~/.claude.json` を読み書きするため）。`test_cli.sh` は全体を一時 HOME で流し、同じ環境変数を消す
+> - pytest のテストは `tests/conftest.py` が、同じ環境変数（と `MEMORY_SERVICE_URL`）を消し、`ISAC_GLOBAL_DIR` を一時的なディレクトリにする
+> - テストを足すときは、`~/.isac` やキーの環境変数に頼らない（要るなら、テストの中で一時的なディレクトリに作る）
 
 ## テスト実行
 
