@@ -46,7 +46,9 @@ Remote Control（`claude remote-control`）でやりとりした会話も、タ�
   （見つかったらそこで読むのをやめる）。
   - 無ければ `<session> <event> skip: 人の発言が無い（ヘッドレス）` をログに書いて終わる。状態ファイルは作らない。
   - `auto_summary_include_headless: true` のときは判定しない（今までどおり含める）。
-  - 古い記録への備え: 記録のどの行にも `origin` が無く、`entrypoint` が `cli` の行があれば、人の会話とみなす。
+  - 判定の規則: (1) `origin.kind == "human"` の行があれば人がいた。(2) 1 が無く、出どころの項目（`origin`・`turnOrigin`・`promptSource`）を
+    持つ行があれば人はいない（`entrypoint` は見ない）。(3) 出どころの項目が無い古い記録は、`entrypoint` を持つ行があり、どれも `cli` でなければ
+    人はいない。それ以外（`cli` がある・`entrypoint` も無い）は人がいたとみなす（形式が分からないときに黙って止めないため。既存のテストの記録もこの形）。
   - 判定はきっかけ（stop・pre-compact・session-end）のたびに行う。すでに状態ファイルがあるセッションは判定を省いてよい（builder の判断）。
   - 拾い直し（catchup）は状態ファイルのあるセッションだけを見るので、判定は要らない。
 - **テスト**: 記録の切れ端 3 種（ターミナル・Remote Control・`claude -p`）と古い形式で、要約する・飛ばすが分かれること。

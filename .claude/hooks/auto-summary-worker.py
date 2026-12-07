@@ -266,6 +266,47 @@ def read_delta(transcript: Path, start_line: int) -> dict:
     return {"lines": total, "chunks": chunks, "user_turns": user_turns, "edits": edits, "unparsable": unparsable}
 
 
+PROVENANCE_KEYS = ("origin", "turnOrigin", "promptSource")
+
+
+def has_human_turn(transcript: Path) -> bool:
+    """会話の記録に人の発言があるか（人がいた会話か）を返す。
+
+    Remote Control の会話は CLAUDE_CODE_ENTRYPOINT が claude -p と同じ sdk-cli になるので、記録の出どころの項目で分ける
+    （設計書 docs/superpowers/specs/2026-12-07-auto-summary-human-session-design.md）。
+      1. origin.kind が human の行がある → 人がいた（そこで読むのをやめる）
+      2. 1 が無く、出どころの項目（origin・turnOrigin・promptSource）を持つ行がある → 人はいない
+      3. 出どころの項目が無い古い記録 → entrypoint を持つ行があり、どれも cli でなければ人はいない。それ以外は人がいたとみなす
+         （形式が分からないときに黙って止めないため）
+    """
+    has_provenance = False
+    entrypoints: set[str] = set()
+    with transcript.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            origin = obj.get("origin")
+            if isinstance(origin, dict) and origin.get("kind") == "human":
+                return True
+            if any(k in obj for k in PROVENANCE_KEYS):
+                has_provenance = True
+            ep = obj.get("entrypoint")
+            if isinstance(ep, str):
+                entrypoints.add(ep)
+    if has_provenance:
+        return False
+    return not entrypoints or "cli" in entrypoints
+
+
+def include_headless(cfg: dict) -> bool:
+    """auto_summary_include_headless が有効なら、人の発言が無い会話（claude -p など）も要約する"""
+    return str(cfg.get("auto_summary_include_headless", "")).lower() in ("1", "true", "yes")
+
+
 def count_lines(transcript: Path) -> int:
     with transcript.open(encoding="utf-8", errors="replace") as f:
         return sum(1 for _ in f)
@@ -1080,6 +1121,11 @@ def main(argv: list[str]) -> int:
     transcript = Path(args.transcript)
     if not transcript.is_file():
         log(f"{args.session_id} {args.event} skip: 会話の記録が無い ({args.transcript})")
+        return 0
+    # 人の発言が無い会話（claude -p など）は要約しない。状態・ロック・仕上げの依頼を作る前に判定する
+    # （作ると、セッション開始の拾い直しが拾ってしまう）。すでに要約を始めた会話は判定しない
+    if not include_headless(cfg) and not state_path(args.session_id).exists() and not has_human_turn(transcript):
+        log(f"{args.session_id} {args.event} skip: 人の発言が無い（ヘッドレス）")
         return 0
     # SessionEnd は先に仕上げの依頼を残す。ロックが取れなければ、処理中のワーカーが終わり際に引き継ぐ
     # （以前は飛ばして、次のセッション開始の拾い直しまで記憶が暫定のまま残っていた。2026-12-01 に観測）
