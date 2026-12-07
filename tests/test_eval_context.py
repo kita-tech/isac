@@ -783,3 +783,27 @@ class TestIntegration:
         assert saved["results"][0]["injected_ids"] == [] and saved["params"]["min_score"] == 1000.0
         assert E.main(["--cases", str(f), "--min-ratio", "1.5"]) == 1     # サーバが 422 で断る → エラーのケース
         assert "422" in capsys.readouterr().out
+
+
+class _FakeResponse:
+    """urlopen の偽の応答（with で使える）"""
+    status = 200
+
+    def read(self):
+        return b'{"ok": true}'
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_http_json_sends_isac_user_agent(E, monkeypatch):
+    """スクリプトの http_json は ISAC の名乗りで呼ぶ（Python の既定の名乗りは Cloudflare にボットとして断られる。403、error code 1010）"""
+    sent = []
+    monkeypatch.setattr(E.urllib.request, "urlopen", lambda req, timeout=None: sent.append(req) or _FakeResponse())
+    assert E.http_json("GET", "https://memory.example/health") == (200, {"ok": True})
+    ua = sent[0].get_header("User-agent")
+    assert ua == "isac-scripts"
+    assert not ua.lower().startswith("python")

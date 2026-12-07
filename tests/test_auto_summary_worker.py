@@ -1232,3 +1232,38 @@ class TestFilterFailClosedEndToEnd:
         assert W.load_state(sid).get("processed_lines", 0) == 0
         q = f"{TEST_URL}/search?query=*&scope_id={pid}"
         assert json.loads(urllib.request.urlopen(q).read())["memories"] == []
+
+
+class _FakeResponse:
+    """urlopen の偽の応答（with で使える）"""
+    def __init__(self, body: bytes = b"{}"):
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class TestUserAgent:
+    """Memory Service を呼ぶときの名乗り。Python の既定（Python-urllib/…）は Cloudflare にボットとして断られる（403、error code 1010）"""
+
+    def test_http_json_sends_isac_user_agent(self, W, monkeypatch):
+        sent = []
+        monkeypatch.setattr(W.urllib.request, "urlopen", lambda req, timeout=None: sent.append(req) or _FakeResponse(b'{"ok": true}'))
+        assert W.http_json("GET", "https://memory.example/health") == {"ok": True}
+        ua = sent[0].get_header("User-agent")
+        assert ua == "isac-auto-summary"
+        assert not ua.lower().startswith("python")
+
+    def test_user_agent_is_sent_with_body_and_key(self, W, monkeypatch):
+        monkeypatch.setenv("ISAC_MEMORY_API_KEY", "k")
+        sent = []
+        monkeypatch.setattr(W.urllib.request, "urlopen", lambda req, timeout=None: sent.append(req) or _FakeResponse())
+        W.http_json("POST", "https://memory.example/store", {"content": "x"})
+        assert sent[0].get_header("User-agent") == "isac-auto-summary"
+        assert sent[0].get_header("X-api-key") == "k"

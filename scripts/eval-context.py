@@ -106,8 +106,13 @@ def private_dir(path: Path) -> None:
         os.chmod(path, 0o700)
 
 
+# Memory Service を呼ぶときの名乗り。Python の既定（Python-urllib/…）のままだと、Cloudflare に置いた Memory Service が
+# ボットとして断る（403、error code 1010）。このモジュールの http_json を使うスクリプト（見出し・タグの付け直し・断片の整理など）すべてに効く
+USER_AGENT = "isac-scripts"
+
+
 def http_json(method: str, url: str, body: dict | None = None) -> tuple[int, dict]:
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
     key = os.environ.get("ISAC_MEMORY_API_KEY") or config_value("memory_api_key")
     if key:
         headers["X-API-Key"] = key
