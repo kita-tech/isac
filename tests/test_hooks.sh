@@ -28,8 +28,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOOKS_DIR="$SCRIPT_DIR/.claude/hooks"
 BIN_DIR="$SCRIPT_DIR/bin"
 
-# 環境変数
-export MEMORY_SERVICE_URL="${MEMORY_SERVICE_URL:-http://localhost:8200}"
+# 環境変数（本人の設定から切り離す: 接続先は ISAC_TEST_URL だけで決め、~/.isac とキーの環境変数を使わない。tests/_isolate.sh）
+source "$SCRIPT_DIR/tests/_isolate.sh"
+isac_test_isolate "$TEST_DIR"
 # on-session-start.sh の自動バックアップは、テスト中は止める（手元の本物の Memory Service をバックアップしないように）
 export ISAC_SKIP_BACKUP=1
 # 自動要約の有効・無効は、手元の ~/.isac/config.yaml に左右されないよう無効に固定する（post-edit は有効なら保存しないため）
@@ -1696,7 +1697,25 @@ cp "$SCRIPT_DIR/.claude/hooks/"*.sh "$SCRIPT_DIR/.claude/hooks/"*.py "$CLI_GLOBA
 cp -R "$SCRIPT_DIR/.claude/skills/"* "$CLI_GLOBAL/skills/"
 cp "$SCRIPT_DIR/.claude/agents/"*.md "$CLI_GLOBAL/agents/"
 cp "$SCRIPT_DIR/.claude/workflows/"*.js "$CLI_GLOBAL/workflows/"
-isac_cli() { ISAC_GLOBAL_DIR="$CLI_GLOBAL" "$BIN_DIR/isac" "$@"; }
+# HOME も一時的なものにする（isac init は claude plugin list・claude mcp add で ~/.claude.json を読み書きするため）
+mkdir -p "$TEST_DIR/cli-home"
+isac_cli() { HOME="$TEST_DIR/cli-home" ISAC_GLOBAL_DIR="$CLI_GLOBAL" "$BIN_DIR/isac" "$@"; }
+
+# isac init は一時的な HOME で動き、本物の ~/.claude.json に触れない（claude を呼ぶときの HOME を、偽の claude で記録する）
+CLAUDE_STUB="$TEST_DIR/claude-stub"
+mkdir -p "$CLAUDE_STUB"
+printf '#!/bin/bash\necho "$HOME" >> "%s/homes"\nexit 1\n' "$CLAUDE_STUB" > "$CLAUDE_STUB/claude"
+chmod +x "$CLAUDE_STUB/claude"
+STUB_PROJ="$TEST_DIR/stub-init-proj"
+mkdir -p "$STUB_PROJ"
+(cd "$STUB_PROJ" && PATH="$CLAUDE_STUB:$PATH" isac_cli init test-stub-home --yes > /dev/null 2>&1)
+if [ -s "$CLAUDE_STUB/homes" ] && ! grep -qvx "$TEST_DIR/cli-home" "$CLAUDE_STUB/homes"; then
+    echo -e "${GREEN}✓ PASS${NC}: isac init の claude は一時的な HOME で動く（本物の ~/.claude.json に触れない）"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: isac init の claude の HOME: $(cat "$CLAUDE_STUB/homes" 2>/dev/null | sort -u | tr '\n' ' ')"
+    FAILED=$((FAILED + 1))
+fi
 
 # テスト1: isac help
 HELP_OUTPUT=$(isac_cli help 2>/dev/null)

@@ -6,11 +6,24 @@ ISAC Memory Service テスト用 pytest 設定
     docker compose -p isac-memory-test -f docker-compose.test.yml up -d --build
 """
 
+import atexit
 import os
+import shutil
+import tempfile
 import pytest
 import requests
 from dataclasses import dataclass
 from typing import Optional
+
+# テストを、流す人の個人の設定から切り離す（tests/_isolate.sh と同じ考え方）。
+# テストのモジュールより先に読まれるので、モジュールの読み込み時に ISAC_GLOBAL_DIR を見るスクリプト（自動要約のワーカーなど）にも効く。
+# - ~/.isac/config.yaml の memory_api_key・環境変数 ISAC_MEMORY_API_KEY: テスト用の Memory Service に本物のキーが送られ 401 になる
+# - 環境変数 MEMORY_SERVICE_URL: 本番に向けている人だと、テストが本番に書き込む（使うテストは自分で設定する）
+for _name in ("ISAC_MEMORY_API_KEY", "MEMORY_SERVICE_URL", "NOTION_API_TOKEN", "CONTEXT7_API_KEY"):
+    os.environ.pop(_name, None)
+_ISOLATED_GLOBAL_DIR = tempfile.mkdtemp(prefix="isac-test-global-")
+os.environ["ISAC_GLOBAL_DIR"] = _ISOLATED_GLOBAL_DIR
+atexit.register(shutil.rmtree, _ISOLATED_GLOBAL_DIR, ignore_errors=True)
 
 # テスト設定
 BASE_URL = os.getenv("ISAC_TEST_URL", "http://localhost:8200")

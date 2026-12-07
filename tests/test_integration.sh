@@ -20,8 +20,6 @@ NC='\033[0m'
 PASSED=0
 FAILED=0
 
-# 環境変数
-export MEMORY_SERVICE_URL="${MEMORY_SERVICE_URL:-http://localhost:8200}"
 
 # テスト用の一意なプロジェクトID
 TEST_PROJECT="integration-test-$(date +%s)"
@@ -29,6 +27,9 @@ TEST_PROJECT="integration-test-$(date +%s)"
 # テスト用ディレクトリ
 TEST_DIR=$(mktemp -d)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# 本人の設定から切り離す（接続先は ISAC_TEST_URL だけで決め、~/.isac とキーの環境変数を使わない。tests/_isolate.sh）
+source "$SCRIPT_DIR/tests/_isolate.sh"
+isac_test_isolate "$TEST_DIR"
 
 cleanup() {
     rm -rf "$TEST_DIR"

@@ -20,7 +20,9 @@ declare -i PASSED=0
 declare -i FAILED=0
 
 # 環境変数
-MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8200}"
+# 接続先は ISAC_TEST_URL だけで決める（MEMORY_SERVICE_URL を見ると、本番に向けている人のテストが本番に書き込む。tests/_isolate.sh）
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_isolate.sh"
+MEMORY_URL="$(isac_test_url)"
 PROJECT_ID="test-todo-$$"
 USER_EMAIL="test-user-$$@example.com"
 

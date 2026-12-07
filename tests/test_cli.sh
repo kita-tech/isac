@@ -30,6 +30,12 @@ REAL_HOME="$HOME"
 TEST_HOME=$(mktemp -d)
 export HOME="$TEST_HOME"
 unset ISAC_GLOBAL_DIR
+# キーの環境変数も消し、接続先はテスト用（ISAC_TEST_URL）にする（本人の設定から切り離す。tests/_isolate.sh）。
+# 本番に向けた MEMORY_SERVICE_URL のままだと isac status・projects が本番を呼び、ISAC_MEMORY_API_KEY があると isac-curl のテストが落ちる
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_isolate.sh"
+unset ISAC_MEMORY_API_KEY NOTION_API_TOKEN CONTEXT7_API_KEY
+MEMORY_SERVICE_URL="$(isac_test_url)"
+export MEMORY_SERVICE_URL
 # 一時 HOME には ~/.gitconfig が無いので、テスト内の git commit 用に作者情報を与える
 export GIT_AUTHOR_NAME="isac-test" GIT_AUTHOR_EMAIL="isac-test@example.invalid"
 export GIT_COMMITTER_NAME="isac-test" GIT_COMMITTER_EMAIL="isac-test@example.invalid"
@@ -331,7 +337,8 @@ fi
 rm -f .isac.yaml
 OUTPUT=$("$ISAC_CMD" init 'test`whoami`' --yes 2>&1)
 CURRENT_USER=$(whoami)
-if ! echo "$OUTPUT" | grep -q "$CURRENT_USER"; then
+# コマンドが実行されると、プロジェクトIDが「test<ユーザー名>」に化ける（ユーザー名だけを探すと、案内に出るパスの /home/<ユーザー名>/ に当たる）
+if ! echo "$OUTPUT" | grep -qF "test${CURRENT_USER}"; then
     test_pass "バッククォートを含むプロジェクトIDでコマンド実行が発生しない"
 else
     test_fail "コマンドインジェクション対策" "whoamiの出力が含まれている"
@@ -523,6 +530,34 @@ else
     test_fail "isac-memory-url（config.yaml なし）" "$OUT"
 fi
 rm -rf "$MU_DIR"
+
+# tests/_isolate.sh: テストを本人の設定から切り離す（本番に向けた MEMORY_SERVICE_URL・キーの環境変数・~/.isac を使わない）
+ISO_DIR=$(mktemp -d)
+OUT=$(env -u ISAC_TEST_URL MEMORY_SERVICE_URL=https://prod.example.dev ISAC_MEMORY_API_KEY=k NOTION_API_TOKEN=n CONTEXT7_API_KEY=c \
+    ISAC_GLOBAL_DIR="$REAL_HOME/.isac" bash -c 'source "$1/tests/_isolate.sh"; isac_test_isolate "$2"; printf "%s|%s|%s|%s|%s|%s\n" "$MEMORY_SERVICE_URL" "$ISAC_GLOBAL_DIR" "${ISAC_MEMORY_API_KEY-unset}" "${NOTION_API_TOKEN-unset}" "${CONTEXT7_API_KEY-unset}" "$(ls -A "$ISAC_GLOBAL_DIR" | wc -l)"' _ "$SCRIPT_DIR" "$ISO_DIR")
+if [ "$OUT" = "http://localhost:8200|$ISO_DIR/isac-global|unset|unset|unset|0" ]; then
+    test_pass "_isolate.sh は MEMORY_SERVICE_URL を見ずにテスト用の URL にし、空の ISAC_GLOBAL_DIR を作り、キーの環境変数を消す"
+else
+    test_fail "_isolate.sh（切り離し）" "$OUT"
+fi
+OUT=$(env MEMORY_SERVICE_URL=https://prod.example.dev ISAC_TEST_URL=http://localhost:8787 bash -c 'source "$1/tests/_isolate.sh"; isac_test_url' _ "$SCRIPT_DIR")
+if [ "$OUT" = "http://localhost:8787" ]; then
+    test_pass "_isolate.sh のテスト用の URL は ISAC_TEST_URL で変えられる"
+else
+    test_fail "_isolate.sh（ISAC_TEST_URL）" "$OUT"
+fi
+rm -rf "$ISO_DIR"
+# シェルのテストは、接続先を MEMORY_SERVICE_URL から決めない（本番に向けている人のテストが本番に書き込むため）
+RAW=$(grep -n 'MEMORY_SERVICE_URL:-' "$SCRIPT_DIR"/tests/test_hooks.sh "$SCRIPT_DIR"/tests/test_integration.sh "$SCRIPT_DIR"/tests/test_todo.sh || true)
+MISSING=""
+for f in test_hooks.sh test_integration.sh test_todo.sh test_cli.sh; do
+    grep -q '_isolate.sh' "$SCRIPT_DIR/tests/$f" || MISSING="$MISSING $f"
+done
+if [ -z "$RAW" ] && [ -z "$MISSING" ]; then
+    test_pass "シェルのテストは _isolate.sh を読み、接続先を MEMORY_SERVICE_URL から決めない"
+else
+    test_fail "シェルのテストの切り離し" "RAW=$RAW MISSING=$MISSING"
+fi
 
 # isac update が ~/.local/bin に isac と isac-curl へのリンクを置く（Claude Code の Bash ツールは ~/.zshrc の PATH を読まないため）。
 # リンクではない実ファイルは上書きしない
