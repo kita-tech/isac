@@ -982,6 +982,17 @@ run_auto_summary stop '{"session_id":"x","stop_hook_active":true}' "CLAUDE_CODE_
 assert_file_not_exists "$AS_LOG" "stop_hook_active なら何もしない"
 run_auto_summary unknown "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=cli"
 assert_file_not_exists "$AS_LOG" "不明なイベントでは何もしない"
+# セッション開始では起動しない（拾い直しは人のいる会話のワーカーの終わりに行う。claude -p の起動のたびに拾い直さない）
+# ワーカーは session-start では何も書かずに終わるので、python3 のスタブで起動そのものを見る
+AS_STUB="$TEST_DIR/as-stub"
+mkdir -p "$AS_STUB"
+printf '#!/bin/bash\necho "$*" >> "%s/called"\n' "$AS_STUB" > "$AS_STUB/python3"
+chmod +x "$AS_STUB/python3"
+rm -f "$AS_STUB/called"
+run_auto_summary session-start "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=cli PATH=$AS_STUB:/usr/local/bin:/usr/bin:/bin"
+assert_file_not_exists "$AS_STUB/called" "session-start ではワーカーを起動しない"
+run_auto_summary stop "$AS_INPUT" "CLAUDE_CODE_ENTRYPOINT=cli PATH=$AS_STUB:/usr/local/bin:/usr/bin:/bin"
+assert_contains "$(cat "$AS_STUB/called" 2>/dev/null)" "--event stop" "スタブで起動を見られる（stop では起動する）"
 run_auto_summary stop '{}' "CLAUDE_CODE_ENTRYPOINT=cli"
 assert_file_not_exists "$AS_LOG" "セッション ID が無ければ何もしない"
 

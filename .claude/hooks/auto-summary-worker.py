@@ -1051,6 +1051,17 @@ def catchup(cfg: dict, exclude_session: str | None) -> list[str]:
 HANDOFF_MAX_PASSES = 20
 
 
+def housekeeping(cfg: dict, exclude_session: str) -> None:
+    """残った仕上げの依頼と、仕上げの済んでいない古いセッションを処理する。人のいる会話のワーカーの終わりにだけ呼ぶ。"""
+    for r in handoff_finalize(cfg):
+        log(f"handoff {r}")
+    for r in catchup(cfg, exclude_session):
+        log(f"catchup {r}")
+    # 拾い直しがロックを持っている間に届いた依頼を拾う
+    for r in handoff_finalize(cfg):
+        log(f"handoff {r}")
+
+
 def handoff_finalize(cfg: dict) -> list[str]:
     """残っている SessionEnd の仕上げの依頼を処理する。ロックを外したあと（main・catchup の後）に呼ぶ。
 
@@ -1109,13 +1120,9 @@ def main(argv: list[str]) -> int:
     cfg = load_config()
 
     if args.event == "session-start":
-        for r in handoff_finalize(cfg):
-            log(f"handoff {r}")
-        for r in catchup(cfg, args.session_id):
-            log(f"catchup {r}")
-        # 拾い直しがロックを持っている間に届いた依頼を拾う
-        for r in handoff_finalize(cfg):
-            log(f"handoff {r}")
+        # セッション開始では何もしない。拾い直し・引き継ぎは、人のいる会話のワーカーの終わりに行う（housekeeping）。
+        # 開始の時点では人がいた会話かを判定できず、claude -p の起動のたびに（PR の作業ツリーの版のワーカーで）
+        # 本物の会話を拾い直して本番に書いてしまうため（2026-12-07。docs/DESIGN_auto_summary.md §8.16）
         return 0
 
     transcript = Path(args.transcript)
@@ -1152,8 +1159,7 @@ def main(argv: list[str]) -> int:
     finally:
         lock.unlink(missing_ok=True)
     log(f"{args.session_id} {args.event} {result}")
-    for r in handoff_finalize(cfg):
-        log(f"handoff {r}")
+    housekeeping(cfg, args.session_id)
     return 0
 
 

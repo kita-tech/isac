@@ -339,6 +339,41 @@ class TestAttended:
         assert W.main(["--event", "stop", "--session-id", "br", "--transcript", str(t)]) == 0
         assert "br stop skip: 間引き" in W.LOG_FILE.read_text()
 
+    # 拾い直し（catchup）と引き継ぎは、人のいる会話のワーカーの後でだけ動く。セッション開始では動かない
+    # （claude -p の起動のたびに、PR の作業ツリーの版のワーカーが本物の会話を拾い直して本番に書くのを防ぐ。§8.16）
+    def _idle_unfinished(self, W, tmp_path, sid="old"):
+        t = write_transcript(tmp_path / f"{sid}.jsonl", [_row("前の会話", **BRIDGE)])
+        W.save_state(sid, {"processed_lines": 0, "transcript_path": str(t), "project_dir": ""})
+        old = time.time() - W.CATCHUP_IDLE_SECONDS - 10
+        os.utime(t, (old, old))
+        return t
+
+    @pytest.fixture
+    def processed(self, W, monkeypatch):
+        rec = []
+        monkeypatch.setattr(W, "process_session", lambda sid, t, pd, ev, cfg: rec.append((sid, ev)) or "ok: stub")
+        return rec
+
+    def test_session_start_does_not_catch_up(self, W, tmp_path, processed):
+        self._idle_unfinished(W, tmp_path)
+        W.request_finalize("pending", self._t(tmp_path, [_row("a", **BRIDGE)]), "")
+        assert W.main(["--event", "session-start", "--session-id", "new"]) == 0
+        assert processed == [] and W.finalize_marker("pending").exists()
+
+    def test_attended_stop_catches_up(self, W, tmp_path, processed):
+        self._idle_unfinished(W, tmp_path)
+        t = write_transcript(tmp_path / "new.jsonl", [_row("続き", **BRIDGE)])
+        assert W.main(["--event", "stop", "--session-id", "new", "--transcript", str(t)]) == 0
+        assert processed == [("new", "stop"), ("old", "session-end")]
+        assert "catchup old: ok: stub" in W.LOG_FILE.read_text()
+
+    def test_headless_stop_does_not_catch_up(self, W, tmp_path, processed):
+        self._idle_unfinished(W, tmp_path)
+        W.request_finalize("pending", self._t(tmp_path, [_row("a", **BRIDGE)]), "")
+        t = write_transcript(tmp_path / "hl.jsonl", [_row("要約して", **HEADLESS)])
+        assert W.main(["--event", "session-end", "--session-id", "hl", "--transcript", str(t)]) == 0
+        assert processed == [] and W.finalize_marker("pending").exists()
+
     @pytest.mark.skipif(os.geteuid() == 0, reason="root は読む権限の無いファイルも読める")
     def test_unreadable_transcript_is_logged(self, W, tmp_path):
         # 記録を読めないときも、黙って落ちずにログに残す
@@ -410,14 +445,14 @@ class TestFinalizeHandoff:
         assert not list(W.STATE_DIR.glob("*.finalize"))
         assert "s1 pre-compact skip:" in W.LOG_FILE.read_text()
 
-    def test_concurrency_limit_then_session_start_takes_over(self, W, tmp_path, calls):
+    def test_concurrency_limit_then_next_worker_takes_over(self, W, tmp_path, calls):
         t = write_transcript(tmp_path / "t.jsonl", [user("a")])
         a, b = W.acquire_lock("a"), W.acquire_lock("b")   # 同時実行の上限
         self._end(W, "c", t)
         assert calls == [] and W.finalize_marker("c").exists()
         a.unlink(); b.unlink()
-        W.main(["--event", "session-start", "--session-id", "new"])
-        assert [(c[0], c[1]) for c in calls] == [("c", "session-end")]
+        W.main(["--event", "stop", "--session-id", "new", "--transcript", str(t)])   # 次の人のいる会話のワーカー
+        assert [(c[0], c[1]) for c in calls] == [("new", "stop"), ("c", "session-end")]
 
     def test_request_is_not_taken_while_session_is_locked(self, W, tmp_path, calls):
         t = write_transcript(tmp_path / "t.jsonl", [user("a")])
@@ -448,7 +483,7 @@ class TestFinalizeHandoff:
         z.unlink()
 
     def test_request_arriving_during_catchup_is_taken(self, W, tmp_path, monkeypatch):
-        """拾い直しがロックを持っている間に届いた依頼も、セッション開始のワーカーが拾い直しの後に拾う"""
+        """拾い直しがロックを持っている間に届いた依頼も、拾い直しをしたワーカーが拾い直しの後に拾う"""
         t = write_transcript(tmp_path / "t.jsonl", [user("a")])
         rec = []
 
@@ -461,8 +496,8 @@ class TestFinalizeHandoff:
             return []
         monkeypatch.setattr(W, "catchup", fake_catchup)
         monkeypatch.setattr(W, "process_session", lambda sid, *a: rec.append(sid) or "ok")
-        W.main(["--event", "session-start", "--session-id", "new"])
-        assert rec == ["D"] and not W.finalize_marker("D").exists()
+        W.main(["--event", "stop", "--session-id", "new", "--transcript", str(t)])
+        assert rec == ["new", "D"] and not W.finalize_marker("D").exists()
 
     def test_handoff_passes_are_bounded(self, W, tmp_path, monkeypatch):
         """処理のたびに新しい依頼が届き続けても、読み直しは上限で止まる"""
@@ -597,7 +632,8 @@ class TestEndToEnd:
         W.process_session(sid, t, str(env["proj"]), "pre-compact", {})
         old = time.time() - W.CATCHUP_IDLE_SECONDS - 10
         os.utime(t, (old, old))
-        assert W.main(["--event", "session-start", "--session-id", "other"]) == 0
+        other = write_transcript(tmp / "other.jsonl", [user("別の会話")])   # 人のいる別の会話のワーカーが拾い直す
+        assert W.main(["--event", "stop", "--session-id", "other", "--transcript", str(other)]) == 0
         assert W.load_state(sid)["finalized"] is True
         assert self._search(env["pid"], sid)[0]["provisional"] is False
 
@@ -611,7 +647,8 @@ class TestEndToEnd:
         W.main(["--event", "session-end", "--session-id", sid, "--transcript", str(t), "--project-dir", str(env["proj"])])
         assert self._search(env["pid"], sid)[0]["provisional"] is True
         lock.unlink()
-        assert W.main(["--event", "session-start", "--session-id", "other"]) == 0
+        other = write_transcript(tmp / "other.jsonl", [user("別の会話")])
+        assert W.main(["--event", "stop", "--session-id", "other", "--transcript", str(other)]) == 0
         assert W.load_state(sid)["finalized"] is True
         assert self._search(env["pid"], sid)[0]["provisional"] is False
         assert f"handoff {sid}: skip: 差分なし、確定 1 件" in W.LOG_FILE.read_text()

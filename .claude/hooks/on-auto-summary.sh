@@ -5,7 +5,7 @@
 #   Stop         → on-auto-summary.sh stop
 #   PreCompact   → on-auto-summary.sh pre-compact
 #   SessionEnd   → on-auto-summary.sh session-end
-#   SessionStart → on-auto-summary.sh session-start   （前回動かなかったセッションの拾い直し）
+#   SessionStart → on-auto-summary.sh session-start   （何もしない。拾い直しは人のいる会話のワーカーの終わりに行う。§8.16）
 #
 # このフックは条件を確かめて、ワーカー（auto-summary-worker.py）を裏で起動するだけで、すぐ終わる
 # （SessionEnd のフックの持ち時間は既定で 1.5 秒）。要約するか（間引き）はワーカーが決める。
@@ -39,7 +39,7 @@ case "$ENABLED" in
 esac
 
 case "$EVENT" in
-    stop|pre-compact|session-end|session-start) ;;
+    stop|pre-compact|session-end) ;;
     *) exit 0 ;;
 esac
 
