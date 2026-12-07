@@ -155,6 +155,10 @@ Docker のサーバーを用意する代わりに、同じソースを Cloudflar
   `/health` は認証なしで誰でも呼べるので、URL は公開しない。
 - **`isac backup` は使えない**（手元のコンテナが対象）。バックアップは 6.4 の書き出しで取る。
 - データは Cloudflare のアカウントに置かれる。会社の決まりで置けるかを先に確かめること。
+- **Python の既定の名乗り（User-Agent `Python-urllib/…`）の要求は、Cloudflare がボットとして 403（本文 `error code: 1010`）で断る**
+  （✅ 2026-12-07 に本番で確認。`curl` の既定の名乗りや独自の名乗りは通る）。ISAC の Python（自動要約のワーカー・`scripts/` の `http_json`・
+  `measure-cloudflare.py`）は独自の名乗りを付けている。Python で Memory Service を呼ぶものを足すときは、`User-Agent` ヘッダを必ず付ける
+  （付け忘れると、Docker 版では動いて Cloudflare 版でだけ失敗する）。
 
 ### 6.2 デプロイ（管理者が 1 回）
 

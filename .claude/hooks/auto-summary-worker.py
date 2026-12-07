@@ -703,9 +703,14 @@ def memory_api_key() -> str:
     return os.environ.get("ISAC_MEMORY_API_KEY") or load_config().get("memory_api_key", "")
 
 
+# Memory Service を呼ぶときの名乗り。Python の既定（Python-urllib/…）のままだと、Cloudflare に置いた Memory Service が
+# ボットとして断る（403、error code 1010）。curl の既定の名乗りは通る
+USER_AGENT = "isac-auto-summary"
+
+
 def http_json(method: str, url: str, body: dict | None = None, timeout: int = 15) -> dict:
     data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-    headers = {"Content-Type": "application/json", "X-ISAC-Actor": ACTOR}
+    headers = {"Content-Type": "application/json", "X-ISAC-Actor": ACTOR, "User-Agent": USER_AGENT}
     key = memory_api_key()
     if key:
         headers["X-API-Key"] = key   # 認証を有効にした Memory Service でも動くように

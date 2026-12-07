@@ -783,3 +783,50 @@ class TestIntegration:
         assert saved["results"][0]["injected_ids"] == [] and saved["params"]["min_score"] == 1000.0
         assert E.main(["--cases", str(f), "--min-ratio", "1.5"]) == 1     # サーバが 422 で断る → エラーのケース
         assert "422" in capsys.readouterr().out
+
+
+class _FakeResponse:
+    """urlopen の偽の応答（with で使える）"""
+    status = 200
+
+    def read(self):
+        return b'{"ok": true}'
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_http_json_sends_isac_user_agent(E, monkeypatch):
+    """スクリプトの http_json は ISAC の名乗りで呼ぶ（Python の既定の名乗りは Cloudflare にボットとして断られる。403、error code 1010）"""
+    sent = []
+    monkeypatch.setattr(E.urllib.request, "urlopen", lambda req, timeout=None: sent.append(req) or _FakeResponse())
+    assert E.http_json("GET", "https://memory.example/health") == (200, {"ok": True})
+    ua = sent[0].get_header("User-agent")
+    assert ua == "isac-scripts"
+    assert not ua.lower().startswith("python")
+
+
+def test_http_json_keeps_error_body(E, monkeypatch):
+    """エラーの応答の本文の先頭を返す（Cloudflare の「error code: 1010」のように、原因の手がかりを捨てない）"""
+    import io
+    import urllib.error
+
+    def fail(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(b"error code: 1010"))
+    monkeypatch.setattr(E.urllib.request, "urlopen", fail)
+    assert E.http_json("GET", "https://memory.example/health") == (403, {"error_body": "error code: 1010"})
+
+
+def test_http_json_error_body_is_clipped(E, monkeypatch):
+    """長いエラーの本文は 200 文字で切る"""
+    import io
+    import urllib.error
+
+    def fail(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 500, "x", {}, io.BytesIO(b"a" * 1000))
+    monkeypatch.setattr(E.urllib.request, "urlopen", fail)
+    code, body = E.http_json("GET", "https://memory.example/x")
+    assert code == 500 and body["error_body"] == "a" * 200
