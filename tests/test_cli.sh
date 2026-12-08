@@ -662,6 +662,31 @@ else
 fi
 rm -rf "$DESC_TMP"
 
+# web の開発用スキル（web/.claude/skills）は ISAC のスキルではない（isac- を付けない・配らない）。
+# frontmatter は isac スキルと同じ形で、name はフォルダ名と同じ。description に手順の要約を書かない
+# （要約を書くと本文を読まずに要約だけで動くため。brainstorming・撮る・スクリーンショットの語で見る）
+bad_web_skills() {
+    local f dir name desc found=0
+    for f in "$1"/*/SKILL.md; do
+        [ -f "$f" ] || continue
+        found=1
+        dir=$(basename "$(dirname "$f")")
+        name=$(sed -n '2,/^---$/{/^name:/{s/^name:[[:space:]]*//;p;q;};}' "$f")
+        desc=$(sed -n '2,/^---$/{/^description:/{s/^description:[[:space:]]*//;p;q;};}' "$f")
+        bad_skill_descriptions "$f"
+        [ "$name" = "$dir" ] || echo "$f: name（$name）がフォルダ名（$dir）と違う"
+        case "$name" in isac-*) echo "$f: 開発用スキルの name に isac- を付けない" ;; esac
+        printf '%s' "$desc" | grep -q -E 'brainstorming|スクリーンショット|撮' && echo "$f: description に手順の要約（brainstorming・撮る）がある"
+    done
+    [ "$found" = 1 ] || echo "$1: SKILL.md が 1 つも無い"
+}
+BAD_WEB=$(bad_web_skills "$SCRIPT_DIR/web/.claude/skills")
+if [ -z "$BAD_WEB" ]; then
+    test_pass "web の開発用スキル（web/.claude/skills）の frontmatter が、isac スキルと同じ形で、name がフォルダ名と同じで、手順の要約が無い"
+else
+    test_fail "web の開発用スキル（web/.claude/skills）の frontmatter" "$BAD_WEB"
+fi
+
 # スキル・定義ファイルの保存（POST /store）のコード例は、category と tags をトップレベルで送る
 # （省略すると Memory Service が本文に出てくる語から推定し、主題とずれた分類が付くため）
 # コードブロック（``` で囲んだ範囲）の中の保存ごとに見る。保存は「/store の URL があり、同じ行か直前の行に POST がある」行から、
