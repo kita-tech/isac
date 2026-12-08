@@ -6,7 +6,8 @@
  * 使い方: node web/scripts/seed-dev.ts <memory_service_url> <admin_key>
  * 終わりに、作った利用者とキーを 1 行ずつ出す。どれかの呼び出しが 2xx でなければ、理由を出して 1 で終わる。
  */
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 /** 作った利用者。 */
 export type SeededUser = { id: string; role: string; apiKey: string };
@@ -82,8 +83,18 @@ export async function seedDev(baseUrl: string, adminKey: string, fetchImpl: type
   return users;
 }
 
+/** このファイルが node で直接起動されたか（実体のパスで比べる。Node は import.meta.url をリンクを解いた実体にするが、argv[1] はリンクのまま） */
+function isMain(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
 // node web/scripts/seed-dev.ts <url> <admin_key> で動かしたとき
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain()) {
   const [url, key] = process.argv.slice(2);
   if (!url || !key) {
     console.error('使い方: node web/scripts/seed-dev.ts <memory_service_url> <admin_key>');

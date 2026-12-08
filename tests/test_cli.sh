@@ -2689,6 +2689,15 @@ else
 fi
 rm -f "$WEBDEV_ENVS/local.env"
 
+# 22.13 Seeder はシンボリックリンク越しのパスで起動しても、直接起動として動く（黙って何もしないで終わらない）
+ln -s "$SCRIPT_DIR/web" "$WEBDEV_TMP/weblink"
+OUT=$(node "$WEBDEV_TMP/weblink/scripts/seed-dev.ts" 2>&1); CODE=$?
+if [ "$CODE" -eq 2 ] && printf '%s\n' "$OUT" | grep -q '使い方'; then
+    test_pass "22.13 seed-dev.ts はリンク越しのパスでも直接起動として動く（引数なしで使い方を出して 2）"
+else
+    test_fail "22.13 seed-dev.ts のリンク越しの起動" "code=$CODE out=$OUT"
+fi
+
 # 22.8 dev.sh は MEMORY_SERVICE_URL を export しない（フック・スキルの接続先と同じ名前のため）
 if [ -f "$DEV_SH" ] && ! grep -nE 'export[[:space:]]+([A-Z_]+[[:space:]]+)*MEMORY_SERVICE_URL' "$DEV_SH" > /dev/null; then
     test_pass "22.8 dev.sh は MEMORY_SERVICE_URL を export しない"
