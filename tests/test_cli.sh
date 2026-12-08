@@ -2551,10 +2551,10 @@ run_dev() {
     ISAC_WEB_DEV_DRY_RUN=1 ISAC_WEB_ENVS_DIR="$WEBDEV_ENVS" ISAC_WEB_DIR="$WEBDEV_WEB" bash "$DEV_SH" "$@" 2>&1
 }
 
-# 22.1 引数なし・知らない引数は使い方を出して 2
-for args in "" "bogus"; do
+# 22.1 引数なし・知らない引数・dev 以外への --from-prod・余分な引数は使い方を出して 2
+for args in "" "bogus" "local --from-prod" "dev --bogus" "dev --from-prod extra"; do
     OUT=$(run_dev $args); CODE=$?
-    if [ "$CODE" -eq 2 ] && printf '%s\n' "$OUT" | grep -q 'local' && printf '%s\n' "$OUT" | grep -q 'dev' && printf '%s\n' "$OUT" | grep -q 'prod'; then
+    if [ "$CODE" -eq 2 ] && printf '%s\n' "$OUT" | grep -q 'local' && printf '%s\n' "$OUT" | grep -q 'dev' && printf '%s\n' "$OUT" | grep -q -- '--from-prod'; then
         test_pass "22.1 dev.sh '${args}' は使い方を出して 2 で終わる"
     else
         test_fail "22.1 dev.sh '${args}' の使い方" "code=$CODE out=$OUT"
@@ -2582,28 +2582,28 @@ else
 fi
 rm -f "$WEBDEV_ENVS/local.env"
 
-# 22.4 prod: prod.env が無ければ書き方を出して 1
+# 22.4 prod は廃止した。本番のデータで確かめるなら dev --from-prod と案内して 2
 OUT=$(run_dev prod); CODE=$?
-if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'web/envs/prod.env'; then
-    test_pass "22.4 prod.env が無ければ書き方を出して 1"
+if [ "$CODE" -eq 2 ] && printf '%s\n' "$OUT" | grep -q '廃止' && printf '%s\n' "$OUT" | grep -q 'dev --from-prod'; then
+    test_pass "22.4 prod は廃止の案内（dev --from-prod）を出して 2"
 else
-    test_fail "22.4 prod.env が無いとき" "code=$CODE out=$OUT"
+    test_fail "22.4 prod の廃止" "code=$CODE out=$OUT"
 fi
 
-# 22.5 prod: 値の引用符と前後の空白を外し、コメント・空行は飛ばし、ほかのキーは実行せずに警告だけ出す
+# 22.5 local.env: 値の引用符と前後の空白を外し、コメント・空行は飛ばし、ほかのキーは実行せずに警告だけ出す
 {
-    printf '# 本番\n\n'
+    printf '# 手元\n\n'
     printf 'MEMORY_SERVICE_URL="%s"  \n' "$FAKE_URL"
     printf 'OTHER=$(touch %s/pwned)\n' "$WEBDEV_TMP"
-} > "$WEBDEV_ENVS/prod.env"
-OUT=$(run_dev prod); CODE=$?
+} > "$WEBDEV_ENVS/local.env"
+OUT=$(run_dev local); CODE=$?
 if [ "$CODE" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx "MEMORY_SERVICE_URL=${FAKE_URL}" \
     && printf '%s\n' "$OUT" | grep -q 'WARNING.*OTHER' && [ ! -e "$WEBDEV_TMP/pwned" ]; then
-    test_pass "22.5 prod.env を実行せずに読み、引用符・空白を外し、ほかのキーは警告だけ"
+    test_pass "22.5 local.env を実行せずに読み、引用符・空白を外し、ほかのキーは警告だけ"
 else
-    test_fail "22.5 prod.env の読み方" "code=$CODE pwned=$([ -e "$WEBDEV_TMP/pwned" ] && echo yes) out=$OUT"
+    test_fail "22.5 local.env の読み方" "code=$CODE pwned=$([ -e "$WEBDEV_TMP/pwned" ] && echo yes) out=$OUT"
 fi
-rm -f "$WEBDEV_ENVS/prod.env"
+rm -f "$WEBDEV_ENVS/local.env"
 
 # 22.6 web/.env に MEMORY_SERVICE_URL があれば止まる（どちらの値が使われるか曖昧なまま起動しない）
 printf 'SESSION_SECRET=x\nMEMORY_SERVICE_URL=http://example.invalid\n' > "$WEBDEV_WEB/.env"

@@ -1,14 +1,15 @@
 #!/bin/bash
 # web/dev.sh - 管理画面を手元で起動する（つなぐ先の Memory Service を選ぶ）
 #
-# 使い方: web/dev.sh <local|dev|prod>   （isac web <local|dev|prod> からも呼ばれる）
+# 使い方: web/dev.sh <local|dev> [--from-prod]   （isac web <local|dev> からも呼ばれる）
 #   local … 普段使いの Docker 版（既定 http://127.0.0.1:8100。認証なしなら、ログインの画面を出さずに入る）
 #   dev   … 練習用の Memory Service（Miniflare・認証あり・使い捨て）を起動し、見本を入れてからつなぐ
-#   prod  … 本番の Memory Service（web/envs/prod.env の MEMORY_SERVICE_URL）
+#   dev --from-prod … 練習用の Memory Service を、本番の D1 の写しで起動してつなぐ（本番には書かない。写しは終わるときにコンテナと一緒に消える）
+# 本番に直接つなぐ prod は廃止した（作りかけの画面が本番の記憶を書き換えうるため。docs/superpowers/specs/2026-12-08-web-dev-from-prod-design.md）
 #
 # つなぐ先の URL と SESSION_SECRET は、vite のプロセスにだけ渡す。シェルに export しない
 # （MEMORY_SERVICE_URL は、フック・スキル・自動要約が最初に見る接続先と同じ名前のため。export すると Claude の記憶の行き先まで変わる）。
-# 環境ごとの値は web/envs/<local|prod>.env（git の管理外）。web/ の直下に .env.* を置くと Void が起動しないので、別のフォルダに置く。
+# local の URL を変えるときは web/envs/local.env（git の管理外）。web/ の直下に .env.* を置くと Void が起動しないので、別のフォルダに置く。
 #
 # 環境変数:
 #   ISAC_WEB_PORT          管理画面のポート（既定 5299）
@@ -29,10 +30,10 @@ DEV_ADMIN_KEY="local-admin-key-0123456789"
 SERVICE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/memory-service"
 
 usage() {
-    echo "使い方: web/dev.sh <local|dev|prod>   （isac web <local|dev|prod>）"
+    echo "使い方: web/dev.sh <local|dev> [--from-prod]   （isac web <local|dev> [--from-prod]）"
     echo "  local  普段使いの Docker 版 Memory Service（既定 ${LOCAL_DEFAULT_URL}）につなぐ"
     echo "  dev    練習用の Memory Service（Miniflare・認証あり・見本入り）を起動してつなぐ"
-    echo "  prod   本番の Memory Service（web/envs/prod.env の MEMORY_SERVICE_URL）につなぐ"
+    echo "  dev --from-prod  練習用の Memory Service を本番の D1 の写しで起動する（Cloudflare へのログインと memory-service/wrangler.prod.toml が要る）"
 }
 
 # <envs>/<name>.env から MEMORY_SERVICE_URL の値を読む（source しない。ほかのキーは警告して使わない）。無ければ空
@@ -177,13 +178,30 @@ start_dev_memory_service() {
 }
 
 TARGET="${1:-}"
+FROM_PROD=""
 case "${TARGET}" in
-    local|dev|prod) ;;
+    local|dev) ;;
+    prod)
+        echo "ERROR: prod（本番の Memory Service に直接つなぐ）は廃止しました（作りかけの画面が本番の記憶を書き換えうるため）" >&2
+        echo "  本番のデータで確かめるなら: isac web dev --from-prod（本番の D1 の写しを練習用の Memory Service に入れて起動します）" >&2
+        exit 2
+        ;;
     *)
         usage >&2
         exit 2
         ;;
 esac
+if [ "$#" -gt 2 ]; then
+    usage >&2
+    exit 2
+fi
+if [ "$#" -eq 2 ]; then
+    if [ "${TARGET}" != "dev" ] || [ "$2" != "--from-prod" ]; then
+        usage >&2
+        exit 2
+    fi
+    FROM_PROD=1
+fi
 
 refuse_dotenv_url
 require_node_and_deps
@@ -193,16 +211,6 @@ case "${TARGET}" in
         URL="$(read_env_url local)"
         URL="${URL:-${LOCAL_DEFAULT_URL}}"
         check_health "${URL}" "普段使いの Docker 版を起動してください: cd memory-service && docker compose up -d（URL は web/envs/local.env の MEMORY_SERVICE_URL で変えられます）"
-        start_web "${URL}"
-        ;;
-    prod)
-        URL="$(read_env_url prod)"
-        if [ -z "${URL}" ]; then
-            echo "ERROR: 本番の URL がありません。web/envs/prod.env に次の 1 行を書いてください（git の管理外）:" >&2
-            echo "  MEMORY_SERVICE_URL=https://isac-memory.<アカウント>.workers.dev" >&2
-            exit 1
-        fi
-        check_health "${URL}" "web/envs/prod.env の MEMORY_SERVICE_URL を確かめてください"
         start_web "${URL}"
         ;;
     dev)
