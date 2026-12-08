@@ -2867,6 +2867,14 @@ if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q '空' && ! grep -q '^run'
 else
     test_fail "22.20 空の書き出し" "code=$CODE docker=$(tr '\n' '|' < "$FP/docker.log") out=$OUT"
 fi
+# 22.21 TMPDIR がシンボリックリンク（macOS の /var/folders など）でも、写しのパスは TMPDIR のまま（リンクを解かない）
+ln -s "$FP/tmp dir" "$FP/linktmp"
+OUT=$(FP_TMPDIR="$FP/linktmp" run_from_prod dev --from-prod); CODE=$?
+if [ "$CODE" -eq 0 ] && grep -qF -- "--output $FP/linktmp/isac-web-prod." "$FP/wrangler.log" && [ -z "$(fp_leftover)" ]; then
+    test_pass "22.21 dev --from-prod: シンボリックリンクの TMPDIR でも、そのパスのまま書いて消す"
+else
+    test_fail "22.21 シンボリックリンクの TMPDIR" "code=$CODE wrangler=$(cat "$FP/wrangler.log") out=$OUT"
+fi
 kill "$FP_HEALTH_PID" 2>/dev/null
 
 # 22.8 dev.sh は MEMORY_SERVICE_URL を export しない（フック・スキルの接続先と同じ名前のため）

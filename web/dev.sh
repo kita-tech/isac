@@ -154,7 +154,7 @@ export_prod_d1() {
     fi
     # mktemp は 0600 で作る。TMPDIR が相対パスだと相対パスが返り、wrangler（memory-service/ で動く）が別の場所に書くので、絶対パスにする
     PROD_SQL="$(mktemp "${TMPDIR:-/tmp}/isac-web-prod.XXXXXX")"
-    PROD_SQL="$(cd "$(dirname "${PROD_SQL}")" && pwd -P)/$(basename "${PROD_SQL}")"
+    PROD_SQL="$(cd "$(dirname "${PROD_SQL}")" && pwd)/$(basename "${PROD_SQL}")"
     echo "本番の D1 の写しを取ります（読み出しだけ。チーム全員の記憶が入ります。終わるときに消します）..."
     if ! (cd "${SERVICE_DIR}" && ./node_modules/.bin/wrangler -c wrangler.prod.toml d1 export DB --remote --output "${PROD_SQL}"); then
         echo "ERROR: 本番の D1 を書き出せませんでした。Cloudflare にログインしているか（cd memory-service && npx wrangler login）を確かめてください" >&2
