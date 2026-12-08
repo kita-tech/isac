@@ -6,16 +6,17 @@ Memory Service の記憶・ユーザーをブラウザで見る・管理する�
 
 ## ローカルでの起動
 
-`web/dev.sh <local|dev|prod>`（どのフォルダからでも `isac web <local|dev|prod>`）で、つなぐ先の Memory Service を選んで管理画面を起動する。
+`web/dev.sh <local|dev> [--from-prod]`（どのフォルダからでも `isac web <local|dev> [--from-prod]`）で、つなぐ先の Memory Service を選んで管理画面を起動する。
 管理画面は http://localhost:5299/ （`ISAC_WEB_PORT` で変えられる）。止めるのは Ctrl+C（`dev` の練習用の Memory Service も一緒に止めて消す）。
 
 | 引数 | つなぐ先 | ログイン | 使う人 |
 |------|---------|---------|-------|
 | `local` | 普段使いの Docker 版（既定 `http://127.0.0.1:8100`） | 認証なしなら出さずに入る | 手元の Docker 版に記憶を置いている人 |
 | `dev` | 練習用の Memory Service（Miniflare・認証あり・見本入り・使い捨て。`http://127.0.0.1:8231`） | 下のキー | 管理画面を開発する人 |
-| `prod` | 本番の Memory Service（`web/envs/prod.env`） | 自分のキー | 管理画面を開発する人（作りかけの画面を本番のデータで確かめる） |
+| `dev --from-prod` | 練習用の Memory Service（本番の D1 の写し・使い捨て。本番には書かない） | 自分の本番のキーか、下の管理者キー | 管理画面を開発する人（手元の最新の画面を本物のデータで確かめる） |
 
 本番の記憶を画面で見るだけなら、デプロイした本番の管理画面を開く（`dev.sh` は使わない）。
+本番の Memory Service に直接つなぐ `prod` は廃止した（作りかけの画面が本番の記憶を書き換えうるため。`dev.sh prod` は案内を出して止まる）。
 
 **前提**: Node 24.22 以上か 26.12 以上（PATH に無ければ `~/.nvm/nvm.sh` を読み込む）と、依存（初回だけ。`dev.sh` は勝手に入れない）:
 
@@ -23,11 +24,11 @@ Memory Service の記憶・ユーザーをブラウザで見る・管理する�
 cd web && npm install --ignore-scripts && npx void prepare   # Node 26 では better-sqlite3 のビルドを避ける
 ```
 
-**つなぐ先の値**は `web/envs/<local|prod>.env`（git の管理外）に `MEMORY_SERVICE_URL=...` の 1 行で書く。`prod` は必須で、`local` は既定の URL を変えるときだけ。
+**`local` のつなぐ先**を既定から変えるときは、`web/envs/local.env`（git の管理外）に `MEMORY_SERVICE_URL=...` の 1 行で書く。
 ファイルは実行せずに 1 行ずつ読み、`MEMORY_SERVICE_URL` のほかのキーは警告して使わない。
 
 ```bash
-mkdir -p web/envs && printf 'MEMORY_SERVICE_URL=https://isac-memory.<アカウント>.workers.dev\n' > web/envs/prod.env
+mkdir -p web/envs && printf 'MEMORY_SERVICE_URL=http://127.0.0.1:8100\n' > web/envs/local.env
 ```
 
 - つなぐ先の URL と `SESSION_SECRET`（起動のたびに作る。起動し直すとログインが切れる）は、vite のプロセスにだけ渡す。
@@ -35,7 +36,7 @@ mkdir -p web/envs && printf 'MEMORY_SERVICE_URL=https://isac-memory.<アカウ�
   同じシェルから起動した Claude の記憶の行き先まで変わる。
 - `web/.env` に `MEMORY_SERVICE_URL` があると、`dev.sh` は起動せずに止まる（渡す値とどちらが使われるか分からないため）。
   `web/` の直下に `.env.*`・`.dev.vars` などを置くと Void が起動しないので、環境ごとの値は `web/envs/` に置く。
-- `local`・`prod` は Memory Service を起動しない（`/health` に届かなければ、何を起動すればよいかを出して止まる）。
+- `local` は Memory Service を起動しない（`/health` に届かなければ、何を起動すればよいかを出して止まる）。
   普段使いの Docker 版は `cd memory-service && docker compose up -d`。
 
 ### 認証なしの Memory Service（`local`）
@@ -63,6 +64,21 @@ mkdir -p web/envs && printf 'MEMORY_SERVICE_URL=https://isac-memory.<アカウ�
 `isac-memory-webdev` がもう動いていれば（ほかの `dev.sh dev` が使っている）、消さずに案内を出して止まる。止まった残り（前回の異常終了など）は消して作り直す。
 
 見本の記憶は、`dev-p1` に 60 件（一覧のページ送りが出る）・特殊文字・9,000 文字・決定・廃止済み・todo、`dev-p2` に 1 件、global に 1 件。
+
+### 本番の D1 の写しで起動する（`dev --from-prod`）
+
+手元の最新の管理画面を、本番の記憶・利用者で確かめる。本番には書かない（本番に対して流すのは `wrangler d1 export --remote` の読み出しだけ）。
+
+1. 手元の wrangler（`memory-service/node_modules/.bin/wrangler`。無ければ `cd memory-service && npm ci`）で、本番の D1 を一時ファイル（`$TMPDIR/isac-web-prod.*`。自分だけが読める）に書き出す。
+2. 練習用のコンテナ（`dev` と同じ `isac-memory-webdev`）に読み取り専用で見せ、空の D1 に `wrangler d1 execute --local --file` で入れてから、`migrations apply` を当てる
+   （手元にだけある新しいマイグレーションが、本物のデータに当たるかも確かめられる）。見本は入れない。
+3. 起動したら一時ファイルを消す（失敗・Ctrl+C でも消す）。写しはコンテナと一緒に、終わるときに消える。
+
+- **要るもの**: 本番の `memory-service/wrangler.prod.toml`（[docs/TEAM_SHARING.md](../docs/TEAM_SHARING.md) 6.2）と、Cloudflare へのログイン（`cd memory-service && npx wrangler login`）。どちらも無ければ、本番から取る前に止まる。
+- **ログイン**: 写しには利用者の表（キーのハッシュ）も入るので、自分の本番のキーで入れる（その人の権限の見え方を確かめられる）。共有の管理者キー `local-admin-key-0123456789` でも入れる（本番の `ADMIN_API_KEY` は D1 に無く、写しには入らない）。
+- **注意**: 写しはチーム全員の記憶。動いている間はコンテナの中にある（`127.0.0.1` だけで待ち受ける）。起動のたびに本番から取り直すので、ログインと書き出しの時間（データの量による）がかかる。起動を待つのは最大 300 秒。
+- **本番への影響**: `wrangler d1 export` は書き出しの間、本番の D1 が問い合わせに応えられなくなると警告する。利用者の多い時間に繰り返し起動しない。
+- **画面に出る URL**: wrangler は、書き出しを 1 時間取りに行ける URL を出す。知っていれば誰でも本番の全記憶を取れるので、出力を人に見せない・貼らない。
 
 ## 画面
 
@@ -106,7 +122,7 @@ POST は Origin が自分と同じときだけ受け付ける。
 - `src/lib/` — 画面から使う関数（API の呼び出し・絞り込みと URL・記憶の入力欄・取り込むファイルの読み込みと分割）とテスト
 
 - `e2e/` — 通しのテスト（Playwright）。`playwright.config.ts` が設定
-- `dev.sh` — 手元での起動（`local`・`dev`・`prod`。上の「ローカルでの起動」）。`envs/` はつなぐ先の値の置き場（git の管理外）
+- `dev.sh` — 手元での起動（`local`・`dev`・`dev --from-prod`。上の「ローカルでの起動」）。`envs/` は `local` のつなぐ先の値の置き場（git の管理外）
 - `scripts/seed-dev.ts` — `dev` の練習用の Memory Service に見本を入れる（とテスト）
 
 ## テスト

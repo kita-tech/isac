@@ -2,6 +2,8 @@
 
 2026-12-08 の brainstorming で決めた設計。
 
+> 追記（同日）: ここで決めた `prod`（本番に直接つなぐ）は廃止し、`dev --from-prod`（本番の D1 の写しを練習用の Memory Service に入れる）に置き換えた。[2026-12-08-web-dev-from-prod-design.md](2026-12-08-web-dev-from-prod-design.md)
+
 ## 目的と背景
 
 - 管理画面（`web/`）を手元で起動するとき、つなぐ先の Memory Service を `web/.env` の書き換えで切り替えている。手順が長く（`web/README.md`「ローカルでの起動」）、切り替えのたびにファイルを直す。
