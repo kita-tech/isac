@@ -32,7 +32,7 @@ show_help() {
     echo "  status        現在のプロジェクト状態とバージョン情報を表示"
     echo "  projects      登録済みプロジェクト一覧"
     echo "  backup        Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧）"
-    echo "  web           管理画面を手元で起動（web/dev.sh。local・dev・prod からつなぐ先を選ぶ）"
+    echo "  web           管理画面を手元で起動（web/dev.sh。local・dev・dev --from-prod からつなぐ先を選ぶ）"
     echo "  help          このヘルプを表示"
     echo "  version       バージョン表示"
     echo ""

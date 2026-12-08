@@ -2551,10 +2551,10 @@ run_dev() {
     ISAC_WEB_DEV_DRY_RUN=1 ISAC_WEB_ENVS_DIR="$WEBDEV_ENVS" ISAC_WEB_DIR="$WEBDEV_WEB" bash "$DEV_SH" "$@" 2>&1
 }
 
-# 22.1 引数なし・知らない引数は使い方を出して 2
-for args in "" "bogus"; do
+# 22.1 引数なし・知らない引数・dev 以外への --from-prod・余分な引数は使い方を出して 2
+for args in "" "bogus" "local --from-prod" "dev --bogus" "dev --from-prod extra"; do
     OUT=$(run_dev $args); CODE=$?
-    if [ "$CODE" -eq 2 ] && printf '%s\n' "$OUT" | grep -q 'local' && printf '%s\n' "$OUT" | grep -q 'dev' && printf '%s\n' "$OUT" | grep -q 'prod'; then
+    if [ "$CODE" -eq 2 ] && printf '%s\n' "$OUT" | grep -q 'local' && printf '%s\n' "$OUT" | grep -q 'dev' && printf '%s\n' "$OUT" | grep -q -- '--from-prod'; then
         test_pass "22.1 dev.sh '${args}' は使い方を出して 2 で終わる"
     else
         test_fail "22.1 dev.sh '${args}' の使い方" "code=$CODE out=$OUT"
@@ -2582,28 +2582,28 @@ else
 fi
 rm -f "$WEBDEV_ENVS/local.env"
 
-# 22.4 prod: prod.env が無ければ書き方を出して 1
+# 22.4 prod は廃止した。本番のデータで確かめるなら dev --from-prod と案内して 2
 OUT=$(run_dev prod); CODE=$?
-if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'web/envs/prod.env'; then
-    test_pass "22.4 prod.env が無ければ書き方を出して 1"
+if [ "$CODE" -eq 2 ] && printf '%s\n' "$OUT" | grep -q '廃止' && printf '%s\n' "$OUT" | grep -q 'dev --from-prod'; then
+    test_pass "22.4 prod は廃止の案内（dev --from-prod）を出して 2"
 else
-    test_fail "22.4 prod.env が無いとき" "code=$CODE out=$OUT"
+    test_fail "22.4 prod の廃止" "code=$CODE out=$OUT"
 fi
 
-# 22.5 prod: 値の引用符と前後の空白を外し、コメント・空行は飛ばし、ほかのキーは実行せずに警告だけ出す
+# 22.5 local.env: 値の引用符と前後の空白を外し、コメント・空行は飛ばし、ほかのキーは実行せずに警告だけ出す
 {
-    printf '# 本番\n\n'
+    printf '# 手元\n\n'
     printf 'MEMORY_SERVICE_URL="%s"  \n' "$FAKE_URL"
     printf 'OTHER=$(touch %s/pwned)\n' "$WEBDEV_TMP"
-} > "$WEBDEV_ENVS/prod.env"
-OUT=$(run_dev prod); CODE=$?
+} > "$WEBDEV_ENVS/local.env"
+OUT=$(run_dev local); CODE=$?
 if [ "$CODE" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx "MEMORY_SERVICE_URL=${FAKE_URL}" \
     && printf '%s\n' "$OUT" | grep -q 'WARNING.*OTHER' && [ ! -e "$WEBDEV_TMP/pwned" ]; then
-    test_pass "22.5 prod.env を実行せずに読み、引用符・空白を外し、ほかのキーは警告だけ"
+    test_pass "22.5 local.env を実行せずに読み、引用符・空白を外し、ほかのキーは警告だけ"
 else
-    test_fail "22.5 prod.env の読み方" "code=$CODE pwned=$([ -e "$WEBDEV_TMP/pwned" ] && echo yes) out=$OUT"
+    test_fail "22.5 local.env の読み方" "code=$CODE pwned=$([ -e "$WEBDEV_TMP/pwned" ] && echo yes) out=$OUT"
 fi
-rm -f "$WEBDEV_ENVS/prod.env"
+rm -f "$WEBDEV_ENVS/local.env"
 
 # 22.6 web/.env に MEMORY_SERVICE_URL があれば止まる（どちらの値が使われるか曖昧なまま起動しない）
 printf 'SESSION_SECRET=x\nMEMORY_SERVICE_URL=http://example.invalid\n' > "$WEBDEV_WEB/.env"
@@ -2734,6 +2734,148 @@ if grep -q '^rm -f isac-memory-webdev' "$WEBDEV_TMP/docker.log" && grep -q '^run
 else
     test_fail "22.14 止まった残り" "code=$CODE docker=$(tr '\n' '|' < "$WEBDEV_TMP/docker.log")"
 fi
+
+# 22.15〜22.18 dev --from-prod: 本番の D1 の写しで練習用の Memory Service を起動する
+#   偽の memory-service（wrangler.prod.toml と、呼び出しを記録して --output に書く偽の wrangler）、
+#   run の後に「動いている」と答える偽の docker、{"auth_required": true} を返す偽の /health、
+#   起動した時点で書き出したファイルがあるかを記録してすぐ終わる偽の vite を使う
+FP="$WEBDEV_TMP/fromprod"
+mkdir -p "$FP/svc/node_modules/.bin" "$FP/bin" "$FP/tmp dir"
+cat > "$FP/svc/node_modules/.bin/wrangler" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_WRANGLER_LOG"
+out=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--output" ]; then out="$2"; fi
+    shift
+done
+if [ "${FAKE_WRANGLER_EMPTY:-}" = "1" ]; then
+    echo "Not exporting."
+    exit 0
+fi
+if [ "${FAKE_WRANGLER_FAIL:-}" = "1" ]; then
+    [ -n "$out" ] && printf -- '-- partial\n' > "$out"
+    echo "Not logged in" >&2
+    exit 1
+fi
+printf -- '-- fake\n' > "$out"
+SH
+chmod +x "$FP/svc/node_modules/.bin/wrangler"
+cat > "$FP/bin/docker" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+    run) touch "$FAKE_STARTED" ;;
+    ps) if [ "$2" = "-q" ] && [ -e "$FAKE_STARTED" ] && [ -z "${FAKE_DOCKER_DIES:-}" ]; then echo abc123; fi ;;
+esac
+exit 0
+SH
+chmod +x "$FP/bin/docker"
+cat > "$WEBDEV_WEB/node_modules/vite/bin/vite.js" <<'JS'
+const fs = require('fs');
+const out = fs.readFileSync(process.env.FAKE_WRANGLER_LOG, 'utf8').match(/--output (.*)$/m);
+fs.writeFileSync(process.env.FAKE_VITE_OUT, out && fs.existsSync(out[1]) ? 'exists' : 'gone');
+JS
+python3 -c '
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"status": "healthy", "auth_required": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(srv.server_port))
+srv.serve_forever()
+' "$FP/port" &
+FP_HEALTH_PID=$!
+for _ in $(seq 1 50); do [ -s "$FP/port" ] && break; sleep 0.1; done
+FP_PORT=$(cat "$FP/port" 2>/dev/null)
+# $1 = dev.sh に渡す引数（dev か dev --from-prod）。乾いた実行ではなく、偽の docker・vite で通しで流す
+run_from_prod() {
+    rm -f "$FP/started" "$FP/vite.out"
+    : > "$FP/wrangler.log"; : > "$FP/docker.log"
+    PATH="$FP/bin:$PATH" TMPDIR="${FP_TMPDIR:-$FP/tmp dir}" ISAC_WEB_SERVICE_DIR="$FP/svc" ISAC_WEB_DEV_MS_PORT="${FP_MS_PORT:-$FP_PORT}" \
+        FAKE_WRANGLER_LOG="$FP/wrangler.log" FAKE_DOCKER_LOG="$FP/docker.log" FAKE_STARTED="$FP/started" FAKE_VITE_OUT="$FP/vite.out" \
+        ISAC_WEB_ENVS_DIR="$WEBDEV_ENVS" ISAC_WEB_DIR="$WEBDEV_WEB" bash "$DEV_SH" "$@" 2>&1
+}
+fp_leftover() { find "$FP/tmp dir" -name 'isac-web-prod*' | head -1; }
+
+# 22.15 wrangler.prod.toml が無ければ、用意の仕方を出して 1。本番から取らず、コンテナも起動しない
+OUT=$(run_from_prod dev --from-prod); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'wrangler.prod.toml' && printf '%s\n' "$OUT" | grep -q '6\.2' \
+    && [ ! -s "$FP/wrangler.log" ] && ! grep -q '^run' "$FP/docker.log"; then
+    test_pass "22.15 dev --from-prod: wrangler.prod.toml が無ければ用意の仕方を出して 1（本番から取らない）"
+else
+    test_fail "22.15 wrangler.prod.toml が無いとき" "code=$CODE wrangler=$(cat "$FP/wrangler.log") out=$OUT"
+fi
+printf 'name = "isac-memory"\n' > "$FP/svc/wrangler.prod.toml"
+
+# 22.16 書き出しに失敗すれば（未ログインなど）1。コンテナを起動せず、途中まで書かれたファイルも残らない
+OUT=$(FAKE_WRANGLER_FAIL=1 run_from_prod dev --from-prod); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'wrangler login' && ! grep -q '^run' "$FP/docker.log" && [ -z "$(fp_leftover)" ]; then
+    test_pass "22.16 dev --from-prod: 書き出しに失敗すれば 1（コンテナを起動せず、ファイルも残らない）"
+else
+    test_fail "22.16 書き出しの失敗" "code=$CODE left=$(fp_leftover) docker=$(tr '\n' '|' < "$FP/docker.log") out=$OUT"
+fi
+
+# 22.17 成功: 本番には export だけ。写しを読み取り専用でコンテナに渡して D1 に入れ、起動したらすぐ消す。見本は入れない
+OUT=$(run_from_prod dev --from-prod); CODE=$?
+WL="$(cat "$FP/wrangler.log")"
+if [ "$CODE" -eq 0 ] && [ "$(wc -l < "$FP/wrangler.log")" -eq 1 ] \
+    && printf '%s\n' "$WL" | grep -qx -- "-c wrangler.prod.toml d1 export DB --remote --output $FP/tmp dir/isac-web-prod.*" \
+    && grep '^run ' "$FP/docker.log" | grep -q ':/tmp/prod.sql:ro' \
+    && grep -q 'd1 execute DB --local --file /tmp/prod.sql' "$FP/docker.log" \
+    && [ "$(cat "$FP/vite.out" 2>/dev/null)" = "gone" ] \
+    && ! printf '%s\n' "$OUT" | grep -q 'seed' && [ -z "$(fp_leftover)" ]; then
+    test_pass "22.17 dev --from-prod: export だけで本番から取り、読み取り専用で渡し、起動したら消す（見本は入れない）"
+else
+    test_fail "22.17 dev --from-prod の成功" "code=$CODE vite=$(cat "$FP/vite.out" 2>/dev/null) left=$(fp_leftover) wrangler=$WL docker=$(tr '\n' '|' < "$FP/docker.log") out=$OUT"
+fi
+# --from-prod なしの dev は今までどおり（写しを渡さず、本番から取らない）。見本の投入は偽の web に無いので失敗してよい
+OUT=$(run_from_prod dev); CODE=$?
+if grep -q '^run ' "$FP/docker.log" && ! grep '^run ' "$FP/docker.log" | grep -q '/tmp/prod.sql:' && [ ! -s "$FP/wrangler.log" ]; then
+    test_pass "22.17 --from-prod なしの dev は写しを渡さず、本番から取らない"
+else
+    test_fail "22.17 --from-prod なしの dev" "code=$CODE wrangler=$(cat "$FP/wrangler.log") docker=$(tr '\n' '|' < "$FP/docker.log")"
+fi
+
+# 22.18 コンテナが起動しなければ 1 で、書き出したファイルは残らない（/health にも届かないポートにする）
+OUT=$(FAKE_DOCKER_DIES=1 FP_MS_PORT=1 run_from_prod dev --from-prod); CODE=$?
+if [ "$CODE" -eq 1 ] && grep -q '^run ' "$FP/docker.log" && [ -z "$(fp_leftover)" ]; then
+    test_pass "22.18 dev --from-prod: コンテナが起動しなければ 1 で、ファイルは残らない"
+else
+    test_fail "22.18 コンテナが起動しないとき" "code=$CODE left=$(fp_leftover) out=$OUT"
+fi
+# 22.19 TMPDIR が相対パスでも、写しは絶対パスに書き、wrangler の作業フォルダ（memory-service/）に残らない
+mkdir -p "$FP/reltmp"
+OUT=$(cd "$FP" && FP_TMPDIR=reltmp run_from_prod dev --from-prod); CODE=$?
+if [ "$CODE" -eq 0 ] && grep -q -- '--output /' "$FP/wrangler.log" \
+    && [ -z "$(find "$FP/svc" "$FP/reltmp" -name 'isac-web-prod*' | head -1)" ]; then
+    test_pass "22.19 dev --from-prod: 相対の TMPDIR でも絶対パスに書き、どこにも残さない"
+else
+    test_fail "22.19 相対の TMPDIR" "code=$CODE wrangler=$(cat "$FP/wrangler.log") left=$(find "$FP/svc" "$FP/reltmp" -name 'isac-web-prod*') out=$OUT"
+fi
+
+# 22.20 書き出しが空なら（確認で No と答えたなど）、空の写しで起動せずに 1
+OUT=$(FAKE_WRANGLER_EMPTY=1 run_from_prod dev --from-prod); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q '空' && ! grep -q '^run' "$FP/docker.log" && [ -z "$(fp_leftover)" ]; then
+    test_pass "22.20 dev --from-prod: 書き出しが空なら起動せずに 1"
+else
+    test_fail "22.20 空の書き出し" "code=$CODE docker=$(tr '\n' '|' < "$FP/docker.log") out=$OUT"
+fi
+# 22.21 TMPDIR がシンボリックリンク（macOS の /var/folders など）でも、写しのパスは TMPDIR のまま（リンクを解かない）
+ln -s "$FP/tmp dir" "$FP/linktmp"
+OUT=$(FP_TMPDIR="$FP/linktmp" run_from_prod dev --from-prod); CODE=$?
+if [ "$CODE" -eq 0 ] && grep -qF -- "--output $FP/linktmp/isac-web-prod." "$FP/wrangler.log" && [ -z "$(fp_leftover)" ]; then
+    test_pass "22.21 dev --from-prod: シンボリックリンクの TMPDIR でも、そのパスのまま書いて消す"
+else
+    test_fail "22.21 シンボリックリンクの TMPDIR" "code=$CODE wrangler=$(cat "$FP/wrangler.log") out=$OUT"
+fi
+kill "$FP_HEALTH_PID" 2>/dev/null
 
 # 22.8 dev.sh は MEMORY_SERVICE_URL を export しない（フック・スキルの接続先と同じ名前のため）
 if [ -f "$DEV_SH" ] && ! grep -nE 'export[[:space:]]+([A-Z_]+[[:space:]]+)*MEMORY_SERVICE_URL' "$DEV_SH" > /dev/null; then
