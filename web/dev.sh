@@ -152,10 +152,17 @@ export_prod_d1() {
         echo "  - Cloudflare へのログイン: cd memory-service && npx wrangler login" >&2
         exit 1
     fi
+    # mktemp は 0600 で作る。TMPDIR が相対パスだと相対パスが返り、wrangler（memory-service/ で動く）が別の場所に書くので、絶対パスにする
     PROD_SQL="$(mktemp "${TMPDIR:-/tmp}/isac-web-prod.XXXXXX")"
+    PROD_SQL="$(cd "$(dirname "${PROD_SQL}")" && pwd -P)/$(basename "${PROD_SQL}")"
     echo "本番の D1 の写しを取ります（読み出しだけ。チーム全員の記憶が入ります。終わるときに消します）..."
     if ! (cd "${SERVICE_DIR}" && ./node_modules/.bin/wrangler -c wrangler.prod.toml d1 export DB --remote --output "${PROD_SQL}"); then
         echo "ERROR: 本番の D1 を書き出せませんでした。Cloudflare にログインしているか（cd memory-service && npx wrangler login）を確かめてください" >&2
+        exit 1
+    fi
+    # 確認に No と答えると、wrangler は何も書かずに 0 で終わる。空の写しで起動して「本物で確かめた」と思わせない
+    if [ ! -s "${PROD_SQL}" ]; then
+        echo "ERROR: 本番の D1 の書き出しが空です（確認で中止したなど）。起動しません" >&2
         exit 1
     fi
 }

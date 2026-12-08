@@ -74,7 +74,7 @@ mkdir -p web/envs && printf 'MEMORY_SERVICE_URL=http://127.0.0.1:8100\n' > web/e
    （手元にだけある新しいマイグレーションが、本物のデータに当たるかも確かめられる）。見本は入れない。
 3. 起動したら一時ファイルを消す（失敗・Ctrl+C でも消す）。写しはコンテナと一緒に、終わるときに消える。
 
-- **要るもの**: 本番の `memory-service/wrangler.prod.toml`（[docs/TEAM_SHARING.md](../docs/TEAM_SHARING.md) 6.2）と、Cloudflare へのログイン（`cd memory-service && npx wrangler login`）。どちらも無ければ、本番から取る前に止まる。
+- **要るもの**: 本番の `memory-service/wrangler.prod.toml`（[docs/TEAM_SHARING.md](../docs/TEAM_SHARING.md) 6.2）と、Cloudflare へのログイン（`cd memory-service && npx wrangler login`）。`wrangler.prod.toml` か wrangler が無ければ、本番から取る前に止まる。ログインしていなければ wrangler がログインを求める（断る・端末でなければ止まる）。書き出しの確認で中止して写しが空なら、起動せずに止まる。
 - **ログイン**: 写しには利用者の表（キーのハッシュ）も入るので、自分の本番のキーで入れる（その人の権限の見え方を確かめられる）。共有の管理者キー `local-admin-key-0123456789` でも入れる（本番の `ADMIN_API_KEY` は D1 に無く、写しには入らない）。
 - **注意**: 写しはチーム全員の記憶。動いている間はコンテナの中にある（`127.0.0.1` だけで待ち受ける）。起動のたびに本番から取り直すので、ログインと書き出しの時間（データの量による）がかかる。起動を待つのは最大 300 秒。
 - **本番への影響**: `wrangler d1 export` は書き出しの間、本番の D1 が問い合わせに応えられなくなると警告する。利用者の多い時間に繰り返し起動しない。

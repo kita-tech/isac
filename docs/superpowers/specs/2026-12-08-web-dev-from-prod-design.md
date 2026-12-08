@@ -26,7 +26,7 @@
 
 - **入口**: `dev` に `--from-prod` を足す（人が案 1 を選んだ）。`local --from-prod` などのほかの組み合わせは、使い方を出して 2 で終わる。
 - **取り方**: 手元で `memory-service/node_modules/.bin/wrangler -c wrangler.prod.toml d1 export DB --remote --output <一時ファイル>` を流す。
-  - 一時ファイルは `umask 077` の `mktemp` で作る。
+  - 一時ファイルは `mktemp` で作る（0600 で作られる。`TMPDIR` が相対パスでも、wrangler が別の場所に書かないように絶対パスにする）。書き出しが空なら（確認で中止したなど）、起動せずに止まる。
   - API の `/export` は使わない。廃止済み・期限切れ・暫定の記憶と、利用者の表が入らないため。
 - **入れ方**: 練習用のコンテナに、一時ファイルを読み取り専用で見せる。コンテナの中で次の順に流す。
   1. 空の D1 に `wrangler d1 execute DB --local --file <ファイル>`

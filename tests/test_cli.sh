@@ -2749,6 +2749,10 @@ while [ "$#" -gt 0 ]; do
     if [ "$1" = "--output" ]; then out="$2"; fi
     shift
 done
+if [ "${FAKE_WRANGLER_EMPTY:-}" = "1" ]; then
+    echo "Not exporting."
+    exit 0
+fi
 if [ "${FAKE_WRANGLER_FAIL:-}" = "1" ]; then
     [ -n "$out" ] && printf -- '-- partial\n' > "$out"
     echo "Not logged in" >&2
@@ -2794,7 +2798,7 @@ FP_PORT=$(cat "$FP/port" 2>/dev/null)
 run_from_prod() {
     rm -f "$FP/started" "$FP/vite.out"
     : > "$FP/wrangler.log"; : > "$FP/docker.log"
-    PATH="$FP/bin:$PATH" TMPDIR="$FP/tmp dir" ISAC_WEB_SERVICE_DIR="$FP/svc" ISAC_WEB_DEV_MS_PORT="${FP_MS_PORT:-$FP_PORT}" \
+    PATH="$FP/bin:$PATH" TMPDIR="${FP_TMPDIR:-$FP/tmp dir}" ISAC_WEB_SERVICE_DIR="$FP/svc" ISAC_WEB_DEV_MS_PORT="${FP_MS_PORT:-$FP_PORT}" \
         FAKE_WRANGLER_LOG="$FP/wrangler.log" FAKE_DOCKER_LOG="$FP/docker.log" FAKE_STARTED="$FP/started" FAKE_VITE_OUT="$FP/vite.out" \
         ISAC_WEB_ENVS_DIR="$WEBDEV_ENVS" ISAC_WEB_DIR="$WEBDEV_WEB" bash "$DEV_SH" "$@" 2>&1
 }
@@ -2845,6 +2849,23 @@ if [ "$CODE" -eq 1 ] && grep -q '^run ' "$FP/docker.log" && [ -z "$(fp_leftover)
     test_pass "22.18 dev --from-prod: コンテナが起動しなければ 1 で、ファイルは残らない"
 else
     test_fail "22.18 コンテナが起動しないとき" "code=$CODE left=$(fp_leftover) out=$OUT"
+fi
+# 22.19 TMPDIR が相対パスでも、写しは絶対パスに書き、wrangler の作業フォルダ（memory-service/）に残らない
+mkdir -p "$FP/reltmp"
+OUT=$(cd "$FP" && FP_TMPDIR=reltmp run_from_prod dev --from-prod); CODE=$?
+if [ "$CODE" -eq 0 ] && grep -q -- '--output /' "$FP/wrangler.log" \
+    && [ -z "$(find "$FP/svc" "$FP/reltmp" -name 'isac-web-prod*' | head -1)" ]; then
+    test_pass "22.19 dev --from-prod: 相対の TMPDIR でも絶対パスに書き、どこにも残さない"
+else
+    test_fail "22.19 相対の TMPDIR" "code=$CODE wrangler=$(cat "$FP/wrangler.log") left=$(find "$FP/svc" "$FP/reltmp" -name 'isac-web-prod*') out=$OUT"
+fi
+
+# 22.20 書き出しが空なら（確認で No と答えたなど）、空の写しで起動せずに 1
+OUT=$(FAKE_WRANGLER_EMPTY=1 run_from_prod dev --from-prod); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q '空' && ! grep -q '^run' "$FP/docker.log" && [ -z "$(fp_leftover)" ]; then
+    test_pass "22.20 dev --from-prod: 書き出しが空なら起動せずに 1"
+else
+    test_fail "22.20 空の書き出し" "code=$CODE docker=$(tr '\n' '|' < "$FP/docker.log") out=$OUT"
 fi
 kill "$FP_HEALTH_PID" 2>/dev/null
 
