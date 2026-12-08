@@ -24,7 +24,7 @@
 
 - 置き場所は `web/.claude/skills/fixing-web-ui/SKILL.md`。
   - `.claude/skills/` に置くと、`isac install`・`update` ですべてのプロジェクトに配られる（`bin/isac` の skills のコピー）。
-  - `web/` の下のスキルは、`web/` で作業するときに読まれる。⚠️未検証（作った後に確かめる）。
+  - `web/` の下のスキルは、`web/` の下のファイルに触れたときに読まれる。✅検証済（[試験の「スキルが一覧に出る範囲」](2026-12-09-web-ui-fix-skill-tests.md)）。
 - 名前は ISAC のスキルではないので `isac-` を付けない。ガイドに沿って、動名詞の英小文字・ハイフンにする。
 - description は CLAUDE.md の決まりに沿う。
   - 何をするかを短く書き、「〜とき、またはユーザーが「…」と言ったときに使う」の形にする。
