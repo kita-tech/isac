@@ -32,6 +32,7 @@ show_help() {
     echo "  status        現在のプロジェクト状態とバージョン情報を表示"
     echo "  projects      登録済みプロジェクト一覧"
     echo "  backup        Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧）"
+    echo "  web           管理画面を手元で起動（web/dev.sh。local・dev・prod からつなぐ先を選ぶ）"
     echo "  help          このヘルプを表示"
     echo "  version       バージョン表示"
     echo ""
@@ -52,6 +53,7 @@ show_help() {
     echo "  isac init --yes           # 確認なしで初期化（CI/CD向け）"
     echo "  isac init --force         # 既存設定を上書きして再初期化"
     echo "  isac status               # 状態確認（キャッシュ使用）"
+    echo "  isac web local            # 管理画面を手元で起動（手元の Docker 版につなぐ）"
     echo "  isac status --no-cache    # 最新情報を取得"
     echo ""
 }
@@ -1449,6 +1451,11 @@ case "${1:-}" in
     backup)
         shift
         cmd_backup "$@"
+        ;;
+    web)
+        shift
+        # 管理画面を手元で起動する（中身は web/dev.sh の 1 か所）
+        exec bash "${ISAC_SOURCE_DIR}/web/dev.sh" "$@"
         ;;
     version|--version|-v)
         show_version
