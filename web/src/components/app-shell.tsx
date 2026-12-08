@@ -1,4 +1,4 @@
-// ログインした人の画面の共通の枠: ヘッダ（利用者・ログアウト）と、共有の管理者キーの帯。
+// ログインした人の画面の共通の枠: ヘッダ（利用者・ログアウト）と、共有の管理者キーの帯・認証なしの帯。
 // 最初に GET /api/session でセッションを確かめ、401 ならログイン画面へ移る。中の画面は useSession() でログインしている人を読む。
 import * as React from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -10,6 +10,10 @@ import type { SessionInfo } from '@/lib/types';
 /** 共有の管理者キー（ADMIN_API_KEY）でログインしているときの帯の文言。 */
 export const SHARED_ADMIN_KEY_NOTICE =
   '共有の管理者キーで操作中です。監査ログに個人が残りません。自分の管理者ユーザーを作ってください';
+
+/** 認証なしの Memory Service にキーなしで入っているときの帯の文言。 */
+export const NO_AUTH_NOTICE =
+  '認証なしの Memory Service につないでいます（手元の確認用）。誰でも管理者として操作できます';
 
 const SessionContext = React.createContext<SessionInfo | null>(null);
 
@@ -70,9 +74,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="flex items-center gap-3 text-sm">
               <span data-testid="current-user">{session.userId}</span>
               {session.isAdmin && <Badge variant="secondary">管理者</Badge>}
-              <Button variant="outline" size="sm" onClick={onLogout}>
-                ログアウト
-              </Button>
+              {/* キーなしのセッションでは出さない（押しても、すぐにまたキーなしで入り直すため） */}
+              {!session.noAuth && (
+                <Button variant="outline" size="sm" onClick={onLogout}>
+                  ログアウト
+                </Button>
+              )}
             </div>
           )}
         </div>
@@ -81,6 +88,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="mx-auto max-w-6xl px-4 pt-4">
           <Alert variant="warning" data-testid="shared-admin-key-notice">
             <AlertDescription>{SHARED_ADMIN_KEY_NOTICE}</AlertDescription>
+          </Alert>
+        </div>
+      )}
+      {session?.noAuth && (
+        <div className="mx-auto max-w-6xl px-4 pt-4">
+          <Alert variant="warning" data-testid="no-auth-notice">
+            <AlertDescription>{NO_AUTH_NOTICE}</AlertDescription>
           </Alert>
         </div>
       )}
