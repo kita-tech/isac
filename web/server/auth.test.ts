@@ -278,7 +278,9 @@ describe('GET /api/session（認証なしの Memory Service）', () => {
   }
   const health = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), { status });
   const anonymousMe = () => meResponse({ user_id: 'anonymous', team_id: null, is_admin: true, is_shared_admin_key: false });
-  const noCookie = () => new Request(`${ORIGIN}/api/session`);
+  // キーなしで入れるのは、管理画面をループバックのホストで開いているときだけ
+  const LOCAL = 'http://localhost:5299';
+  const noCookie = (origin = LOCAL) => new Request(`${origin}/api/session`);
   const paths = (u: Upstream) => u.fetch.mock.calls.map(([r]) => new URL(r.url).pathname);
   function clears(res: Response): boolean {
     const c = res.headers.get('Set-Cookie') ?? '';
@@ -336,6 +338,23 @@ describe('GET /api/session（認証なしの Memory Service）', () => {
       const res = await getSessionInfo(noCookie(), envWith(u), NOW);
       expect(res.status).toBe(401);
       expect(res.headers.get('Set-Cookie') ?? '').not.toMatch(/^isac_session=[A-Za-z0-9_-]+;/);
+    }
+  });
+
+  test('localhost・127.0.0.1・[::1] で開いていれば、キーなしで入れる', async () => {
+    for (const origin of ['http://localhost:5299', 'http://127.0.0.1:5299', 'http://[::1]:5299', 'http://LOCALHOST']) {
+      const u = routed({ '/health': health({ auth_required: false }), '/me': anonymousMe });
+      const res = await getSessionInfo(noCookie(origin), envWith(u), NOW);
+      expect(res.status, origin).toBe(200);
+    }
+  });
+
+  test('ループバックでないホストで開いていれば、認証なしでも /health を呼ばずに 401', async () => {
+    for (const origin of [ORIGIN, 'http://localhost.evil.example', 'http://127.0.0.2:5299', 'http://192.168.1.10:5299', 'http://[::2]:5299', 'http://0.0.0.0:5299']) {
+      const u = routed({ '/health': health({ auth_required: false }), '/me': anonymousMe });
+      const res = await getSessionInfo(noCookie(origin), envWith(u), NOW);
+      expect(res.status, origin).toBe(401);
+      expect(u.fetch, origin).not.toHaveBeenCalled();
     }
   });
 

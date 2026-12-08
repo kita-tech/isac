@@ -40,8 +40,11 @@ mkdir -p web/envs && printf 'MEMORY_SERVICE_URL=https://isac-memory.<アカウ�
 
 ### 認証なしの Memory Service（`local`）
 
-つなぐ先の `GET /health` が `auth_required: false` なら、ログインの画面を出さずに、キーなしのセッション（anonymous の管理者）で入る
-（`server/auth.ts` の `getSessionInfo`。中継はキーのヘッダを付けない）。そのときは「認証なしの Memory Service につないでいます」の帯を出し、
+管理画面をループバックのホスト（`localhost`・`127.0.0.1`・`[::1]`）で開いていて、つなぐ先の `GET /health` が `auth_required: false` なら、
+ログインの画面を出さずに、キーなしのセッション（anonymous の管理者）で入る（`server/auth.ts` の `getSessionInfo`。中継はキーのヘッダを付けない）。
+ループバックでないホスト（デプロイした管理画面など）では、認証なしの Memory Service につないでもキーなしでは入れない。キーなしのセッションのクッキーも、
+ループバックでないホストの中継では 401 になる。認証なしの Memory Service を指す管理画面を外向きに置いたときに、誰でも管理者で入れる事故を防ぐため
+（ホスト名はリクエストの Host から来るので、手元の dev サーバーをネットワークに公開すると偽れる。境界ではない）。そのときは「認証なしの Memory Service につないでいます」の帯を出し、
 ログアウトのボタンは出さない（押してもすぐに入り直すため）。全員が管理者なので、member から見た画面は `dev` で確かめる。
 本番の Memory Service は `auth_required: true` なので、本番の管理画面の動きは変わらない。後から認証が有効になれば、キーなしの呼び出しが 401 になり、ログイン画面に戻る。
 

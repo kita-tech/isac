@@ -3,7 +3,7 @@
  * ログインは、入力された API キーで Memory Service の GET /me を呼び、200 ならキーを暗号化したセッションをクッキーに入れる。
  * 応答の本文には API キーを入れない（ブラウザの JavaScript から読める所にキーを置かない）。
  */
-import { checkOrigin, clearSessionCookie, readSession, sessionCookie } from './guard';
+import { checkOrigin, clearSessionCookie, isLoopbackRequest, readSession, sessionCookie } from './guard';
 import { callMemory, type WebEnv } from './memory';
 import { sealSession, SESSION_MAX_AGE_SECONDS, SESSION_SECRET_MIN_LENGTH, SessionSecretError } from './session';
 
@@ -139,7 +139,8 @@ async function openNoAuthSession(env: WebEnv, now: number): Promise<{ info: Sess
 
 /**
  * GET /api/session。セッションがあれば SessionInfo、無い・期限切れ・壊れていれば 401（クッキーも消す）。
- * セッションが無くても、つなぐ先の Memory Service が認証なしなら、キーなしのセッションを作って 200 とクッキーを返す（ログインの画面を出さない）。
+ * セッションが無くても、管理画面をループバックのホストで開いていて、つなぐ先の Memory Service が認証なしなら、
+ * キーなしのセッションを作って 200 とクッキーを返す（ログインの画面を出さない）。
  */
 export async function getSessionInfo(
   request: Request,
@@ -156,7 +157,7 @@ export async function getSessionInfo(
   if (!session) {
     let opened;
     try {
-      opened = await openNoAuthSession(env, now);
+      opened = isLoopbackRequest(request) ? await openNoAuthSession(env, now) : null;
     } catch (e) {
       if (e instanceof SessionSecretError) return secretError();
       throw e;

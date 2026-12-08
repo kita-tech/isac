@@ -2,7 +2,7 @@
  * Memory Service への中継（/api/m/*）。セッションの API キーで、Memory Service の同じ経路を呼ぶ。
  * 許す経路（PROXY_ALLOWLIST）だけを通し、ほかは 404。読める範囲・権限の判定はしない（Memory Service の応答をそのまま返す）。
  */
-import { checkOrigin, clearSessionCookie, readSession } from './guard';
+import { checkOrigin, clearSessionCookie, isLoopbackRequest, readSession } from './guard';
 import { fetchMemory, type WebEnv } from './memory';
 import { SessionSecretError } from './session';
 
@@ -83,6 +83,10 @@ export async function proxyToMemory(request: Request, env: WebEnv, now: number =
     throw e;
   }
   if (!session) return jsonError(401, 'ログインしてください', { 'Set-Cookie': clearSessionCookie() });
+  // キーなしのセッションは、ループバックのホストでだけ使える（クッキーを別のホストに持ち出しても使えない）
+  if (session.noAuth && !isLoopbackRequest(request)) {
+    return jsonError(401, 'ログインしてください', { 'Set-Cookie': clearSessionCookie() });
+  }
 
   const url = new URL(request.url);
   if (!url.pathname.startsWith(PROXY_PREFIX + '/')) return jsonError(404, '見つかりません');

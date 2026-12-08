@@ -14,6 +14,17 @@ export function checkOrigin(request: Request): boolean {
   return origin === new URL(request.url).origin;
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * 管理画面をループバックのホスト（localhost・127.0.0.1・[::1]）で開いているか。キーなしで入れるのは、このときだけ。
+ * 認証なしの Memory Service につないだ管理画面を外向きに置いたときに、誰でも管理者で入れる事故を防ぐ守り。
+ * ホスト名はリクエストの Host から来るので、手元の dev サーバーをネットワークに公開すると偽れる（境界ではない）。
+ */
+export function isLoopbackRequest(request: Request): boolean {
+  return LOOPBACK_HOSTS.has(new URL(request.url).hostname);
+}
+
 /** Cookie ヘッダから名前の一致する値を読む。 */
 export function readCookie(header: string | null | undefined, name: string): string | undefined {
   if (!header) return undefined;

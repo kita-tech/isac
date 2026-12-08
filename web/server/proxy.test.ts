@@ -28,13 +28,14 @@ async function call(
   u: Upstream,
   method: string,
   path: string,
-  opts: { cookie?: string | null; headers?: Record<string, string>; body?: string; secret?: string } = {},
+  opts: { cookie?: string | null; headers?: Record<string, string>; body?: string; secret?: string; origin?: string } = {},
 ): Promise<Response> {
+  const origin = opts.origin ?? ORIGIN;
   const headers: Record<string, string> = { ...(opts.headers ?? {}) };
   const cookie = opts.cookie === undefined ? await cookieFor() : opts.cookie;
   if (cookie) headers.Cookie = cookie;
-  if (method !== 'GET' && !('Origin' in headers)) headers.Origin = ORIGIN;
-  const req = new Request(`${ORIGIN}/api/m${path}`, { method, headers, body: opts.body });
+  if (method !== 'GET' && !('Origin' in headers)) headers.Origin = origin;
+  const req = new Request(`${origin}/api/m${path}`, { method, headers, body: opts.body });
   return proxyToMemory(req, envWith(u, opts.secret));
 }
 
@@ -249,15 +250,36 @@ describe('matchAllowlist', () => {
 describe('キーなしのセッションの中継', () => {
   test('キーなしのセッションでは X-API-Key を付けずに中継する', async () => {
     const u = upstream();
-    const res = await call(u, 'GET', '/memories', { cookie: await cookieFor({ apiKey: '', userId: 'anonymous', noAuth: true }) });
+    const res = await call(u, 'GET', '/memories', { origin: 'http://localhost:5299', cookie: await cookieFor({ apiKey: '', userId: 'anonymous', noAuth: true }) });
     expect(res.status).toBe(200);
     expect(u.fetch.mock.calls[0][0].headers.has('X-API-Key')).toBe(false);
   });
 
   test('キーなしのセッションで上流が 401 ならクッキーを消す', async () => {
     const u = upstream(() => Response.json({ detail: 'API key required' }, { status: 401 }));
-    const res = await call(u, 'GET', '/memories', { cookie: await cookieFor({ apiKey: '', userId: 'anonymous', noAuth: true }) });
+    const res = await call(u, 'GET', '/memories', { origin: 'http://127.0.0.1:5299', cookie: await cookieFor({ apiKey: '', userId: 'anonymous', noAuth: true }) });
     expect(res.status).toBe(401);
     expect(clearsCookie(res)).toBe(true);
+  });
+
+  test('キーなしのセッションを、ループバックでないホストで使うと 401 でクッキーを消し、Memory Service を呼ばない', async () => {
+    const u = upstream();
+    for (const method of ['GET', 'POST']) {
+      const res = await call(u, method, method === 'GET' ? '/memories' : '/store', {
+        cookie: await cookieFor({ apiKey: '', userId: 'anonymous', noAuth: true }),
+        body: method === 'POST' ? '{}' : undefined,
+        headers: method === 'POST' ? { 'Content-Type': 'application/json' } : {},
+      });
+      expect(res.status, method).toBe(401);
+      expect(clearsCookie(res)).toBe(true);
+    }
+    expect(u.fetch).not.toHaveBeenCalled();
+  });
+
+  test('キーのあるセッションは、ループバックでないホストでもそのまま中継する', async () => {
+    const u = upstream();
+    const res = await call(u, 'GET', '/memories');
+    expect(res.status).toBe(200);
+    expect(u.fetch).toHaveBeenCalledTimes(1);
   });
 });
