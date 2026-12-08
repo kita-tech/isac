@@ -22,6 +22,11 @@ WEB_DIR="${ISAC_WEB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 ENVS_DIR="${ISAC_WEB_ENVS_DIR:-${WEB_DIR}/envs}"
 WEB_PORT="${ISAC_WEB_PORT:-5299}"
 LOCAL_DEFAULT_URL="http://127.0.0.1:8100"
+# dev の練習用の Memory Service（中身は見本だけの使い捨てなので、管理者キーは決まった値でよい。ほかの環境に使わない）
+DEV_MS_PORT="${ISAC_WEB_DEV_MS_PORT:-8231}"
+DEV_CONTAINER="isac-memory-webdev"
+DEV_ADMIN_KEY="local-admin-key-0123456789"
+SERVICE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/memory-service"
 
 usage() {
     echo "使い方: web/dev.sh <local|dev|prod>   （isac web <local|dev|prod>）"
@@ -93,9 +98,25 @@ check_health() {
     fi
 }
 
-# $1 = Memory Service の URL。vite を前で動かす（値は vite のプロセスにだけ渡す）
+# 終わるとき（Ctrl+C・TERM を含む）に、起動した vite と dev のコンテナを止める
+VITE_PID=""
+DEV_STARTED=""
+cleanup() {
+    if [ -n "${VITE_PID}" ]; then
+        kill "${VITE_PID}" > /dev/null 2>&1 || true
+        wait "${VITE_PID}" 2> /dev/null || true
+    fi
+    if [ -n "${DEV_STARTED}" ]; then
+        docker rm -f "${DEV_CONTAINER}" > /dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# $1 = Memory Service の URL。vite を動かし、終わるまで待つ（値は vite のプロセスにだけ渡す）
 start_web() {
-    local url="${1%/}" secret
+    local url="${1%/}" secret status=0
     secret="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
     if [ "${ISAC_WEB_DEV_DRY_RUN:-}" = "1" ]; then
         printf 'MEMORY_SERVICE_URL=%s\n' "${url}"
@@ -103,8 +124,46 @@ start_web() {
         return 0
     fi
     echo "管理画面: http://localhost:${WEB_PORT}/ → Memory Service: ${url}"
-    (cd "${WEB_DIR}" && env MEMORY_SERVICE_URL="${url}" SESSION_SECRET="${secret}" \
-        node ./node_modules/vite/bin/vite.js --port "${WEB_PORT}" --strictPort)
+    # 裏で動かして PID を持ち、シグナルで止められたときに cleanup が vite も止める
+    # （スクリプトの中で & で動かしたものは Ctrl+C の SIGINT を受けないので、止めるのは cleanup の役目）
+    (cd "${WEB_DIR}" && exec env MEMORY_SERVICE_URL="${url}" SESSION_SECRET="${secret}" \
+        node ./node_modules/vite/bin/vite.js --port "${WEB_PORT}" --strictPort) &
+    VITE_PID=$!
+    wait "${VITE_PID}" || status=$?
+    VITE_PID=""
+    return "${status}"
+}
+
+# dev: 練習用の Memory Service（Miniflare。Docker の中の wrangler dev。認証あり）を空から起動し、見本を入れる。
+# tests/test_web.sh・tests/test_service_worker.sh と同じ起動の形。終わるとき（Ctrl+C を含む）にコンテナを消す
+start_dev_memory_service() {
+    local url="http://127.0.0.1:${DEV_MS_PORT}" waited=0
+    if ! command -v docker > /dev/null 2>&1; then
+        echo "ERROR: docker がありません（dev は練習用の Memory Service を Docker で動かします）" >&2
+        exit 1
+    fi
+    docker rm -f "${DEV_CONTAINER}" > /dev/null 2>&1 || true
+    DEV_STARTED=1
+    echo "練習用の Memory Service を起動します（${url}。初回はイメージのビルドで時間がかかります）..."
+    docker build -q --target build -t isac-memory-build "${SERVICE_DIR}" > /dev/null
+    docker run -d --name "${DEV_CONTAINER}" -p "127.0.0.1:${DEV_MS_PORT}:8787" \
+        -e WRANGLER_SEND_METRICS=false -e CI=1 -e SSL_CERT_FILE=/tmp/ca.pem \
+        -v "${SERVICE_DIR}/migrations:/app/migrations:ro" \
+        -v "${SERVICE_DIR}/wrangler.toml:/app/wrangler.toml:ro" \
+        isac-memory-build sh -c '
+            node -e "process.stdout.write(require(\"node:tls\").rootCertificates.join(\"\n\"))" > /tmp/ca.pem &&
+            npx wrangler d1 migrations apply DB --local &&
+            exec npx wrangler dev --ip 0.0.0.0 --port 8787 --var "ADMIN_API_KEY:$1"' sh "${DEV_ADMIN_KEY}" > /dev/null
+    while ! curl -sf --connect-timeout 2 --max-time 5 "${url}/health" 2>/dev/null | grep -q '"auth_required":[[:space:]]*true'; do
+        if [ "${waited}" -ge 90 ] || [ -z "$(docker ps -q --filter "name=^${DEV_CONTAINER}\$")" ]; then
+            echo "ERROR: 練習用の Memory Service が起動しません（${url}）" >&2
+            docker logs "${DEV_CONTAINER}" 2>&1 | tail -30 >&2
+            exit 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    node "${WEB_DIR}/scripts/seed-dev.ts" "${url}" "${DEV_ADMIN_KEY}"
 }
 
 TARGET="${1:-}"
@@ -137,7 +196,9 @@ case "${TARGET}" in
         start_web "${URL}"
         ;;
     dev)
-        echo "ERROR: dev はまだありません" >&2
-        exit 1
+        if [ "${ISAC_WEB_DEV_DRY_RUN:-}" != "1" ]; then
+            start_dev_memory_service
+        fi
+        start_web "http://127.0.0.1:${DEV_MS_PORT}"
         ;;
 esac

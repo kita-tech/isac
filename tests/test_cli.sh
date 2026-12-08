@@ -2627,6 +2627,45 @@ fi
 mkdir -p "$WEBDEV_WEB/.void"
 rm -f "$WEBDEV_ENVS/local.env"
 
+# 22.10 dev: 練習用の Memory Service の URL（既定 8231。ISAC_WEB_DEV_MS_PORT で変えられる）を渡す（乾いた実行では docker を動かさない）
+OUT=$(run_dev dev); CODE=$?
+OUT2=$(ISAC_WEB_DEV_MS_PORT=8299 run_dev dev); CODE2=$?
+if [ "$CODE" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx 'MEMORY_SERVICE_URL=http://127.0.0.1:8231' \
+    && [ "$CODE2" -eq 0 ] && printf '%s\n' "$OUT2" | grep -qx 'MEMORY_SERVICE_URL=http://127.0.0.1:8299'; then
+    test_pass "22.10 dev は練習用の Memory Service（8231、ポートは変えられる）を渡す"
+else
+    test_fail "22.10 dev の URL" "code=$CODE/$CODE2 out=$OUT / $OUT2"
+fi
+
+# 22.11 dev の決まった管理者キーと Seeder の呼び出しがある（本物の起動は docs の手順で確かめる）
+if grep -q 'local-admin-key-0123456789' "$DEV_SH" && grep -q 'scripts/seed-dev.ts' "$DEV_SH" && grep -q 'isac-memory-webdev' "$DEV_SH"; then
+    test_pass "22.11 dev は決まった管理者キーで isac-memory-webdev を起動し、seed-dev.ts で見本を入れる"
+else
+    test_fail "22.11 dev の起動の中身" "dev.sh に管理者キー・seed-dev.ts・コンテナ名のどれかが無い"
+fi
+
+# 22.12 dev.sh を止めると（TERM）、起動した管理画面（vite）も止まる。vite には URL が環境変数で渡る
+mkdir -p "$WEBDEV_WEB/node_modules/vite/bin"
+cat > "$WEBDEV_WEB/node_modules/vite/bin/vite.js" <<'JS'
+require('fs').writeFileSync(process.env.FAKE_VITE_OUT, `${process.pid} ${process.env.MEMORY_SERVICE_URL}`);
+setInterval(() => {}, 1000);
+JS
+printf 'MEMORY_SERVICE_URL=%s\n' "$FAKE_URL" > "$WEBDEV_ENVS/local.env"
+FAKE_VITE_OUT="$WEBDEV_TMP/vite.out" ISAC_WEB_ENVS_DIR="$WEBDEV_ENVS" ISAC_WEB_DIR="$WEBDEV_WEB" bash "$DEV_SH" local > /dev/null 2>&1 &
+DEVSH_PID=$!
+for _ in $(seq 1 50); do [ -s "$WEBDEV_TMP/vite.out" ] && break; sleep 0.1; done
+VITE_PID=$(cut -d' ' -f1 "$WEBDEV_TMP/vite.out" 2>/dev/null)
+VITE_URL=$(cut -d' ' -f2 "$WEBDEV_TMP/vite.out" 2>/dev/null)
+kill -TERM "$DEVSH_PID" 2>/dev/null; wait "$DEVSH_PID" 2>/dev/null
+sleep 0.5
+if [ -n "$VITE_PID" ] && [ "$VITE_URL" = "$FAKE_URL" ] && ! kill -0 "$VITE_PID" 2>/dev/null; then
+    test_pass "22.12 dev.sh を止めると管理画面（vite）も止まり、vite には URL が渡っている"
+else
+    test_fail "22.12 dev.sh を止めたとき" "vite_pid=$VITE_PID url=$VITE_URL alive=$(kill -0 "$VITE_PID" 2>/dev/null && echo yes)"
+    [ -n "$VITE_PID" ] && kill "$VITE_PID" 2>/dev/null
+fi
+rm -f "$WEBDEV_ENVS/local.env"
+
 # 22.8 dev.sh は MEMORY_SERVICE_URL を export しない（フック・スキルの接続先と同じ名前のため）
 if [ -f "$DEV_SH" ] && ! grep -nE 'export[[:space:]]+([A-Z_]+[[:space:]]+)*MEMORY_SERVICE_URL' "$DEV_SH" > /dev/null; then
     test_pass "22.8 dev.sh は MEMORY_SERVICE_URL を export しない"
