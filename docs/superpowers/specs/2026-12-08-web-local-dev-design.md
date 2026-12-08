@@ -84,7 +84,7 @@
 ## 制約
 
 - Void 1.13.1 は `web/.env` しか読まない（上記）。シェルの環境変数で渡した値は効く（`tests/test_web.sh` がこの形で動いている）。
-- ⚠️ 未確認: 利用者の `web/.env` に `MEMORY_SERVICE_URL` があるとき、プロセスに渡した値と `.env` のどちらが勝つか。`.env` が勝つなら、`dev.sh` は `web/.env` があることを警告するか止まる必要がある。builder が実行で確かめる。
+- 利用者の `web/.env` に `MEMORY_SERVICE_URL` があるとき、プロセスに渡した値と `.env` のどちらが勝つかは確かめていない。`dev.sh` はそのとき起動せずに止まる形にしたので、確かめずに済む（実装の計画で決めた）。
 - テストの決まり（CLAUDE.md）: 変異の確認、特殊文字、異常系。ログインを飛ばす変更は `server/*.test.ts`（Vitest）で、`auth_required` が `true`・`false`・取れない（届かない・形が違う）ときを分けて確かめる。`dev.sh` はシェルのテスト（`tests/test_cli.sh` か新しいテスト）で、`MEMORY_SERVICE_URL` を export しないこと・引数の誤り・`prod.env` が無いときを確かめる。
 - `tests/test_web.sh`・CI（`test.yml`）の通しのテストは今のまま通ること。
 

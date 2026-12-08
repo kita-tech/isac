@@ -2656,12 +2656,17 @@ DEVSH_PID=$!
 for _ in $(seq 1 50); do [ -s "$WEBDEV_TMP/vite.out" ] && break; sleep 0.1; done
 VITE_PID=$(cut -d' ' -f1 "$WEBDEV_TMP/vite.out" 2>/dev/null)
 VITE_URL=$(cut -d' ' -f2 "$WEBDEV_TMP/vite.out" 2>/dev/null)
-kill -TERM "$DEVSH_PID" 2>/dev/null; wait "$DEVSH_PID" 2>/dev/null
+kill -TERM "$DEVSH_PID" 2>/dev/null
+# dev.sh が終わるのを最大 5 秒待つ（終わらなければ失敗にして止める。待ち続けてテストが止まらないように）
+for _ in $(seq 1 50); do kill -0 "$DEVSH_PID" 2>/dev/null || break; sleep 0.1; done
+DEVSH_ALIVE=""
+if kill -0 "$DEVSH_PID" 2>/dev/null; then DEVSH_ALIVE=yes; kill -KILL "$DEVSH_PID" 2>/dev/null; fi
+wait "$DEVSH_PID" 2>/dev/null
 sleep 0.5
-if [ -n "$VITE_PID" ] && [ "$VITE_URL" = "$FAKE_URL" ] && ! kill -0 "$VITE_PID" 2>/dev/null; then
+if [ -z "$DEVSH_ALIVE" ] && [ -n "$VITE_PID" ] && [ "$VITE_URL" = "$FAKE_URL" ] && ! kill -0 "$VITE_PID" 2>/dev/null; then
     test_pass "22.12 dev.sh を止めると管理画面（vite）も止まり、vite には URL が渡っている"
 else
-    test_fail "22.12 dev.sh を止めたとき" "vite_pid=$VITE_PID url=$VITE_URL alive=$(kill -0 "$VITE_PID" 2>/dev/null && echo yes)"
+    test_fail "22.12 dev.sh を止めたとき" "devsh_alive=$DEVSH_ALIVE vite_pid=$VITE_PID url=$VITE_URL vite_alive=$(kill -0 "$VITE_PID" 2>/dev/null && echo yes)"
     [ -n "$VITE_PID" ] && kill "$VITE_PID" 2>/dev/null
 fi
 rm -f "$WEBDEV_ENVS/local.env"
