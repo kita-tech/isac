@@ -2,6 +2,7 @@
 // 絞り込みは画面の URL に持つ（詳細から戻ったときや再読み込みで同じ一覧に戻る）。読める範囲は Memory Service が決める。
 import * as React from 'react';
 import { AppShell, useSession } from '@/components/app-shell';
+import { DateTimeLines } from '@/components/date-time';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,7 +22,6 @@ import {
   PAGE_SIZE,
 } from '@/lib/filters';
 import { SCOPE_LABELS, TYPE_LABELS } from '@/lib/labels';
-import { DateTimeLines } from '@/components/date-time';
 import type { Categories, Memory, MemoryList, Project } from '@/lib/types';
 
 export default function MemoriesPage() {

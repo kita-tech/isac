@@ -20,9 +20,14 @@ describe('formatDateTime（日本時間で出す）', () => {
     expect(formatDateTime('2026-12-31T23:30:00')).toBe('2027-01-01 08:30 JST');
   });
 
-  it('Z や時差の付いた値は、その時差で読む', () => {
+  it('Z や時差の付いた値も、数字を UTC として読む（Memory Service は時差を見ずに文字列で比べるので、それに合わせる）', () => {
     expect(formatDateTime('2026-12-06T10:32:00Z')).toBe('2026-12-06 19:32 JST');
-    expect(formatDateTime('2026-12-06T10:32:00+09:00')).toBe('2026-12-06 10:32 JST');
+    expect(formatDateTime('2026-12-06T10:32:00+09:00')).toBe('2026-12-06 19:32 JST');
+    expect(formatDateTime('2026-12-06T10:32:00-05:00')).toBe('2026-12-06 19:32 JST');
+  });
+
+  it('0〜99 年も 1900 年代にしない', () => {
+    expect(formatDateTime('0050-06-01T00:00:00')).toBe('0050-06-01 09:00 JST');
   });
 
   it('秒以下は切り捨てる（四捨五入しない）', () => {

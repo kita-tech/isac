@@ -4,7 +4,8 @@ import { splitDateTime } from '@/lib/labels';
 export function DateTimeLines({ value }: { value: string | null | undefined }) {
   if (!value) return <>—</>;
   const parts = splitDateTime(value);
-  if (!parts) return <>{value}</>;
+  // 読めない値はそのまま出す。長くても列を広げすぎないように折り返す
+  if (!parts) return <span className="break-all whitespace-normal">{value}</span>;
   return (
     <>
       <span className="block">{parts.date}</span>
