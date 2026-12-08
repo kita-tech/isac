@@ -3,12 +3,16 @@
  * 鍵は SESSION_SECRET から HKDF-SHA-256 で作る。改ざん・期限切れ・形の誤りは openSession が null を返す。
  */
 
-/** クッキーに入れるセッションの中身。expiresAt はミリ秒の UNIX 時刻。 */
+/**
+ * クッキーに入れるセッションの中身。expiresAt はミリ秒の UNIX 時刻。
+ * noAuth は、認証なしの Memory Service にキーなしで入ったセッション（apiKey は空）。apiKey が空でよいのはこのときだけ。
+ */
 export type Session = {
   apiKey: string;
   userId: string;
   isAdmin: boolean;
   isSharedAdminKey: boolean;
+  noAuth: boolean;
   expiresAt: number;
 };
 
@@ -71,8 +75,11 @@ function fromBase64Url(text: string): Uint8Array | null {
 function isSession(v: unknown): v is Session {
   if (typeof v !== 'object' || v === null) return false;
   const s = v as Record<string, unknown>;
+  // noAuth の無いクッキー（この項目を足す前に作ったもの）は noAuth: false として扱う
+  if (s.noAuth !== undefined && typeof s.noAuth !== 'boolean') return false;
+  const noAuth = s.noAuth === true;
   return (
-    typeof s.apiKey === 'string' && s.apiKey.length > 0 &&
+    typeof s.apiKey === 'string' && (noAuth || s.apiKey.length > 0) &&
     typeof s.userId === 'string' && s.userId.length > 0 &&
     typeof s.isAdmin === 'boolean' &&
     typeof s.isSharedAdminKey === 'boolean' &&
@@ -91,6 +98,7 @@ export async function sealSession(s: Session, secret: string): Promise<string> {
       userId: s.userId,
       isAdmin: s.isAdmin,
       isSharedAdminKey: s.isSharedAdminKey,
+      noAuth: s.noAuth,
       expiresAt: s.expiresAt,
     }),
   );
@@ -134,6 +142,7 @@ export async function openSession(token: string, secret: string, now: number = D
     userId: parsed.userId,
     isAdmin: parsed.isAdmin,
     isSharedAdminKey: parsed.isSharedAdminKey,
+    noAuth: (parsed as { noAuth?: boolean }).noAuth === true,
     expiresAt: parsed.expiresAt,
   };
 }

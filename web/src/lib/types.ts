@@ -1,7 +1,7 @@
 // Memory Service の応答の形（画面で使う項目だけ。docs/MEMORY_SERVICE.md）
 
 /** GET /api/session・POST /api/login の応答 */
-export type SessionInfo = { userId: string; isAdmin: boolean; isSharedAdminKey: boolean };
+export type SessionInfo = { userId: string; isAdmin: boolean; isSharedAdminKey: boolean; noAuth: boolean };
 
 /** GET /memory/{id}・GET /memories の 1 件 */
 export type Memory = {

@@ -18,7 +18,7 @@ function envWith(u: Upstream, secret = SECRET): WebEnv {
 
 async function cookieFor(s: Partial<Session> = {}): Promise<string> {
   const token = await sealSession(
-    { apiKey: 'session-key', userId: 'alice', isAdmin: true, isSharedAdminKey: false, expiresAt: Date.now() + 60_000, ...s },
+    { apiKey: 'session-key', userId: 'alice', isAdmin: true, isSharedAdminKey: false, noAuth: false, expiresAt: Date.now() + 60_000, ...s },
     SECRET,
   );
   return `isac_session=${token}`;
@@ -243,5 +243,21 @@ describe('matchAllowlist', () => {
     expect(matchAllowlist('POST', '/me')).toBe(false);
     expect(matchAllowlist('get', '/me')).toBe(true);
     expect(matchAllowlist('HEAD', '/me')).toBe(false);
+  });
+});
+
+describe('キーなしのセッションの中継', () => {
+  test('キーなしのセッションでは X-API-Key を付けずに中継する', async () => {
+    const u = upstream();
+    const res = await call(u, 'GET', '/memories', { cookie: await cookieFor({ apiKey: '', userId: 'anonymous', noAuth: true }) });
+    expect(res.status).toBe(200);
+    expect(u.fetch.mock.calls[0][0].headers.has('X-API-Key')).toBe(false);
+  });
+
+  test('キーなしのセッションで上流が 401 ならクッキーを消す', async () => {
+    const u = upstream(() => Response.json({ detail: 'API key required' }, { status: 401 }));
+    const res = await call(u, 'GET', '/memories', { cookie: await cookieFor({ apiKey: '', userId: 'anonymous', noAuth: true }) });
+    expect(res.status).toBe(401);
+    expect(clearsCookie(res)).toBe(true);
   });
 });

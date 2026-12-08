@@ -10,6 +10,7 @@ function session(overrides: Partial<Session> = {}): Session {
     userId: 'alice',
     isAdmin: false,
     isSharedAdminKey: false,
+    noAuth: false,
     expiresAt: NOW + 60_000,
     ...overrides,
   };
@@ -87,5 +88,28 @@ describe('sealSession / openSession', () => {
 
   test('有効期限は 12 時間', () => {
     expect(SESSION_MAX_AGE_SECONDS).toBe(12 * 60 * 60);
+  });
+});
+
+describe('キーなしのセッション（認証なしの Memory Service）', () => {
+  test('noAuth のセッションは apiKey が空でも開ける', async () => {
+    const s = session({ apiKey: '', userId: 'anonymous', isAdmin: true, noAuth: true });
+    expect(await openSession(await sealSession(s, SECRET), SECRET, NOW)).toEqual(s);
+  });
+
+  test('noAuth でないセッションの apiKey が空なら開かない', async () => {
+    const token = await sealSession(session({ apiKey: '', noAuth: false }), SECRET);
+    expect(await openSession(token, SECRET, NOW)).toBeNull();
+  });
+
+  test('noAuth の項目が無い古いクッキーは noAuth: false として開ける', async () => {
+    const { noAuth: _drop, ...old } = session();
+    const token = await sealSession(old as Session, SECRET);
+    expect(await openSession(token, SECRET, NOW)).toEqual(session({ noAuth: false }));
+  });
+
+  test('noAuth が真偽値でないセッションは開かない', async () => {
+    const token = await sealSession({ ...session(), noAuth: 'true' } as unknown as Session, SECRET);
+    expect(await openSession(token, SECRET, NOW)).toBeNull();
   });
 });

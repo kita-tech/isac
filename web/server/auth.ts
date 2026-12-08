@@ -10,8 +10,8 @@ import { sealSession, SESSION_MAX_AGE_SECONDS, SESSION_SECRET_MIN_LENGTH, Sessio
 /** ログインで受け付ける API キーの長さの上限（クッキーの大きさを抑えるため）。 */
 export const MAX_API_KEY_LENGTH = 512;
 
-/** 画面に返す、ログインしている人の情報（API キーは含めない）。 */
-export type SessionInfo = { userId: string; isAdmin: boolean; isSharedAdminKey: boolean };
+/** 画面に返す、ログインしている人の情報（API キーは含めない）。noAuth は、認証なしの Memory Service にキーなしで入っていること。 */
+export type SessionInfo = { userId: string; isAdmin: boolean; isSharedAdminKey: boolean; noAuth: boolean };
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
@@ -45,7 +45,7 @@ async function readApiKey(request: Request): Promise<string | null> {
   return key;
 }
 
-function readMe(v: unknown): SessionInfo | null {
+function readMe(v: unknown): Omit<SessionInfo, 'noAuth'> | null {
   if (typeof v !== 'object' || v === null) return null;
   const me = v as Record<string, unknown>;
   if (typeof me.user_id !== 'string' || me.user_id.length === 0) return null;
@@ -74,17 +74,18 @@ export async function login(request: Request, env: WebEnv, now: number = Date.no
     console.error(`GET /me が ${res.status} を返しました`);
     return json(502, { error: 'Memory Service から想定外の応答がありました' });
   }
-  let info: SessionInfo | null;
+  let me: Omit<SessionInfo, 'noAuth'> | null;
   try {
-    info = readMe(await res.json());
+    me = readMe(await res.json());
   } catch {
-    info = null;
+    me = null;
   }
-  if (!info) {
+  if (!me) {
     console.error('GET /me の応答の形が想定と違います');
     return json(502, { error: 'Memory Service から想定外の応答がありました' });
   }
 
+  const info: SessionInfo = { ...me, noAuth: false };
   let token: string;
   try {
     token = await sealSession(
@@ -104,10 +105,45 @@ export function logout(request: Request): Response {
   return json(200, { ok: true }, { 'Set-Cookie': clearSessionCookie() });
 }
 
-/** GET /api/session。セッションがあれば SessionInfo、無い・期限切れ・壊れていれば 401（クッキーも消す）。 */
+/**
+ * つなぐ先の Memory Service が認証なしか（GET /health をキーなしで呼び、200 かつ auth_required が真偽値の false のときだけ true）。
+ * 届かない・200 以外・JSON でない・形が違うときは false（認証ありとして扱う）。例外は投げない。
+ */
+export async function isAuthDisabled(env: WebEnv): Promise<boolean> {
+  try {
+    const res = await callMemory(env, '', 'GET', '/health');
+    if (res.status !== 200) return false;
+    const body: unknown = await res.json();
+    return typeof body === 'object' && body !== null && !Array.isArray(body) &&
+      (body as Record<string, unknown>).auth_required === false;
+  } catch {
+    return false;
+  }
+}
+
+/** 認証なしの Memory Service に、キーなしで入るセッションを作る。作れなければ null。 */
+async function openNoAuthSession(env: WebEnv, now: number): Promise<{ info: SessionInfo; token: string } | null> {
+  if (!(await isAuthDisabled(env))) return null;
+  let me: Omit<SessionInfo, 'noAuth'> | null = null;
+  try {
+    const res = await callMemory(env, '', 'GET', '/me');
+    if (res.status === 200) me = readMe(await res.json());
+  } catch {
+    me = null;
+  }
+  if (!me) return null;
+  const info: SessionInfo = { ...me, noAuth: true };
+  const token = await sealSession({ apiKey: '', ...info, expiresAt: now + SESSION_MAX_AGE_SECONDS * 1000 }, env.SESSION_SECRET);
+  return { info, token };
+}
+
+/**
+ * GET /api/session。セッションがあれば SessionInfo、無い・期限切れ・壊れていれば 401（クッキーも消す）。
+ * セッションが無くても、つなぐ先の Memory Service が認証なしなら、キーなしのセッションを作って 200 とクッキーを返す（ログインの画面を出さない）。
+ */
 export async function getSessionInfo(
   request: Request,
-  env: Pick<WebEnv, 'SESSION_SECRET'>,
+  env: WebEnv,
   now: number = Date.now(),
 ): Promise<Response> {
   let session;
@@ -117,11 +153,22 @@ export async function getSessionInfo(
     if (e instanceof SessionSecretError) return secretError();
     throw e;
   }
-  if (!session) return json(401, { error: 'ログインしてください' }, { 'Set-Cookie': clearSessionCookie() });
+  if (!session) {
+    let opened;
+    try {
+      opened = await openNoAuthSession(env, now);
+    } catch (e) {
+      if (e instanceof SessionSecretError) return secretError();
+      throw e;
+    }
+    if (opened) return json(200, opened.info, { 'Set-Cookie': sessionCookie(opened.token) });
+    return json(401, { error: 'ログインしてください' }, { 'Set-Cookie': clearSessionCookie() });
+  }
   const info: SessionInfo = {
     userId: session.userId,
     isAdmin: session.isAdmin,
     isSharedAdminKey: session.isSharedAdminKey,
+    noAuth: session.noAuth,
   };
   return json(200, info);
 }
