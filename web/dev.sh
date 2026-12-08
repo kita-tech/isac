@@ -143,7 +143,16 @@ start_dev_memory_service() {
         echo "ERROR: docker がありません（dev は練習用の Memory Service を Docker で動かします）" >&2
         exit 1
     fi
-    docker rm -f "${DEV_CONTAINER}" > /dev/null 2>&1 || true
+    # 動いていれば、ほかの dev（別のターミナルや AI の操作）が使っている。消さずに止まる（消すと相手の画面がつながらなくなる）
+    if [ -n "$(docker ps -q --filter "name=^${DEV_CONTAINER}\$")" ]; then
+        echo "ERROR: 練習用の Memory Service（コンテナ ${DEV_CONTAINER}）がもう動いています。ほかの dev.sh dev が使っているかもしれません" >&2
+        echo "  そちらを Ctrl+C で止めてから起動し直してください。前回の残りなら消してから: docker rm -f ${DEV_CONTAINER}" >&2
+        exit 1
+    fi
+    # 止まった残り（前回の異常終了など）は消して作り直す
+    if [ -n "$(docker ps -aq --filter "name=^${DEV_CONTAINER}\$")" ]; then
+        docker rm -f "${DEV_CONTAINER}" > /dev/null 2>&1 || true
+    fi
     DEV_STARTED=1
     echo "練習用の Memory Service を起動します（${url}。初回はイメージのビルドで時間がかかります）..."
     docker build -q --target build -t isac-memory-build "${SERVICE_DIR}" > /dev/null

@@ -51,7 +51,7 @@ mkdir -p web/envs && printf 'MEMORY_SERVICE_URL=https://isac-memory.<アカウ�
 ### 練習用の Memory Service（`dev`）
 
 `tests/test_web.sh` と同じ形で、Docker の中で `wrangler dev`（Miniflare。workerd + D1）を認証ありで起動する（コンテナ `isac-memory-webdev`、
-ポートは `ISAC_WEB_DEV_MS_PORT` で変えられる）。起動のたびに空の D1 から作り直し、`scripts/seed-dev.ts` が API で見本を入れる
+ポートは `ISAC_WEB_DEV_MS_PORT` で変えられる）。起動のたびに空の D1 から作り直し（このコンテナは volume を持たない。普段使いの `isac-memory` と volume `isac-memory-data` には触れない）、`scripts/seed-dev.ts` が API で見本を入れる
 （DB に直接書かない。通しのテストの見本とは別）。起動の最後に、ログインに使うキーが出る:
 
 | キー | 中身 |
@@ -59,6 +59,8 @@ mkdir -p web/envs && printf 'MEMORY_SERVICE_URL=https://isac-memory.<アカウ�
 | 共有の管理者キー `local-admin-key-0123456789` | 決まった値（中身が見本だけの使い捨てなのでよい。ほかの環境に使わない） |
 | `dev-admin@example.com`（全体の管理者） | 記憶を書いた人。キーは起動のたびに変わる |
 | `alice@example.com`（`dev-p1` の member）・`carol@example.com`（`dev-p1` の admin）・`dave@example.com`（`dev-p2` だけの member） | 見える範囲の確認用。キーは起動のたびに変わる |
+
+`isac-memory-webdev` がもう動いていれば（ほかの `dev.sh dev` が使っている）、消さずに案内を出して止まる。止まった残り（前回の異常終了など）は消して作り直す。
 
 見本の記憶は、`dev-p1` に 60 件（一覧のページ送りが出る）・特殊文字・9,000 文字・決定・廃止済み・todo、`dev-p2` に 1 件、global に 1 件。
 

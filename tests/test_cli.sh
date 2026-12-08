@@ -2698,6 +2698,43 @@ else
     test_fail "22.13 seed-dev.ts のリンク越しの起動" "code=$CODE out=$OUT"
 fi
 
+# 22.14 dev: 練習用のコンテナがもう動いていれば（ほかの dev が使っている）、消さずに案内を出して 1
+#       偽の docker で呼び出しを記録する。FAKE_DOCKER_RUNNING=1 なら「動いている」と答える
+mkdir -p "$WEBDEV_TMP/fakebin"
+cat > "$WEBDEV_TMP/fakebin/docker" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+    ps)
+        # ps -q（動いているもの）と ps -aq（止まったものを含む）を分ける
+        if [ "$2" = "-q" ] && [ "${FAKE_DOCKER_RUNNING:-}" = "1" ]; then echo abc123; fi
+        if [ "$2" = "-aq" ] && [ -n "${FAKE_DOCKER_EXISTS:-}${FAKE_DOCKER_RUNNING:-}" ]; then echo abc123; fi
+        ;;
+esac
+exit 0
+SH
+chmod +x "$WEBDEV_TMP/fakebin/docker"
+run_dev_docker() {
+    PATH="$WEBDEV_TMP/fakebin:$PATH" FAKE_DOCKER_LOG="$WEBDEV_TMP/docker.log" ISAC_WEB_DEV_MS_PORT=1 \
+        ISAC_WEB_ENVS_DIR="$WEBDEV_ENVS" ISAC_WEB_DIR="$WEBDEV_WEB" bash "$DEV_SH" dev 2>&1
+}
+: > "$WEBDEV_TMP/docker.log"
+OUT=$(FAKE_DOCKER_RUNNING=1 run_dev_docker); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'isac-memory-webdev' \
+    && ! grep -q '^rm' "$WEBDEV_TMP/docker.log" && ! grep -q '^run' "$WEBDEV_TMP/docker.log"; then
+    test_pass "22.14 練習用のコンテナが動いていれば、消さずに案内を出して 1（rm も run もしない）"
+else
+    test_fail "22.14 練習用のコンテナが動いているとき" "code=$CODE docker=$(tr '\n' '|' < "$WEBDEV_TMP/docker.log") out=$OUT"
+fi
+# 止まった残り（前回の異常終了など）は消して作り直す
+: > "$WEBDEV_TMP/docker.log"
+OUT=$(FAKE_DOCKER_EXISTS=1 run_dev_docker); CODE=$?
+if grep -q '^rm -f isac-memory-webdev' "$WEBDEV_TMP/docker.log" && grep -q '^run ' "$WEBDEV_TMP/docker.log"; then
+    test_pass "22.14 止まった練習用のコンテナの残りは消して作り直す"
+else
+    test_fail "22.14 止まった残り" "code=$CODE docker=$(tr '\n' '|' < "$WEBDEV_TMP/docker.log")"
+fi
+
 # 22.8 dev.sh は MEMORY_SERVICE_URL を export しない（フック・スキルの接続先と同じ名前のため）
 if [ -f "$DEV_SH" ] && ! grep -nE 'export[[:space:]]+([A-Z_]+[[:space:]]+)*MEMORY_SERVICE_URL' "$DEV_SH" > /dev/null; then
     test_pass "22.8 dev.sh は MEMORY_SERVICE_URL を export しない"
