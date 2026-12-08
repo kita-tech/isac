@@ -80,9 +80,10 @@ require_node_and_deps() {
     fi
 }
 
-# web/.env に MEMORY_SERVICE_URL があれば止まる（dev.sh が渡す値とどちらが使われるか曖昧なまま起動しない）
+# web/.env に MEMORY_SERVICE_URL があれば止まる（dev.sh が渡す値とどちらが使われるか曖昧なまま起動しない）。
+# Void の .env の読み方に合わせ、export 付きと「KEY: value」の書き方も見る
 refuse_dotenv_url() {
-    if [ -f "${WEB_DIR}/.env" ] && grep -qE '^[[:space:]]*MEMORY_SERVICE_URL[[:space:]]*=' "${WEB_DIR}/.env"; then
+    if [ -f "${WEB_DIR}/.env" ] && grep -qE '^[[:space:]]*(export[[:space:]]+)?MEMORY_SERVICE_URL[[:space:]]*[:=]' "${WEB_DIR}/.env"; then
         echo "ERROR: web/.env に MEMORY_SERVICE_URL があります。消してください" >&2
         echo "  （dev.sh が渡す値と web/.env の値のどちらが使われるか分からないため。つなぐ先は dev.sh の引数と web/envs/ で決めます）" >&2
         exit 1

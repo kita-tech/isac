@@ -2614,6 +2614,24 @@ if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'web/.env' && ! printf '%
 else
     test_fail "22.6 web/.env の MEMORY_SERVICE_URL" "code=$CODE out=$OUT"
 fi
+# Void の .env の読み方は export 付きと「KEY: value」も読むので、その書き方でも止まる
+for line in 'export MEMORY_SERVICE_URL=http://example.invalid' '  MEMORY_SERVICE_URL: http://example.invalid'; do
+    printf '%s\n' "$line" > "$WEBDEV_WEB/.env"
+    OUT=$(run_dev local); CODE=$?
+    if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'web/.env'; then
+        test_pass "22.6 web/.env の '${line}' でも起動せずに 1"
+    else
+        test_fail "22.6 web/.env の '${line}'" "code=$CODE out=$OUT"
+    fi
+done
+# MEMORY_SERVICE_URL で始まる別のキーでは止まらない
+printf 'MEMORY_SERVICE_URL_OLD=http://example.invalid\n' > "$WEBDEV_WEB/.env"
+OUT=$(run_dev local); CODE=$?
+if [ "$CODE" -eq 0 ]; then
+    test_pass "22.6 web/.env の MEMORY_SERVICE_URL_OLD では止まらない"
+else
+    test_fail "22.6 web/.env の別のキー" "code=$CODE out=$OUT"
+fi
 rm -f "$WEBDEV_WEB/.env"
 
 # 22.7 依存（node_modules/void・.void）が無ければ入れ方を出して 1（勝手に入れない）
