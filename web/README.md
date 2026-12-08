@@ -124,6 +124,7 @@ POST は Origin が自分と同じときだけ受け付ける。
 - `e2e/` — 通しのテスト（Playwright）。`playwright.config.ts` が設定
 - `dev.sh` — 手元での起動（`local`・`dev`・`dev --from-prod`。上の「ローカルでの起動」）。`envs/` は `local` のつなぐ先の値の置き場（git の管理外）
 - `scripts/seed-dev.ts` — `dev` の練習用の Memory Service に見本を入れる（とテスト）
+- `.claude/skills/fixing-web-ui/` — 管理画面を画面を見ながら直すときのスキル（Claude Code が `web/` のファイルに触れたときに読み込む。ISAC のスキルではないので、ほかのプロジェクトには配らない）。作ったときの試験は [docs/superpowers/specs/2026-12-09-web-ui-fix-skill-tests.md](../docs/superpowers/specs/2026-12-09-web-ui-fix-skill-tests.md)
 
 ## テスト
 
