@@ -4,6 +4,7 @@
 import * as React from 'react';
 import { AdminOnly, ErrorAlert, errorText } from '@/components/admin-only';
 import { AppShell, useSession } from '@/components/app-shell';
+import { DateTimeLines } from '@/components/date-time';
 import { ProjectPicker, useProjectIds } from '@/components/project-picker';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -15,7 +16,6 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { memoryGet, memorySend } from '@/lib/api';
-import { formatDateTime } from '@/lib/labels';
 import { isEmailUserId, isSelfRow, normalizeUserId } from '@/lib/users';
 
 /** 新しいキーを見せるときの注意の文言。 */
@@ -122,9 +122,9 @@ function UsersView() {
                   </TableCell>
                   <TableCell>{u.team_id ?? '—'}</TableCell>
                   <TableCell>{ROLE_LABELS[u.role] ?? u.role}</TableCell>
-                  <TableCell className="text-muted-foreground whitespace-nowrap">{formatDateTime(u.created_at)}</TableCell>
+                  <TableCell className="text-muted-foreground whitespace-nowrap"><DateTimeLines value={u.created_at} /></TableCell>
                   <TableCell className="text-muted-foreground whitespace-nowrap" data-testid="last-accessed">
-                    {u.last_accessed_at ? formatDateTime(u.last_accessed_at) : '使われていない'}
+                    {u.last_accessed_at ? <DateTimeLines value={u.last_accessed_at} /> : '使われていない'}
                   </TableCell>
                   <TableCell>
                     <div className="flex justify-end gap-2">
@@ -568,7 +568,7 @@ function MembersCard({ users }: { users: User[] }) {
                     <TableCell className="font-mono">{m.user_id}</TableCell>
                     <TableCell>{m.team_id ?? '—'}</TableCell>
                     <TableCell>{ROLE_LABELS[m.role] ?? m.role}</TableCell>
-                    <TableCell className="text-muted-foreground whitespace-nowrap">{formatDateTime(m.created_at)}</TableCell>
+                    <TableCell className="text-muted-foreground whitespace-nowrap"><DateTimeLines value={m.created_at} /></TableCell>
                     <TableCell className="text-right">
                       <Button variant="outline" size="sm" onClick={() => setRemoving(m)}>
                         外す

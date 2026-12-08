@@ -20,7 +20,8 @@ import {
   memoriesPath,
   PAGE_SIZE,
 } from '@/lib/filters';
-import { formatDateTime, SCOPE_LABELS, TYPE_LABELS } from '@/lib/labels';
+import { SCOPE_LABELS, TYPE_LABELS } from '@/lib/labels';
+import { DateTimeLines } from '@/components/date-time';
 import type { Categories, Memory, MemoryList, Project } from '@/lib/types';
 
 export default function MemoriesPage() {
@@ -210,12 +211,12 @@ function MemoryListView() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-40">作成日時</TableHead>
-                  <TableHead>種類</TableHead>
-                  <TableHead>スコープ</TableHead>
-                  <TableHead>カテゴリ</TableHead>
+                  <TableHead className="w-px">作成日時</TableHead>
+                  <TableHead className="w-px">種類</TableHead>
+                  <TableHead className="w-px">スコープ</TableHead>
+                  <TableHead className="w-px">カテゴリ</TableHead>
                   <TableHead>内容</TableHead>
-                  <TableHead>タグ</TableHead>
+                  <TableHead className="w-56">タグ</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -227,19 +228,19 @@ function MemoryListView() {
                   </TableRow>
                 )}
                 {list.memories.map((m) => (
-                  <TableRow key={m.id} data-testid="memory-row">
-                    <TableCell className="text-muted-foreground whitespace-nowrap">{formatDateTime(m.created_at)}</TableCell>
+                  <TableRow key={m.id} data-testid="memory-row" className="[&>td]:py-3 [&>td]:align-top">
+                    <TableCell className="text-muted-foreground whitespace-nowrap"><DateTimeLines value={m.created_at} /></TableCell>
                     <TableCell className="whitespace-nowrap">{TYPE_LABELS[m.type] ?? m.type}</TableCell>
                     <TableCell className="whitespace-nowrap">
                       {SCOPE_LABELS[m.scope] ?? m.scope}
                       {m.scope_id && <span className="text-muted-foreground block text-xs">{m.scope_id}</span>}
                     </TableCell>
-                    <TableCell>{m.category ?? '—'}</TableCell>
-                    <TableCell className="max-w-md whitespace-normal">
+                    <TableCell className="whitespace-nowrap">{m.category ?? '—'}</TableCell>
+                    <TableCell className="min-w-64 whitespace-normal">
                       <a href={`/memories/${encodeURIComponent(m.id)}`} className="hover:underline">
                         {preview(m)}
                       </a>
-                      <div className="mt-1 flex gap-1">
+                      <div className="mt-1 flex gap-1 empty:hidden">
                         {m.deprecated && <Badge variant="destructive">廃止</Badge>}
                         {m.review_flag && <Badge variant="outline">要確認</Badge>}
                         {m.provisional && <Badge variant="outline">暫定</Badge>}
