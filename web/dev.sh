@@ -16,6 +16,7 @@
 #   ISAC_WEB_DEV_MS_PORT   dev の Memory Service のポート（既定 8231）
 #   ISAC_WEB_ENVS_DIR      環境ごとの値の置き場（既定 web/envs）
 #   ISAC_WEB_DIR           管理画面の場所（既定 このファイルのある場所。テスト用）
+#   ISAC_WEB_SERVICE_DIR   memory-service の場所（既定 このファイルの隣。テスト用。--from-prod の wrangler と wrangler.prod.toml を探す）
 #   ISAC_WEB_DEV_DRY_RUN=1 vite・docker を動かさず、渡す値を出して終わる（テスト用）
 set -e
 
@@ -27,7 +28,7 @@ LOCAL_DEFAULT_URL="http://127.0.0.1:8100"
 DEV_MS_PORT="${ISAC_WEB_DEV_MS_PORT:-8231}"
 DEV_CONTAINER="isac-memory-webdev"
 DEV_ADMIN_KEY="local-admin-key-0123456789"
-SERVICE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/memory-service"
+SERVICE_DIR="${ISAC_WEB_SERVICE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/memory-service}"
 
 usage() {
     echo "使い方: web/dev.sh <local|dev> [--from-prod]   （isac web <local|dev> [--from-prod]）"
@@ -103,7 +104,12 @@ check_health() {
 # 終わるとき（Ctrl+C・TERM を含む）に、起動した vite と dev のコンテナを止める
 VITE_PID=""
 DEV_STARTED=""
+PROD_SQL=""
 cleanup() {
+    # 本番の D1 の写し（--from-prod）を手元に残さない（成功・失敗・Ctrl+C・TERM のどれでも）
+    if [ -n "${PROD_SQL}" ]; then
+        rm -f "${PROD_SQL}"
+    fi
     if [ -n "${VITE_PID}" ]; then
         kill "${VITE_PID}" > /dev/null 2>&1 || true
         wait "${VITE_PID}" 2> /dev/null || true
@@ -136,6 +142,24 @@ start_web() {
     return "${status}"
 }
 
+# --from-prod: 本番の D1 を一時ファイル（PROD_SQL。0600）に書き出す。本番に対して流すのは d1 export（読み出し）だけ。
+# 用意が無い・書き出せなければ 1 で終わる（一時ファイルは cleanup が消す）
+export_prod_d1() {
+    if [ ! -f "${SERVICE_DIR}/wrangler.prod.toml" ] || [ ! -x "${SERVICE_DIR}/node_modules/.bin/wrangler" ]; then
+        echo "ERROR: 本番の D1 から写しを取る用意がありません。次を確かめてください:" >&2
+        echo "  - memory-service/wrangler.prod.toml（本番の database_id を書いた写し。docs/TEAM_SHARING.md 6.2）" >&2
+        echo "  - wrangler: cd memory-service && npm ci" >&2
+        echo "  - Cloudflare へのログイン: cd memory-service && npx wrangler login" >&2
+        exit 1
+    fi
+    PROD_SQL="$(mktemp "${TMPDIR:-/tmp}/isac-web-prod.XXXXXX")"
+    echo "本番の D1 の写しを取ります（読み出しだけ。チーム全員の記憶が入ります。終わるときに消します）..."
+    if ! (cd "${SERVICE_DIR}" && ./node_modules/.bin/wrangler -c wrangler.prod.toml d1 export DB --remote --output "${PROD_SQL}"); then
+        echo "ERROR: 本番の D1 を書き出せませんでした。Cloudflare にログインしているか（cd memory-service && npx wrangler login）を確かめてください" >&2
+        exit 1
+    fi
+}
+
 # dev: 練習用の Memory Service（Miniflare。Docker の中の wrangler dev。認証あり）を空から起動し、見本を入れる。
 # tests/test_web.sh・tests/test_service_worker.sh と同じ起動の形。終わるとき（Ctrl+C を含む）にコンテナを消す
 start_dev_memory_service() {
@@ -154,6 +178,13 @@ start_dev_memory_service() {
     if [ -n "$(docker ps -aq --filter "name=^${DEV_CONTAINER}\$")" ]; then
         docker rm -f "${DEV_CONTAINER}" > /dev/null 2>&1 || true
     fi
+    # 同時起動で止まるときに本番から取らないように、確かめの後で書き出す
+    local mounts=() wait_limit=90
+    if [ -n "${FROM_PROD}" ]; then
+        export_prod_d1
+        mounts=(-v "${PROD_SQL}:/tmp/prod.sql:ro")
+        wait_limit=300
+    fi
     DEV_STARTED=1
     echo "練習用の Memory Service を起動します（${url}。初回はイメージのビルドで時間がかかります）..."
     docker build -q --target build -t isac-memory-build "${SERVICE_DIR}" > /dev/null
@@ -161,12 +192,14 @@ start_dev_memory_service() {
         -e WRANGLER_SEND_METRICS=false -e CI=1 -e SSL_CERT_FILE=/tmp/ca.pem \
         -v "${SERVICE_DIR}/migrations:/app/migrations:ro" \
         -v "${SERVICE_DIR}/wrangler.toml:/app/wrangler.toml:ro" \
+        "${mounts[@]}" \
         isac-memory-build sh -c '
             node -e "process.stdout.write(require(\"node:tls\").rootCertificates.join(\"\n\"))" > /tmp/ca.pem &&
+            if [ -f /tmp/prod.sql ]; then npx wrangler d1 execute DB --local --file /tmp/prod.sql; fi &&
             npx wrangler d1 migrations apply DB --local &&
             exec npx wrangler dev --ip 0.0.0.0 --port 8787 --var "ADMIN_API_KEY:$1"' sh "${DEV_ADMIN_KEY}" > /dev/null
     while ! curl -sf --connect-timeout 2 --max-time 5 "${url}/health" 2>/dev/null | grep -q '"auth_required":[[:space:]]*true'; do
-        if [ "${waited}" -ge 90 ] || [ -z "$(docker ps -q --filter "name=^${DEV_CONTAINER}\$")" ]; then
+        if [ "${waited}" -ge "${wait_limit}" ] || [ -z "$(docker ps -q --filter "name=^${DEV_CONTAINER}\$")" ]; then
             echo "ERROR: 練習用の Memory Service が起動しません（${url}）" >&2
             docker logs "${DEV_CONTAINER}" 2>&1 | tail -30 >&2
             exit 1
@@ -174,6 +207,12 @@ start_dev_memory_service() {
         sleep 1
         waited=$((waited + 1))
     done
+    if [ -n "${FROM_PROD}" ]; then
+        rm -f "${PROD_SQL}"
+        PROD_SQL=""
+        echo "本番の D1 の写しで起動しました（見本は入れません。ログインは自分の本番のキーか、管理者キー ${DEV_ADMIN_KEY}）"
+        return 0
+    fi
     node "${WEB_DIR}/scripts/seed-dev.ts" "${url}" "${DEV_ADMIN_KEY}"
 }
 
