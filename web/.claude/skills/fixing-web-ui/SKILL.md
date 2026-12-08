@@ -18,7 +18,10 @@ description: "管理画面（web/）の見た目・動き・表示を直すと�
 - [ ] 2. **必須の関連スキル:** superpowers:brainstorming を呼ぶ。案の見本は、brainstorming の案を見せるサーバーではなく、dev サーバーの本物の画面にする（保存すれば画面が変わる。決まらなければ戻す）。
 - [ ] 3. 直す。値の変換（日時・数値・文字列の整形）を変えるなら、**必須の関連スキル:** superpowers:test-driven-development。
 - [ ] 4. 直した後の画面を撮り、1 の画面と並べて人に見せる。幅を狭めても崩れないかも見る。
-- [ ] 5. テストを流す（下の早見表の「テストとぶつかる」を先に見る）。
+- [ ] 5. テストを流す。`isac web` が動いていれば、`--web-only` の通しのテストとぶつかる（「Found another Vite dev process」）。そのときは次の 3 つを埋める。
+  - 止める前に: 「通しのテストのために、5299 の `isac web <種類>` を数分止めます。終わったら起動し直します」とユーザーに伝える。止める前に直した後の画面を撮っておく。
+  - 止めるもの: 5299 の Vite だけ。普段使いの Memory Service（Docker・8100）は止めない。
+  - 流した後に: 止める前と同じ種類（`local`・`dev`・`dev --from-prod`）で起動し直し、「起動し直しました。再読み込みしてください」と伝える。ユーザーが席を外していても、起動し直してから報告する。
 
 ## ユーザーが「相談はいらない」と言ったとき
 
@@ -45,5 +48,4 @@ description: "管理画面（web/）の見た目・動き・表示を直すと�
 | 普段の記憶で見る | `isac web local` → http://localhost:5299/ |
 | 見本・認証ありで見る | `isac web dev` → http://localhost:5299/（本番の写しは `isac web dev --from-prod`）。local と dev は同じポートなので、同時には動かない |
 | Chrome のタブ | 見えるのは自分のタブのグループだけ。ユーザーが開いているタブは見えないので、新しいタブで開く |
-| テストとぶつかる | `bash tests/run_all_tests.sh --web-only` の通しのテストは自分で Vite を起動する。`isac web` が動いていると「Found another Vite dev process」で落ちる |
-| 止めてよいもの | `isac web` の Vite だけ。普段使いの Memory Service（Docker・8100）は止めない |
+| テストとぶつかる | `bash tests/run_all_tests.sh --web-only` の通しのテストは自分で Vite を起動する。`isac web` が動いていると落ちる。手順 5 の 3 つを埋める |
