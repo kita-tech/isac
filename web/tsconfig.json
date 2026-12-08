@@ -31,6 +31,7 @@
     "workflows",
     "db",
     "e2e",
+    "scripts",
     "playwright.config.ts"
   ]
 }

@@ -6,45 +6,63 @@ Memory Service の記憶・ユーザーをブラウザで見る・管理する�
 
 ## ローカルでの起動
 
-Node 24.22 以上か 26.12 以上（`source ~/.nvm/nvm.sh`）。
+`web/dev.sh <local|dev|prod>`（どのフォルダからでも `isac web <local|dev|prod>`）で、つなぐ先の Memory Service を選んで管理画面を起動する。
+管理画面は http://localhost:5299/ （`ISAC_WEB_PORT` で変えられる）。止めるのは Ctrl+C（`dev` の練習用の Memory Service も一緒に止めて消す）。
 
-### 1. Memory Service（Cloudflare 版）を起動する
+| 引数 | つなぐ先 | ログイン | 使う人 |
+|------|---------|---------|-------|
+| `local` | 普段使いの Docker 版（既定 `http://127.0.0.1:8100`） | 認証なしなら出さずに入る | 手元の Docker 版に記憶を置いている人 |
+| `dev` | 練習用の Memory Service（Miniflare・認証あり・見本入り・使い捨て。`http://127.0.0.1:8231`） | 下のキー | 管理画面を開発する人 |
+| `prod` | 本番の Memory Service（`web/envs/prod.env`） | 自分のキー | 管理画面を開発する人（作りかけの画面を本番のデータで確かめる） |
 
-`tests/test_service_worker.sh` と同じ形で、Docker の中で `wrangler dev` を動かす（認証あり。`ADMIN_API_KEY` は手元の確認用の値）。
+本番の記憶を画面で見るだけなら、デプロイした本番の管理画面を開く（`dev.sh` は使わない）。
 
-```bash
-cd memory-service
-docker build -q --target build -t isac-memory-build .
-docker run -d --name isac-memory-local -p 127.0.0.1:8231:8787 \
-  -e WRANGLER_SEND_METRICS=false -e CI=1 -e SSL_CERT_FILE=/tmp/ca.pem \
-  -v "$PWD/migrations:/app/migrations:ro" -v "$PWD/wrangler.toml:/app/wrangler.toml:ro" \
-  isac-memory-build sh -c 'node -e "process.stdout.write(require(\"node:tls\").rootCertificates.join(\"\n\"))" > /tmp/ca.pem &&
-    npx wrangler d1 migrations apply DB --local &&
-    exec npx wrangler dev --ip 0.0.0.0 --port 8787 --var ADMIN_API_KEY:local-admin-key-0123456789'
-curl -s http://127.0.0.1:8231/health    # "auth_required":true が出れば起動済み
-```
-
-メンバーのユーザーを作る（キーは一度だけ表示される。ID はメールアドレスの形）:
+**前提**: Node 24.22 以上か 26.12 以上（PATH に無ければ `~/.nvm/nvm.sh` を読み込む）と、依存（初回だけ。`dev.sh` は勝手に入れない）:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8231/admin/users -H 'X-API-Key: local-admin-key-0123456789' \
-  -H 'Content-Type: application/json' -d '{"id":"alice@example.com","role":"member"}'
+cd web && npm install --ignore-scripts && npx void prepare   # Node 26 では better-sqlite3 のビルドを避ける
 ```
 
-### 2. 管理画面を起動する
+**つなぐ先の値**は `web/envs/<local|prod>.env`（git の管理外）に `MEMORY_SERVICE_URL=...` の 1 行で書く。`prod` は必須で、`local` は既定の URL を変えるときだけ。
+ファイルは実行せずに 1 行ずつ読み、`MEMORY_SERVICE_URL` のほかのキーは警告して使わない。
 
 ```bash
-cd web
-npm install --ignore-scripts && npx void prepare   # Node 26 では better-sqlite3 のビルドを避ける
-# .env は git に入れない（.gitignore 済み）。SESSION_SECRET は 32 文字以上（無い・短いとログインが 500 になる）
-printf 'SESSION_SECRET=%s\nMEMORY_SERVICE_URL=http://127.0.0.1:8231\n' "$(head -c 32 /dev/urandom | base64 | tr -d '=+/')" > .env
-npx vite --port 5299
+mkdir -p web/envs && printf 'MEMORY_SERVICE_URL=https://isac-memory.<アカウント>.workers.dev\n' > web/envs/prod.env
 ```
 
-http://localhost:5299/ を開き、API キーでログインする。共有の管理者キー（`ADMIN_API_KEY`）でログインすると、
-「共有の管理者キーで操作中です…」の帯が出る（自分の管理者ユーザーを作って、そのキーで使うこと）。
+- つなぐ先の URL と `SESSION_SECRET`（起動のたびに作る。起動し直すとログインが切れる）は、vite のプロセスにだけ渡す。
+  **シェルで `export MEMORY_SERVICE_URL=...` しない**: フック・スキル・自動要約（`isac-memory-url`）が最初に見る接続先と同じ名前なので、
+  同じシェルから起動した Claude の記憶の行き先まで変わる。
+- `web/.env` に `MEMORY_SERVICE_URL` があると、`dev.sh` は起動せずに止まる（渡す値とどちらが使われるか分からないため）。
+  `web/` の直下に `.env.*`・`.dev.vars` などを置くと Void が起動しないので、環境ごとの値は `web/envs/` に置く。
+- `local`・`prod` は Memory Service を起動しない（`/health` に届かなければ、何を起動すればよいかを出して止まる）。
+  普段使いの Docker 版は `cd memory-service && docker compose up -d`。
 
-止めるとき: dev サーバーを Ctrl+C、`docker rm -f isac-memory-local`。
+### 認証なしの Memory Service（`local`）
+
+管理画面をループバックのホスト（`localhost`・`127.0.0.1`・`[::1]`）で開いていて、つなぐ先の `GET /health` が `auth_required: false` なら、
+ログインの画面を出さずに、キーなしのセッション（anonymous の管理者）で入る（`server/auth.ts` の `getSessionInfo`。中継はキーのヘッダを付けない）。
+ループバックでないホスト（デプロイした管理画面など）では、認証なしの Memory Service につないでもキーなしでは入れない。キーなしのセッションのクッキーも、
+ループバックでないホストの中継では 401 になる。認証なしの Memory Service を指す管理画面を外向きに置いたときに、誰でも管理者で入れる事故を防ぐため
+（ホスト名はリクエストの Host から来るので、手元の dev サーバーをネットワークに公開すると偽れる。境界ではない）。そのときは「認証なしの Memory Service につないでいます」の帯を出し、
+ログアウトのボタンは出さない（押してもすぐに入り直すため）。全員が管理者なので、member から見た画面は `dev` で確かめる。
+本番の Memory Service は `auth_required: true` なので、本番の管理画面の動きは変わらない。後から認証が有効になれば、キーなしの呼び出しが 401 になり、ログイン画面に戻る。
+
+### 練習用の Memory Service（`dev`）
+
+`tests/test_web.sh` と同じ形で、Docker の中で `wrangler dev`（Miniflare。workerd + D1）を認証ありで起動する（コンテナ `isac-memory-webdev`、
+ポートは `ISAC_WEB_DEV_MS_PORT` で変えられる）。起動のたびに空の D1 から作り直し（このコンテナは volume を持たない。普段使いの `isac-memory` と volume `isac-memory-data` には触れない）、`scripts/seed-dev.ts` が API で見本を入れる
+（DB に直接書かない。通しのテストの見本とは別）。起動の最後に、ログインに使うキーが出る:
+
+| キー | 中身 |
+|------|------|
+| 共有の管理者キー `local-admin-key-0123456789` | 決まった値（中身が見本だけの使い捨てなのでよい。ほかの環境に使わない） |
+| `dev-admin@example.com`（全体の管理者） | 記憶を書いた人。キーは起動のたびに変わる |
+| `alice@example.com`（`dev-p1` の member）・`carol@example.com`（`dev-p1` の admin）・`dave@example.com`（`dev-p2` だけの member） | 見える範囲の確認用。キーは起動のたびに変わる |
+
+`isac-memory-webdev` がもう動いていれば（ほかの `dev.sh dev` が使っている）、消さずに案内を出して止まる。止まった残り（前回の異常終了など）は消して作り直す。
+
+見本の記憶は、`dev-p1` に 60 件（一覧のページ送りが出る）・特殊文字・9,000 文字・決定・廃止済み・todo、`dev-p2` に 1 件、global に 1 件。
 
 ## 画面
 
@@ -88,6 +106,8 @@ POST は Origin が自分と同じときだけ受け付ける。
 - `src/lib/` — 画面から使う関数（API の呼び出し・絞り込みと URL・記憶の入力欄・取り込むファイルの読み込みと分割）とテスト
 
 - `e2e/` — 通しのテスト（Playwright）。`playwright.config.ts` が設定
+- `dev.sh` — 手元での起動（`local`・`dev`・`prod`。上の「ローカルでの起動」）。`envs/` はつなぐ先の値の置き場（git の管理外）
+- `scripts/seed-dev.ts` — `dev` の練習用の Memory Service に見本を入れる（とテスト）
 
 ## テスト
 

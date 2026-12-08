@@ -1,6 +1,6 @@
 /**
  * Memory Service の呼び出し。Service Binding（MEMORY_SERVICE）があればそれを使い、無ければ MEMORY_SERVICE_URL に fetch する。
- * どちらでも、ログインした本人の API キーを X-API-Key に付ける。
+ * どちらでも、ログインした本人の API キーを X-API-Key に付ける（キーが空なら付けない。認証なしの Memory Service にキーなしで入ったとき）。
  */
 
 /** Service Binding の形（Cloudflare の Fetcher のうち、ここで使う部分）。 */
@@ -28,7 +28,8 @@ export async function fetchMemory(
   init: { body?: BodyInit | null; contentType?: string | null } = {},
 ): Promise<Response> {
   if (!path.startsWith('/')) throw new Error(`Memory Service の経路は / で始めてください: ${path}`);
-  const headers = new Headers({ 'X-API-Key': apiKey });
+  const headers = new Headers();
+  if (apiKey !== '') headers.set('X-API-Key', apiKey);
   if (init.contentType) headers.set('Content-Type', init.contentType);
   const hasBody = init.body !== undefined && init.body !== null;
   const requestInit: RequestInit = { method, headers, body: hasBody ? init.body : undefined };

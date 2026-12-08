@@ -63,7 +63,7 @@ describe('POST /api/login', () => {
     expect(setCookie).toContain('Path=/');
     expect(setCookie).toContain(`Max-Age=${SESSION_MAX_AGE_SECONDS}`);
 
-    expect(await res.json()).toEqual({ userId: 'alice', isAdmin: true, isSharedAdminKey: false });
+    expect(await res.json()).toEqual({ userId: 'alice', isAdmin: true, isSharedAdminKey: false, noAuth: false });
   });
 
   test('ログイン成功: 応答の本文とクッキーの値に API キーが含まれない', async () => {
@@ -84,6 +84,7 @@ describe('POST /api/login', () => {
       userId: 'admin',
       isAdmin: true,
       isSharedAdminKey: true,
+      noAuth: false,
       expiresAt: NOW + SESSION_MAX_AGE_SECONDS * 1000,
     });
     // 期限ちょうどで開けなくなる
@@ -93,7 +94,7 @@ describe('POST /api/login', () => {
   test('共有の管理者キー: isSharedAdminKey が true で返る', async () => {
     const u = upstream(() => meResponse({ user_id: 'admin', is_admin: true, is_shared_admin_key: true }));
     const res = await login(loginRequest({ apiKey: 'k' }), envWith(u), NOW);
-    expect(await res.json()).toEqual({ userId: 'admin', isAdmin: true, isSharedAdminKey: true });
+    expect(await res.json()).toEqual({ userId: 'admin', isAdmin: true, isSharedAdminKey: true, noAuth: false });
   });
 
   test('ログイン失敗: GET /me が 401 なら 401 と「API キーが正しくありません」、クッキーを付けない', async () => {
@@ -228,7 +229,7 @@ describe('POST /api/logout', () => {
 describe('GET /api/session', () => {
   async function withCookie(expiresAt: number, secret = SECRET): Promise<Request> {
     const token = await sealSession(
-      { apiKey: 'the-key', userId: 'bob', isAdmin: false, isSharedAdminKey: false, expiresAt },
+      { apiKey: 'the-key', userId: 'bob', isAdmin: false, isSharedAdminKey: false, noAuth: false, expiresAt },
       secret,
     );
     return new Request(`${ORIGIN}/api/session`, { headers: { Cookie: `isac_session=${token}` } });
@@ -238,7 +239,7 @@ describe('GET /api/session', () => {
     const res = await getSessionInfo(await withCookie(NOW + 1000), { SESSION_SECRET: SECRET }, NOW);
     expect(res.status).toBe(200);
     const text = await res.text();
-    expect(JSON.parse(text)).toEqual({ userId: 'bob', isAdmin: false, isSharedAdminKey: false });
+    expect(JSON.parse(text)).toEqual({ userId: 'bob', isAdmin: false, isSharedAdminKey: false, noAuth: false });
     expect(text).not.toContain('the-key');
   });
 
@@ -262,5 +263,121 @@ describe('GET /api/session', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const res = await getSessionInfo(await withCookie(NOW + 1000), { SESSION_SECRET: 'short' }, NOW);
     expect(res.status).toBe(500);
+  });
+});
+
+describe('GET /api/session（認証なしの Memory Service）', () => {
+  type Routes = Record<string, () => Response | Promise<Response>>;
+  function routed(routes: Routes): Upstream {
+    return {
+      fetch: vi.fn(async (req: Request) => {
+        const r = routes[new URL(req.url).pathname];
+        return r ? r() : new Response('not found', { status: 404 });
+      }),
+    };
+  }
+  const health = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), { status });
+  const anonymousMe = () => meResponse({ user_id: 'anonymous', team_id: null, is_admin: true, is_shared_admin_key: false });
+  // キーなしで入れるのは、管理画面をループバックのホストで開いているときだけ
+  const LOCAL = 'http://localhost:5299';
+  const noCookie = (origin = LOCAL) => new Request(`${origin}/api/session`);
+  const paths = (u: Upstream) => u.fetch.mock.calls.map(([r]) => new URL(r.url).pathname);
+  function clears(res: Response): boolean {
+    const c = res.headers.get('Set-Cookie') ?? '';
+    return c.startsWith('isac_session=;') && c.includes('Max-Age=0');
+  }
+
+  test('セッションが無く /health が auth_required:false なら、キーなしで /me を呼んでセッションを作る', async () => {
+    const u = routed({ '/health': health({ status: 'healthy', auth_required: false }), '/me': anonymousMe });
+    const res = await getSessionInfo(noCookie(), envWith(u), NOW);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ userId: 'anonymous', isAdmin: true, isSharedAdminKey: false, noAuth: true });
+    expect(paths(u)).toEqual(['/health', '/me']);
+    for (const [r] of u.fetch.mock.calls) expect(r.headers.has('X-API-Key')).toBe(false);
+    const token = cookieValue(res);
+    expect(token).toBeTruthy();
+    const opened = await openSession(token!, SECRET, NOW);
+    expect(opened).toMatchObject({ apiKey: '', userId: 'anonymous', isAdmin: true, noAuth: true });
+    expect(opened!.expiresAt).toBe(NOW + SESSION_MAX_AGE_SECONDS * 1000);
+  });
+
+  test('auth_required:true なら 401 のままで /me を呼ばない', async () => {
+    const u = routed({ '/health': health({ auth_required: true }), '/me': anonymousMe });
+    const res = await getSessionInfo(noCookie(), envWith(u), NOW);
+    expect(res.status).toBe(401);
+    expect(clears(res)).toBe(true);
+    expect(paths(u)).toEqual(['/health']);
+  });
+
+  test('auth_required が無い・文字列の "false"・null・0 なら 401', async () => {
+    for (const body of [{ status: 'healthy' }, { auth_required: 'false' }, { auth_required: null }, { auth_required: 0 }, [false], 'false']) {
+      const u = routed({ '/health': health(body), '/me': anonymousMe });
+      const res = await getSessionInfo(noCookie(), envWith(u), NOW);
+      expect(res.status, JSON.stringify(body)).toBe(401);
+      expect(paths(u)).toEqual(['/health']);
+    }
+  });
+
+  test('/health が 500・JSON でない・届かない（fetch が投げる）なら 401', async () => {
+    const cases: Upstream[] = [
+      routed({ '/health': health({ auth_required: false }, 500) }),
+      routed({ '/health': () => new Response('<html>oops</html>') }),
+      { fetch: vi.fn(async () => { throw new TypeError('fetch failed'); }) },
+    ];
+    for (const u of cases) {
+      const res = await getSessionInfo(noCookie(), envWith(u), NOW);
+      expect(res.status).toBe(401);
+      expect(clears(res)).toBe(true);
+    }
+  });
+
+  test('/health は false でも /me が 401・形が違うなら 401', async () => {
+    for (const me of [() => new Response('{}', { status: 401 }), () => Response.json({ user_id: '' })]) {
+      const u = routed({ '/health': health({ auth_required: false }), '/me': me });
+      const res = await getSessionInfo(noCookie(), envWith(u), NOW);
+      expect(res.status).toBe(401);
+      expect(res.headers.get('Set-Cookie') ?? '').not.toMatch(/^isac_session=[A-Za-z0-9_-]+;/);
+    }
+  });
+
+  test('localhost・127.0.0.1・[::1] で開いていれば、キーなしで入れる', async () => {
+    for (const origin of ['http://localhost:5299', 'http://127.0.0.1:5299', 'http://[::1]:5299', 'http://LOCALHOST']) {
+      const u = routed({ '/health': health({ auth_required: false }), '/me': anonymousMe });
+      const res = await getSessionInfo(noCookie(origin), envWith(u), NOW);
+      expect(res.status, origin).toBe(200);
+    }
+  });
+
+  test('ループバックでないホストで開いていれば、認証なしでも /health を呼ばずに 401', async () => {
+    for (const origin of [ORIGIN, 'http://localhost.evil.example', 'http://127.0.0.2:5299', 'http://192.168.1.10:5299', 'http://[::2]:5299', 'http://0.0.0.0:5299']) {
+      const u = routed({ '/health': health({ auth_required: false }), '/me': anonymousMe });
+      const res = await getSessionInfo(noCookie(origin), envWith(u), NOW);
+      expect(res.status, origin).toBe(401);
+      expect(u.fetch, origin).not.toHaveBeenCalled();
+    }
+  });
+
+  test('有効なセッションがあれば /health を呼ばない', async () => {
+    const u = routed({ '/health': health({ auth_required: false }), '/me': anonymousMe });
+    const token = await sealSession(
+      { apiKey: 'k', userId: 'bob', isAdmin: false, isSharedAdminKey: false, noAuth: false, expiresAt: NOW + 1000 },
+      SECRET,
+    );
+    const res = await getSessionInfo(new Request(`${ORIGIN}/api/session`, { headers: { Cookie: `isac_session=${token}` } }), envWith(u), NOW);
+    expect(res.status).toBe(200);
+    expect(u.fetch).not.toHaveBeenCalled();
+  });
+
+  test('Memory Service の場所が設定されていなくても 401（例外にしない）', async () => {
+    const res = await getSessionInfo(noCookie(), { SESSION_SECRET: SECRET }, NOW);
+    expect(res.status).toBe(401);
+  });
+
+  test('ログインで作るセッションは noAuth: false', async () => {
+    const u = upstream(() => meResponse({ user_id: 'alice' }));
+    const res = await login(loginRequest({ apiKey: 'secret-key-123' }), envWith(u), NOW);
+    expect(await res.json()).toMatchObject({ userId: 'alice', noAuth: false });
+    expect(await openSession(cookieValue(res)!, SECRET, NOW)).toMatchObject({ apiKey: 'secret-key-123', noAuth: false });
   });
 });

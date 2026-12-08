@@ -1,0 +1,214 @@
+#!/bin/bash
+# web/dev.sh - 管理画面を手元で起動する（つなぐ先の Memory Service を選ぶ）
+#
+# 使い方: web/dev.sh <local|dev|prod>   （isac web <local|dev|prod> からも呼ばれる）
+#   local … 普段使いの Docker 版（既定 http://127.0.0.1:8100。認証なしなら、ログインの画面を出さずに入る）
+#   dev   … 練習用の Memory Service（Miniflare・認証あり・使い捨て）を起動し、見本を入れてからつなぐ
+#   prod  … 本番の Memory Service（web/envs/prod.env の MEMORY_SERVICE_URL）
+#
+# つなぐ先の URL と SESSION_SECRET は、vite のプロセスにだけ渡す。シェルに export しない
+# （MEMORY_SERVICE_URL は、フック・スキル・自動要約が最初に見る接続先と同じ名前のため。export すると Claude の記憶の行き先まで変わる）。
+# 環境ごとの値は web/envs/<local|prod>.env（git の管理外）。web/ の直下に .env.* を置くと Void が起動しないので、別のフォルダに置く。
+#
+# 環境変数:
+#   ISAC_WEB_PORT          管理画面のポート（既定 5299）
+#   ISAC_WEB_DEV_MS_PORT   dev の Memory Service のポート（既定 8231）
+#   ISAC_WEB_ENVS_DIR      環境ごとの値の置き場（既定 web/envs）
+#   ISAC_WEB_DIR           管理画面の場所（既定 このファイルのある場所。テスト用）
+#   ISAC_WEB_DEV_DRY_RUN=1 vite・docker を動かさず、渡す値を出して終わる（テスト用）
+set -e
+
+WEB_DIR="${ISAC_WEB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+ENVS_DIR="${ISAC_WEB_ENVS_DIR:-${WEB_DIR}/envs}"
+WEB_PORT="${ISAC_WEB_PORT:-5299}"
+LOCAL_DEFAULT_URL="http://127.0.0.1:8100"
+# dev の練習用の Memory Service（中身は見本だけの使い捨てなので、管理者キーは決まった値でよい。ほかの環境に使わない）
+DEV_MS_PORT="${ISAC_WEB_DEV_MS_PORT:-8231}"
+DEV_CONTAINER="isac-memory-webdev"
+DEV_ADMIN_KEY="local-admin-key-0123456789"
+SERVICE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/memory-service"
+
+usage() {
+    echo "使い方: web/dev.sh <local|dev|prod>   （isac web <local|dev|prod>）"
+    echo "  local  普段使いの Docker 版 Memory Service（既定 ${LOCAL_DEFAULT_URL}）につなぐ"
+    echo "  dev    練習用の Memory Service（Miniflare・認証あり・見本入り）を起動してつなぐ"
+    echo "  prod   本番の Memory Service（web/envs/prod.env の MEMORY_SERVICE_URL）につなぐ"
+}
+
+# <envs>/<name>.env から MEMORY_SERVICE_URL の値を読む（source しない。ほかのキーは警告して使わない）。無ければ空
+read_env_url() {
+    local file="${ENVS_DIR}/$1.env" line key value url=""
+    [ -f "${file}" ] || return 0
+    while IFS= read -r line || [ -n "${line}" ]; do
+        line="${line%$'\r'}"
+        case "${line}" in
+            ''|'#'*) continue ;;
+        esac
+        key="${line%%=*}"
+        key="${key#"${key%%[![:space:]]*}"}"
+        key="${key%"${key##*[![:space:]]}"}"
+        if [ "${key}" != "MEMORY_SERVICE_URL" ] || [ "${line}" = "${key}" ]; then
+            [ -n "${key}" ] && echo "WARNING: ${file} の ${key} は使いません（読むのは MEMORY_SERVICE_URL だけ）" >&2
+            continue
+        fi
+        value="${line#*=}"
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        case "${value}" in
+            \"*\") value="${value#\"}"; value="${value%\"}" ;;
+            \'*\') value="${value#\'}"; value="${value%\'}" ;;
+        esac
+        url="${value}"
+    done < "${file}"
+    printf '%s' "${url}"
+}
+
+# node が PATH に無ければ nvm を読む。依存が無ければ入れ方を出して止まる（勝手に入れない）
+require_node_and_deps() {
+    if ! command -v node > /dev/null 2>&1 && [ -s "${NVM_DIR:-${HOME}/.nvm}/nvm.sh" ]; then
+        # shellcheck disable=SC1091
+        . "${NVM_DIR:-${HOME}/.nvm}/nvm.sh" > /dev/null 2>&1 || true
+    fi
+    if ! command -v node > /dev/null 2>&1; then
+        echo "ERROR: node がありません（Node 24.22 以上か 26.12 以上。nvm なら source ~/.nvm/nvm.sh）" >&2
+        exit 1
+    fi
+    if [ ! -d "${WEB_DIR}/node_modules/void" ] || [ ! -d "${WEB_DIR}/.void" ]; then
+        echo "ERROR: 管理画面の依存が入っていません。次を流してください:" >&2
+        echo "  cd ${WEB_DIR} && npm install --ignore-scripts && npx void prepare" >&2
+        exit 1
+    fi
+}
+
+# web/.env に MEMORY_SERVICE_URL があれば止まる（dev.sh が渡す値とどちらが使われるか曖昧なまま起動しない）。
+# Void の .env の読み方に合わせ、export 付きと「KEY: value」の書き方も見る
+refuse_dotenv_url() {
+    if [ -f "${WEB_DIR}/.env" ] && grep -qE '^[[:space:]]*(export[[:space:]]+)?MEMORY_SERVICE_URL[[:space:]]*[:=]' "${WEB_DIR}/.env"; then
+        echo "ERROR: web/.env に MEMORY_SERVICE_URL があります。消してください" >&2
+        echo "  （dev.sh が渡す値と web/.env の値のどちらが使われるか分からないため。つなぐ先は dev.sh の引数と web/envs/ で決めます）" >&2
+        exit 1
+    fi
+}
+
+# $1 = URL、$2 = 届かないときの案内。/health に届かなければ止まる
+check_health() {
+    if ! curl -sf --connect-timeout 2 --max-time 5 -o /dev/null "$1/health"; then
+        echo "ERROR: Memory Service に届きません（$1）" >&2
+        echo "  $2" >&2
+        exit 1
+    fi
+}
+
+# 終わるとき（Ctrl+C・TERM を含む）に、起動した vite と dev のコンテナを止める
+VITE_PID=""
+DEV_STARTED=""
+cleanup() {
+    if [ -n "${VITE_PID}" ]; then
+        kill "${VITE_PID}" > /dev/null 2>&1 || true
+        wait "${VITE_PID}" 2> /dev/null || true
+    fi
+    if [ -n "${DEV_STARTED}" ]; then
+        docker rm -f "${DEV_CONTAINER}" > /dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# $1 = Memory Service の URL。vite を動かし、終わるまで待つ（値は vite のプロセスにだけ渡す）
+start_web() {
+    local url="${1%/}" secret status=0
+    secret="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+    if [ "${ISAC_WEB_DEV_DRY_RUN:-}" = "1" ]; then
+        printf 'MEMORY_SERVICE_URL=%s\n' "${url}"
+        printf 'SESSION_SECRET_LENGTH=%s\n' "${#secret}"
+        return 0
+    fi
+    echo "管理画面: http://localhost:${WEB_PORT}/ → Memory Service: ${url}"
+    # 裏で動かして PID を持ち、シグナルで止められたときに cleanup が vite も止める
+    # （スクリプトの中で & で動かしたものは Ctrl+C の SIGINT を受けないので、止めるのは cleanup の役目）
+    (cd "${WEB_DIR}" && exec env MEMORY_SERVICE_URL="${url}" SESSION_SECRET="${secret}" \
+        node ./node_modules/vite/bin/vite.js --port "${WEB_PORT}" --strictPort) &
+    VITE_PID=$!
+    wait "${VITE_PID}" || status=$?
+    VITE_PID=""
+    return "${status}"
+}
+
+# dev: 練習用の Memory Service（Miniflare。Docker の中の wrangler dev。認証あり）を空から起動し、見本を入れる。
+# tests/test_web.sh・tests/test_service_worker.sh と同じ起動の形。終わるとき（Ctrl+C を含む）にコンテナを消す
+start_dev_memory_service() {
+    local url="http://127.0.0.1:${DEV_MS_PORT}" waited=0
+    if ! command -v docker > /dev/null 2>&1; then
+        echo "ERROR: docker がありません（dev は練習用の Memory Service を Docker で動かします）" >&2
+        exit 1
+    fi
+    # 動いていれば、ほかの dev（別のターミナルや AI の操作）が使っている。消さずに止まる（消すと相手の画面がつながらなくなる）
+    if [ -n "$(docker ps -q --filter "name=^${DEV_CONTAINER}\$")" ]; then
+        echo "ERROR: 練習用の Memory Service（コンテナ ${DEV_CONTAINER}）がもう動いています。ほかの dev.sh dev が使っているかもしれません" >&2
+        echo "  そちらを Ctrl+C で止めてから起動し直してください。前回の残りなら消してから: docker rm -f ${DEV_CONTAINER}" >&2
+        exit 1
+    fi
+    # 止まった残り（前回の異常終了など）は消して作り直す
+    if [ -n "$(docker ps -aq --filter "name=^${DEV_CONTAINER}\$")" ]; then
+        docker rm -f "${DEV_CONTAINER}" > /dev/null 2>&1 || true
+    fi
+    DEV_STARTED=1
+    echo "練習用の Memory Service を起動します（${url}。初回はイメージのビルドで時間がかかります）..."
+    docker build -q --target build -t isac-memory-build "${SERVICE_DIR}" > /dev/null
+    docker run -d --name "${DEV_CONTAINER}" -p "127.0.0.1:${DEV_MS_PORT}:8787" \
+        -e WRANGLER_SEND_METRICS=false -e CI=1 -e SSL_CERT_FILE=/tmp/ca.pem \
+        -v "${SERVICE_DIR}/migrations:/app/migrations:ro" \
+        -v "${SERVICE_DIR}/wrangler.toml:/app/wrangler.toml:ro" \
+        isac-memory-build sh -c '
+            node -e "process.stdout.write(require(\"node:tls\").rootCertificates.join(\"\n\"))" > /tmp/ca.pem &&
+            npx wrangler d1 migrations apply DB --local &&
+            exec npx wrangler dev --ip 0.0.0.0 --port 8787 --var "ADMIN_API_KEY:$1"' sh "${DEV_ADMIN_KEY}" > /dev/null
+    while ! curl -sf --connect-timeout 2 --max-time 5 "${url}/health" 2>/dev/null | grep -q '"auth_required":[[:space:]]*true'; do
+        if [ "${waited}" -ge 90 ] || [ -z "$(docker ps -q --filter "name=^${DEV_CONTAINER}\$")" ]; then
+            echo "ERROR: 練習用の Memory Service が起動しません（${url}）" >&2
+            docker logs "${DEV_CONTAINER}" 2>&1 | tail -30 >&2
+            exit 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    node "${WEB_DIR}/scripts/seed-dev.ts" "${url}" "${DEV_ADMIN_KEY}"
+}
+
+TARGET="${1:-}"
+case "${TARGET}" in
+    local|dev|prod) ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
+
+refuse_dotenv_url
+require_node_and_deps
+
+case "${TARGET}" in
+    local)
+        URL="$(read_env_url local)"
+        URL="${URL:-${LOCAL_DEFAULT_URL}}"
+        check_health "${URL}" "普段使いの Docker 版を起動してください: cd memory-service && docker compose up -d（URL は web/envs/local.env の MEMORY_SERVICE_URL で変えられます）"
+        start_web "${URL}"
+        ;;
+    prod)
+        URL="$(read_env_url prod)"
+        if [ -z "${URL}" ]; then
+            echo "ERROR: 本番の URL がありません。web/envs/prod.env に次の 1 行を書いてください（git の管理外）:" >&2
+            echo "  MEMORY_SERVICE_URL=https://isac-memory.<アカウント>.workers.dev" >&2
+            exit 1
+        fi
+        check_health "${URL}" "web/envs/prod.env の MEMORY_SERVICE_URL を確かめてください"
+        start_web "${URL}"
+        ;;
+    dev)
+        if [ "${ISAC_WEB_DEV_DRY_RUN:-}" != "1" ]; then
+            start_dev_memory_service
+        fi
+        start_web "http://127.0.0.1:${DEV_MS_PORT}"
+        ;;
+esac

@@ -58,7 +58,7 @@ describe('クッキー', () => {
   });
 
   test('readSession: クッキーのセッションを開く。無い・壊れていれば null', async () => {
-    const s = { apiKey: 'k', userId: 'u', isAdmin: true, isSharedAdminKey: false, expiresAt: NOW + 1000 };
+    const s = { apiKey: 'k', userId: 'u', isAdmin: true, isSharedAdminKey: false, noAuth: false, expiresAt: NOW + 1000 };
     const token = await sealSession(s, SECRET);
     const ok = new Request('https://a.test/', { headers: { Cookie: `isac_session=${token}` } });
     expect(await readSession(ok, SECRET, NOW)).toEqual(s);

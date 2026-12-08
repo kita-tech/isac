@@ -73,3 +73,11 @@ describe('callMemory', () => {
     expect(await req.text()).toBe('{"a":"\\n改行"}');
   });
 });
+
+describe('キーなしの呼び出し', () => {
+  test('apiKey が空なら X-API-Key を付けない', async () => {
+    const binding = { fetch: vi.fn(async (_req: Request) => new Response('{}')) };
+    await fetchMemory({ SESSION_SECRET: SECRET, MEMORY_SERVICE: binding }, '', 'GET', '/health');
+    expect(binding.fetch.mock.calls[0][0].headers.has('X-API-Key')).toBe(false);
+  });
+});

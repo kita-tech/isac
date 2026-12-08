@@ -2516,6 +2516,245 @@ rm -rf "$SL_DIR"
 echo ""
 
 # ========================================
+# テスト22: isac web / web/dev.sh（管理画面の手元での起動）
+# ========================================
+echo -e "${BLUE}テスト22: isac web / web/dev.sh${NC}"
+echo "----------------------------------------"
+DEV_SH="$SCRIPT_DIR/web/dev.sh"
+WEBDEV_TMP=$(mktemp -d)
+WEBDEV_ENVS="$WEBDEV_TMP/envs"
+WEBDEV_WEB="$WEBDEV_TMP/web"
+mkdir -p "$WEBDEV_ENVS" "$WEBDEV_WEB/node_modules/void" "$WEBDEV_WEB/.void"
+# /health に {"auth_required": false} を返す偽の Memory Service（空いているポートで起動し、ポートをファイルに書く）
+python3 -c '
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ok = self.path == "/health"
+        body = json.dumps({"status": "healthy", "auth_required": False}).encode() if ok else b"{}"
+        self.send_response(200 if ok else 404)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(srv.server_port))
+srv.serve_forever()
+' "$WEBDEV_TMP/port" &
+WEBDEV_PID=$!
+for _ in $(seq 1 50); do [ -s "$WEBDEV_TMP/port" ] && break; sleep 0.1; done
+FAKE_PORT=$(cat "$WEBDEV_TMP/port" 2>/dev/null)
+FAKE_URL="http://127.0.0.1:${FAKE_PORT}"
+# dev.sh を乾いた実行で流す（vite・docker は動かさない）。$1 以降は dev.sh の引数
+run_dev() {
+    ISAC_WEB_DEV_DRY_RUN=1 ISAC_WEB_ENVS_DIR="$WEBDEV_ENVS" ISAC_WEB_DIR="$WEBDEV_WEB" bash "$DEV_SH" "$@" 2>&1
+}
+
+# 22.1 引数なし・知らない引数は使い方を出して 2
+for args in "" "bogus"; do
+    OUT=$(run_dev $args); CODE=$?
+    if [ "$CODE" -eq 2 ] && printf '%s\n' "$OUT" | grep -q 'local' && printf '%s\n' "$OUT" | grep -q 'dev' && printf '%s\n' "$OUT" | grep -q 'prod'; then
+        test_pass "22.1 dev.sh '${args}' は使い方を出して 2 で終わる"
+    else
+        test_fail "22.1 dev.sh '${args}' の使い方" "code=$CODE out=$OUT"
+    fi
+done
+
+# 22.2 local: local.env の URL に /health を確かめてから、その URL と作った SESSION_SECRET を vite に渡す
+#      シェルの MEMORY_SERVICE_URL（このテストではテスト用の URL を export 済み）は使わない
+printf 'MEMORY_SERVICE_URL=%s\n' "$FAKE_URL" > "$WEBDEV_ENVS/local.env"
+OUT=$(run_dev local); CODE=$?
+if [ "$CODE" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx "MEMORY_SERVICE_URL=${FAKE_URL}" \
+    && printf '%s\n' "$OUT" | grep -qx 'SESSION_SECRET_LENGTH=43'; then
+    test_pass "22.2 local は local.env の URL と 43 文字の SESSION_SECRET を渡す（シェルの MEMORY_SERVICE_URL は使わない）"
+else
+    test_fail "22.2 local の URL" "code=$CODE out=$OUT"
+fi
+
+# 22.3 local: 届かなければ Docker 版の起動の案内を出して 1
+printf 'MEMORY_SERVICE_URL=http://127.0.0.1:1\n' > "$WEBDEV_ENVS/local.env"
+OUT=$(run_dev local); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'docker compose up -d'; then
+    test_pass "22.3 local で Memory Service に届かなければ起動の案内を出して 1"
+else
+    test_fail "22.3 local の届かないとき" "code=$CODE out=$OUT"
+fi
+rm -f "$WEBDEV_ENVS/local.env"
+
+# 22.4 prod: prod.env が無ければ書き方を出して 1
+OUT=$(run_dev prod); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'web/envs/prod.env'; then
+    test_pass "22.4 prod.env が無ければ書き方を出して 1"
+else
+    test_fail "22.4 prod.env が無いとき" "code=$CODE out=$OUT"
+fi
+
+# 22.5 prod: 値の引用符と前後の空白を外し、コメント・空行は飛ばし、ほかのキーは実行せずに警告だけ出す
+{
+    printf '# 本番\n\n'
+    printf 'MEMORY_SERVICE_URL="%s"  \n' "$FAKE_URL"
+    printf 'OTHER=$(touch %s/pwned)\n' "$WEBDEV_TMP"
+} > "$WEBDEV_ENVS/prod.env"
+OUT=$(run_dev prod); CODE=$?
+if [ "$CODE" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx "MEMORY_SERVICE_URL=${FAKE_URL}" \
+    && printf '%s\n' "$OUT" | grep -q 'WARNING.*OTHER' && [ ! -e "$WEBDEV_TMP/pwned" ]; then
+    test_pass "22.5 prod.env を実行せずに読み、引用符・空白を外し、ほかのキーは警告だけ"
+else
+    test_fail "22.5 prod.env の読み方" "code=$CODE pwned=$([ -e "$WEBDEV_TMP/pwned" ] && echo yes) out=$OUT"
+fi
+rm -f "$WEBDEV_ENVS/prod.env"
+
+# 22.6 web/.env に MEMORY_SERVICE_URL があれば止まる（どちらの値が使われるか曖昧なまま起動しない）
+printf 'SESSION_SECRET=x\nMEMORY_SERVICE_URL=http://example.invalid\n' > "$WEBDEV_WEB/.env"
+printf 'MEMORY_SERVICE_URL=%s\n' "$FAKE_URL" > "$WEBDEV_ENVS/local.env"
+OUT=$(run_dev local); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'web/.env' && ! printf '%s\n' "$OUT" | grep -q '^MEMORY_SERVICE_URL='; then
+    test_pass "22.6 web/.env に MEMORY_SERVICE_URL があれば起動せずに 1"
+else
+    test_fail "22.6 web/.env の MEMORY_SERVICE_URL" "code=$CODE out=$OUT"
+fi
+# Void の .env の読み方は export 付きと「KEY: value」も読むので、その書き方でも止まる
+for line in 'export MEMORY_SERVICE_URL=http://example.invalid' '  MEMORY_SERVICE_URL: http://example.invalid'; do
+    printf '%s\n' "$line" > "$WEBDEV_WEB/.env"
+    OUT=$(run_dev local); CODE=$?
+    if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'web/.env'; then
+        test_pass "22.6 web/.env の '${line}' でも起動せずに 1"
+    else
+        test_fail "22.6 web/.env の '${line}'" "code=$CODE out=$OUT"
+    fi
+done
+# MEMORY_SERVICE_URL で始まる別のキーでは止まらない
+printf 'MEMORY_SERVICE_URL_OLD=http://example.invalid\n' > "$WEBDEV_WEB/.env"
+OUT=$(run_dev local); CODE=$?
+if [ "$CODE" -eq 0 ]; then
+    test_pass "22.6 web/.env の MEMORY_SERVICE_URL_OLD では止まらない"
+else
+    test_fail "22.6 web/.env の別のキー" "code=$CODE out=$OUT"
+fi
+rm -f "$WEBDEV_WEB/.env"
+
+# 22.7 依存（node_modules/void・.void）が無ければ入れ方を出して 1（勝手に入れない）
+rm -rf "$WEBDEV_WEB/.void"
+OUT=$(run_dev local); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'void prepare' && [ ! -d "$WEBDEV_WEB/.void" ]; then
+    test_pass "22.7 依存が無ければ入れ方を出して 1"
+else
+    test_fail "22.7 依存が無いとき" "code=$CODE out=$OUT"
+fi
+mkdir -p "$WEBDEV_WEB/.void"
+rm -f "$WEBDEV_ENVS/local.env"
+
+# 22.10 dev: 練習用の Memory Service の URL（既定 8231。ISAC_WEB_DEV_MS_PORT で変えられる）を渡す（乾いた実行では docker を動かさない）
+OUT=$(run_dev dev); CODE=$?
+OUT2=$(ISAC_WEB_DEV_MS_PORT=8299 run_dev dev); CODE2=$?
+if [ "$CODE" -eq 0 ] && printf '%s\n' "$OUT" | grep -qx 'MEMORY_SERVICE_URL=http://127.0.0.1:8231' \
+    && [ "$CODE2" -eq 0 ] && printf '%s\n' "$OUT2" | grep -qx 'MEMORY_SERVICE_URL=http://127.0.0.1:8299'; then
+    test_pass "22.10 dev は練習用の Memory Service（8231、ポートは変えられる）を渡す"
+else
+    test_fail "22.10 dev の URL" "code=$CODE/$CODE2 out=$OUT / $OUT2"
+fi
+
+# 22.11 dev の決まった管理者キーと Seeder の呼び出しがある（本物の起動は docs の手順で確かめる）
+if grep -q 'local-admin-key-0123456789' "$DEV_SH" && grep -q 'scripts/seed-dev.ts' "$DEV_SH" && grep -q 'isac-memory-webdev' "$DEV_SH"; then
+    test_pass "22.11 dev は決まった管理者キーで isac-memory-webdev を起動し、seed-dev.ts で見本を入れる"
+else
+    test_fail "22.11 dev の起動の中身" "dev.sh に管理者キー・seed-dev.ts・コンテナ名のどれかが無い"
+fi
+
+# 22.12 dev.sh を止めると（TERM）、起動した管理画面（vite）も止まる。vite には URL が環境変数で渡る
+mkdir -p "$WEBDEV_WEB/node_modules/vite/bin"
+cat > "$WEBDEV_WEB/node_modules/vite/bin/vite.js" <<'JS'
+require('fs').writeFileSync(process.env.FAKE_VITE_OUT, `${process.pid} ${process.env.MEMORY_SERVICE_URL}`);
+setInterval(() => {}, 1000);
+JS
+printf 'MEMORY_SERVICE_URL=%s\n' "$FAKE_URL" > "$WEBDEV_ENVS/local.env"
+FAKE_VITE_OUT="$WEBDEV_TMP/vite.out" ISAC_WEB_ENVS_DIR="$WEBDEV_ENVS" ISAC_WEB_DIR="$WEBDEV_WEB" bash "$DEV_SH" local > /dev/null 2>&1 &
+DEVSH_PID=$!
+for _ in $(seq 1 50); do [ -s "$WEBDEV_TMP/vite.out" ] && break; sleep 0.1; done
+VITE_PID=$(cut -d' ' -f1 "$WEBDEV_TMP/vite.out" 2>/dev/null)
+VITE_URL=$(cut -d' ' -f2 "$WEBDEV_TMP/vite.out" 2>/dev/null)
+kill -TERM "$DEVSH_PID" 2>/dev/null
+# dev.sh が終わるのを最大 5 秒待つ（終わらなければ失敗にして止める。待ち続けてテストが止まらないように）
+for _ in $(seq 1 50); do kill -0 "$DEVSH_PID" 2>/dev/null || break; sleep 0.1; done
+DEVSH_ALIVE=""
+if kill -0 "$DEVSH_PID" 2>/dev/null; then DEVSH_ALIVE=yes; kill -KILL "$DEVSH_PID" 2>/dev/null; fi
+wait "$DEVSH_PID" 2>/dev/null
+sleep 0.5
+if [ -z "$DEVSH_ALIVE" ] && [ -n "$VITE_PID" ] && [ "$VITE_URL" = "$FAKE_URL" ] && ! kill -0 "$VITE_PID" 2>/dev/null; then
+    test_pass "22.12 dev.sh を止めると管理画面（vite）も止まり、vite には URL が渡っている"
+else
+    test_fail "22.12 dev.sh を止めたとき" "devsh_alive=$DEVSH_ALIVE vite_pid=$VITE_PID url=$VITE_URL vite_alive=$(kill -0 "$VITE_PID" 2>/dev/null && echo yes)"
+    [ -n "$VITE_PID" ] && kill "$VITE_PID" 2>/dev/null
+fi
+rm -f "$WEBDEV_ENVS/local.env"
+
+# 22.13 Seeder はシンボリックリンク越しのパスで起動しても、直接起動として動く（黙って何もしないで終わらない）
+ln -s "$SCRIPT_DIR/web" "$WEBDEV_TMP/weblink"
+OUT=$(node "$WEBDEV_TMP/weblink/scripts/seed-dev.ts" 2>&1); CODE=$?
+if [ "$CODE" -eq 2 ] && printf '%s\n' "$OUT" | grep -q '使い方'; then
+    test_pass "22.13 seed-dev.ts はリンク越しのパスでも直接起動として動く（引数なしで使い方を出して 2）"
+else
+    test_fail "22.13 seed-dev.ts のリンク越しの起動" "code=$CODE out=$OUT"
+fi
+
+# 22.14 dev: 練習用のコンテナがもう動いていれば（ほかの dev が使っている）、消さずに案内を出して 1
+#       偽の docker で呼び出しを記録する。FAKE_DOCKER_RUNNING=1 なら「動いている」と答える
+mkdir -p "$WEBDEV_TMP/fakebin"
+cat > "$WEBDEV_TMP/fakebin/docker" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+    ps)
+        # ps -q（動いているもの）と ps -aq（止まったものを含む）を分ける
+        if [ "$2" = "-q" ] && [ "${FAKE_DOCKER_RUNNING:-}" = "1" ]; then echo abc123; fi
+        if [ "$2" = "-aq" ] && [ -n "${FAKE_DOCKER_EXISTS:-}${FAKE_DOCKER_RUNNING:-}" ]; then echo abc123; fi
+        ;;
+esac
+exit 0
+SH
+chmod +x "$WEBDEV_TMP/fakebin/docker"
+run_dev_docker() {
+    PATH="$WEBDEV_TMP/fakebin:$PATH" FAKE_DOCKER_LOG="$WEBDEV_TMP/docker.log" ISAC_WEB_DEV_MS_PORT=1 \
+        ISAC_WEB_ENVS_DIR="$WEBDEV_ENVS" ISAC_WEB_DIR="$WEBDEV_WEB" bash "$DEV_SH" dev 2>&1
+}
+: > "$WEBDEV_TMP/docker.log"
+OUT=$(FAKE_DOCKER_RUNNING=1 run_dev_docker); CODE=$?
+if [ "$CODE" -eq 1 ] && printf '%s\n' "$OUT" | grep -q 'isac-memory-webdev' \
+    && ! grep -q '^rm' "$WEBDEV_TMP/docker.log" && ! grep -q '^run' "$WEBDEV_TMP/docker.log"; then
+    test_pass "22.14 練習用のコンテナが動いていれば、消さずに案内を出して 1（rm も run もしない）"
+else
+    test_fail "22.14 練習用のコンテナが動いているとき" "code=$CODE docker=$(tr '\n' '|' < "$WEBDEV_TMP/docker.log") out=$OUT"
+fi
+# 止まった残り（前回の異常終了など）は消して作り直す
+: > "$WEBDEV_TMP/docker.log"
+OUT=$(FAKE_DOCKER_EXISTS=1 run_dev_docker); CODE=$?
+if grep -q '^rm -f isac-memory-webdev' "$WEBDEV_TMP/docker.log" && grep -q '^run ' "$WEBDEV_TMP/docker.log"; then
+    test_pass "22.14 止まった練習用のコンテナの残りは消して作り直す"
+else
+    test_fail "22.14 止まった残り" "code=$CODE docker=$(tr '\n' '|' < "$WEBDEV_TMP/docker.log")"
+fi
+
+# 22.8 dev.sh は MEMORY_SERVICE_URL を export しない（フック・スキルの接続先と同じ名前のため）
+if [ -f "$DEV_SH" ] && ! grep -nE 'export[[:space:]]+([A-Z_]+[[:space:]]+)*MEMORY_SERVICE_URL' "$DEV_SH" > /dev/null; then
+    test_pass "22.8 dev.sh は MEMORY_SERVICE_URL を export しない"
+else
+    test_fail "22.8 dev.sh の export" "$(grep -nE 'export.*MEMORY_SERVICE_URL' "$DEV_SH" 2>&1)"
+fi
+
+# 22.9 isac web は dev.sh に届き、help に web がある
+OUT=$("$ISAC_CMD" web bogus 2>&1); CODE=$?
+if [ "$CODE" -eq 2 ] && "$ISAC_CMD" help 2>&1 | grep -qE '^[[:space:]]+web[[:space:]]'; then
+    test_pass "22.9 isac web は web/dev.sh を呼び、help に web がある"
+else
+    test_fail "22.9 isac web" "code=$CODE out=$OUT"
+fi
+
+kill "$WEBDEV_PID" 2>/dev/null; wait "$WEBDEV_PID" 2>/dev/null
+rm -rf "$WEBDEV_TMP"
+echo ""
+
+# ========================================
 # テスト21: 実 HOME の隔離確認
 # ========================================
 echo -e "${BLUE}テスト21: 実 HOME の隔離確認${NC}"

@@ -114,6 +114,8 @@ bash tests/test_web.sh
 
 テスト20は、ステータスライン（`statusline/statusline-command.sh`）を直接動かして、自動要約の表示（`[Summary:ON|OFF]`。フック `on-auto-summary.sh` と同じ判定になること）と Git のブランチの表示を確かめる。
 
+テスト22は、管理画面の起動スクリプト（`web/dev.sh`・`isac web`）を、vite・docker を動かさない乾いた実行（`ISAC_WEB_DEV_DRY_RUN=1`）と、`/health` に答える偽の Memory Service で確かめる（引数の誤り・`web/envs/*.env` の読み方・届かないとき・`web/.env` の `MEMORY_SERVICE_URL` で止まる・`MEMORY_SERVICE_URL` を export しない・止めると vite も止まる・`seed-dev.ts` はリンク越しのパスでも動く・練習用のコンテナが動いていれば消さずに止まる（偽の `docker` で確かめる））。練習用の Memory Service（`dev`）の本物の起動は確かめない（手順は [web/README.md](../web/README.md)）。
+
 - テストに `$HOME` を使う処理を足すときは、一時 HOME を前提に書くこと（実 HOME が必要なら `REAL_HOME` を使い、書き込まない）
 - 一時 HOME には `~/.gitconfig` が無いため、git の作者情報は `GIT_AUTHOR_*` / `GIT_COMMITTER_*` で与えている
 
