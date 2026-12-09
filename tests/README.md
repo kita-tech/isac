@@ -112,6 +112,8 @@ bash tests/test_web.sh
 そのため **CLI テストは全体を一時 HOME で実行する**（冒頭で `HOME` を `mktemp -d` に差し替え、そこに `isac install` してから各テストを流す）。
 テストしているブランチの内容が自分の環境に配られることはない。最後のテスト21で、実 HOME の配布物が変更されていないことを確かめる。
 
+スキルの frontmatter も見る。ISAC のスキル（`.claude/skills/isac-*`）と管理画面の開発用のスキル（`web/.claude/skills/*`）の description が、いつ使うか（「〜ときに使う」）とユーザーの言い回しを含み、YAML で途中で切れないこと。開発用のスキルは、加えて名前がフォルダ名と同じで `isac-` で始まらず、description に手順の要約（brainstorming・撮る）が無いこと。
+
 テスト20は、ステータスライン（`statusline/statusline-command.sh`）を直接動かして、自動要約の表示（`[Summary:ON|OFF]`。フック `on-auto-summary.sh` と同じ判定になること）と Git のブランチの表示を確かめる。
 
 テスト22は、管理画面の起動スクリプト（`web/dev.sh`・`isac web`）を、vite・docker を動かさない乾いた実行（`ISAC_WEB_DEV_DRY_RUN=1`）と、`/health` に答える偽の Memory Service で確かめる（引数の誤り・`web/envs/*.env` の読み方・届かないとき・`web/.env` の `MEMORY_SERVICE_URL` で止まる・`MEMORY_SERVICE_URL` を export しない・止めると vite も止まる・`seed-dev.ts` はリンク越しのパスでも動く・練習用のコンテナが動いていれば消さずに止まる（偽の `docker` で確かめる）・廃止した `prod` は案内を出して止まる・`dev --from-prod` は偽の wrangler・docker・vite で、本番には `d1 export --remote` だけを流し、写しを読み取り専用でコンテナに渡し、見本を入れず、書き出したファイルを成功・失敗のどちらでも残さない）。練習用の Memory Service（`dev`）の本物の起動は確かめない（手順は [web/README.md](../web/README.md)）。
