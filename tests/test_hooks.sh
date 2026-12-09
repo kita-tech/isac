@@ -1623,6 +1623,16 @@ assert_not_contains "$OUTPUT" "isac-memory-report" "索引: _memory_report.sh �
 assert_contains "$OUTPUT" "rc=0" "索引: _memory_report.sh が無くても 0 で終わる"
 rm -rf "$NORPT"
 
+# テスト10b: isac status の発言には索引を出さず、報告も求めない（出力をそのまま表示する指示と鉄則がぶつからないように）
+rm -rf "$IDX_HOME"
+idx_run "idx-st" > /dev/null
+OUTPUT=$(idx_run "idx-st" "" "isac status ${IDX_TOKEN}")  # 一致する語を足しても索引を出さない
+assert_not_contains "$OUTPUT" "## 📇 記憶の索引" "索引: isac status の発言には索引を出さない"
+assert_not_contains "$OUTPUT" "isac-memory-report --turn" "索引: isac status の発言では報告を求めない"
+assert_file_not_exists "$IDX_RPT/sessions/idx-st" "索引: isac status の発言では前の発言の印も消す（Stop が照らさない）"
+OUTPUT=$(idx_run "idx-st2" "ISAC_CONTEXT_MODE=summary" "isac status ${IDX_TOKEN}")
+assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: summary では isac status の発言にも今までどおり要約を出す"
+
 # テスト11: 時間（1 回が 5 秒より十分短い）
 T0=$(date +%s)
 idx_run "idx-time" > /dev/null; idx_run "idx-time" > /dev/null
@@ -2042,6 +2052,35 @@ assert_contains "$OUTPUT" "テストプロジェクト" "日本語プロジェ�
 echo "project_id: " > "$TEST_DIR/.isac.yaml"
 OUTPUT=$(cd "$TEST_DIR" && bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "Project" "空のproject_idで警告が表示される"
+
+# テスト12b: 記憶の索引の決まり。context_mode が index（既定）のときだけ出し、summary・Memory Service につながらないときは出さない
+RULES_HEAD="## 📇 ISAC: 記憶の索引と報告の決まり"
+RULES_HOME="$TEST_DIR/rules-home"
+mkdir -p "$RULES_HOME"
+echo "project_id: test-rules" > "$TEST_DIR/.isac.yaml"
+rules_run() { (cd "$TEST_DIR" && env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$RULES_HOME" "$@" bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>/dev/null); }
+OUTPUT=$(rules_run)
+assert_contains "$OUTPUT" "$RULES_HEAD" "決まり: 既定（index）では索引の決まりを出す"
+assert_contains "$OUTPUT" "isac-memory-report" "決まり: 報告のコマンドの名前がある"
+assert_contains "$OUTPUT" "言い訳" "決まり: 言い訳と現実の表がある"
+assert_contains "$OUTPUT" "赤信号" "決まり: 赤信号がある"
+assert_contains "$OUTPUT" "ISAC: Memory connected" "決まり: 今までの 1 行のサマリーも出る"
+OUTPUT=$(rules_run ISAC_CONTEXT_MODE=summary)
+assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: ISAC_CONTEXT_MODE=summary では出さない"
+assert_not_contains "$OUTPUT" "isac-memory-report" "決まり: summary では報告のコマンドに触れない"
+printf 'context_mode: "summary"   # 要約に戻す\n' > "$RULES_HOME/config.yaml"
+OUTPUT=$(rules_run)
+assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: config.yaml の context_mode: summary では出さない"
+OUTPUT=$(rules_run ISAC_CONTEXT_MODE=index)
+assert_contains "$OUTPUT" "$RULES_HEAD" "決まり: ISAC_CONTEXT_MODE=index は config.yaml の summary に勝つ"
+printf 'context_mode: bogus\n' > "$RULES_HOME/config.yaml"
+OUTPUT=$(rules_run)
+assert_contains "$OUTPUT" "$RULES_HEAD" "決まり: 知らない context_mode は index とみなして出す"
+rm -f "$RULES_HOME/config.yaml"
+OUTPUT=$(rules_run MEMORY_SERVICE_URL=http://127.0.0.1:9)
+assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: Memory Service につながらないときは出さない（索引が出ないので）"
+OUTPUT=$(cd "$TEST_DIR" && env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$RULES_HOME" ISAC_AUTO_SUMMARY_WORKER=1 bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>/dev/null)
+assert_empty "$OUTPUT" "決まり: 自動要約のワーカーの中では何も出さない"
 
 # テスト13: settings.jsonにSessionStartフックが定義されている
 SETTINGS_FILE="$SCRIPT_DIR/.claude/settings.json"

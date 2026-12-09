@@ -104,6 +104,12 @@ if echo "$QUERY" | grep -qiE '^isac[[:space:]]+status'; then
         echo '```'
         echo ""
     fi
+    # 索引（index）では、isac status の発言に記憶の索引を出さない（報告も求めない）。出力をそのまま表示する指示と、
+    # 「報告を呼ぶまで返答しない」の鉄則がぶつからないように。記憶の話ではない CLI の発言なので、索引で失うものも無い
+    if [ "$CONTEXT_MODE" = "index" ]; then
+        isac_log "on-prompt" "SKIP reason=isac_status mode=index"
+        exit 0
+    fi
 fi
 
 # Memory Serviceが起動していない場合はスキップ

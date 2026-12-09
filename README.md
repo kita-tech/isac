@@ -372,7 +372,7 @@ isac/
 │   │   ├── _log.sh             # 共有ログ関数
 │   │   ├── _memory.sh          # Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）
 │   │   ├── _injected.sh        # 注入した記憶の ID をセッションごとに覚える共通関数（~/.isac/state/context-injected/）
-│   │   ├── on-session-start.sh # セッション開始時の軽量ステータス表示（compact/clear/startup で注入の覚え書きを数え直す）
+│   │   ├── on-session-start.sh # セッション開始時の軽量ステータス表示（compact/clear/startup で注入の覚え書きを数え直す。索引のときは記憶の報告の決まりも出す）
 │   │   ├── on-prompt.sh        # 記憶検索（クエリに一致した記憶だけを注入。同じセッションで注入済みの記憶は exclude_ids で外す）
 │   │   ├── on-auto-summary.sh  # 自動要約のきっかけ（ワーカーを裏で起動）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー

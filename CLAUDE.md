@@ -115,7 +115,7 @@ isac/
 │   │   ├── _log.sh                  # 共有ログ関数
 │   │   ├── _memory.sh               # Memory Service を呼ぶ共通関数（isac_curl。API キーを付ける）
 │   │   ├── _injected.sh             # 注入した記憶の ID をセッションごとに手元のファイルへ覚える関数（on-prompt.sh が同じ記憶を繰り返さないため。~/.isac/state/context-injected/）
-│   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示（と、compact/clear/startup での注入の覚え書きの数え直し・古い覚え書きの掃除）
+│   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示（と、compact/clear/startup での注入の覚え書きの数え直し・古い覚え書きの掃除。context_mode が索引のときは、記憶の報告（isac-memory-report）の決まりも出す）
 │   │   ├── on-prompt.sh         # 記憶検索（同じセッションで注入済みの記憶は exclude_ids で外す。一部だけ見せた記憶には ID を添える）
 │   │   ├── on-auto-summary.sh   # 自動要約のきっかけ（Stop/PreCompact/SessionEnd/SessionStart。ワーカーを裏で起動するだけ）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー（会話の記録を別の Claude に要約させて記憶に保存。見出しの指示 HEADLINE_INSTRUCTIONS もここに置く）
@@ -132,7 +132,7 @@ isac/
 ├── templates/             # プロジェクトテンプレート
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
 ├── tests/                 # テストスイート
-└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、記憶の注入を「見出し＋ID の索引」にする使い捨ての試作（記憶の見出しを作る trial-memory-headlines.py・版ごとに claude -p で流して集計する trial-memory-index.py。結果は docs/superpowers/specs/2026-12-06-memory-index-trial-design.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、既存の記憶に見出しを付ける（backfill-headlines.py。案を作る plan と反映する apply の 2 段階。docs/MEMORY_SERVICE.md）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、記憶の注入を「見出し＋ID の索引」にする使い捨ての試作（記憶の見出しを作る trial-memory-headlines.py・版ごとに claude -p で流して集計する trial-memory-index.py。結果は docs/superpowers/specs/2026-12-06-memory-index-trial-design.md）、記憶の報告の強制の文を claude -p で確かめる使い捨ての試作（trial-memory-report.py。結果は docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md の末尾）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、既存の記憶に見出しを付ける（backfill-headlines.py。案を作る plan と反映する apply の 2 段階。docs/MEMORY_SERVICE.md）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定

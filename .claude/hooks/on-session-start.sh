@@ -246,6 +246,62 @@ if [ "${MEMORY_STATUS}" = "ok" ] && [ "${ISAC_SKIP_BACKUP:-}" != "1" ]; then
     fi
 fi
 
+# ========================================
+# 6. 記憶の索引の決まり（context_mode が index で、Memory Service につながるときだけ）
+#    発言ごとの注入（on-prompt.sh）は鉄則の 1 行と呼び方だけにして小さく保ち、長い決まりはセッションの始めに 1 回だけ出す
+#    （startup・resume・compact・clear のどれでも出る）。文面は claude -p で確かめて決めた
+#    （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「書き方の確かめ方」の結果）
+# ========================================
+CONTEXT_MODE="${ISAC_CONTEXT_MODE:-}"
+if [ -z "${CONTEXT_MODE}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
+    CONTEXT_MODE=$(grep -E "^context_mode:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | head -1 | sed "s/^context_mode:[[:space:]]*//; s/[[:space:]]\{1,\}#.*\$//; s/[[:space:]]*\$//" | tr -d '"'"'" || true)
+fi
+case "${CONTEXT_MODE}" in
+    summary) ;;
+    *) CONTEXT_MODE="index" ;;
+esac
+
+print_report_rules() {
+    cat <<'RULES'
+
+## 📇 ISAC: 記憶の索引と報告の決まり
+発言ごとに「📇 記憶の索引」（今の発言に関係しうる記憶の見出しと ID）と、その発言の印（--turn の値）が出ることがある。出た発言では、次の鉄則を守る。
+
+```
+索引が出た発言では、isac-memory-report を呼ぶまで、返答も作業も始めない
+```
+
+順番: ① 見出しを見て要りそうな記憶を選ぶ → ② 選んだ記憶は索引の下の isac-curl で全文を読む（?turn=<印> を付けたまま）
+→ ③ isac-memory-report --turn <印> で、索引の ID をすべて use・skip・unread のどれか 1 つに入れて呼ぶ（ok と出れば済み）→ ④ 返答・作業を始める
+
+- use=読んで使った・skip=読んだが使わなかった・unread=見出しだけで外した
+- 要る記憶が 1 つも無くても呼ぶ（全部 unread）。報告は、記憶がどれだけ役に立っているかを数えるためにある
+- 呼ぶのはツールの 1 行だけ。返答の文に報告を書かない。誤りが出たら、メッセージのとおり直して呼び直す
+- 印は発言ごとに変わる。その発言の索引に書いてある印を使う
+- 呼ばずに終えると、Stop のフックに止められて書き足すことになる（「後付け」として数えられ、失敗の扱い）
+
+### 言い訳と現実
+
+| 言い訳 | 現実 |
+|---|---|
+| 「作業の指示だから、まず git やファイルを見てから」 | 作業の最初の 1 手より前に呼ぶ。後に回した発言だけが報告を落としている |
+| 「索引の記憶は今の依頼と関係ない」 | 関係ないと見たこと自体が報告の中身。全部 unread で 1 回呼べば済む |
+| 「作業が止まった・質問を返すだけの発言だから」 | 返答の中身に関係なく、索引が出た発言は呼ぶ。確認を返す発言でも同じ |
+| 「先に答えて、最後に報告する」 | 鉄則は「呼ぶまで始めない」。最後に回すと忘れ、止められて後付けになる |
+
+### 赤信号（どれかに気づいたら、その場で isac-memory-report を呼ぶ）
+
+- 索引が出ているのに、最初のツールが isac-memory-report でも、索引の記憶の全文の読み取り（isac-curl）でもない
+- git・テスト・ファイルの読み取りなど、作業のコマンドから始めようとしている
+- 許可されない・情報が足りないなどで作業が止まり、そのまま返答を書こうとしている
+- 「この発言は軽い・続きの作業だから」で報告を省こうとしている
+RULES
+}
+
+if [ "${CONTEXT_MODE}" = "index" ] && [ "${MEMORY_STATUS}" = "ok" ]; then
+    print_report_rules
+fi
+
 isac_log "on-session-start" "OK project=${PROJECT_ID:-none} memory=$MEMORY_STATUS update=$UPDATE_STATUS"
 
 exit 0
