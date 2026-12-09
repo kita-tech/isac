@@ -158,11 +158,11 @@ echo ""
 echo -e "${BLUE}シナリオ4: コンテキスト取得（Hook経由）${NC}"
 echo "----------------------------------------"
 
-# 4-1. on-prompt.sh でコンテキスト取得
+# 4-1. on-prompt.sh でコンテキスト取得（既定は見出し＋ID の索引なので、保存した決定の ID が出る。要約の注入なら本文が出る）
 cd "$TEST_DIR/my-project"
 HOOK_OUTPUT=$(echo '{"prompt":"pytestについて"}' | bash "$SCRIPT_DIR/.claude/hooks/on-prompt.sh" 2>&1)
 
-if [[ "$HOOK_OUTPUT" == *"pytest"* ]] || [[ "$HOOK_OUTPUT" == *"決定"* ]]; then
+if [[ "$HOOK_OUTPUT" == *"(id: ${DECISION_ID})"* ]] || [[ "$HOOK_OUTPUT" == *"pytest"* ]]; then
     test_pass "Hookがコンテキストを出力する"
 else
     test_fail "Hookのコンテキスト出力" "pytestまたは決定が含まれていない"

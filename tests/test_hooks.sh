@@ -484,6 +484,9 @@ echo "----------------------------------------"
 echo "on-prompt.sh テスト"
 echo "----------------------------------------"
 
+# 既存の on-prompt・注入の覚え書きのテストは要約の注入（summary）の出力を確かめる。索引の注入は後の「索引の注入 テスト」で確かめる
+export ISAC_CONTEXT_MODE=summary
+
 # テスト1: 正常なプロジェクトでコンテキスト取得（stdin JSON入力）
 echo "project_id: isac" > "$TEST_DIR/.isac.yaml"
 cd "$TEST_DIR"
@@ -1458,6 +1461,178 @@ assert_file_not_exists "$RPT_DIR/turns/abcd1234.report.json" "報告の状態: p
 assert_file_not_exists "$RPT_DIR/sessions/s3" "報告の状態: prune は 8 日前の sessions を消す"
 [ -e "$RPT_DIR/turns/cafe0001.json" ] && [ -e "$RPT_DIR/sessions/s9" ] && { echo -e "${GREEN}✓ PASS${NC}: 報告の状態: prune は今日のものを残す"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: prune が今日のものを消した"; FAILED=$((FAILED + 1)); }
 rm -rf "$RPT_HOME"
+
+echo ""
+
+# ========================================
+# 索引の注入（context_mode。既定は索引。docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「1. 索引の注入」）のテスト
+# ========================================
+echo "----------------------------------------"
+echo "索引の注入 テスト"
+echo "----------------------------------------"
+
+# ここからは既定（ISAC_CONTEXT_MODE なし）で流す。上の on-prompt・注入の覚え書きのテストは summary で流している
+unset ISAC_CONTEXT_MODE
+IDX_HOME="$TEST_DIR/idx-isac"
+IDX_RPT="$IDX_HOME/state/memory-report"
+IDX_TOKEN="ナナカマド坂"
+echo "project_id: test-index" > "$TEST_DIR/.isac.yaml"
+idx_store() { curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" -d @- | jq -r '.id'; }
+IDX_H1=$(jq -n --arg c "${IDX_TOKEN}は石畳で舗装する。本文だけの語クロガネモチ" '{headline:"ナナカマド坂の舗装方針。坂の工事の前に要る",content:$c,type:"decision",scope:"project",scope_id:"test-index",importance:0.9,category:"other",tags:["idx-test"]}' | idx_store)
+curl -s -X POST "$MEMORY_SERVICE_URL/memory/$IDX_H1/feedback" -H "Content-Type: application/json" -d '{"verdict":"stale","reason":"今は別の舗装"}' > /dev/null
+IDX_H2=$(jq -n --arg c "${IDX_TOKEN}の側溝を掃除した。本文だけの語シラカシ" '{headline:"ナナカマド坂の側溝の掃除の経緯。側溝を触るときに要る",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",source:"auto-summary",category:"other",tags:["idx-test"]}' | idx_store)
+# 見出しの無い記憶は /import で入れる（保存では見出しが必須）。前後に空白と改行があり、81 文字目以降に「末尾の語」がある
+IDX_NOH_BODY="${IDX_TOKEN}の古い記録$(printf 'う%.0s' $(seq 1 80))末尾の語"
+IDX_NOH_EXPECT=$(python3 -c 'import sys; print(sys.argv[1].strip()[:80])' "$IDX_NOH_BODY")
+curl -s -X POST "$MEMORY_SERVICE_URL/import" -H "Content-Type: application/json" -d "$(jq -n --arg c "  
+${IDX_NOH_BODY}
+" '{memories:[
+    {id:"idx-noh-1",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",importance:0.5},
+    {id:"idx-noh-2",content:"ナナカマド坂の要約つきの記録の本文。本文だけの語ヤマボウシ",summary:"  ナナカマド坂の要約  ",type:"knowledge",scope:"project",scope_id:"test-index",importance:0.5}]}')" > /dev/null
+IDX_TODO=$(jq -n --arg c "${IDX_TOKEN}のタスクを片付ける" '{content:$c,type:"todo",scope:"project",scope_id:"test-index",metadata:{owner:"hook-tester@example.com"}}' | idx_store)
+
+# 指定したセッション ID（空なら無し）でプロンプトを 1 回送る。$2 は追加の環境変数、$3 はプロンプト
+idx_run() {
+    local sid="$1" extra_env="${2:-}" prompt="${3-${IDX_TOKEN}について}" body
+    if [ -n "$sid" ]; then
+        body=$(jq -n --arg p "$prompt" --arg s "$sid" '{prompt: $p, session_id: $s}')
+    else
+        body=$(jq -n --arg p "$prompt" '{prompt: $p}')
+    fi
+    # shellcheck disable=SC2086
+    (cd "$TEST_DIR" && printf '%s' "$body" | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+}
+# 出力の索引の ID を並びのままコンマでつなぐ
+idx_ids() { printf '%s\n' "$1" | sed -n '/^## 📇 記憶の索引$/,/^$/p' | grep -oE '\(id: [A-Za-z0-9_-]+\)' | sed 's/^(id: //; s/)$//' | paste -sd, -; }
+idx_line() { printf '%s\n' "$1" | grep -F "(id: $2)" | head -1; }
+
+# テスト1: 既定は索引。見出し＋ID で出し、本文の語は出さない
+rm -rf "$IDX_HOME"
+OUTPUT=$(idx_run "idx-s1")
+assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: 既定（ISAC_CONTEXT_MODE なし）は索引の見出しを出す"
+assert_contains "$OUTPUT" "- ナナカマド坂の舗装方針。坂の工事の前に要る (id: ${IDX_H1})" "索引: 見出しと ID の行を出す"
+assert_contains "$OUTPUT" "(id: ${IDX_H2})" "索引: AI の要約の記憶も索引に出る"
+for W in クロガネモチ シラカシ ヤマボウシ 末尾の語; do
+    assert_not_contains "$OUTPUT" "$W" "索引: 本文の語（${W}）は出さない"
+done
+assert_not_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: 要約の注入の節は出さない"
+IDX_SHOWN=$(idx_ids "$OUTPUT")
+for I in "$IDX_H1" "$IDX_H2" idx-noh-1 idx-noh-2; do
+    case ",${IDX_SHOWN}," in *",${I},"*) echo -e "${GREEN}✓ PASS${NC}: 索引: 一致した記憶（${I}）が索引の ID に入る"; PASSED=$((PASSED + 1)) ;; *) echo -e "${RED}✗ FAIL${NC}: 索引: 一致した記憶（${I}）が索引の ID に無い（${IDX_SHOWN}）"; FAILED=$((FAILED + 1)) ;; esac
+done
+
+# テスト2: 印が状態と一致し、turns/<印>.json の ids が索引の ID と同じ並び
+IDX_TURN=$(printf '%s\n' "$OUTPUT" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
+assert_not_empty "$IDX_TURN" "索引: 報告の呼び方に --turn <8 文字の印> がある"
+assert_equals "$IDX_TURN" "$(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "索引: 出力の印が sessions/<セッション> の最新の印と同じ"
+assert_equals "$IDX_SHOWN" "$(jq -r '.ids | join(",")' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "索引: turns/<印>.json の ids が索引の ID と同じ並び"
+assert_equals "test-index" "$(jq -r '.project_id' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "索引: turns/<印>.json にプロジェクト ID を書く"
+assert_contains "$OUTPUT" "/memory/{id}?turn=${IDX_TURN}\"" "索引: 全文の読み方の URL に ?turn=<印> が付く"
+assert_contains "$OUTPUT" "isac-memory-report --turn ${IDX_TURN} use" "索引: 報告の呼び方を出す"
+assert_contains "$OUTPUT" "isac-memory-report を呼ぶまで" "索引: 鉄則を出す"
+assert_not_contains "$(cat "$IDX_RPT/turns/${IDX_TURN}.json")" "${IDX_TOKEN}" "索引: 状態にプロンプトや本文を残さない"
+OUTPUT2=$(idx_run "idx-s1")
+IDX_TURN2=$(printf '%s\n' "$OUTPUT2" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
+[ -n "$IDX_TURN2" ] && [ "$IDX_TURN2" != "$IDX_TURN" ] && { echo -e "${GREEN}✓ PASS${NC}: 索引: 発言ごとに新しい印を作る"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: 索引: 印が新しくならない（${IDX_TURN} → ${IDX_TURN2}）"; FAILED=$((FAILED + 1)); }
+assert_equals "$IDX_TURN2" "$(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "索引: 最新の印は後の発言の印に替わる"
+
+# テスト3: 見出しの無い記憶は、要約（無ければ本文）の先頭 80 文字と（見出しなし）
+assert_contains "$OUTPUT" "- ${IDX_NOH_EXPECT}（見出しなし） (id: idx-noh-1)" "索引: 見出しの無い記憶は本文の前後の空白・改行を除いた先頭 80 文字と（見出しなし）"
+assert_contains "$OUTPUT" "- ナナカマド坂の要約（見出しなし） (id: idx-noh-2)" "索引: 見出しの無い記憶に要約があれば要約を使う"
+
+# テスト4: AI の要約・要確認の印
+assert_contains "$(idx_line "$OUTPUT" "$IDX_H2")" "（AI要約）" "索引: source=auto-summary の記憶に（AI要約）"
+assert_contains "$(idx_line "$OUTPUT" "$IDX_H1")" "⚠️要確認: 古い可能性: 今は別の舗装" "索引: 要確認の記憶に ⚠️要確認: <理由>"
+assert_not_contains "$(idx_line "$OUTPUT" "$IDX_H1")" "（AI要約）" "索引: 人の記憶には（AI要約）を付けない"
+
+# テスト5: todo は今の節で全文のまま出て、索引には入らない。todo の ID だけを注入の覚え書きに足す
+assert_contains "$OUTPUT" "## ✅ 関連する自分の未完了タスク" "索引: todo は今の節で出す"
+assert_contains "$OUTPUT" "${IDX_TOKEN}のタスクを片付ける" "索引: todo は全文のまま出す"
+case ",${IDX_SHOWN}," in *",${IDX_TODO},"*) echo -e "${RED}✗ FAIL${NC}: 索引: todo の ID が索引に入った"; FAILED=$((FAILED + 1)) ;; *) echo -e "${GREEN}✓ PASS${NC}: 索引: todo の ID は索引に入らない"; PASSED=$((PASSED + 1)) ;; esac
+assert_file_grep "$IDX_HOME/state/context-injected/idx-s1" "^${IDX_TODO}$" "索引: todo の ID は注入の覚え書きに足す"
+for I in "$IDX_H1" "$IDX_H2" idx-noh-1 idx-noh-2; do
+    assert_not_file_grep "$IDX_HOME/state/context-injected/idx-s1" "^${I}$" "索引: 索引の記憶（${I}）は注入した時点では覚え書きに足さない"
+done
+
+# テスト6: 索引が 0 件なら索引も報告の呼び方も出さず、前の発言の印を消す
+mkdir -p "$IDX_RPT/sessions"
+echo "deadbeef" > "$IDX_RPT/sessions/idx-s0"
+OUTPUT=$(idx_run "idx-s0" "" "まったく関係のない話 zqxv")
+assert_not_contains "$OUTPUT" "記憶の索引" "索引: 何も一致しなければ索引の節を出さない"
+assert_not_contains "$OUTPUT" "isac-memory-report" "索引: 何も一致しなければ報告の呼び方を出さない"
+assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: 何も一致しなければ前の発言の印を消す"
+echo "project_id: test-index-todo-only" > "$TEST_DIR/.isac.yaml"
+jq -n '{content:"ヤチダモ並木の剪定を頼む",type:"todo",scope:"project",scope_id:"test-index-todo-only",metadata:{owner:"hook-tester@example.com"}}' | idx_store > /dev/null
+echo "deadbeef" > "$IDX_RPT/sessions/idx-s0"
+OUTPUT=$(idx_run "idx-s0" "" "ヤチダモ並木の件")
+assert_contains "$OUTPUT" "ヤチダモ並木の剪定を頼む" "索引: todo だけのときも todo は出る"
+assert_not_contains "$OUTPUT" "記憶の索引" "索引: todo だけなら索引の節を出さない"
+assert_not_contains "$OUTPUT" "isac-memory-report" "索引: todo だけなら報告の呼び方を出さない"
+assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: todo だけなら前の発言の印を消す"
+echo "project_id: test-index" > "$TEST_DIR/.isac.yaml"
+# 空のプロンプト（注入しない発言）でも前の発言の印を消す
+echo "deadbeef" > "$IDX_RPT/sessions/idx-s0"
+idx_run "idx-s0" "" "" > /dev/null
+assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: 空のプロンプトでも前の発言の印を消す"
+
+# テスト7: summary は今の出力のまま、状態を書かない。環境変数が設定に勝つ。知らない値は索引
+IDX_SUM_HOME="$TEST_DIR/idx-sum-isac"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" ISAC_CONTEXT_MODE=summary bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: ISAC_CONTEXT_MODE=summary は要約の注入"
+assert_contains "$OUTPUT" "クロガネモチ" "索引: summary は本文を出す"
+assert_not_contains "$OUTPUT" "記憶の索引" "索引: summary は索引を出さない"
+assert_not_contains "$OUTPUT" "isac-memory-report" "索引: summary は報告を求めない"
+assert_file_not_exists "$IDX_SUM_HOME/state/memory-report/turns" "索引: summary は報告の状態を書かない"
+mkdir -p "$IDX_SUM_HOME"
+printf 'context_mode: "summary"   # 要約に戻す\n' > "$IDX_SUM_HOME/config.yaml"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum2"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: config.yaml の context_mode: summary（引用符・行末コメント付き）は要約の注入"
+assert_not_contains "$OUTPUT" "記憶の索引" "索引: config.yaml の summary では索引を出さない"
+assert_file_not_exists "$IDX_SUM_HOME/state/memory-report/turns" "索引: config.yaml の summary では報告の状態を書かない"
+for M in index bogus Summary; do
+    OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum3"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" ISAC_CONTEXT_MODE="$M" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+    assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: ISAC_CONTEXT_MODE=${M} は config.yaml の summary に勝って索引"
+done
+printf 'context_mode: bogus\n' > "$IDX_SUM_HOME/config.yaml"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum4"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: config.yaml の知らない値は索引"
+
+# テスト8: 自動要約のワーカーの中では何も出さない
+OUTPUT=$(idx_run "idx-w" "ISAC_AUTO_SUMMARY_WORKER=1")
+assert_empty "$OUTPUT" "索引: ISAC_AUTO_SUMMARY_WORKER=1 では何も出さない"
+assert_file_not_exists "$IDX_RPT/sessions/idx-w" "索引: ワーカーの中では状態を書かない"
+
+# テスト9: セッション ID が無い・危険な入力では、索引は出すが報告の呼び方を出さず、状態も書かない
+for SID in "" "../x" "a b"; do
+    rm -rf "$IDX_HOME"
+    OUTPUT=$(idx_run "$SID")
+    LABEL="${SID:-なし}"
+    assert_contains "$OUTPUT" "(id: ${IDX_H1})" "索引: セッション ID ${LABEL} でも索引は出す"
+    assert_not_contains "$OUTPUT" "isac-memory-report" "索引: セッション ID ${LABEL} では報告の呼び方を出さない"
+    assert_not_contains "$OUTPUT" "?turn=" "索引: セッション ID ${LABEL} では読み方に印を付けない"
+    assert_contains "$OUTPUT" "/memory/{id}\"" "索引: セッション ID ${LABEL} でも全文の読み方は出す"
+    assert_file_not_exists "$IDX_RPT" "索引: セッション ID ${LABEL} では報告の状態を書かない"
+done
+
+# テスト10: _memory_report.sh が無い環境（isac update のあと isac init 前）でも、索引は出して止まらない
+NORPT=$(mktemp -d)
+cp "$HOOKS_DIR/on-prompt.sh" "$HOOKS_DIR/_log.sh" "$HOOKS_DIR/_memory.sh" "$HOOKS_DIR/_injected.sh" "$HOOKS_DIR/resolve-project.sh" "$NORPT/"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"norpt"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" bash "$NORPT/on-prompt.sh" 2>/dev/null; echo "rc=$?")
+assert_contains "$OUTPUT" "(id: ${IDX_H1})" "索引: _memory_report.sh が無くても索引は出す"
+assert_not_contains "$OUTPUT" "isac-memory-report" "索引: _memory_report.sh が無ければ報告の呼び方を出さない（印を覚えられない）"
+assert_contains "$OUTPUT" "rc=0" "索引: _memory_report.sh が無くても 0 で終わる"
+rm -rf "$NORPT"
+
+# テスト11: 時間（1 回が 5 秒より十分短い）
+T0=$(date +%s)
+idx_run "idx-time" > /dev/null; idx_run "idx-time" > /dev/null
+T1=$(date +%s)
+if [ $((T1 - T0)) -lt 4 ]; then
+    echo -e "${GREEN}✓ PASS${NC}: 索引: on-prompt.sh 2 回で $((T1 - T0)) 秒（4 秒未満）"; PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: 索引: on-prompt.sh が遅い（2 回で $((T1 - T0)) 秒）"; FAILED=$((FAILED + 1))
+fi
+echo "project_id: isac" > "$TEST_DIR/.isac.yaml"
 
 echo ""
 
