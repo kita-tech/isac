@@ -48,6 +48,9 @@ SessionEnd（終わり）      ─┘   人のいる会話のワーカーは、�
 | SessionEnd | 常に | ワーカーを起動し、最後の差分の要約と仕上げ（暫定の確定・セッション内の重複の整理）を行う |
 | SessionStart | （2026-12-07 から何もしない。§8.16） | 拾い直し（落ちた・強制終了したセッション）は、人のいる会話のワーカーの終わりに行う |
 
+- **Stop のフックは 2 つ並ぶ**（`.claude/settings.json`。2026-12-09 から）: 先頭が記憶の報告の確認（`on-stop-memory-report.sh`。[2026-12-09-memory-usage-tracking-design.md](superpowers/specs/2026-12-09-memory-usage-tracking-design.md)）、次がこのフック（`on-auto-summary.sh stop`）。
+  Claude Code は同じイベントのフックを並べて動かすので、順番に頼らない。報告の確認が報告の無い発言を止めたとき（`decision: block`）も、このフックは今までどおり動き、間引きの条件を満たせばワーカーを起動する
+  （止めた直後の Stop は `stop_hook_active` が true になるので、このフックは何もしない。つまり要約のきっかけは、1 回の発言で 1 回だけ数えられる）。2 つは互いの状態を見ない
 - フックは 5 秒以内に終える（CLAUDE.md の禁止事項）。状態のファイルを見て、ワーカーを `nohup` で起動するだけにする。
 - フックの入力（✅ 2026-12-01 に `claude -p` で実機確認）: 全イベントに `session_id`・`transcript_path`・`cwd`。
   Stop に `stop_hook_active`、SessionEnd に `reason`、SessionStart に `source`。PreCompact は公式ドキュメントでは `trigger`（manual / auto）

@@ -99,6 +99,19 @@ python3 scripts/eval-context.py --save --compare  # 結果を ~/.isac/eval/resul
 
 `--report` の再現率・注入率は、出てほしい記憶（`relevant`）が 1 件以上あるケースだけで出す。ほかの指標はエラーでないケース全部で出す。
 
+## 索引の注入のあとも使える（2026-12-09）
+
+フックは既定で、`/context` が選んだ記憶を「見出し＋ID の索引」で見せる（`context_mode: index`。CLAUDE.md「技術的決定事項」）。
+`eval-context.py` が測るのは `/context` の**選び方**（どの記憶が選ばれるか）で、見せ方ではないので、索引になった後も同じケースでそのまま使える。
+変わるのは次の 2 点。
+
+- `--sequence`（フックの繰り返しの抑止と同じ形）は、前に注入した記憶をすべて `exclude_ids` に入れる。索引の注入では、フックが `exclude_ids` に入れるのは
+  全文を読んだ記憶（報告の `use`・`skip`）と todo だけで、見出しだけで外した記憶は次の発言でまた索引に出る。そのため `--sequence` の繰り返しの数は、
+  索引では実際より少なく出る（`context_mode: summary` とは同じ）
+- 記憶が実際に使われたか（見せた → 読んだ → 使った）は、この評価では測れない。作り置きのケースでは推移を見られなかったため、
+  普段のセッションで Claude が報告したものを手元に残して数える（`isac-memory-report`。設計は
+  [2026-12-09-memory-usage-tracking-design.md](superpowers/specs/2026-12-09-memory-usage-tracking-design.md)）。仕組みの版を比べるときは、今までどおりこの評価を使う（データを固定して比べる）
+
 ## 最初の測定（2026-12-01）
 
 ケース 26 件（isac プロジェクト。real 15 件・paraphrase 11 件）。期待の記憶は、isac プロジェクトと全体共有の記憶

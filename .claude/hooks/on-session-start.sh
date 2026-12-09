@@ -7,6 +7,10 @@
 #   2. ISACアップデート通知（キャッシュのみ参照、git fetch禁止）
 #   3. 現在のプロジェクトID
 #
+# 記憶の報告の決まり（context_mode が index（既定）で、Memory Service につながるときだけ出す）:
+#   索引で見せた記憶の取捨選択を isac-memory-report で報告する決まり（鉄則・順番・言い訳と現実の表・赤信号）。
+#   summary のとき・Memory Service につながらないときは出さない（on-prompt.sh が索引を出さないため）
+#
 # あと片付け（表示はしない）:
 #   - 入力（stdin の JSON）の source が compact・clear・startup のとき、そのセッションの「注入済みの記憶の覚え書き」
 #     （~/.isac/state/context-injected/<session_id>。on-prompt.sh が書く）を消して、数え直す。resume は消さない
