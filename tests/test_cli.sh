@@ -667,7 +667,7 @@ rm -rf "$DESC_TMP"
 # （要約を書くと本文を読まずに要約だけで動くため。brainstorming・撮る・スクリーンショットの語で見る）
 bad_web_skills() {
     local f dir name desc found=0
-    for f in "$1"/*/SKILL.md; do
+    for f in "$@"; do
         [ -f "$f" ] || continue
         found=1
         dir=$(basename "$(dirname "$f")")
@@ -680,13 +680,23 @@ bad_web_skills() {
         case "$name" in isac-*) echo "$f: 開発用スキルの name に isac- を付けない" ;; esac
         printf '%s' "$desc" | grep -q -E 'brainstorming|スクリーンショット|撮' && echo "$f: description に手順の要約（brainstorming・撮る）がある"
     done
-    [ "$found" = 1 ] || echo "$1: SKILL.md が 1 つも無い"
+    [ "$found" = 1 ] || echo "開発用スキルの SKILL.md が 1 つも無い"
 }
-BAD_WEB=$(bad_web_skills "$SCRIPT_DIR/web/.claude/skills")
+# 開発用スキルは .claude/skills/ の isac- で始まらないフォルダ（install・update では配らない）
+dev_skill_files() {
+    local f
+    for f in "$1"/*/SKILL.md; do
+        case "$(basename "$(dirname "$f")")" in isac-*) continue ;; esac
+        printf '%s\n' "$f"
+    done
+}
+DEV_SKILLS=()
+while IFS= read -r f; do DEV_SKILLS+=("$f"); done < <(dev_skill_files "$SCRIPT_DIR/.claude/skills")
+BAD_WEB=$(bad_web_skills "${DEV_SKILLS[@]}")
 if [ -z "$BAD_WEB" ]; then
-    test_pass "web の開発用スキル（web/.claude/skills）の frontmatter が、isac スキルと同じ形で、name がフォルダ名と同じで、手順の要約が無い"
+    test_pass ".claude/skills の開発用スキル（isac- で始まらない）の frontmatter が、isac スキルと同じ形で、name がフォルダ名と同じで、手順の要約が無い"
 else
-    test_fail "web の開発用スキル（web/.claude/skills）の frontmatter" "$BAD_WEB"
+    test_fail ".claude/skills の開発用スキル（isac- で始まらない）の frontmatter" "$BAD_WEB"
 fi
 # 検査そのものが、名前の食い違い・isac- の名前・手順の要約・SKILL.md の無いフォルダを見逃さない
 WEB_TMP=$(mktemp -d)
@@ -696,9 +706,9 @@ printf -- '---\nname: "ok-skill"\n%s\n---\n' "$WEB_DESC" > "$WEB_TMP/ok/ok-skill
 printf -- '---\nname: other\n%s\n---\n' "$WEB_DESC" > "$WEB_TMP/bad/mismatch/SKILL.md"
 printf -- "---\nname: 'isac-dev'\n%s\n---\n" "$WEB_DESC" > "$WEB_TMP/bad/isac-dev/SKILL.md"
 printf -- '---\nname: summary\ndescription: "brainstorming してから画面を撮る。ユーザーが「直して」と言ったときに使う。"\n---\n' > "$WEB_TMP/bad/summary/SKILL.md"
-WEB_OK=$(bad_web_skills "$WEB_TMP/ok")
-WEB_BAD=$(bad_web_skills "$WEB_TMP/bad")
-WEB_EMPTY=$(bad_web_skills "$WEB_TMP/empty")
+WEB_OK=$(bad_web_skills "$WEB_TMP"/ok/*/SKILL.md)
+WEB_BAD=$(bad_web_skills "$WEB_TMP"/bad/*/SKILL.md)
+WEB_EMPTY=$(bad_web_skills "$WEB_TMP"/empty/*/SKILL.md)
 if [ -z "$WEB_OK" ] && printf '%s\n' "$WEB_BAD" | grep -q 'mismatch/SKILL.md: name（other）がフォルダ名' \
    && printf '%s\n' "$WEB_BAD" | grep -q 'isac-dev/SKILL.md: 開発用スキルの name に isac- を付けない' \
    && ! printf '%s\n' "$WEB_BAD" | grep -q 'isac-dev/SKILL.md: name（' \
@@ -707,6 +717,14 @@ if [ -z "$WEB_OK" ] && printf '%s\n' "$WEB_BAD" | grep -q 'mismatch/SKILL.md: na
     test_pass "開発用スキルの検査が、名前の食い違い・isac- の名前・手順の要約・SKILL.md の無いフォルダを挙げ、引用符で囲んだ正しい name は通す"
 else
     test_fail "開発用スキルの検査の自己確認" "ok: $WEB_OK / bad: $WEB_BAD / empty: $WEB_EMPTY"
+fi
+mkdir -p "$WEB_TMP/mixed/isac-real" "$WEB_TMP/mixed/dev-one"
+: > "$WEB_TMP/mixed/isac-real/SKILL.md"; : > "$WEB_TMP/mixed/dev-one/SKILL.md"
+DEV_LIST=$(dev_skill_files "$WEB_TMP/mixed")
+if [ "$DEV_LIST" = "$WEB_TMP/mixed/dev-one/SKILL.md" ]; then
+    test_pass "開発用スキルの一覧は、isac- で始まるスキルを外す"
+else
+    test_fail "開発用スキルの一覧" "$DEV_LIST"
 fi
 rm -rf "$WEB_TMP"
 
@@ -1970,15 +1988,29 @@ else
     # テスト後のクリーンアップ
     rm -rf "$HOME/.claude/skills/"isac-*
 fi
+# 19-1b. install は isac- で始まるスキルだけを配る（開発用の fixing-web-ui などは配らない）
+if [ -d "$HOME/.isac/skills/isac-todo" ] && [ -z "$(ls -A "$HOME/.isac/skills" | grep -v '^isac-')" ]; then
+    test_pass "isac install は isac- で始まるスキルだけを ~/.isac/skills に配る"
+else
+    test_fail "isac install の配るスキル" "$(ls -A "$HOME/.isac/skills" | tr '\n' ' ')"
+fi
 
 # 19-2. isac update 後に ~/.claude/skills/isac-* がクリーンアップされることを検証
 # 事前にダミーのisac-*を配置
 mkdir -p "$HOME/.claude/skills/isac-old-cleanup-test"
 echo "old skill" > "$HOME/.claude/skills/isac-old-cleanup-test/SKILL.md"
 
+# 以前の版で配った開発用スキルが残っている状態にする（update で消えること）
+mkdir -p "$HOME/.isac/skills/fixing-web-ui"
+echo "old dev skill" > "$HOME/.isac/skills/fixing-web-ui/SKILL.md"
 # ダミーが配置されたことを確認
 if ls "$HOME/.claude/skills/"isac-* >/dev/null 2>&1; then
     OUTPUT=$("$ISAC_CMD" update 2>&1)
+    if [ -d "$HOME/.isac/skills/isac-todo" ] && [ -z "$(ls -A "$HOME/.isac/skills" | grep -v '^isac-')" ]; then
+        test_pass "isac update は isac- で始まるスキルだけを配り、以前に配った開発用スキルを消す"
+    else
+        test_fail "isac update の配るスキル" "$(ls -A "$HOME/.isac/skills" | tr '\n' ' ')"
+    fi
     if ! ls "$HOME/.claude/skills/"isac-* >/dev/null 2>&1; then
         test_pass "isac update 後に ~/.claude/skills/isac-* がクリーンアップされる"
     else
