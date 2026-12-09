@@ -103,9 +103,9 @@ bash tests/test_web.sh
 | sensitive-filter.sh | APIキー検出、パスワード検出、AWS認証情報、DB URL、安全なテキスト |
 | on-prompt.sh | コンテキスト出力、警告表示 |
 | 注入の覚え書き（`_injected.sh`） | 同じセッションで同じ記憶を繰り返さない、危険・壊れた・読めない状態ファイル、古いサーバー、POST が失敗して GET に戻るときの `exclude_ids`、一部だけ見せた記憶（本文が長い・要約・`abridged`）への ID と全文の読み方の添え書き、compact/clear/startup での数え直し（resume は残す）、最後の書き換えから 7 日を超えたファイル（`find -mtime +7`）の掃除、stdin の扱い |
-| 索引の注入（`on-prompt.sh`・`context_mode`） | 既定は見出し＋ID の索引（本文の語を出さない）、印が状態の最新と一致、見出しの無い記憶の代わりの文、AI の要約・要確認の印、todo は全文のまま索引に入れず覚え書きにだけ足す、索引が 0 件なら索引も報告の呼び方も出さず最新の印を消す、`summary`・環境変数が設定に勝つ・知らない値は索引、自動要約のワーカーの中では出さない、セッション ID が無い・危険なら報告を求めない、`_memory_report.sh` が無ければ要約の注入で止まらない、`isac status` の発言には出さない、時間、索引の用意（Stop のフックの登録と許可の置き場所の組み合わせ・壊れた settings・`ISAC_CONTEXT_MODE=index` でも用意が無ければ要約・`CLAUDE_PROJECT_DIR` が無ければ今のディレクトリ・理由のログ）、前の発言が確定していなければ始めに確定する（reported・forced・missing・確定済みは書き換えない・summary の発言でも） |
-| 記憶の報告の状態（`_memory_report.sh`） | 危険なセッション ID・印・記憶の ID の拒否、状態の書き込みと読み取り、最新の印を消す、印の発行、古い状態の掃除 |
-| Stop の報告の確認（`on-stop-memory-report.sh`） | reported・forced・missing の判定、報告が無ければ 1 回だけ止める（`stop_hook_active` が true でも、止めたのが自分でなければ止めずに reported か missing。一度止めた印は 2 回止めない）、`unread` を注入の覚え書きに足さない、確定した後の Stop は何もしない、ワーカーの中・空の入力・危険なセッション ID では何もせず 0 |
+| 索引の注入（`on-prompt.sh`・`context_mode`） | 既定は見出し＋ID の索引（本文の語を出さない）、印が状態の最新と一致、見出しの無い記憶の代わりの文、AI の要約・要確認の印、todo は全文のまま索引に入れず覚え書きにだけ足す、索引が 0 件なら索引も報告の呼び方も出さず最新の印を消す、`summary`・環境変数が設定に勝つ・知らない値は索引、自動要約のワーカーの中では出さない、セッション ID が無い・危険なら報告を求めない、`_memory_report.sh` が無ければ要約の注入で止まらない、`isac status` の発言には出さない、時間、索引の用意（Stop のフックの登録と許可の置き場所の組み合わせ・壊れた settings・`ISAC_CONTEXT_MODE=index` でも用意が無ければ要約・`isac-memory-report` が呼べない（PATH にも `~/.local/bin` にも無い・実行できない）なら要約・プロジェクトが HOME でもフックを数える・`CLAUDE_PROJECT_DIR` が無ければ今のディレクトリ・理由のログ）、前の発言が確定していなければ、報告があるときだけ始めに確定する（reported・forced・報告が無ければ確定せず最新の印から外すだけ・外した印にも後から報告を書ける・確定済みは書き換えない・summary の発言でも）、要確認の理由の改行で索引の行が分かれない、作った印がほかの発言の印とぶつかったら作り直す |
+| 記憶の報告の状態（`_memory_report.sh`） | 危険なセッション ID・印・記憶の ID の拒否、状態の書き込みと読み取り、同じ印の記録は上書きせず 1 を返す、最新の印を消す、印の発行、古い状態の掃除 |
+| Stop の報告の確認（`on-stop-memory-report.sh`） | reported・forced・missing の判定、報告が無ければ 1 回だけ止める（止めたかは自分の `.blocked` だけで決める。`stop_hook_active` が true でも自分がまだ止めていなければ止める。一度止めた印は `stop_hook_active` が false でも 2 回止めない）、`unread` を注入の覚え書きに足さない、確定した後の Stop は何もしない、ワーカーの中・空の入力・危険なセッション ID では何もせず 0 |
 | 記憶の索引の決まり（`on-session-start.sh`） | `context_mode` が索引で、プロジェクトが索引の用意をしているときだけ出す（`summary`・用意の無いプロジェクト・Memory Service につながらないときは出さない） |
 | post-edit.sh | メモリ記録、機密ファイルスキップ、エラーハンドリング |
 | isac CLI | help, version, status, projects, init |

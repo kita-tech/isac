@@ -69,7 +69,7 @@ Claude ─▶ isac-curl /memory/{id}（②読んだ を記録）
   （use=読んで使った・skip=読んだが使わなかった・unread=見出しだけで外した。索引の ID はすべてどれかに入れる）
   ```
 - **長い決まりはセッションの始めに 1 回だけ**（`on-session-start.sh` の出力）: 報告の意味、言い訳と現実の表、赤信号。superpowers の「読むタイミング付きの参照」に倣い、発言ごとの注入を小さく保つ。compact・clear のあとも出す（`on-session-start.sh` は今もこの 2 つで動く）。
-- **ターンの印**: フックが発言ごとに作る短い乱数（8 文字の小文字 16 進）。その発言で見せた索引の ID の一覧を、手元の状態に書く（`_injected.sh` と同じ置き場の考え方。ディレクトリは umask 077 で作り、本人だけが読める）。あわせて「このセッションの最新の印」を書く。置き場は `${ISAC_GLOBAL_DIR:-~/.isac}/state/memory-report/` の下で、関数は `.claude/hooks/_memory_report.sh` にまとめる（作る段階で決めた形）。
+- **ターンの印**: フックが発言ごとに作る短い乱数（8 文字の小文字 16 進）。その発言で見せた索引の ID の一覧を、手元の状態に書く（`_injected.sh` と同じ置き場の考え方。ディレクトリは umask 077 で作り、本人だけが読める）。あわせて「このセッションの最新の印」を書く。作った印の `turns/<印>.json` がすでにある（ほかの発言の印とぶつかった）ときは上書きせず、印を作り直す（3 回まで。ファイルは排他的に作るので、同時に同じ印を作っても片方だけが書く）。置き場は `${ISAC_GLOBAL_DIR:-~/.isac}/state/memory-report/` の下で、関数は `.claude/hooks/_memory_report.sh` にまとめる（作る段階で決めた形）。
 
   | ファイル | 中身 |
   |---|---|
@@ -86,11 +86,13 @@ Claude ─▶ isac-curl /memory/{id}（②読んだ を記録）
 - 索引が 0 件の発言では、何も注入せず、報告も求めない（Stop のフックも検査しない）。
 - `isac status` の発言では索引を出さず、報告も求めない（作る段階で決めた。フックが出す CLI の出力を「そのまま表示する」指示と、「報告を呼ぶまで返答しない」の鉄則がぶつからないように。記憶の話ではない発言なので失うものも無い。`summary` では今までどおり要約も出す）。
 - **切り替えの設定**: `~/.isac/config.yaml` の `context_mode`（`index` か `summary`。既定 `index`）。環境変数 `ISAC_CONTEXT_MODE` が設定より優先。`summary` は今の要約の注入で、報告も求めない。戻す手段として残す。
-- **索引の用意をしたプロジェクトでだけ索引にする（作る段階のレビューで決めた）**: `summary` でないとき（`index`・知らない値・指定なし）でも、プロジェクトが次の 2 つをそろえていなければ `summary` と同じに動く（要約の注入・報告を求めない・状態を書かない・セッションの始めの決まりを出さない）。理由はフックのログ（`isac_log`。ISAC の開発のプロジェクトでだけ書かれる）に `MODE summary reason=not_ready(missing=hook,permission)` の形で残す。
+- **索引の用意をしたプロジェクトでだけ索引にする（作る段階のレビューで決めた）**: `summary` でないとき（`index`・知らない値・指定なし）でも、プロジェクトが次の 3 つをそろえていなければ `summary` と同じに動く（要約の注入・報告を求めない・状態を書かない・セッションの始めの決まりを出さない）。理由はフックのログ（`isac_log`。ISAC の開発のプロジェクトでだけ書かれる）に `MODE summary reason=not_ready(missing=hook,permission,command)` の形で残す。
   - Stop のフック `on-stop-memory-report.sh` の登録が、プロジェクトの `.claude/settings.json` か `.claude/settings.local.json` にある
   - `Bash(isac-memory-report:*)` の許可が、そのどちらかか本人の `settings.json`（`CLAUDE_CONFIG_DIR`、無ければ `~/.claude`）にある
+  - `isac-memory-report` が呼べる（`PATH` にあるか、`~/.local/bin/isac-memory-report` が実行できる。`isac update` が置く。無いと報告が失敗し、Stop のフックに止められる）
 
-  どちらも `isac init` が書く。`isac update` は `~/.isac/hooks` のファイル（プロジェクトの `.claude/hooks` はここへのリンク）を新しくするだけで settings を変えないので、そのまま索引にすると、init を流し直していないプロジェクトで、発言ごとに許可の確認が出て、Stop のフックも動かず報告が確定しない。そのため `isac update` は「記憶の索引を使うには各プロジェクトで `isac init` を流し直す（それまでは要約の注入のまま）」と知らせる。`ISAC_CONTEXT_MODE=index` でも、用意の無いプロジェクトに索引を強いない（`summary` の指定はいつも勝つ）。プロジェクトは `CLAUDE_PROJECT_DIR`（無ければ今のディレクトリ）で見る。JSON として読めない settings は無いものとみなす。この判定は `_memory_report.sh` の `isac_context_mode` の 1 か所で行い、`on-prompt.sh` と `on-session-start.sh` が使う（`_memory_report.sh` が無い古いインストールでは `summary`）。
+  プロジェクトの 2 つの settings（フックと許可を見る）と本人の `settings.json`（許可だけを見る）は別々に読む。プロジェクトが `HOME` のときは両者が同じファイルになるが、プロジェクトの settings としてフックも数える（パスが同じことでプロジェクトの側を飛ばさない）。
+  フックと許可は `isac init` が書く。`isac update` は `~/.isac/hooks` のファイル（プロジェクトの `.claude/hooks` はここへのリンク）を新しくするだけで settings を変えないので、そのまま索引にすると、init を流し直していないプロジェクトで、発言ごとに許可の確認が出て、Stop のフックも動かず報告が確定しない。そのため `isac update` は「記憶の索引を使うには各プロジェクトで `isac init` を流し直す（それまでは要約の注入のまま）」と知らせる。`ISAC_CONTEXT_MODE=index` でも、用意の無いプロジェクトに索引を強いない（`summary` の指定はいつも勝つ）。プロジェクトは `CLAUDE_PROJECT_DIR`（無ければ今のディレクトリ）で見る。JSON として読めない settings は無いものとみなす。この判定は `_memory_report.sh` の `isac_context_mode` の 1 か所で行い、`on-prompt.sh` と `on-session-start.sh` が使う（`_memory_report.sh` が無い古いインストールでは `summary`）。
 
 ## 2. 報告のコマンド `isac-memory-report`
 
@@ -103,6 +105,7 @@ Claude ─▶ isac-curl /memory/{id}（②読んだ を記録）
   - 同じ ID が 2 つの区分にある
 - 通れば `<印>.report.json`（区分ごとの ID・時刻）を書き、`ok` とだけ出す。同じ印で呼び直したら上書きする（一時ファイルからの置き換えなので、書けなかったときは前の報告が残り、終了 1）。
 - 確定した印（`<印>.done` がある。Stop のフックか次の発言の始めが確定した）は「この印はもう確定しています」で断る（終了 1・何も書かない。確定した `missing` などを後から書き換えない）。
+- 確定していない印なら、最新の印でなくても書ける（次の発言が先に来て最新の印から外れた発言の報告。下の「Stop が来なかった発言」）。
 - 許可: `isac init` が配る許可の一覧（`bin/isac` の `isac_permissions_json()`）に `Bash(isac-memory-report:*)` を足す（確認の画面を出さないため）。
 
 ## 3. Stop のフック（③の送信と強制）
@@ -110,12 +113,19 @@ Claude ─▶ isac-curl /memory/{id}（②読んだ を記録）
 - 新しいフック `.claude/hooks/on-stop-memory-report.sh` を Stop に登録する（今の `on-auto-summary.sh` とは別。5 秒以内）。
 - 入力の `session_id` から、このセッションの最新の印を読む。印が無い（索引を出していない発言）なら何もしない。
 - **報告があるとき**: Memory Service に送る（下の API）。送れたら手元のファイルを消す。送れなければ残し、次の Stop で送り直す（ネットワークの失敗で記録を落とさない。古いものは数日で消す）。
-- **報告が無いとき**
-  - `stop_hook_active` が false なら、応答の終わりを止め（`decision: block`）、理由に「記憶の取捨選択の報告がありません」と、その印を入れた呼び方を書く。Claude はコマンドを呼んで終わる。このとき送る記録には「書き足させた（forced）」の印を付ける。
-  - `stop_hook_active` が true（止めたあとの 2 回目）なら、止めずに「報告なし（missing）」を送る。何度も止めない。
+- **報告が無いとき**（止めるかどうかは自分の `<印>.blocked` だけで決め、`stop_hook_active` は見ない。作る段階のレビューで決めた）
+  - `<印>.blocked` が無ければ、`<印>.blocked` を作って応答の終わりを止め（`decision: block`）、理由に「記憶の取捨選択の報告がありません」と、その印を入れた呼び方を書く。Claude はコマンドを呼んで終わる。このとき送る記録には「書き足させた（forced）」の印を付ける。ほかのフックが止めた後で `stop_hook_active` が true でも、自分がまだ止めていなければ 1 回止める（ほかのフックの止めで報告を求める機会を失わないように）。
+  - `<印>.blocked` があれば（自分が止めたあと）、止めずに「報告なし（missing）」で確定する。`stop_hook_active` が false で来ても、1 つの印で 2 回は止めない。
+
+  | 報告 | `<印>.blocked` | すること |
+  |---|---|---|
+  | ある | 無い | `reported` のまま確定 |
+  | ある | ある | `forced` に書き換えて確定 |
+  | 無い | 無い | `<印>.blocked` を作って止める（`stop_hook_active` が true でも） |
+  | 無い | ある | `missing` で確定（止めない） |
 - 報告の状態は 3 つ: `reported`（自分から呼んだ）・`forced`（止められて呼んだ）・`missing`（報告なし）。
 - **確定**: 報告があれば `reported` のまま（止めた印なら `forced` に書き換える。区分ごとの ID は保つ）、無ければ `missing` を書き、`<印>.done` を作り、`use`・`skip` の ID を注入の覚え書き（`isac_injected_add`）に足し、最新の印を消す。段階 1 では送り先が無いので、手元に残すまで。
-- **Stop が来なかった発言（作る段階のレビューで決めた）**: Esc で止めた発言などでは Stop のフックが動かず、印が確定しないまま残る。そこで次の発言の始め（`on-prompt.sh`。前の印を消す前）に、最新の印が残っていて `.done` が無ければ、Stop のフックと同じ確定をする（報告があれば `reported`／止めた印なら `forced`、無ければ `missing`）。確定の処理は `_memory_report.sh` の `isac_report_finalize` の 1 か所にあり、Stop のフックと `on-prompt.sh` の両方が使う。その発言が `summary` でも行う（状態はセッションのもの）。
+- **Stop が来なかった発言（作る段階のレビューで決めた）**: Esc で止めた発言などでは Stop のフックが動かず、印が確定しないまま残る。そこで次の発言の始め（`on-prompt.sh`。前の印を消す前）に、最新の印が残っていて `.done` が無く、**報告があれば**、Stop のフックと同じ確定をする（`reported`／止めた印なら `forced`）。**報告が無ければ確定しない**（`missing` も `.done` も書かない。最新の印からは外す）: UserPromptSubmit は、Claude がまだ前の発言の作業をしている間に、待たせた発言で来ることもあり（⚠️未検証）、そこで `missing` にすると、まだ書けた報告を取りこぼすため（/code-review の指摘で決めた）。外した印にも後から `isac-memory-report` で報告を書けるが、確定（`.done`・覚え書きへの追加）はされないまま 7 日で消える。確定の処理は `_memory_report.sh` の `isac_report_finalize` の 1 か所にあり、Stop のフックと `on-prompt.sh` の両方が使う。その発言が `summary` でも行う（状態はセッションのもの）。
 - 自動要約のワーカーの `claude -p`（`ISAC_AUTO_SUMMARY_WORKER=1`）と、評価・試作の `claude -p` の中では動かない（`on-auto-summary.sh` と同じ条件）。
 
 ## 4. 記録（Memory Service）
