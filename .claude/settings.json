@@ -8,7 +8,8 @@
       "Bash(bash tests/run_all_tests.sh:*)",
       "Bash(curl http://localhost:8100/*)",
       "Bash(jq:*)",
-      "Bash(chmod:*)"
+      "Bash(chmod:*)",
+      "Bash(isac-memory-report:*)"
     ],
     "deny": [
       "Bash(rm -rf /)",
