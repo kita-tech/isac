@@ -101,7 +101,7 @@ python3 scripts/eval-context.py --save --compare  # 結果を ~/.isac/eval/resul
 
 ## 索引の注入のあとも使える（2026-12-09）
 
-フックは既定で、`/context` が選んだ記憶を「見出し＋ID の索引」で見せる（`context_mode: index`。CLAUDE.md「技術的決定事項」）。
+フックは既定で、`/context` が選んだ記憶を「見出し＋ID の索引」で見せる（`context_mode: index`。索引の用意をしたプロジェクトだけで、ほかは要約。CLAUDE.md「技術的決定事項」）。
 `eval-context.py` が測るのは `/context` の**選び方**（どの記憶が選ばれるか）で、見せ方ではないので、索引になった後も同じケースでそのまま使える。
 変わるのは次の 2 点。
 
