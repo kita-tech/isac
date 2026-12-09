@@ -1,0 +1,122 @@
+#!/bin/bash
+# isac-memory-report - 見せた記憶のうち、どれを使ったか（use）・使わなかったか（skip）・読まなかったか（unread）を報告する
+#
+# 使い方: isac-memory-report --turn <印> [use <ID>...] [skip <ID>...] [unread <ID>...]
+# 印と ID は、記憶の索引（on-prompt.sh の注入）に書いてある。索引の ID は、3 つの区分のどれかに必ず 1 回だけ入れる。
+# 成功は標準出力に ok・終了 0。誤りは標準エラーに直し方を出して終了 1（何も書かない）。確定した（.done のある）印は断る。報告は手元のファイルだけに残す
+# （.claude/hooks/_memory_report.sh。設計は docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md）。
+#
+# set -e は使わない（CLAUDE.md の Bash の決まりの例外）。誤りを見つけても途中で止めず、すべての誤りを errors に集めてから
+# まとめて直し方を出すため（1 回の呼び直しで直せるように）。終了コードは最後に明示して返す。
+# 確定していない印（.done の無い印）なら、最新の印でなくても報告を書ける（次の発言が先に来て、最新の印から外れた発言など）。
+
+ID_RE='^[A-Za-z0-9_-]{1,128}$'
+TURN_RE='^[0-9a-f]{8}$'
+
+# _memory_report.sh を探す（~/.isac/hooks → このコマンドのリンク元のソース）
+lib=""
+src_dir=""
+if real=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null) && [ -n "${real}" ]; then
+    src_dir="$(cd "$(dirname "${real}")/.." 2>/dev/null && pwd)"
+fi
+for c in "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh" "${src_dir}/.claude/hooks/_memory_report.sh"; do
+    if [ -f "${c}" ]; then lib="${c}"; break; fi
+done
+if [ -z "${lib}" ]; then
+    echo "isac-memory-report: _memory_report.sh が見つかりません。isac update を流してください" >&2
+    exit 1
+fi
+# shellcheck disable=SC1090
+source "${lib}"
+
+turn=""
+cat_now=""
+use=(); skip=(); unread=()
+errors=()
+
+# 1 つの区分に ID を足す（同じ区分での重複は 1 回とみなす）
+add_id() {
+    local cat="$1" id="$2" x
+    if ! [[ "${id}" =~ ${ID_RE} ]]; then
+        errors+=("ID「${id}」は、英数字・_・- だけの 1〜128 文字ではありません")
+        return
+    fi
+    case "${cat}" in
+        use)    for x in ${use[@]+"${use[@]}"}; do [ "${x}" = "${id}" ] && return; done; use+=("${id}") ;;
+        skip)   for x in ${skip[@]+"${skip[@]}"}; do [ "${x}" = "${id}" ] && return; done; skip+=("${id}") ;;
+        unread) for x in ${unread[@]+"${unread[@]}"}; do [ "${x}" = "${id}" ] && return; done; unread+=("${id}") ;;
+    esac
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --turn)
+            if [ $# -lt 2 ]; then errors+=("--turn の後に印がありません"); shift; continue; fi
+            turn="$2"; shift 2 ;;
+        use|skip|unread) cat_now="$1"; shift ;;
+        *)
+            if [ -z "${cat_now}" ]; then
+                errors+=("「$1」は、use・skip・unread のどれかの後に書いてください（区分より前、または知らない語です）")
+            else
+                add_id "${cat_now}" "$1"
+            fi
+            shift ;;
+    esac
+done
+
+shown=""
+if [ -z "${turn}" ]; then
+    errors+=("--turn <印> がありません")
+elif ! [[ "${turn}" =~ ${TURN_RE} ]]; then
+    errors+=("印「${turn}」は、8 文字の小文字の 16 進ではありません")
+    turn=""
+elif ! shown=$(isac_report_turn_ids "${turn}"); then
+    errors+=("印「${turn}」は、知らない印です（古い、または書き写し間違いです。今の発言の索引に書いてある印を使ってください）")
+    turn=""
+elif [ -e "$(isac_report_dir)/turns/${turn}.done" ]; then
+    # Stop のフック・次の発言の始め（on-prompt.sh）が確定した印。確定した status（missing など）を後から書き換えない
+    errors+=("この印はもう確定しています（印「${turn}」。その発言は終わっています。今の発言の索引に書いてある印を使ってください）")
+    turn=""
+fi
+
+if [ -n "${turn}" ]; then
+    all=(${use[@]+"${use[@]}"} ${skip[@]+"${skip[@]}"} ${unread[@]+"${unread[@]}"})
+    for id in ${all[@]+"${all[@]}"}; do
+        printf '%s\n' "${shown}" | grep -qxF -- "${id}" || errors+=("ID「${id}」は、この印の索引にありません")
+    done
+    dups=$(printf '%s\n' ${all[@]+"${all[@]}"} | sort | uniq -d)
+    for id in ${dups}; do
+        errors+=("ID「${id}」が、複数の区分に入っています（1 つの区分にだけ入れてください）")
+    done
+    missing=""
+    for id in ${shown}; do
+        found=0
+        for x in ${all[@]+"${all[@]}"}; do [ "${x}" = "${id}" ] && found=1 && break; done
+        [ "${found}" = 0 ] && missing="${missing} ${id}"
+    done
+    if [ -n "${missing}" ]; then
+        errors+=("次の ID が、どの区分にも入っていません。どれかに入れてください:${missing}")
+    fi
+fi
+
+if [ ${#errors[@]} -gt 0 ]; then
+    {
+        echo "isac-memory-report: 報告に誤りがあります（何も記録していません）。"
+        for e in "${errors[@]}"; do echo "  - ${e}"; done
+        if [ -n "${turn}" ]; then
+            echo "直して、もう一度呼んでください。例（索引の ID をすべて unread に入れた形。実際の分類に直してください）:"
+            echo "  isac-memory-report --turn ${turn} unread $(printf '%s ' ${shown} | sed 's/ $//')"
+        else
+            echo "呼び方: isac-memory-report --turn <印> use <ID>... skip <ID>... unread <ID>...（印と ID は、今の発言の記憶の索引に書いてあります）"
+        fi
+    } >&2
+    exit 1
+fi
+
+csv() { local IFS=,; printf '%s' "$*"; }
+# 上書きは isac_report_write が一時ファイルからの置き換えで行う（書けなければ前の報告が残る）
+if ! isac_report_write "${turn}" reported "$(csv ${use[@]+"${use[@]}"})" "$(csv ${skip[@]+"${skip[@]}"})" "$(csv ${unread[@]+"${unread[@]}"})"; then
+    echo "isac-memory-report: 報告を書けませんでした（${turn}）" >&2
+    exit 1
+fi
+echo ok

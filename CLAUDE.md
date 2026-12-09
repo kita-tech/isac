@@ -109,14 +109,17 @@ isac/
 ├── bin/
 │   ├── isac               # メインCLI
 │   ├── isac-curl          # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける）
-│   └── isac-memory-url    # Memory Service の URL を出す（環境変数 MEMORY_SERVICE_URL → ~/.isac/config.yaml の memory_service_url → http://localhost:8100）
+│   ├── isac-memory-url    # Memory Service の URL を出す（環境変数 MEMORY_SERVICE_URL → ~/.isac/config.yaml の memory_service_url → http://localhost:8100）
+│   └── isac-memory-report # 索引で見せた記憶のうち、どれを使った（use）・読んで使わなかった（skip）・見出しだけで外した（unread）かを Claude が報告するコマンド（--turn <印> を検査して手元に残す。Memory Service には送らない）
 ├── .claude/               # Claude Code CLI 設定
 │   ├── hooks/
 │   │   ├── _log.sh                  # 共有ログ関数
 │   │   ├── _memory.sh               # Memory Service を呼ぶ共通関数（isac_curl。API キーを付ける）
 │   │   ├── _injected.sh             # 注入した記憶の ID をセッションごとに手元のファイルへ覚える関数（on-prompt.sh が同じ記憶を繰り返さないため。~/.isac/state/context-injected/）
-│   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示（と、compact/clear/startup での注入の覚え書きの数え直し・古い覚え書きの掃除）
-│   │   ├── on-prompt.sh         # 記憶検索（同じセッションで注入済みの記憶は exclude_ids で外す。一部だけ見せた記憶には ID を添える）
+│   │   ├── on-session-start.sh  # セッション開始時の軽量ステータス表示（と、compact/clear/startup での注入の覚え書きの数え直し・古い覚え書きの掃除。注入が索引のとき（context_mode が index で、プロジェクトが索引の用意をしているとき）は、記憶の報告（isac-memory-report）の決まりも出す）
+│   │   ├── _memory_report.sh        # 記憶の報告の状態を手元に覚える共通関数（発言ごとの印・見せた ID・報告。~/.isac/state/memory-report/。ID・印・区分・時刻だけで、本文や理由は残さない）
+│   │   ├── on-prompt.sh         # 記憶検索（context_mode が索引（既定）で、プロジェクトが索引の用意（Stop のフックの登録と isac-memory-report の許可・コマンドが呼べること）をしていれば、見出し＋ID の索引で見せて報告を求める。summary・用意が無いときは要約・本文で見せる。前の発言が Stop で確定していなければ、報告があるときだけ始めに確定する。同じセッションで注入済みの記憶は exclude_ids で外す。一部だけ見せた記憶には ID を添える）
+│   │   ├── on-stop-memory-report.sh # Stop で記憶の報告を確かめる（reported・forced・missing。報告が無ければ自分の .blocked の印で 1 回だけ止めて書き足させ、use・skip の ID を注入の覚え書きに足す。確定は _memory_report.sh の isac_report_finalize）
 │   │   ├── on-auto-summary.sh   # 自動要約のきっかけ（Stop/PreCompact/SessionEnd/SessionStart。ワーカーを裏で起動するだけ）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー（会話の記録を別の Claude に要約させて記憶に保存。見出しの指示 HEADLINE_INSTRUCTIONS もここに置く）
 │   │   ├── memory-backup.py     # 記憶のデータベースのバックアップ（isac backup とセッション開始時の自動バックアップ）
@@ -132,7 +135,7 @@ isac/
 ├── templates/             # プロジェクトテンプレート
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
 ├── tests/                 # テストスイート
-└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、記憶の注入を「見出し＋ID の索引」にする使い捨ての試作（記憶の見出しを作る trial-memory-headlines.py・版ごとに claude -p で流して集計する trial-memory-index.py。結果は docs/superpowers/specs/2026-12-06-memory-index-trial-design.md）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、既存の記憶に見出しを付ける（backfill-headlines.py。案を作る plan と反映する apply の 2 段階。docs/MEMORY_SERVICE.md）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、記憶の注入を「見出し＋ID の索引」にする使い捨ての試作（記憶の見出しを作る trial-memory-headlines.py・版ごとに claude -p で流して集計する trial-memory-index.py。結果は docs/superpowers/specs/2026-12-06-memory-index-trial-design.md）、記憶の報告の強制の文を claude -p で確かめる使い捨ての試作（trial-memory-report.py。結果は docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md の末尾）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、既存の記憶に見出しを付ける（backfill-headlines.py。案を作る plan と反映する apply の 2 段階。docs/MEMORY_SERVICE.md）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定
@@ -153,7 +156,7 @@ isac/
 
 ```bash
 isac install            # グローバルインストール
-isac update             # グローバル設定を更新（~/.local/bin に isac・isac-curl・isac-memory-url へのリンクも置く。Claude Code の Bash ツールから見えるように）
+isac update             # グローバル設定を更新（~/.local/bin に isac・isac-curl・isac-memory-url・isac-memory-report へのリンクも置く。Claude Code の Bash ツールから見えるように。プロジェクトの settings は変えないので、記憶の索引を使うには各プロジェクトで isac init を流し直すよう知らせる）
 isac init               # プロジェクト初期化（既存プロジェクトで再実行すると、増えたスキル等のリンク追加と許可設定のマージだけを非破壊で行う）
 isac status             # 状態表示（バージョン情報含む）
 isac status --no-cache  # キャッシュを使わず最新情報を取得
@@ -633,6 +636,7 @@ bash tests/run_all_tests.sh --unit-only --coverage
 - 記憶の本文は 10,000 文字まで（以前は 65,536 文字。2026-12-04 に決定）。Cloudflare D1 は SQL 文 1 つが 99,999 バイトまでで、これより長い記憶があると D1 の書き出し（バックアップ）を戻せず、Docker 版からの移行もできないため。Docker 版と Cloudflare 版で同じ値にし、書き込むすべての経路（`/store`・`/batch`・`PATCH`・`/import`）で、検索用に正規化した後の長さも同じ上限で見る（`memory-service/src/core/memory.ts` の `contentTooLong`）。上限を変えるときは、上限ちょうどの記憶を書き出して戻せることを確かめる（[docs/TEAM_SHARING.md](docs/TEAM_SHARING.md) 6.4）。以前の上限で保存された長い記憶は読めるが、同じ本文での作り直し（スコープの昇格など）はできないので、先に短くする
 - 本文のほかの項目にも長さの上限がある: 要約 500 文字、タグ 1 個 50 文字（10 個まで）、メタデータは JSON にして 2,048 バイト、ID の類（`scope_id`・利用者やチームの ID など）128 文字、`expires_at` 64 文字（2026-12-04）、見出し 80 文字（2026-12-07）。1 つの記憶の行が、どの項目を上限まで使っても D1 の SQL 文の上限に収まるように決めた値で、全項目を上限まで使った記憶を書き出して空の D1 に戻せることを `tests/test_service_worker.sh` が確かめる（95,833 バイト）。記憶に列を足す・上限を上げるときは、このテストの記憶にもその項目を上限まで入れて通ることを確かめる。一覧は [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「項目の長さの上限」
 - 記憶に見出し（`headline`）を持たせる（2026-12-07）。記憶 1 件ごとの 1 行で、「何についての記憶か」と「どんなときに要るか」を書き、答えは書かない（注入を「見出し＋ID の索引」にするための準備。答えが見出しにあると本文が読まれない）。値は前後の空白を除いて 1〜80 文字の 1 行。todo 以外の `POST /store`・`/batch` の保存・`key` での上書きと、todo 以外の記憶の本文の値を変える `PATCH` では必須（無ければ 422。テストのための逃げ道は作らない）、todo・本文を変えない `PATCH` では任意。`/import`・`/projects/{project_id}/import` は見出しの無い記憶もそのまま入れ、不正な見出しだけを落として `headline_dropped` で知らせる。見出しは書き手が作る（スキル・サブエージェント・自動要約の要約役。`post-edit.sh` はファイル名から決まった形。Memory Service に LLM は入れない）。見出しの指示は自動要約のワーカーの `HEADLINE_INSTRUCTIONS` の 1 か所に置く。検索用の列には入れない（検索の順位を変えない。入れるなら [docs/EVAL_context.md](docs/EVAL_context.md) で前後を測る）。既存の記憶は `scripts/backfill-headlines.py` で付ける（plan → 人が確かめる → apply。先に `isac backup`）。設計は [docs/superpowers/specs/2026-12-07-memory-headline-design.md](docs/superpowers/specs/2026-12-07-memory-headline-design.md)
+- 記憶の注入は、既定で「見出し＋ID の索引」にする（`context_mode`。`~/.isac/config.yaml` の `context_mode: index|summary`、環境変数 `ISAC_CONTEXT_MODE` が設定より優先、知らない値は `index`。2026-12-09）。ただし索引にするのは、プロジェクトが索引の用意をしているときだけ（Stop のフック `on-stop-memory-report.sh` の登録が `.claude/settings.json` か `settings.local.json` に、`Bash(isac-memory-report:*)` の許可がそのどちらかか本人の `settings.json` にあり、`isac-memory-report` が呼べる（`PATH` か `~/.local/bin`）。フックと許可は `isac init` が書く。プロジェクトの settings と本人の settings.json は別々に読み、プロジェクトが `HOME` で同じファイルでもフックを数える）。用意が無ければ（`isac update` だけでフックが新しくなり、`isac init` を流し直していないプロジェクト。`ISAC_CONTEXT_MODE=index` でも）`summary` と同じに動き、理由をフックのログに残す（そのまま索引にすると、発言ごとに許可の確認が出て、報告も確定しないため）。`summary` の指定はいつも勝つ。判定は `_memory_report.sh` の `isac_context_mode` の 1 か所で、`on-prompt.sh` と `on-session-start.sh` が使う。`isac update` は、索引を使うには各プロジェクトで `isac init` を流し直すよう知らせる。`/context` が選んだ記憶を見出しと ID だけで見せ、Claude が要る記憶を全文で読み、返答の前に `isac-memory-report --turn <印> use … skip … unread …` を呼ぶ（見せた ID はすべてどれかに入れる。報告は返答の文に書かず、ツールの呼び出し 1 行にする）。報告は Memory Service に送らず、手元（`~/.isac/state/memory-report/`）に ID・印・区分・時刻だけを残す（段階 1。管理画面で見る段階は別）。Stop のフック（`on-stop-memory-report.sh`）が報告を確かめ、無ければ 1 回だけ止めて書き足させる（止めたかは自分の `<印>.blocked` だけで決め、`stop_hook_active` は見ない。止めた後も無ければ `missing`）。Stop が来なかった発言（Esc で止めた）は、報告があれば次の発言の始めに `on-prompt.sh` が同じ確定をする（`_memory_report.sh` の `isac_report_finalize`）。報告が無ければ確定せず最新の印から外すだけ（待たせた発言で UserPromptSubmit が作業中に来ても、まだ書ける報告を `missing` にしないため）。確定した印への `isac-memory-report` は断り、確定していない印には最新でなくても書ける。同じセッションで `exclude_ids` に入れるのは、全文を読んだ記憶（報告の `use`・`skip`）と全文で見せた todo だけで、見出しだけで外した記憶は後の発言でまた索引に出てよい（`summary` では今までどおり、見せた記憶をすべて入れる）。索引が 0 件の発言と `isac status` の発言では報告を求めず、前の発言の印を消す。自動要約のワーカーの中では何もしない。強制の文は `scripts/trial-memory-report.py` で確かめて決めた。設計は [docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md](docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md)
 - NUL 文字（U+0000）は、すべての書き込みで、どの項目からも除く（JSON の本文を読む `readBody`）。列に入ると D1 の書き出しがその文字で文を切り、戻せなくなるため。ほかの制御文字は、これまでどおり `/store`・`/batch` の本文・要約・メタデータからだけ除く
 - todo は未完了の間は有効期限を付けない（完了にしてから30日）。以前は保存から30日で、未完了の todo が一覧から黙って消えていた
 - 決定（decision）と知見（knowledge）は有効期限で消さない。保存から1年で「要確認」の印を付け、使われるときに人が確かめる（以前は365日で期限切れになり、`/cleanup` で削除されていた）。作業中に古い・誤りと気づいた記憶は `POST /memory/{id}/feedback` で報告する

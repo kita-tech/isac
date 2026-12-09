@@ -146,14 +146,14 @@ get_remote_version() {
 }
 
 # グローバルインストール
-# ~/.local/bin に isac・isac-curl・isac-memory-url へのリンクを置く。
+# ~/.local/bin に isac・isac-curl・isac-memory-url・isac-memory-report へのリンクを置く。
 # Claude Code の Bash ツールは ~/.zshrc を読まないので、そこで PATH に足した ISAC の bin が見えない（スキルのコード例が使う
 # isac-curl・isac-memory-url が「command not found」になる）。~/.local/bin はネイティブインストールの Claude Code 本体の置き場所で、
 # Bash ツールの PATH に入っている。既にある実ファイル（リンクではないもの）は上書きしない
 link_commands_to_local_bin() {
     local dir="${ISAC_LOCAL_BIN_DIR:-$HOME/.local/bin}" name target
     mkdir -p "${dir}"
-    for name in isac isac-curl isac-memory-url; do
+    for name in isac isac-curl isac-memory-url isac-memory-report; do
         target="${ISAC_SOURCE_DIR}/bin/${name}"
         [ -f "${target}" ] || continue
         if [ -e "${dir}/${name}" ] && [ ! -L "${dir}/${name}" ]; then
@@ -162,7 +162,7 @@ link_commands_to_local_bin() {
         fi
         ln -sfn "${target}" "${dir}/${name}"
     done
-    echo -e "  Linked isac, isac-curl and isac-memory-url into ${dir}"
+    echo -e "  Linked isac, isac-curl, isac-memory-url and isac-memory-report into ${dir}"
 }
 
 # ISAC のソースの場所を ~/.isac/.source_dir に書き残す。
@@ -370,6 +370,11 @@ cmd_update() {
 
     echo ""
     echo -e "${GREEN}Update complete!${NC}"
+    # isac update はフックのファイルを新しくするだけで、プロジェクトの settings（Stop のフックの登録・isac-memory-report の許可）は
+    # 変えない。フック（isac_context_mode）は用意の無いプロジェクトで要約の注入を続けるので、索引を使うには init を流し直す
+    echo ""
+    echo -e "${YELLOW}記憶の索引（見出し＋ID の注入と、使った記憶の報告）を使うには、各プロジェクトで isac init をもう一度流してください。${NC}"
+    echo "  （Stop のフックと isac-memory-report の許可を settings に足します。それまでは今までどおり要約で注入します）"
 }
 
 # プロジェクト初期化
@@ -818,6 +823,7 @@ isac_permissions_json() {
             "Bash(isac-curl:*)",
             "Bash(isac-memory-url)",
             "Bash(isac-memory-url:*)",
+            "Bash(isac-memory-report:*)",
             "Bash(jq:*)",
             "Bash(grep:*)",
             "Bash(sed:*)",
@@ -941,7 +947,10 @@ isac_hooks_json() {
             ],
             UserPromptSubmit: [{hooks: [h("on-prompt.sh"; 10)]}],
             PostToolUse: [{matcher: "Edit|Write", hooks: [h("post-edit.sh"; 5)]}],
-            Stop: [{hooks: [h("on-auto-summary.sh stop"; 5)]}],
+            Stop: [
+                {hooks: [h("on-stop-memory-report.sh"; 5)]},
+                {hooks: [h("on-auto-summary.sh stop"; 5)]}
+            ],
             PreCompact: [{hooks: [h("on-auto-summary.sh pre-compact"; 5)]}],
             SessionEnd: [{hooks: [h("on-auto-summary.sh session-end"; 5)]}]
         }'

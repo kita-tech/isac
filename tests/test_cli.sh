@@ -531,6 +531,95 @@ else
 fi
 rm -rf "$MU_DIR"
 
+# isac-memory-report: 見せた記憶の取捨選択の報告を検査して手元に残す
+MR_DIR=$(mktemp -d)
+mr() { ISAC_GLOBAL_DIR="$MR_DIR" "$SCRIPT_DIR/bin/isac-memory-report" "$@"; }
+mr_files() { find "$MR_DIR/state/memory-report/turns" -name '*.report.json' 2>/dev/null | wc -l | tr -d ' '; }
+(ISAC_GLOBAL_DIR="$MR_DIR"; source "$SCRIPT_DIR/.claude/hooks/_memory_report.sh"; isac_report_save_turn sess1 abcd1234 proj m1 m2 m3)
+OUT=$(mr --turn abcd1234 use m1 skip m2 unread m3 2>&1); RC=$?
+RJ=$(cat "$MR_DIR/state/memory-report/turns/abcd1234.report.json" 2>/dev/null)
+if [ "$OUT" = "ok" ] && [ $RC -eq 0 ] && [ "$(printf '%s\n' "$RJ" | jq -c '[.status,.use,.skip,.unread]')" = '["reported",["m1"],["m2"],["m3"]]' ]; then
+    test_pass "isac-memory-report が検査を通った報告を reported で書く"
+else
+    test_fail "isac-memory-report（正常）" "$OUT rc=$RC $RJ"
+fi
+OUT=$(mr --turn abcd1234 unread m3 use m1 unread skip m2 2>&1); RC=$?
+if [ "$OUT" = "ok" ] && [ $RC -eq 0 ] && [ "$(jq -c '[.use,.skip,.unread]' "$MR_DIR/state/memory-report/turns/abcd1234.report.json")" = '[["m1"],["m2"],["m3"]]' ]; then
+    test_pass "isac-memory-report は区分の語を何度でも・どの順でも書け、2 回目の成功で上書きする"
+else
+    test_fail "isac-memory-report（順不同・上書き）" "$OUT rc=$RC"
+fi
+OUT=$(mr --turn abcd1234 use m1 m1 skip m2 unread m3 2>&1); RC=$?
+if [ "$OUT" = "ok" ] && [ "$(jq -c '.use' "$MR_DIR/state/memory-report/turns/abcd1234.report.json")" = '["m1"]' ]; then
+    test_pass "isac-memory-report は同じ区分の同じ ID を 1 回とみなす"
+else
+    test_fail "isac-memory-report（同じ区分の重複）" "$OUT"
+fi
+OUT=$(mr --turn abcd1234 use m1 m2 m3 skip unread 2>&1); RC=$?
+if [ "$OUT" = "ok" ] && [ "$(jq -c '[.use,.skip,.unread]' "$MR_DIR/state/memory-report/turns/abcd1234.report.json")" = '[["m1","m2","m3"],[],[]]' ]; then
+    test_pass "isac-memory-report は区分の後の ID が 0 個でもよい"
+else
+    test_fail "isac-memory-report（空の区分）" "$OUT"
+fi
+mr_expect_fail() { # 名前 期待する語（空でもよい）-- 引数...
+    local name="$1" want="$2"; shift 3
+    rm -f "$MR_DIR"/state/memory-report/turns/*.report.json
+    local out rc
+    out=$(mr "$@" 2>&1 >/dev/null); rc=$?
+    if [ $rc -eq 1 ] && [ "$(mr_files)" = "0" ] && printf '%s' "$out" | grep -qF -- "$want"; then
+        test_pass "isac-memory-report は誤りを断る（$name）"
+    else
+        test_fail "isac-memory-report（$name）" "rc=$rc files=$(mr_files) $out"
+    fi
+}
+mr_expect_fail "漏れ" "m3" -- --turn abcd1234 use m1 skip m2
+mr_expect_fail "漏れの案内" "どれかに入れて" -- --turn abcd1234 use m1 skip m2
+mr_expect_fail "索引に無い ID" "m9" -- --turn abcd1234 use m1 m9 skip m2 unread m3
+mr_expect_fail "2 つの区分" "m1" -- --turn abcd1234 use m1 skip m1 m2 unread m3
+mr_expect_fail "印が無い" "isac-memory-report --turn <印>" -- use m1
+mr_expect_fail "知らない印" "isac-memory-report --turn <印>" -- --turn ffff0000 use m1
+mr_expect_fail "形の悪い印" "isac-memory-report --turn <印>" -- --turn ../x use m1
+mr_expect_fail "形の悪い印の案内（短い）" "8 文字の小文字の 16 進" -- --turn abc use m1
+mr_expect_fail "形の悪い印の案内（長い）" "8 文字の小文字の 16 進" -- --turn abcd12345 use m1
+mr_expect_fail "形の悪い印の案内（大文字）" "8 文字の小文字の 16 進" -- --turn ABCD1234 use m1
+mr_expect_fail "知らない印の案内" "知らない印です" -- --turn ffff0000 use m1
+mr_expect_fail "区分より前の ID" "m1" -- --turn abcd1234 m1 use m2
+mr_expect_fail "知らない語" "used" -- --turn abcd1234 used m1
+mr_expect_fail "セミコロンの ID" "a;b" -- --turn abcd1234 use 'a;b' skip m1 m2 unread m3
+mr_expect_fail "空白の ID" "a b" -- --turn abcd1234 use "a b" skip m1 m2 unread m3
+mr_expect_fail "../ の ID" "../x" -- --turn abcd1234 use ../x skip m1 m2 unread m3
+mr_expect_fail "空文字の ID" "ID" -- --turn abcd1234 use "" skip m1 m2 unread m3
+OUT=$(mr --turn abcd1234 use m1 2>&1 >/dev/null)
+if printf '%s' "$OUT" | grep -qF "isac-memory-report --turn abcd1234 unread m1 m2 m3"; then
+    test_pass "isac-memory-report の誤りは、その印と全 ID を unread に入れた呼び方の例で終わる"
+else
+    test_fail "isac-memory-report（直し方の例）" "$OUT"
+fi
+# 確定した（.done がある）印には書かない（Stop のフックや次の発言が確定した後の報告で、確定した status を変えないように）
+(ISAC_GLOBAL_DIR="$MR_DIR"; source "$SCRIPT_DIR/.claude/hooks/_memory_report.sh"; isac_report_save_turn sess2 dddd0001 proj m1 m2; isac_report_write dddd0001 missing "" "" "")
+: > "$MR_DIR/state/memory-report/turns/dddd0001.done"
+OUT=$(mr --turn dddd0001 use m1 skip m2 2>&1); RC=$?
+if [ $RC -eq 1 ] && printf '%s' "$OUT" | grep -qF "この印はもう確定しています" \
+   && [ "$(jq -r '.status' "$MR_DIR/state/memory-report/turns/dddd0001.report.json")" = "missing" ]; then
+    test_pass "isac-memory-report は確定した印を断り（終了 1）、確定した報告を書き換えない"
+else
+    test_fail "isac-memory-report（確定した印）" "rc=$RC $OUT $(cat "$MR_DIR/state/memory-report/turns/dddd0001.report.json")"
+fi
+# 書けなかったときは、前の報告を消さずに残し、終了 1（一時ファイルの場所をディレクトリでふさいで書けなくする。
+# ディレクトリ自体は書けるので、書く前に前の報告を消すような作りなら、ここで報告が消えて落ちる）
+(ISAC_GLOBAL_DIR="$MR_DIR"; source "$SCRIPT_DIR/.claude/hooks/_memory_report.sh"; isac_report_save_turn sess3 eeee0001 proj m1 m2)
+mr --turn eeee0001 use m1 skip m2 > /dev/null 2>&1
+mkdir -p "$MR_DIR/state/memory-report/turns/eeee0001.report.json.tmp"
+OUT=$(mr --turn eeee0001 unread m1 m2 2>&1); RC=$?
+rmdir "$MR_DIR/state/memory-report/turns/eeee0001.report.json.tmp"
+if [ $RC -eq 1 ] && printf '%s' "$OUT" | grep -qF "書けませんでした" \
+   && [ "$(jq -c '[.use,.skip,.unread]' "$MR_DIR/state/memory-report/turns/eeee0001.report.json" 2>/dev/null)" = '[["m1"],["m2"],[]]' ]; then
+    test_pass "isac-memory-report は書けなければ終了 1 で、前の報告を残す"
+else
+    test_fail "isac-memory-report（書けないとき）" "rc=$RC $OUT $(cat "$MR_DIR/state/memory-report/turns/eeee0001.report.json" 2>&1)"
+fi
+rm -rf "$MR_DIR"
+
 # tests/_isolate.sh: テストを本人の設定から切り離す（本番に向けた MEMORY_SERVICE_URL・キーの環境変数・~/.isac を使わない）
 ISO_DIR=$(mktemp -d)
 OUT=$(env -u ISAC_TEST_URL MEMORY_SERVICE_URL=https://prod.example.dev ISAC_MEMORY_API_KEY=k NOTION_API_TOKEN=n CONTEXT7_API_KEY=c \
@@ -567,11 +656,19 @@ fi
 # リンクではない実ファイルは上書きしない
 LB_DIR=$(mktemp -d)
 printf 'my own isac\n' > "$LB_DIR/isac"
-ISAC_LOCAL_BIN_DIR="$LB_DIR" "$ISAC_CMD" update > /dev/null 2>&1
+UPDATE_OUT=$(ISAC_LOCAL_BIN_DIR="$LB_DIR" "$ISAC_CMD" update 2>&1)
+# isac update はフックを新しくするだけで、プロジェクトの settings（Stop のフック・isac-memory-report の許可）は変えない。
+# 記憶の索引を使うには、プロジェクトごとに isac init を流し直す（それまでは要約の注入のまま）と知らせる
+if printf '%s' "$UPDATE_OUT" | grep -qF "isac init" && printf '%s' "$UPDATE_OUT" | grep -qF "記憶の索引"; then
+    test_pass "isac update は、記憶の索引を使うにはプロジェクトごとに isac init を流し直すと知らせる"
+else
+    test_fail "isac update（isac init の案内）" "$UPDATE_OUT"
+fi
 if [ -L "$LB_DIR/isac-curl" ] && [ "$(readlink "$LB_DIR/isac-curl")" = "$SCRIPT_DIR/bin/isac-curl" ] \
    && [ -L "$LB_DIR/isac-memory-url" ] && [ "$(readlink "$LB_DIR/isac-memory-url")" = "$SCRIPT_DIR/bin/isac-memory-url" ] && [ ! -L "$LB_DIR/isac" ] \
+   && [ -L "$LB_DIR/isac-memory-report" ] && [ "$(readlink "$LB_DIR/isac-memory-report")" = "$SCRIPT_DIR/bin/isac-memory-report" ] \
    && [ "$(cat "$LB_DIR/isac")" = "my own isac" ]; then
-    test_pass "isac update が ~/.local/bin に isac-curl と isac-memory-url のリンクを置き、既存の実ファイルは上書きしない"
+    test_pass "isac update が ~/.local/bin に isac-curl・isac-memory-url・isac-memory-report のリンクを置き、既存の実ファイルは上書きしない"
 else
     test_fail "~/.local/bin へのリンク" "$(ls -la "$LB_DIR")"
 fi
@@ -1227,10 +1324,17 @@ else
     test_fail "isac-memory-url の許可" "$(jq -c '.permissions.allow' .claude/settings.json)"
 fi
 
-# 12-13. 新規作成の settings.json に、自動要約のフック（Stop / PreCompact / SessionEnd / SessionStart）が入る
+if jq -e '.permissions.allow | index("Bash(isac-memory-report:*)")' .claude/settings.json >/dev/null 2>&1; then
+    test_pass "settings.json に isac-memory-report の許可が配布される"
+else
+    test_fail "isac-memory-report の許可" "$(jq -c '.permissions.allow' .claude/settings.json)"
+fi
+
+# 12-13. 新規作成の settings.json に、自動要約のフック（Stop / PreCompact / SessionEnd / SessionStart）が入る。
+#        Stop は記憶の報告の確認（on-stop-memory-report.sh）が on-auto-summary.sh stop より前
 ISAC_HOOK='"$CLAUDE_PROJECT_DIR"/.claude/hooks/'
 HOOKS_OK=$(jq -r --arg p "$ISAC_HOOK" '[
-    (.hooks.Stop[].hooks[].command == ($p + "on-auto-summary.sh stop")),
+    ([.hooks.Stop[].hooks[].command] == [($p + "on-stop-memory-report.sh"), ($p + "on-auto-summary.sh stop")]),
     (.hooks.PreCompact[].hooks[].command == ($p + "on-auto-summary.sh pre-compact")),
     (.hooks.SessionEnd[].hooks[].command == ($p + "on-auto-summary.sh session-end")),
     ([.hooks.SessionStart[].hooks[].command] | index($p + "on-auto-summary.sh session-start") != null),
@@ -1242,6 +1346,14 @@ else
     test_fail "自動要約のフックの登録" "$(jq -c .hooks .claude/settings.json)"
 fi
 
+# 12-13b. ISAC 自体のリポジトリの .claude/settings.json の Stop も、isac init が作るものと同じ並び
+REPO_STOP=$(jq -c '[.hooks.Stop[].hooks[] | [.command, .timeout]]' "$SCRIPT_DIR/.claude/settings.json" 2>/dev/null)
+if [ "$REPO_STOP" = '[["\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-stop-memory-report.sh",5],["\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh stop",5]]' ]; then
+    test_pass "リポジトリの settings.json の Stop に on-stop-memory-report.sh が on-auto-summary.sh stop より前に入る（timeout 5）"
+else
+    test_fail "リポジトリの settings.json の Stop" "$REPO_STOP"
+fi
+
 # 12-14. 既存の settings.json には、足りない ISAC のフックだけを追記する。ユーザー独自のフックと並びは保ち、
 #        廃止した on-stop.sh の登録だけを取り除く。2 回目は書き換えない
 jq --arg p "$ISAC_HOOK" '.hooks = {
@@ -1251,7 +1363,7 @@ jq --arg p "$ISAC_HOOK" '.hooks = {
 OUTPUT=$("$ISAC_CMD" init --yes 2>&1)
 STOP_CMDS=$(jq -c '[.hooks.Stop[].hooks[].command]' .claude/settings.json)
 START_CMDS=$(jq -c '[.hooks.SessionStart[].hooks[].command]' .claude/settings.json)
-if [ "$STOP_CMDS" = '["my-stop.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh stop"]' ] \
+if [ "$STOP_CMDS" = '["my-stop.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-stop-memory-report.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh stop"]' ] \
    && [ "$START_CMDS" = '["keep.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-session-start.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh session-start"]' ] \
    && echo "$OUTPUT" | grep -q "Merged ISAC hooks"; then
     test_pass "再 init で足りないフックだけを追記し、独自のフックを保ち、on-stop.sh を取り除く"

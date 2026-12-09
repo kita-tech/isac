@@ -7,10 +7,17 @@
 #   2. ISACアップデート通知（キャッシュのみ参照、git fetch禁止）
 #   3. 現在のプロジェクトID
 #
+# 記憶の報告の決まり（注入の形が index で、Memory Service につながるときだけ出す）:
+#   索引で見せた記憶の取捨選択を isac-memory-report で報告する決まり（鉄則・順番・言い訳と現実の表・赤信号）。
+#   注入の形は on-prompt.sh と同じ isac_context_mode（_memory_report.sh）で決める。summary のとき（設定した・プロジェクトが
+#   索引の用意をしていない）・Memory Service につながらないときは出さない（on-prompt.sh が索引を出さないため）
+#
 # あと片付け（表示はしない）:
 #   - 入力（stdin の JSON）の source が compact・clear・startup のとき、そのセッションの「注入済みの記憶の覚え書き」
 #     （~/.isac/state/context-injected/<session_id>。on-prompt.sh が書く）を消して、数え直す。resume は消さない
 #   - 最後に書き換えてから 7 日を超えた覚え書きを消す（find -mtime +7。実際には 8 日以上たったもの）
+#   - 記憶の報告の状態（~/.isac/state/memory-report/。on-prompt.sh・isac-memory-report・on-stop-memory-report.sh が書く）も、
+#     同じく 7 日を超えたものを消す
 #
 # パフォーマンス制約:
 #   - git fetch は絶対に実行しない
@@ -44,6 +51,14 @@ else
     isac_injected_reset() { return 0; }
     isac_injected_prune() { return 0; }
 fi
+if [ -f "${_ISAC_HOOK_DIR}/_memory_report.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_memory_report.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh"
+else
+    isac_report_prune() { return 0; }
+    isac_context_mode() { ISAC_CONTEXT_MODE_RESOLVED="summary"; ISAC_CONTEXT_MODE_REASON="no_memory_report_lib"; }
+fi
 source "${SCRIPT_DIR}/_log.sh"
 
 # 入力（SessionStart の JSON）を読む。端末でなければ読むが、閉じない入力でも 1 秒で諦める（フックを止めない）
@@ -55,6 +70,7 @@ case "${SESSION_SOURCE}" in
     compact|clear|startup) isac_injected_reset "${SESSION_ID}" || true ;;
 esac
 isac_injected_prune || true
+isac_report_prune || true
 
 # グローバル設定からMemory URLを取得
 if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
@@ -234,6 +250,60 @@ if [ "${MEMORY_STATUS}" = "ok" ] && [ "${ISAC_SKIP_BACKUP:-}" != "1" ]; then
     if [ "${BACKUP_ENABLED}" != "false" ] && [ -f "${BACKUP_SCRIPT}" ] && command -v python3 > /dev/null 2>&1; then
         nohup python3 "${BACKUP_SCRIPT}" --if-older-than-hours 24 --quiet < /dev/null > /dev/null 2>&1 &
     fi
+fi
+
+# ========================================
+# 6. 記憶の索引の決まり（注入の形が index で、Memory Service につながるときだけ）
+#    発言ごとの注入（on-prompt.sh）は鉄則の 1 行と呼び方だけにして小さく保ち、長い決まりはセッションの始めに 1 回だけ出す
+#    （startup・resume・compact・clear のどれでも出る）。文面は claude -p で確かめて決めた
+#    （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「書き方の確かめ方」の結果）
+# ========================================
+#    注入の形は on-prompt.sh と同じ isac_context_mode で決める（プロジェクトが索引の用意をしていなければ summary）
+isac_context_mode
+CONTEXT_MODE="${ISAC_CONTEXT_MODE_RESOLVED:-summary}"
+if [ "${CONTEXT_MODE}" != "index" ] && [ "${ISAC_CONTEXT_MODE_REASON:-}" != "configured" ]; then
+    isac_log "on-session-start" "MODE summary reason=${ISAC_CONTEXT_MODE_REASON:-unknown}"
+fi
+
+print_report_rules() {
+    cat <<'RULES'
+
+## 📇 ISAC: 記憶の索引と報告の決まり
+発言ごとに「📇 記憶の索引」（今の発言に関係しうる記憶の見出しと ID）と、その発言の印（--turn の値）が出ることがある。出た発言では、次の鉄則を守る。
+
+```
+索引が出た発言では、isac-memory-report を呼ぶまで、返答も作業も始めない
+```
+
+順番: ① 見出しを見て要りそうな記憶を選ぶ → ② 選んだ記憶は索引の下の isac-curl で全文を読む（?turn=<印> を付けたまま）
+→ ③ isac-memory-report --turn <印> で、索引の ID をすべて use・skip・unread のどれか 1 つに入れて呼ぶ（ok と出れば済み）→ ④ 返答・作業を始める
+
+- use=読んで使った・skip=読んだが使わなかった・unread=見出しだけで外した
+- 要る記憶が 1 つも無くても呼ぶ（全部 unread）。報告は、記憶がどれだけ役に立っているかを数えるためにある
+- 呼ぶのはツールの 1 行だけ。返答の文に報告を書かない。誤りが出たら、メッセージのとおり直して呼び直す
+- 印は発言ごとに変わる。その発言の索引に書いてある印を使う
+- 呼ばずに終えると、Stop のフックに止められて書き足すことになる（「後付け」として数えられ、失敗の扱い）
+
+### 言い訳と現実
+
+| 言い訳 | 現実 |
+|---|---|
+| 「作業の指示だから、まず git やファイルを見てから」 | 作業の最初の 1 手より前に呼ぶ。後に回した発言だけが報告を落としている |
+| 「索引の記憶は今の依頼と関係ない」 | 関係ないと見たこと自体が報告の中身。全部 unread で 1 回呼べば済む |
+| 「作業が止まった・質問を返すだけの発言だから」 | 返答の中身に関係なく、索引が出た発言は呼ぶ。確認を返す発言でも同じ |
+| 「先に答えて、最後に報告する」 | 鉄則は「呼ぶまで始めない」。最後に回すと忘れ、止められて後付けになる |
+
+### 赤信号（どれかに気づいたら、その場で isac-memory-report を呼ぶ）
+
+- 索引が出ているのに、最初のツールが isac-memory-report でも、索引の記憶の全文の読み取り（isac-curl）でもない
+- git・テスト・ファイルの読み取りなど、作業のコマンドから始めようとしている
+- 許可されない・情報が足りないなどで作業が止まり、そのまま返答を書こうとしている
+- 「この発言は軽い・続きの作業だから」で報告を省こうとしている
+RULES
+}
+
+if [ "${CONTEXT_MODE}" = "index" ] && [ "${MEMORY_STATUS}" = "ok" ]; then
+    print_report_rules
 fi
 
 isac_log "on-session-start" "OK project=${PROJECT_ID:-none} memory=$MEMORY_STATUS update=$UPDATE_STATUS"
