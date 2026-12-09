@@ -112,7 +112,7 @@ bash tests/test_web.sh
 そのため **CLI テストは全体を一時 HOME で実行する**（冒頭で `HOME` を `mktemp -d` に差し替え、そこに `isac install` してから各テストを流す）。
 テストしているブランチの内容が自分の環境に配られることはない。最後のテスト21で、実 HOME の配布物が変更されていないことを確かめる。
 
-スキルの frontmatter も見る。ISAC のスキル（`.claude/skills/isac-*`）と管理画面の開発用のスキル（`web/.claude/skills/*`）の description が、いつ使うか（「〜ときに使う」）とユーザーの言い回しを含み、YAML で途中で切れないこと。開発用のスキルは、加えて名前がフォルダ名と同じで `isac-` で始まらず、description に手順の要約（brainstorming・撮る）が無いこと。
+スキルの frontmatter も見る。ISAC のスキル（`.claude/skills/isac-*`）と開発用のスキル（`.claude/skills/` の `isac-` で始まらないもの。例 `fixing-web-ui`）の description が、いつ使うか（「〜ときに使う」）とユーザーの言い回しを含み、YAML で途中で切れないこと。開発用のスキルは、加えて名前がフォルダ名と同じで `isac-` で始まらず、description に手順の要約（brainstorming・撮る）が無いこと。テスト19 で、`isac install`・`update` が `~/.isac/skills/` に配るのが `isac-` で始まるスキルだけであること（以前に配った開発用のスキルが update で消えること）も確かめる。
 
 テスト20は、ステータスライン（`statusline/statusline-command.sh`）を直接動かして、自動要約の表示（`[Summary:ON|OFF]`。フック `on-auto-summary.sh` と同じ判定になること）と Git のブランチの表示を確かめる。
 

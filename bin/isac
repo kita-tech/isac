@@ -202,9 +202,10 @@ cmd_install() {
     echo -e "${GREEN}[3/7] Installing skills...${NC}"
     mkdir -p "${ISAC_GLOBAL_DIR}/skills"
     if [ -d "${ISAC_SOURCE_DIR}/.claude/skills" ]; then
-        # 既存のスキルを削除して再コピー
+        # 既存のスキルを削除して再コピー。配るのは isac- で始まるスキルだけ
+        # （isac- で始まらない fixing-web-ui などは ISAC 自体の開発用で、ほかのプロジェクトに配らない）
         rm -rf "${ISAC_GLOBAL_DIR}/skills/"*
-        cp -rf "${ISAC_SOURCE_DIR}/.claude/skills/"* "${ISAC_GLOBAL_DIR}/skills/" 2>/dev/null || true
+        cp -rf "${ISAC_SOURCE_DIR}/.claude/skills/"isac-* "${ISAC_GLOBAL_DIR}/skills/" 2>/dev/null || true
         echo -e "  Copied skills to ${ISAC_GLOBAL_DIR}/skills/"
     else
         echo -e "${YELLOW}  Warning: Source skills not found${NC}"
@@ -323,8 +324,9 @@ cmd_update() {
     # Skills 更新（ディレクトリ構造）
     echo -e "${GREEN}[2/5] Updating skills...${NC}"
     if [ -d "${ISAC_SOURCE_DIR}/.claude/skills" ]; then
+        # 配るのは isac- で始まるスキルだけ（開発用のスキルは配らない。以前に配った物は rm で消える）
         rm -rf "${ISAC_GLOBAL_DIR}/skills/"*
-        cp -rf "${ISAC_SOURCE_DIR}/.claude/skills/"* "${ISAC_GLOBAL_DIR}/skills/" 2>/dev/null || true
+        cp -rf "${ISAC_SOURCE_DIR}/.claude/skills/"isac-* "${ISAC_GLOBAL_DIR}/skills/" 2>/dev/null || true
         echo -e "  Updated skills in ~/.isac/skills/"
     fi
 

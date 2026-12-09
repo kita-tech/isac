@@ -123,11 +123,11 @@ isac/
 │   │   ├── post-edit.sh         # 記憶保存（編集の記録。見出しはファイル名から決まった形で作る）
 │   │   ├── resolve-project.sh   # プロジェクトID解決
 │   │   └── sensitive-filter.sh  # 機密情報フィルター
-│   ├── skills/            # Skill 定義
+│   ├── skills/            # Skill 定義（isac- で始まるものを配る。isac- で始まらない fixing-web-ui＝管理画面を開いて画面を見ながら直す、は ISAC 自体の開発用で配らない）
 │   ├── agents/            # サブエージェント定義
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-pr-review-issues.js）
 ├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
-├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）・.claude/skills/（管理画面の開発用のスキル。fixing-web-ui＝画面を見ながら直す。配らない）・dev.sh（手元での起動。isac web から呼ばれる）・envs/（local のつなぐ先の値。git の管理外）・scripts/（練習用の Memory Service に見本を入れる seed-dev.ts）。起動・デプロイは web/README.md
+├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）・dev.sh（手元での起動。isac web から呼ばれる）・envs/（local のつなぐ先の値。git の管理外）・scripts/（練習用の Memory Service に見本を入れる seed-dev.ts）。起動・デプロイは web/README.md
 ├── .github/workflows/     # GitHub Actions（test.yml: PR と main への push でテストを流す。deploy.yml: v* のタグで Cloudflare に本番をデプロイ。docs/TEAM_SHARING.md 6.8）
 ├── templates/             # プロジェクトテンプレート
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
@@ -276,7 +276,7 @@ URL は **`isac-memory-url`** で取る（スキルは `MEMORY_URL=$(isac-memory
 
 ISACのスキルは必ず `isac-` プレフィックスを付けること（他のコマンドとの競合回避）。
 
-`web/.claude/skills/` に置くスキル（例 `fixing-web-ui`）は、ISAC 自体の開発にだけ使う開発用のスキルで、ISAC のスキルではない。`isac-` を付けず、`isac install`・`update` でもほかのプロジェクトに配らない（`.claude/skills/` の外なので、コピーの対象にならない）。Claude Code は `web/` の下のファイルに触れたときに読み込む。description の形は ISAC のスキルと同じで、名前がフォルダ名と同じこと、description に手順の要約が無いことと合わせて `tests/test_cli.sh` が検査する。
+`.claude/skills/` の `isac-` で始まらないスキル（例 `fixing-web-ui`。管理画面を起動して Chrome 連携のタブで開き、画面を見ながら直す）は、ISAC 自体の開発にだけ使う開発用のスキルで、ISAC のスキルではない。`isac-` を付けず、`isac install`・`update` でもほかのプロジェクトに配らない（コピーするのは `isac-*` だけ。以前に配った物は update で消える）。ルートに置くのは、セッションの始めからスキルの一覧に出すため（2026-12-09 まで `web/.claude/skills/` に置いていたが、`web/` の下のファイルに触れるまで一覧に出ず、「管理画面を起動して」で選ばれなかった。設計は [docs/superpowers/specs/2026-12-09-web-ui-open-in-chrome-design.md](docs/superpowers/specs/2026-12-09-web-ui-open-in-chrome-design.md)）。description の形は ISAC のスキルと同じで、名前がフォルダ名と同じこと、description に手順の要約が無いこと、配るのが `isac-*` だけであることと合わせて `tests/test_cli.sh` が検査する。
 
 設計・計画・実装・コードレビューは ISAC のスキルではなく（PR の徹底レビューだけは `/isac-pr-review`）、Superpowers（brainstorming・writing-plans・subagent-driven-development・requesting-code-review など）と組み込みの `/code-review` を使う（2026-12-05 に、これらと重なっていた `/isac-autopilot`・`/isac-review`・`/isac-code-review`・旧 `/isac-pr-review`・`/isac-notion-design` を廃止し、`/isac-pr-review-v2` を `/isac-pr-review` に改名した。設計は [docs/superpowers/specs/2026-12-05-skill-cleanup-design.md](docs/superpowers/specs/2026-12-05-skill-cleanup-design.md)）。
 
