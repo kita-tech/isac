@@ -1637,6 +1637,174 @@ echo "project_id: isac" > "$TEST_DIR/.isac.yaml"
 echo ""
 
 # ========================================
+# Stop のフック（on-stop-memory-report.sh。docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「3. Stop のフック」）のテスト
+# （Memory Service は使わない。状態は _memory_report.sh の関数で用意する）
+# ========================================
+echo "----------------------------------------"
+echo "Stop の報告の確認（on-stop-memory-report.sh）テスト"
+echo "----------------------------------------"
+
+SR_HOME="$TEST_DIR/stop-report-home"
+SR_DIR="$SR_HOME/state/memory-report"
+SR_INJ="$SR_HOME/state/context-injected"
+sr_fn() { ISAC_GLOBAL_DIR="$SR_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
+# $1: 入力の JSON（"-" なら空の入力）。標準出力と、最後の行に rc=<終了コード> を出す
+sr_hook() {
+    if [ "$1" = "-" ]; then
+        ISAC_GLOBAL_DIR="$SR_HOME" bash "$HOOKS_DIR/on-stop-memory-report.sh" < /dev/null 2>/dev/null; echo "rc=$?"
+    else
+        printf '%s\n' "$1" | ISAC_GLOBAL_DIR="$SR_HOME" bash "$HOOKS_DIR/on-stop-memory-report.sh" 2>/dev/null; echo "rc=$?"
+    fi
+}
+sr_status() { jq -r '.status' "$SR_DIR/turns/$1.report.json" 2>/dev/null; }
+sr_ok() { echo -e "${GREEN}✓ PASS${NC}: $1"; PASSED=$((PASSED + 1)); }
+sr_ng() { echo -e "${RED}✗ FAIL${NC}: $1"; FAILED=$((FAILED + 1)); }
+
+# 1 行目: 最新の印が無い → 何もしない
+OUTPUT=$(sr_hook '{"session_id":"sr0","stop_hook_active":false}')
+assert_equals "rc=0" "$OUTPUT" "Stop: 最新の印が無ければ何も出さず 0"
+[ ! -d "$SR_DIR/turns" ] && sr_ok "Stop: 最新の印が無ければ状態を作らない" || sr_ng "Stop: 印が無いのに状態ができた: $(ls -R "$SR_DIR")"
+
+# 2 行目: 報告あり・.blocked なし → reported のまま確定
+sr_fn isac_report_save_turn sr1 a0000001 isac m1 m2 m3 > /dev/null
+sr_fn isac_report_write a0000001 reported "m1" "m2" "m3" > /dev/null
+OUTPUT=$(sr_hook '{"session_id":"sr1","stop_hook_active":false}')
+assert_equals "rc=0" "$OUTPUT" "Stop: 報告があれば止めない（何も出さない）"
+assert_equals "reported" "$(sr_status a0000001)" "Stop: 報告があり止めていなければ status は reported のまま"
+[ -f "$SR_DIR/turns/a0000001.done" ] && sr_ok "Stop: reported で確定すると .done ができる" || sr_ng "Stop: reported の .done が無い"
+assert_equals "m1,m2" "$(grep -E '^m[0-9]$' "$SR_INJ/sr1" 2>/dev/null | sort | paste -sd, -)" "Stop: 確定すると use・skip の ID を注入の覚え書きに足し、unread は足さない"
+RC=$(sr_fn isac_report_latest sr1 > /dev/null; echo $?)
+assert_equals "1" "$RC" "Stop: 確定すると最新の印が消える"
+# 確定した後にもう一度 Stop が来ても何もしない
+OUTPUT=$(sr_hook '{"session_id":"sr1","stop_hook_active":false}')
+assert_equals "rc=0" "$OUTPUT" "Stop: 確定した後の Stop は何も出さない"
+assert_equals "2" "$(wc -l < "$SR_INJ/sr1" | tr -d ' ')" "Stop: 確定した後の Stop は注入の覚え書きを足さない"
+assert_equals "reported" "$(sr_status a0000001)" "Stop: 確定した後の Stop は status を変えない"
+# stop_hook_active が true でも、報告があれば reported（別のフックが止めた後の 2 回目）
+sr_fn isac_report_save_turn sr1b a0000011 isac m1 > /dev/null
+sr_fn isac_report_write a0000011 reported "m1" "" "" > /dev/null
+OUTPUT=$(sr_hook '{"session_id":"sr1b","stop_hook_active":true}')
+assert_equals "rc=0" "$OUTPUT" "Stop: stop_hook_active が true でも報告があれば止めない"
+assert_equals "reported" "$(sr_status a0000011)" "Stop: stop_hook_active が true でも、自分が止めていなければ reported"
+
+# 4 行目: 報告なし・.blocked なし・stop_hook_active false → .blocked を作り block を出す
+sr_fn isac_report_save_turn sr2 b0000002 isac m7 m8 > /dev/null
+OUTPUT=$(sr_hook '{"session_id":"sr2","stop_hook_active":false}')
+assert_contains "$OUTPUT" "rc=0" "Stop: 止めるときも 0 で終わる"
+BLOCK_JSON=$(printf '%s\n' "$OUTPUT" | grep -v '^rc=')
+printf '%s\n' "$BLOCK_JSON" | jq -e '.decision == "block"' > /dev/null 2>&1 && sr_ok "Stop: 報告が無ければ decision: block の JSON を出す" || sr_ng "Stop: block の JSON でない: $BLOCK_JSON"
+REASON=$(printf '%s\n' "$BLOCK_JSON" | jq -r '.reason // ""' 2>/dev/null)
+assert_contains "$REASON" "b0000002" "Stop: block の reason に印が入る"
+assert_contains "$REASON" "m7" "Stop: block の reason に索引の ID が入る（1 つ目）"
+assert_contains "$REASON" "m8" "Stop: block の reason に索引の ID が入る（2 つ目）"
+assert_contains "$REASON" "isac-memory-report --turn b0000002" "Stop: block の reason に印を入れた呼び方が入る"
+assert_contains "$REASON" "報告がありません" "Stop: block の reason に報告が無いことが書いてある"
+[ -f "$SR_DIR/turns/b0000002.blocked" ] && sr_ok "Stop: 止めるときは .blocked を作る" || sr_ng "Stop: .blocked が無い"
+[ ! -f "$SR_DIR/turns/b0000002.done" ] && sr_ok "Stop: 止めたときはまだ確定しない（.done が無い）" || sr_ng "Stop: 止めたのに .done がある"
+assert_equals "b0000002" "$(sr_fn isac_report_latest sr2)" "Stop: 止めたときは最新の印を残す"
+# 3 行目: 止めた後に報告が書かれた → forced で確定
+sr_fn isac_report_write b0000002 reported "m7" "" "m8" > /dev/null
+OUTPUT=$(sr_hook '{"session_id":"sr2","stop_hook_active":true}')
+assert_equals "rc=0" "$OUTPUT" "Stop: 止めた後に報告があれば止めない"
+assert_equals "forced" "$(sr_status b0000002)" "Stop: 止めた後に書かれた報告は status を forced にする"
+assert_equals '[["m7"],[],["m8"]]' "$(jq -c '[.use,.skip,.unread]' "$SR_DIR/turns/b0000002.report.json" 2>/dev/null)" "Stop: forced にしても区分ごとの ID は保つ"
+[ -f "$SR_DIR/turns/b0000002.done" ] && sr_ok "Stop: forced で確定すると .done ができる" || sr_ng "Stop: forced の .done が無い"
+assert_equals "m7" "$(cat "$SR_INJ/sr2" 2>/dev/null | paste -sd, -)" "Stop: forced でも use・skip だけを注入の覚え書きに足す"
+RC=$(sr_fn isac_report_latest sr2 > /dev/null; echo $?)
+assert_equals "1" "$RC" "Stop: forced で確定すると最新の印が消える"
+# 3 行目（stop_hook_active が false で来ても .blocked があれば forced）
+sr_fn isac_report_save_turn sr2b b0000012 isac m1 > /dev/null
+: > "$SR_DIR/turns/b0000012.blocked"
+sr_fn isac_report_write b0000012 reported "" "m1" "" > /dev/null
+sr_hook '{"session_id":"sr2b","stop_hook_active":false}' > /dev/null
+assert_equals "forced" "$(sr_status b0000012)" "Stop: .blocked があれば stop_hook_active が false でも forced"
+
+# 5 行目: 報告なし・stop_hook_active true → missing で確定（止めない）
+sr_fn isac_report_save_turn sr3 c0000003 isac m4 m5 > /dev/null
+: > "$SR_DIR/turns/c0000003.blocked"
+OUTPUT=$(sr_hook '{"session_id":"sr3","stop_hook_active":true}')
+assert_equals "rc=0" "$OUTPUT" "Stop: 止めた後も報告が無ければ、もう止めない"
+assert_equals "missing" "$(sr_status c0000003)" "Stop: 止めた後も報告が無ければ status は missing"
+assert_equals '[[],[],[]]' "$(jq -c '[.use,.skip,.unread]' "$SR_DIR/turns/c0000003.report.json" 2>/dev/null)" "Stop: missing の報告は区分ごとの ID を持たない"
+[ -f "$SR_DIR/turns/c0000003.done" ] && sr_ok "Stop: missing で確定すると .done ができる" || sr_ng "Stop: missing の .done が無い"
+assert_file_not_exists "$SR_INJ/sr3" "Stop: missing では注入の覚え書きに何も足さない"
+RC=$(sr_fn isac_report_latest sr3 > /dev/null; echo $?)
+assert_equals "1" "$RC" "Stop: missing で確定すると最新の印が消える"
+# 5 行目（.blocked なしで stop_hook_active true = 別のフックが止めた後）→ 止めずに missing
+sr_fn isac_report_save_turn sr3b c0000013 isac m4 > /dev/null
+OUTPUT=$(sr_hook '{"session_id":"sr3b","stop_hook_active":true}')
+assert_equals "rc=0" "$OUTPUT" "Stop: 別のフックが止めた後の Stop では止めない"
+assert_equals "missing" "$(sr_status c0000013)" "Stop: 別のフックが止めた後の Stop で報告が無ければ missing"
+# .blocked があるのに stop_hook_active が false で来ても、2 回は止めない（missing）
+sr_fn isac_report_save_turn sr3c c0000023 isac m4 > /dev/null
+: > "$SR_DIR/turns/c0000023.blocked"
+OUTPUT=$(sr_hook '{"session_id":"sr3c","stop_hook_active":false}')
+assert_equals "rc=0" "$OUTPUT" "Stop: 一度止めた印では、stop_hook_active が false でも 2 回は止めない"
+assert_equals "missing" "$(sr_status c0000023)" "Stop: 一度止めた印で報告が無ければ missing"
+
+# 何もしない入力: ワーカーの中・空の入力・危険な session_id
+sr_fn isac_report_save_turn sr4 d0000004 isac m1 > /dev/null
+OUTPUT=$(printf '%s\n' '{"session_id":"sr4","stop_hook_active":false}' | ISAC_AUTO_SUMMARY_WORKER=1 ISAC_GLOBAL_DIR="$SR_HOME" bash "$HOOKS_DIR/on-stop-memory-report.sh" 2>/dev/null; echo "rc=$?")
+assert_equals "rc=0" "$OUTPUT" "Stop: 自動要約のワーカーの中では何もしない"
+[ ! -e "$SR_DIR/turns/d0000004.blocked" ] && [ ! -e "$SR_DIR/turns/d0000004.report.json" ] && sr_ok "Stop: ワーカーの中では状態に触れない" || sr_ng "Stop: ワーカーの中で状態が変わった"
+assert_equals "rc=0" "$(sr_hook -)" "Stop: 入力が空なら何もせず 0"
+assert_equals "rc=0" "$(sr_hook 'not json {')" "Stop: JSON でない入力なら何もせず 0"
+assert_equals "rc=0" "$(sr_hook '{"session_id":"../sr4","stop_hook_active":false}')" "Stop: 危険な session_id なら何もせず 0"
+assert_equals "rc=0" "$(sr_hook '{"session_id":"a b","stop_hook_active":false}')" "Stop: 空白を含む session_id なら何もせず 0"
+[ ! -e "$SR_DIR/turns/d0000004.blocked" ] && sr_ok "Stop: 何もしない入力では .blocked を作らない" || sr_ng "Stop: 何もしない入力で .blocked ができた"
+
+# すでに確定した（.done がある）印が最新に残っていても、もう一度は確定しない（最新の印だけを消す）
+sr_fn isac_report_save_turn sr8 a2220008 isac m1 > /dev/null
+sr_fn isac_report_write a2220008 reported "m1" "" "" > /dev/null
+: > "$SR_DIR/turns/a2220008.done"; : > "$SR_DIR/turns/a2220008.blocked"
+OUTPUT=$(sr_hook '{"session_id":"sr8","stop_hook_active":false}')
+assert_equals "rc=0" "$OUTPUT" "Stop: 確定済みの印では何も出さない"
+assert_equals "reported" "$(sr_status a2220008)" "Stop: 確定済みの印の status は変えない"
+assert_file_not_exists "$SR_INJ/sr8" "Stop: 確定済みの印では注入の覚え書きに足さない"
+RC=$(sr_fn isac_report_latest sr8 > /dev/null; echo $?)
+assert_equals "1" "$RC" "Stop: 確定済みの印は最新の印から外す"
+
+# 見せた ID の記録が無い（消えた）印 → 止めず、最新の印を空にする
+printf '%s\n' "e0000005" > "$SR_DIR/sessions/sr5"
+OUTPUT=$(sr_hook '{"session_id":"sr5","stop_hook_active":false}')
+assert_equals "rc=0" "$OUTPUT" "Stop: 見せた ID の記録が無い印では止めない"
+RC=$(sr_fn isac_report_latest sr5 > /dev/null; echo $?)
+assert_equals "1" "$RC" "Stop: 見せた ID の記録が無い印は最新の印から外す"
+
+# 状態のディレクトリが書けない → 0 で終わり、block を出さない
+if [ "$(id -u)" != "0" ]; then
+    sr_fn isac_report_save_turn sr6 f0000006 isac m1 > /dev/null
+    chmod 500 "$SR_DIR/turns"
+    OUTPUT=$(sr_hook '{"session_id":"sr6","stop_hook_active":false}')
+    chmod 700 "$SR_DIR/turns"
+    assert_equals "rc=0" "$OUTPUT" "Stop: 状態が書けなければ block を出さず 0 で終わる"
+    assert_file_not_exists "$SR_DIR/turns/f0000006.blocked" "Stop: 状態が書けないときは .blocked が無い"
+else
+    echo -e "${YELLOW}SKIP${NC}: root では chmod 500 のテストができない"
+fi
+
+# 時間: 2 回で 1 秒未満
+sr_fn isac_report_save_turn sr7 a1110007 isac m1 m2 > /dev/null
+T0=$(date +%s%N)
+sr_hook '{"session_id":"sr7","stop_hook_active":false}' > /dev/null
+sr_fn isac_report_write a1110007 reported "m1" "m2" "" > /dev/null
+sr_hook '{"session_id":"sr7","stop_hook_active":true}' > /dev/null
+T1=$(date +%s%N)
+MS=$(( (T1 - T0) / 1000000 ))
+[ "$MS" -lt 1000 ] && sr_ok "Stop: 2 回で ${MS} ms（1 秒未満）" || sr_ng "Stop: 遅い（2 回で ${MS} ms）"
+assert_equals "forced" "$(sr_status a1110007)" "Stop: 時間のテストの流れでも forced で確定する"
+
+# on-session-start.sh が古い報告の状態を消す（isac_report_prune）
+touch -d '8 days ago' "$SR_DIR/turns/a0000001.json" "$SR_DIR/turns/a0000001.done"
+(cd "$TEST_DIR" && printf '%s\n' '{"session_id":"sr-start","source":"resume"}' | ISAC_GLOBAL_DIR="$SR_HOME" ISAC_SKIP_UPDATE_CHECK=1 bash "$HOOKS_DIR/on-session-start.sh" > /dev/null 2>&1)
+assert_file_not_exists "$SR_DIR/turns/a0000001.json" "Stop: on-session-start.sh が 8 日前の報告の状態を消す"
+assert_file_not_exists "$SR_DIR/turns/a0000001.done" "Stop: on-session-start.sh が 8 日前の .done を消す"
+[ -e "$SR_DIR/turns/b0000002.json" ] && sr_ok "Stop: on-session-start.sh は今日の報告の状態を残す" || sr_ng "Stop: on-session-start.sh が今日の状態を消した"
+rm -rf "$SR_HOME"
+
+echo ""
+
+# ========================================
 # memory-classifier.md のテスト
 # ========================================
 echo "----------------------------------------"

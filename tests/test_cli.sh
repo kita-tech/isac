@@ -1296,10 +1296,11 @@ else
     test_fail "isac-memory-report の許可" "$(jq -c '.permissions.allow' .claude/settings.json)"
 fi
 
-# 12-13. 新規作成の settings.json に、自動要約のフック（Stop / PreCompact / SessionEnd / SessionStart）が入る
+# 12-13. 新規作成の settings.json に、自動要約のフック（Stop / PreCompact / SessionEnd / SessionStart）が入る。
+#        Stop は記憶の報告の確認（on-stop-memory-report.sh）が on-auto-summary.sh stop より前
 ISAC_HOOK='"$CLAUDE_PROJECT_DIR"/.claude/hooks/'
 HOOKS_OK=$(jq -r --arg p "$ISAC_HOOK" '[
-    (.hooks.Stop[].hooks[].command == ($p + "on-auto-summary.sh stop")),
+    ([.hooks.Stop[].hooks[].command] == [($p + "on-stop-memory-report.sh"), ($p + "on-auto-summary.sh stop")]),
     (.hooks.PreCompact[].hooks[].command == ($p + "on-auto-summary.sh pre-compact")),
     (.hooks.SessionEnd[].hooks[].command == ($p + "on-auto-summary.sh session-end")),
     ([.hooks.SessionStart[].hooks[].command] | index($p + "on-auto-summary.sh session-start") != null),
@@ -1311,6 +1312,14 @@ else
     test_fail "自動要約のフックの登録" "$(jq -c .hooks .claude/settings.json)"
 fi
 
+# 12-13b. ISAC 自体のリポジトリの .claude/settings.json の Stop も、isac init が作るものと同じ並び
+REPO_STOP=$(jq -c '[.hooks.Stop[].hooks[] | [.command, .timeout]]' "$SCRIPT_DIR/.claude/settings.json" 2>/dev/null)
+if [ "$REPO_STOP" = '[["\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-stop-memory-report.sh",5],["\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh stop",5]]' ]; then
+    test_pass "リポジトリの settings.json の Stop に on-stop-memory-report.sh が on-auto-summary.sh stop より前に入る（timeout 5）"
+else
+    test_fail "リポジトリの settings.json の Stop" "$REPO_STOP"
+fi
+
 # 12-14. 既存の settings.json には、足りない ISAC のフックだけを追記する。ユーザー独自のフックと並びは保ち、
 #        廃止した on-stop.sh の登録だけを取り除く。2 回目は書き換えない
 jq --arg p "$ISAC_HOOK" '.hooks = {
@@ -1320,7 +1329,7 @@ jq --arg p "$ISAC_HOOK" '.hooks = {
 OUTPUT=$("$ISAC_CMD" init --yes 2>&1)
 STOP_CMDS=$(jq -c '[.hooks.Stop[].hooks[].command]' .claude/settings.json)
 START_CMDS=$(jq -c '[.hooks.SessionStart[].hooks[].command]' .claude/settings.json)
-if [ "$STOP_CMDS" = '["my-stop.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh stop"]' ] \
+if [ "$STOP_CMDS" = '["my-stop.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-stop-memory-report.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh stop"]' ] \
    && [ "$START_CMDS" = '["keep.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-session-start.sh","\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-auto-summary.sh session-start"]' ] \
    && echo "$OUTPUT" | grep -q "Merged ISAC hooks"; then
     test_pass "再 init で足りないフックだけを追記し、独自のフックを保ち、on-stop.sh を取り除く"

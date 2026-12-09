@@ -942,7 +942,10 @@ isac_hooks_json() {
             ],
             UserPromptSubmit: [{hooks: [h("on-prompt.sh"; 10)]}],
             PostToolUse: [{matcher: "Edit|Write", hooks: [h("post-edit.sh"; 5)]}],
-            Stop: [{hooks: [h("on-auto-summary.sh stop"; 5)]}],
+            Stop: [
+                {hooks: [h("on-stop-memory-report.sh"; 5)]},
+                {hooks: [h("on-auto-summary.sh stop"; 5)]}
+            ],
             PreCompact: [{hooks: [h("on-auto-summary.sh pre-compact"; 5)]}],
             SessionEnd: [{hooks: [h("on-auto-summary.sh session-end"; 5)]}]
         }'

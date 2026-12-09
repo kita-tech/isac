@@ -11,6 +11,8 @@
 #   - 入力（stdin の JSON）の source が compact・clear・startup のとき、そのセッションの「注入済みの記憶の覚え書き」
 #     （~/.isac/state/context-injected/<session_id>。on-prompt.sh が書く）を消して、数え直す。resume は消さない
 #   - 最後に書き換えてから 7 日を超えた覚え書きを消す（find -mtime +7。実際には 8 日以上たったもの）
+#   - 記憶の報告の状態（~/.isac/state/memory-report/。on-prompt.sh・isac-memory-report・on-stop-memory-report.sh が書く）も、
+#     同じく 7 日を超えたものを消す
 #
 # パフォーマンス制約:
 #   - git fetch は絶対に実行しない
@@ -44,6 +46,13 @@ else
     isac_injected_reset() { return 0; }
     isac_injected_prune() { return 0; }
 fi
+if [ -f "${_ISAC_HOOK_DIR}/_memory_report.sh" ]; then
+    source "${_ISAC_HOOK_DIR}/_memory_report.sh"
+elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh" ]; then
+    source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh"
+else
+    isac_report_prune() { return 0; }
+fi
 source "${SCRIPT_DIR}/_log.sh"
 
 # 入力（SessionStart の JSON）を読む。端末でなければ読むが、閉じない入力でも 1 秒で諦める（フックを止めない）
@@ -55,6 +64,7 @@ case "${SESSION_SOURCE}" in
     compact|clear|startup) isac_injected_reset "${SESSION_ID}" || true ;;
 esac
 isac_injected_prune || true
+isac_report_prune || true
 
 # グローバル設定からMemory URLを取得
 if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
