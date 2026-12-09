@@ -16,6 +16,7 @@ Memory Service の記憶・ユーザーをブラウザで見る・管理する�
 | `dev --from-prod` | 練習用の Memory Service（本番の D1 の写し・使い捨て。本番には書かない） | 自分の本番のキーか、下の管理者キー | 管理画面を開発する人（手元の最新の画面を本物のデータで確かめる） |
 
 本番の記憶を画面で見るだけなら、デプロイした本番の管理画面を開く（`dev.sh` は使わない）。
+Claude Code に「管理画面を起動して」と頼むと、スキル `fixing-web-ui`（リポジトリのルートの `.claude/skills/`。ISAC のスキルではないので、ほかのプロジェクトには配らない）に沿って、起動して Claude in Chrome のタブでログインの画面まで開く。そこで直したい所を伝えると、画面を見ながら直す。作ったときの試験は [docs/superpowers/specs/2026-12-09-web-ui-fix-skill-tests.md](../docs/superpowers/specs/2026-12-09-web-ui-fix-skill-tests.md)。
 本番の Memory Service に直接つなぐ `prod` は廃止した（作りかけの画面が本番の記憶を書き換えうるため。`dev.sh prod` は案内を出して止まる）。
 
 **前提**: Node 24.22 以上か 26.12 以上（PATH に無ければ `~/.nvm/nvm.sh` を読み込む）と、依存（初回だけ。`dev.sh` は勝手に入れない）:
@@ -124,7 +125,6 @@ POST は Origin が自分と同じときだけ受け付ける。
 - `e2e/` — 通しのテスト（Playwright）。`playwright.config.ts` が設定
 - `dev.sh` — 手元での起動（`local`・`dev`・`dev --from-prod`。上の「ローカルでの起動」）。`envs/` は `local` のつなぐ先の値の置き場（git の管理外）
 - `scripts/seed-dev.ts` — `dev` の練習用の Memory Service に見本を入れる（とテスト）
-- `.claude/skills/fixing-web-ui/` — 管理画面を画面を見ながら直すときのスキル（Claude Code が `web/` のファイルに触れたときに読み込む。ISAC のスキルではないので、ほかのプロジェクトには配らない）。作ったときの試験は [docs/superpowers/specs/2026-12-09-web-ui-fix-skill-tests.md](../docs/superpowers/specs/2026-12-09-web-ui-fix-skill-tests.md)
 
 ## テスト
 

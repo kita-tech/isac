@@ -662,7 +662,7 @@ else
 fi
 rm -rf "$DESC_TMP"
 
-# web の開発用スキル（web/.claude/skills）は ISAC のスキルではない（isac- を付けない・配らない）。
+# 開発用スキル（.claude/skills の isac- で始まらないもの。例 fixing-web-ui）は ISAC のスキルではない（isac- を付けない・配らない）。
 # frontmatter は isac スキルと同じ形で、name はフォルダ名と同じ。description に手順の要約を書かない
 # （要約を書くと本文を読まずに要約だけで動くため。brainstorming・撮る・スクリーンショットの語で見る）
 bad_web_skills() {
