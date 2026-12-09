@@ -34,6 +34,9 @@ isac_test_isolate "$TEST_DIR"
 # （CLAUDE_CONFIG_DIR）で決まる。流す人の環境から切り離し、シナリオ4 で用意したプロジェクトを明示して渡す
 unset CLAUDE_PROJECT_DIR ISAC_CONTEXT_MODE
 export CLAUDE_CONFIG_DIR="$TEST_DIR/claude-user"
+# 索引の用意には isac-memory-report が呼べることも要る。流す人の PATH に無くても流れるように、そのコマンドだけを PATH に足す
+mkdir -p "$TEST_DIR/cmd-bin" && ln -s "$SCRIPT_DIR/bin/isac-memory-report" "$TEST_DIR/cmd-bin/isac-memory-report"
+export PATH="$TEST_DIR/cmd-bin:$PATH"
 
 cleanup() {
     rm -rf "$TEST_DIR"

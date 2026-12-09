@@ -13,7 +13,7 @@
 # 注入の形（index か summary）は isac_context_mode が 1 か所で決める（on-prompt.sh・on-session-start.sh が使う）。
 #
 # どの関数も、失敗してもフックを止めない（常に 0 を返す）。ただし latest・turn_ids・read は無いときに 1、
-# write は書けなかったときに 1、project_ready は用意が無いときに 1 を返す。
+# write は書けなかったときに 1、save_turn は同じ印がすでにあるときに 1、project_ready は用意が無いときに 1 を返す。
 # 印は ^[0-9a-f]{8}$、セッション ID と記憶の ID は _injected.sh と同じ ^[A-Za-z0-9_-]{1,128}$、status は reported|forced|missing。
 # macOS の bash 3.2 でも動くように、連想配列・mapfile・${var,,} は使わない。
 
@@ -33,9 +33,11 @@ isac_report_new_turn() {
     return 0
 }
 
-# 見せた記憶の ID を turns/<印>.json に書き、sessions/<セッション ID> に最新の印を書く。形に合わない ID・印・セッションは書かない
+# 見せた記憶の ID を turns/<印>.json に書き、sessions/<セッション ID> に最新の印を書く。形に合わない ID・印・セッションは書かない。
+# 同じ印の turns/<印>.json がすでにあれば（ほかの発言の印とぶつかった）、上書きせず最新の印も変えずに 1 を返す（呼ぶ側が印を作り直す）。
+# ファイルは noclobber（O_EXCL）で作るので、同時に 2 つが同じ印を作っても片方だけが書く
 isac_report_save_turn() {
-    local sid="${1:-}" turn="${2:-}" pid="${3:-}" d id ids=""
+    local sid="${1:-}" turn="${2:-}" pid="${3:-}" d id ids="" rc=0
     shift 3 2>/dev/null || shift "$#" 2>/dev/null || true
     [[ "${sid}" =~ ${_ISAC_REPORT_ID_RE} ]] || return 0
     [[ "${turn}" =~ ${_ISAC_REPORT_TURN_RE} ]] || return 0
@@ -46,12 +48,17 @@ isac_report_save_turn() {
     (
         umask 077
         mkdir -p "${d}/turns" "${d}/sessions" 2>/dev/null || exit 0
+        [ -e "${d}/turns/${turn}.json" ] && exit 2
+        # 空のファイルを排他的に作る（すでにあれば失敗）。作れたものだけに書く
+        ( set -C; : > "${d}/turns/${turn}.json" ) 2>/dev/null || { [ -e "${d}/turns/${turn}.json" ] && exit 2; exit 0; }
         printf '%s' "${ids}" | jq -R -s -c --arg turn "${turn}" --arg sid "${sid}" --arg pid "${pid}" \
             --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{turn:$turn, session_id:$sid, project_id:$pid, ids:(split("\n") | map(select(. != ""))), created_at:$now}' \
-            > "${d}/turns/${turn}.json" 2>/dev/null || { rm -f "${d}/turns/${turn}.json"; exit 0; }
+            >| "${d}/turns/${turn}.json" 2>/dev/null || { rm -f "${d}/turns/${turn}.json"; exit 0; }
         printf '%s\n' "${turn}" > "${d}/sessions/${sid}" 2>/dev/null
-    ) 2>/dev/null || true
+        exit 0
+    ) 2>/dev/null || rc=$?
+    [ "${rc}" = 2 ] && return 1
     return 0
 }
 
@@ -118,7 +125,8 @@ isac_report_read() {
     cat "${f}" 2>/dev/null
 }
 
-# 印を確定する（Stop のフックと、Stop が来なかった前の発言を次の発言の始めに片付ける on-prompt.sh が使う。同じ確定を 1 か所で）
+# 印を確定する（Stop のフックと、Stop が来なかった前の発言のうち報告のあるものを次の発言の始めに片付ける on-prompt.sh が使う。
+# 同じ確定を 1 か所で。報告の無い前の発言は on-prompt.sh では確定しない）
 #   報告あり・<印>.blocked なし → status は reported のまま
 #   報告あり・<印>.blocked あり → status を forced に書き換える（区分ごとの ID は保つ）
 #   報告なし                    → status missing の報告を書く
@@ -159,28 +167,41 @@ _isac_report_csv() {
     printf '%s\n' "${1:-}" | jq -r --arg k "${2:-}" '(.[$k] // []) | map(strings) | join(",")' 2>/dev/null || true
 }
 
-# プロジェクトが記憶の索引の用意をしているか（用意があれば 0、無ければ 1）。用意 = 次の 2 つがそろっている:
+# プロジェクトが記憶の索引の用意をしているか（用意があれば 0、無ければ 1）。用意 = 次の 3 つがそろっている:
 #   - Stop のフック on-stop-memory-report.sh の登録が、プロジェクトの .claude/settings.json か settings.local.json にある
 #   - isac-memory-report の許可（Bash(isac-memory-report:*)）が、そのどちらかか本人の settings.json にある
-# どちらも isac init が書く。isac update はフックのファイルを新しくするだけで settings を変えないので、init を流し直すまでは
-# 用意が無い（索引を出すと、毎回の発言で許可の確認が出て、Stop のフックも動かず報告が確定しない）。
+#   - isac-memory-report が呼べる（PATH にあるか、~/.local/bin/isac-memory-report が実行できる。isac update が置く）
+# フックと許可は isac init が書く。isac update はフックのファイルを新しくするだけで settings を変えないので、init を流し直すまでは
+# 用意が無い（索引を出すと、毎回の発言で許可の確認が出て、Stop のフックも動かず報告が確定しない）。コマンドが無いと報告が失敗し、
+# 毎回止められる。
 # プロジェクトは CLAUDE_PROJECT_DIR（無ければ今のディレクトリ）、本人の設定は CLAUDE_CONFIG_DIR（無ければ ~/.claude）。
-# 足りないものを _ISAC_READY_MISSING に入れる（hook・permission。ログ用）。JSON でないファイルは無いものとみなす
+# プロジェクトの 2 つ（フックと許可）と本人の 1 つ（許可だけ）は別々に読む（プロジェクトが HOME のとき、プロジェクトの
+# settings.json と本人の settings.json は同じファイルになるが、プロジェクトのものとしても数える）。
+# 足りないものを _ISAC_READY_MISSING に入れる（hook・permission・command。ログ用）。JSON でないファイルは無いものとみなす
 isac_report_project_ready() {
-    local pdir="${CLAUDE_PROJECT_DIR:-$PWD}" user="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" f r hook=0 perm=0
-    for f in "${pdir}/.claude/settings.json" "${pdir}/.claude/settings.local.json" "${user}"; do
+    local pdir="${CLAUDE_PROJECT_DIR:-$PWD}" user="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" f r hook=0 perm=0 cmd=0
+    # 1 行目: Stop のフックの登録があるか、2 行目: 許可があるか（どちらも true か false。JSON でなければ何も出ない）
+    local q='
+        ([.hooks.Stop? | arrays | .[] | .hooks? | arrays | .[] | .command? | strings | select(contains("on-stop-memory-report.sh"))] | length > 0),
+        ([.permissions.allow? | arrays | .[] | strings] | index("Bash(isac-memory-report:*)") != null)'
+    for f in "${pdir}/.claude/settings.json" "${pdir}/.claude/settings.local.json"; do
         [ -f "${f}" ] || continue
-        # 1 行目: Stop のフックの登録があるか、2 行目: 許可があるか（どちらも true か false。JSON でなければ何も出ない）
-        r=$(jq -r '
-            ([.hooks.Stop? | arrays | .[] | .hooks? | arrays | .[] | .command? | strings | select(contains("on-stop-memory-report.sh"))] | length > 0),
-            ([.permissions.allow? | arrays | .[] | strings] | index("Bash(isac-memory-report:*)") != null)' "${f}" 2>/dev/null | paste -sd ' ' -) || r=""
-        # フックの登録は、プロジェクトの settings だけで見る（本人の settings.json は許可だけ）
-        [ "${f}" != "${user}" ] && case "${r}" in "true "*) hook=1 ;; esac
+        r=$(jq -r "${q}" "${f}" 2>/dev/null | paste -sd ' ' -) || r=""
+        case "${r}" in "true "*) hook=1 ;; esac
         case "${r}" in *" true") perm=1 ;; esac
     done
+    # 本人の settings.json は許可だけを見る（フックの登録はプロジェクトの settings だけ）
+    if [ "${perm}" = 0 ] && [ -f "${user}" ]; then
+        r=$(jq -r "${q}" "${user}" 2>/dev/null | paste -sd ' ' -) || r=""
+        case "${r}" in *" true") perm=1 ;; esac
+    fi
+    if command -v isac-memory-report > /dev/null 2>&1 || [ -x "${HOME}/.local/bin/isac-memory-report" ]; then
+        cmd=1
+    fi
     _ISAC_READY_MISSING=""
     [ "${hook}" = 1 ] || _ISAC_READY_MISSING="hook"
     [ "${perm}" = 1 ] || _ISAC_READY_MISSING="${_ISAC_READY_MISSING:+${_ISAC_READY_MISSING},}permission"
+    [ "${cmd}" = 1 ] || _ISAC_READY_MISSING="${_ISAC_READY_MISSING:+${_ISAC_READY_MISSING},}command"
     [ -z "${_ISAC_READY_MISSING}" ]
 }
 

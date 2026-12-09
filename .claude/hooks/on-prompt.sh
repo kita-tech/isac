@@ -60,6 +60,7 @@ else
     isac_report_save_turn() { return 0; }
     isac_report_clear_latest() { return 0; }
     isac_report_latest() { return 1; }
+    isac_report_read() { return 1; }
     isac_report_finalize() { return 0; }
 fi
 source "${SCRIPT_DIR}/_log.sh"
@@ -84,12 +85,15 @@ if [ "$CONTEXT_MODE" != "index" ]; then
     fi
 fi
 
-# 前の発言の印が確定していなければ（Esc で止めた・Stop が来なかった）、Stop のフックと同じように確定する
-# （報告があれば reported のまま・止めた印なら forced、無ければ missing）。そのうえで前の発言の印を消す（この発言で索引を
-# 見せたときだけ、後で新しい印を書く）。索引を見せない発言（空のプロンプト・Memory Service が落ちている・一致なし・summary）で、
-# Stop のフックが前の発言の印を照らさないように
+# 前の発言の印が確定していなければ（Esc で止めた・Stop が来なかった）、報告があるときだけ Stop のフックと同じように確定する
+# （reported のまま・止めた印なら forced）。報告が無ければ確定しない（missing も .done も書かない）: UserPromptSubmit は、
+# Claude がまだ前の発言の作業をしている間に、待たせた発言で来ることもあり、そこで missing にすると、まだ書けた報告を
+# 取りこぼすため。確定しなかった印にも、後から isac-memory-report で報告を書ける（最新でなくてもよい）。
+# そのうえで前の発言の印を消す（この発言で索引を見せたときだけ、後で新しい印を書く）。索引を見せない発言（空のプロンプト・
+# Memory Service が落ちている・一致なし・summary）で、Stop のフックが前の発言の印を照らさないように
 REPORT_SID=$(printf '%s\n' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null || echo "")
-if PREV_TURN=$(isac_report_latest "${REPORT_SID}" 2>/dev/null); then
+if PREV_TURN=$(isac_report_latest "${REPORT_SID}" 2>/dev/null) \
+    && [ -n "$(isac_report_read "${PREV_TURN}" 2>/dev/null || true)" ]; then
     isac_report_finalize "${REPORT_SID}" "${PREV_TURN}" 2>/dev/null || true
 fi
 isac_report_clear_latest "${REPORT_SID}" 2>/dev/null || true
@@ -259,23 +263,30 @@ def title: if ((.headline // "") | type) == "string" and ((.headline // "") | on
 [.global_knowledge[]?, .team_knowledge[]?, .project_decisions[]?, .project_recent[]?]
 | map(select((.id | type) == "string" and (.id | test("^[A-Za-z0-9_-]{1,128}$"))))
 | reduce .[] as $m ([]; if any(.[]; .id == $m.id) then . else . + [$m] end)'
-    INDEX_LINES=$(printf '%s\n' "$CONTEXT" | jq -r "${JQ_INDEX}"' | .[] | "- \(title) (id: \(.id))\(mark)"' 2>/dev/null || true)
+    # mark（要確認の理由）も改行を空白にして、索引の 1 件を 1 行に保つ（先頭の空白は残す）
+    INDEX_LINES=$(printf '%s\n' "$CONTEXT" | jq -r "${JQ_INDEX}"' | .[] | "- \(title) (id: \(.id))\(mark | gsub("[\r\n]+"; " "))"' 2>/dev/null || true)
     INDEX_IDS=$(printf '%s\n' "$CONTEXT" | jq -r "${JQ_INDEX}"' | .[] | .id' 2>/dev/null || true)
 
     # ターンの印を作り、見せた ID を手元に覚える。セッション ID が無い・危険なら、Stop のフックで照らせないので報告を求めない
     TURN=""
     REPORT_OK="false"
     if [ -n "$INDEX_IDS" ] && [[ "$SESSION_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
-        TURN=$(isac_report_new_turn 2>/dev/null || true)
-        if [[ "$TURN" =~ ^[0-9a-f]{8}$ ]]; then
+        # 作った印がほかの発言の印とぶつかったら（save_turn が 1 を返す）、作り直す（3 回まで）
+        for _ISAC_TRY in 1 2 3; do
+            TURN=$(isac_report_new_turn 2>/dev/null || true)
+            [[ "$TURN" =~ ^[0-9a-f]{8}$ ]] || { TURN=""; break; }
             set -f
             # shellcheck disable=SC2086
-            isac_report_save_turn "${SESSION_ID}" "${TURN}" "${PROJECT_ID}" ${INDEX_IDS} 2>/dev/null || true
-            set +f
-            # 書けたときだけ報告を求める（書けないまま求めると、コマンドが「知らない印」と断る）
-            if [ "$(isac_report_latest "${SESSION_ID}" 2>/dev/null || true)" = "$TURN" ]; then
-                REPORT_OK="true"
+            if isac_report_save_turn "${SESSION_ID}" "${TURN}" "${PROJECT_ID}" ${INDEX_IDS} 2>/dev/null; then
+                set +f
+                break
             fi
+            set +f
+            TURN=""
+        done
+        # 書けたときだけ報告を求める（書けないまま求めると、コマンドが「知らない印」と断る）
+        if [ -n "$TURN" ] && [ "$(isac_report_latest "${SESSION_ID}" 2>/dev/null || true)" = "$TURN" ]; then
+            REPORT_OK="true"
         fi
     fi
 
