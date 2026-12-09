@@ -1390,6 +1390,78 @@ assert_not_contains "$NOID_OUTPUT" "/memory/{id}" "ID の無い記憶だけな�
 echo ""
 
 # ========================================
+# 報告の状態（_memory_report.sh）のテスト（Memory Service は使わない）
+# ========================================
+echo "----------------------------------------"
+echo "報告の状態（_memory_report.sh）のテスト"
+echo "----------------------------------------"
+
+RPT_HOME=$(mktemp -d)
+RPT_DIR="$RPT_HOME/state/memory-report"
+rpt_fn() { ISAC_GLOBAL_DIR="$RPT_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
+
+rpt_fn isac_report_save_turn s1 abcd1234 isac m1 m2 > /dev/null
+assert_equals "abcd1234" "$(rpt_fn isac_report_latest s1)" "報告の状態: save_turn の後、latest が最新の印を返す"
+assert_equals "m1,m2" "$(rpt_fn isac_report_turn_ids abcd1234 | paste -sd, -)" "報告の状態: turn_ids が見せた ID を 1 行ずつ返す"
+assert_equals "abcd1234|s1|isac" "$(jq -r '[.turn,.session_id,.project_id]|join("|")' "$RPT_DIR/turns/abcd1234.json")" "報告の状態: turns/<印>.json に印・セッション・プロジェクトを書く"
+assert_not_empty "$(jq -r '.created_at // empty' "$RPT_DIR/turns/abcd1234.json")" "報告の状態: created_at を書く"
+assert_equals "700" "$(stat -c %a "$RPT_DIR" 2>/dev/null || stat -f %Lp "$RPT_DIR")" "報告の状態: ディレクトリの権限は 700"
+
+# 危険なセッション ID・印・記憶の ID
+LONG129=$(printf 'a%.0s' $(seq 1 129))
+before=$(find "$RPT_DIR" -type f | wc -l)
+rpt_fn isac_report_save_turn '../x' abcd1234 isac m1 > /dev/null
+rpt_fn isac_report_save_turn 'a b' abcd1234 isac m1 > /dev/null
+rpt_fn isac_report_save_turn "$LONG129" abcd1234 isac m1 > /dev/null
+rpt_fn isac_report_save_turn "" abcd1234 isac m1 > /dev/null
+for bad in ABCD1234 abc abcd12345; do rpt_fn isac_report_save_turn s2 "$bad" isac m1 > /dev/null; done
+assert_equals "$before" "$(find "$RPT_DIR" -type f | wc -l)" "報告の状態: 危険なセッション ID・印ではファイルを作らない"
+rpt_fn isac_report_save_turn s3 beef0001 isac good 'a/b' 'a;b' ok-2 > /dev/null
+assert_equals "good,ok-2" "$(rpt_fn isac_report_turn_ids beef0001 | paste -sd, -)" "報告の状態: 形に合わない記憶の ID は書かない"
+assert_equals "good,ok-2" "$(jq -r '.ids|join(",")' "$RPT_DIR/turns/beef0001.json")" "報告の状態: JSON の ids にも形に合わない ID は入らない"
+RC=$(rpt_fn isac_report_turn_ids 'ABCD1234' > /dev/null; echo $?)
+assert_equals "1" "$RC" "報告の状態: 形に合わない印の turn_ids は 1"
+RC=$(rpt_fn isac_report_turn_ids 'ffffffff' > /dev/null; echo $?)
+assert_equals "1" "$RC" "報告の状態: 無い印の turn_ids は 1"
+
+# write / read
+rpt_fn isac_report_write abcd1234 forced "m1" "" "m2" > /dev/null
+assert_equals '["forced",["m1"],[],["m2"]]' "$(rpt_fn isac_report_read abcd1234 | jq -c '[.status,.use,.skip,.unread]')" "報告の状態: write の後 read が報告を返す"
+assert_not_empty "$(rpt_fn isac_report_read abcd1234 | jq -r '.reported_at // empty')" "報告の状態: reported_at を書く"
+rpt_fn isac_report_write abcd1234 reported "m1,m2" "" "" > /dev/null
+assert_equals '["reported",["m1","m2"],[],[]]' "$(rpt_fn isac_report_read abcd1234 | jq -c '[.status,.use,.skip,.unread]')" "報告の状態: 2 回目の write は上書きする"
+rpt_fn isac_report_write abcd1234 bogus "m1" "" "" > /dev/null
+assert_equals "reported" "$(rpt_fn isac_report_read abcd1234 | jq -r '.status')" "報告の状態: 不正な status は書かない"
+rpt_fn isac_report_write abcd1234 missing "good,a/b,a;b" "" "" > /dev/null
+assert_equals '["good"]' "$(rpt_fn isac_report_read abcd1234 | jq -c '.use')" "報告の状態: 報告の ID も形に合うものだけ"
+RC=$(rpt_fn isac_report_read ffffffff > /dev/null; echo $?)
+assert_equals "1" "$RC" "報告の状態: 報告が無い read は 1"
+rpt_fn isac_report_write 'ABCD1234' reported "m1" "" "" > /dev/null
+assert_file_not_exists "$RPT_DIR/turns/ABCD1234.report.json" "報告の状態: 形に合わない印では報告を書かない"
+
+# clear_latest
+rpt_fn isac_report_clear_latest s1 > /dev/null
+RC=$(rpt_fn isac_report_latest s1 > /dev/null; echo $?)
+assert_equals "1" "$RC" "報告の状態: clear_latest の後、latest は 1"
+
+# new_turn
+T1=$(rpt_fn isac_report_new_turn); T2=$(rpt_fn isac_report_new_turn)
+[[ "$T1" =~ ^[0-9a-f]{8}$ ]] && { echo -e "${GREEN}✓ PASS${NC}: 報告の状態: new_turn は 8 文字の小文字 16 進"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: new_turn の形が違う: $T1"; FAILED=$((FAILED + 1)); }
+[ "$T1" != "$T2" ] && { echo -e "${GREEN}✓ PASS${NC}: 報告の状態: new_turn は呼ぶたびに違う値"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: new_turn が同じ値: $T1"; FAILED=$((FAILED + 1)); }
+
+# prune
+rpt_fn isac_report_save_turn s9 cafe0001 isac m1 > /dev/null
+touch -d '8 days ago' "$RPT_DIR/turns/abcd1234.json" "$RPT_DIR/turns/abcd1234.report.json" "$RPT_DIR/sessions/s3" 2>/dev/null
+rpt_fn isac_report_prune > /dev/null
+assert_file_not_exists "$RPT_DIR/turns/abcd1234.json" "報告の状態: prune は 8 日前の turns を消す"
+assert_file_not_exists "$RPT_DIR/turns/abcd1234.report.json" "報告の状態: prune は 8 日前の報告を消す"
+assert_file_not_exists "$RPT_DIR/sessions/s3" "報告の状態: prune は 8 日前の sessions を消す"
+[ -e "$RPT_DIR/turns/cafe0001.json" ] && [ -e "$RPT_DIR/sessions/s9" ] && { echo -e "${GREEN}✓ PASS${NC}: 報告の状態: prune は今日のものを残す"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: prune が今日のものを消した"; FAILED=$((FAILED + 1)); }
+rm -rf "$RPT_HOME"
+
+echo ""
+
+# ========================================
 # memory-classifier.md のテスト
 # ========================================
 echo "----------------------------------------"
