@@ -579,6 +579,10 @@ mr_expect_fail "2 つの区分" "m1" -- --turn abcd1234 use m1 skip m1 m2 unread
 mr_expect_fail "印が無い" "isac-memory-report --turn <印>" -- use m1
 mr_expect_fail "知らない印" "isac-memory-report --turn <印>" -- --turn ffff0000 use m1
 mr_expect_fail "形の悪い印" "isac-memory-report --turn <印>" -- --turn ../x use m1
+mr_expect_fail "形の悪い印の案内（短い）" "8 文字の小文字の 16 進" -- --turn abc use m1
+mr_expect_fail "形の悪い印の案内（長い）" "8 文字の小文字の 16 進" -- --turn abcd12345 use m1
+mr_expect_fail "形の悪い印の案内（大文字）" "8 文字の小文字の 16 進" -- --turn ABCD1234 use m1
+mr_expect_fail "知らない印の案内" "知らない印です" -- --turn ffff0000 use m1
 mr_expect_fail "区分より前の ID" "m1" -- --turn abcd1234 m1 use m2
 mr_expect_fail "知らない語" "used" -- --turn abcd1234 used m1
 mr_expect_fail "セミコロンの ID" "a;b" -- --turn abcd1234 use 'a;b' skip m1 m2 unread m3
