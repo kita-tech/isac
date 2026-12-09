@@ -35,6 +35,25 @@ isac_test_isolate "$TEST_DIR"
 export ISAC_SKIP_BACKUP=1
 # 自動要約の有効・無効は、手元の ~/.isac/config.yaml に左右されないよう無効に固定する（post-edit は有効なら保存しないため）
 export ISAC_AUTO_SUMMARY=0
+# 索引の注入を使うかは、プロジェクトの用意（CLAUDE_PROJECT_DIR の .claude/settings.json・settings.local.json と、
+# 本人の設定 CLAUDE_CONFIG_DIR の settings.json）で決まる。流す人の環境（Claude Code の中で流すと CLAUDE_PROJECT_DIR が
+# このリポジトリになる・本人の ~/.claude/settings.json）から切り離し、索引のテストは用意したプロジェクトを明示して渡す
+unset CLAUDE_PROJECT_DIR
+export CLAUDE_CONFIG_DIR="$TEST_DIR/claude-user"
+# 索引の用意（Stop のフックの登録・isac-memory-report の許可）の settings の断片
+READY_HOOK_JSON='{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-stop-memory-report.sh","timeout":5}]}]}}'
+READY_PERM_JSON='{"permissions":{"allow":["Bash(isac-memory-report:*)"]}}'
+# $1 のディレクトリに .claude/settings.json（$2）と settings.local.json（$3。空なら作らない）を置く
+make_project_settings() {
+    mkdir -p "$1/.claude"
+    rm -f "$1/.claude/settings.json" "$1/.claude/settings.local.json"
+    [ -n "$2" ] && printf '%s\n' "$2" > "$1/.claude/settings.json"
+    [ -n "${3:-}" ] && printf '%s\n' "$3" > "$1/.claude/settings.local.json"
+    return 0
+}
+# 索引の用意をしたプロジェクト（フックの登録と許可の両方が settings.json にある）
+READY_PROJ="$TEST_DIR/ready-proj"
+make_project_settings "$READY_PROJ" "$(jq -n -c --argjson a "$READY_HOOK_JSON" --argjson b "$READY_PERM_JSON" '$a * $b')"
 
 # クリーンアップ
 cleanup() {
@@ -160,6 +179,19 @@ assert_file_not_exists() {
         PASSED=$((PASSED + 1))
     else
         echo -e "${RED}✗ FAIL${NC}: $message (exists: $path: $(head -c 200 "$path"))"
+        FAILED=$((FAILED + 1))
+    fi
+}
+
+assert_file_exists() {
+    local path="$1"
+    local message="$2"
+
+    if [ -e "$path" ]; then
+        echo -e "${GREEN}✓ PASS${NC}: $message"
+        PASSED=$((PASSED + 1))
+    else
+        echo -e "${RED}✗ FAIL${NC}: $message (missing: $path)"
         FAILED=$((FAILED + 1))
     fi
 }
@@ -1471,7 +1503,8 @@ echo "----------------------------------------"
 echo "索引の注入 テスト"
 echo "----------------------------------------"
 
-# ここからは既定（ISAC_CONTEXT_MODE なし）で流す。上の on-prompt・注入の覚え書きのテストは summary で流している
+# ここからは既定（ISAC_CONTEXT_MODE なし）で流す。上の on-prompt・注入の覚え書きのテストは summary で流している。
+# 索引は、索引の用意をしたプロジェクト（READY_PROJ）を CLAUDE_PROJECT_DIR に渡したときだけ使う（idx_run が渡す）
 unset ISAC_CONTEXT_MODE
 IDX_HOME="$TEST_DIR/idx-isac"
 IDX_RPT="$IDX_HOME/state/memory-report"
@@ -1500,7 +1533,7 @@ idx_run() {
         body=$(jq -n --arg p "$prompt" '{prompt: $p}')
     fi
     # shellcheck disable=SC2086
-    (cd "$TEST_DIR" && printf '%s' "$body" | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+    (cd "$TEST_DIR" && printf '%s' "$body" | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" CLAUDE_PROJECT_DIR="$READY_PROJ" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 }
 # 出力の索引の ID を並びのままコンマでつなぐ
 idx_ids() { printf '%s\n' "$1" | sed -n '/^## 📇 記憶の索引$/,/^$/p' | grep -oE '\(id: [A-Za-z0-9_-]+\)' | sed 's/^(id: //; s/)$//' | paste -sd, -; }
@@ -1577,7 +1610,7 @@ assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: 空のプロンプト
 
 # テスト7: summary は今の出力のまま、状態を書かない。環境変数が設定に勝つ。知らない値は索引
 IDX_SUM_HOME="$TEST_DIR/idx-sum-isac"
-OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" ISAC_CONTEXT_MODE=summary bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" ISAC_CONTEXT_MODE=summary bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: ISAC_CONTEXT_MODE=summary は要約の注入"
 assert_contains "$OUTPUT" "クロガネモチ" "索引: summary は本文を出す"
 assert_not_contains "$OUTPUT" "記憶の索引" "索引: summary は索引を出さない"
@@ -1585,16 +1618,16 @@ assert_not_contains "$OUTPUT" "isac-memory-report" "索引: summary は報告を
 assert_file_not_exists "$IDX_SUM_HOME/state/memory-report/turns" "索引: summary は報告の状態を書かない"
 mkdir -p "$IDX_SUM_HOME"
 printf 'context_mode: "summary"   # 要約に戻す\n' > "$IDX_SUM_HOME/config.yaml"
-OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum2"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum2"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: config.yaml の context_mode: summary（引用符・行末コメント付き）は要約の注入"
 assert_not_contains "$OUTPUT" "記憶の索引" "索引: config.yaml の summary では索引を出さない"
 assert_file_not_exists "$IDX_SUM_HOME/state/memory-report/turns" "索引: config.yaml の summary では報告の状態を書かない"
 for M in index bogus Summary; do
-    OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum3"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" ISAC_CONTEXT_MODE="$M" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+    OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum3"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" ISAC_CONTEXT_MODE="$M" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
     assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: ISAC_CONTEXT_MODE=${M} は config.yaml の summary に勝って索引"
 done
 printf 'context_mode: bogus\n' > "$IDX_SUM_HOME/config.yaml"
-OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum4"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum4"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: config.yaml の知らない値は索引"
 
 # テスト8: 自動要約のワーカーの中では何も出さない
@@ -1614,11 +1647,13 @@ for SID in "" "../x" "a b"; do
     assert_file_not_exists "$IDX_RPT" "索引: セッション ID ${LABEL} では報告の状態を書かない"
 done
 
-# テスト10: _memory_report.sh が無い環境（isac update のあと isac init 前）でも、索引は出して止まらない
+# テスト10: _memory_report.sh が無い環境（isac update のあと isac init 前）では、用意したプロジェクトでも要約の注入にして止まらない
+# （報告の状態を覚えられず、Stop のフックも動かないため）
 NORPT=$(mktemp -d)
 cp "$HOOKS_DIR/on-prompt.sh" "$HOOKS_DIR/_log.sh" "$HOOKS_DIR/_memory.sh" "$HOOKS_DIR/_injected.sh" "$HOOKS_DIR/resolve-project.sh" "$NORPT/"
-OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"norpt"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" bash "$NORPT/on-prompt.sh" 2>/dev/null; echo "rc=$?")
-assert_contains "$OUTPUT" "(id: ${IDX_H1})" "索引: _memory_report.sh が無くても索引は出す"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"norpt"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$NORPT/on-prompt.sh" 2>/dev/null; echo "rc=$?")
+assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: _memory_report.sh が無ければ要約の注入にする"
+assert_not_contains "$OUTPUT" "記憶の索引" "索引: _memory_report.sh が無ければ索引を出さない"
 assert_not_contains "$OUTPUT" "isac-memory-report" "索引: _memory_report.sh が無ければ報告の呼び方を出さない（印を覚えられない）"
 assert_contains "$OUTPUT" "rc=0" "索引: _memory_report.sh が無くても 0 で終わる"
 rm -rf "$NORPT"
@@ -1642,6 +1677,107 @@ if [ $((T1 - T0)) -lt 4 ]; then
 else
     echo -e "${RED}✗ FAIL${NC}: 索引: on-prompt.sh が遅い（2 回で $((T1 - T0)) 秒）"; FAILED=$((FAILED + 1))
 fi
+
+# テスト12: 索引は、プロジェクトが索引の用意をしているときだけ使う（Stop のフックの登録が .claude/settings.json か
+# settings.local.json に、isac-memory-report の許可がそのどちらかか本人の settings.json にある）。用意が無ければ summary と同じ
+# （isac update だけでフックが新しくなり、isac init を流し直していないプロジェクトで、毎回の許可の確認と報告の取りこぼしを防ぐ）
+RDY_DIR="$TEST_DIR/rdy-proj"
+# 追加の環境変数（$@）で 1 回流し、索引なら index、要約なら summary、どちらでもなければ other: <出力> を出す
+idx_mode_of() {
+    local sid="rdy-$RANDOM$RANDOM" out
+    out=$(idx_run "$sid" "CLAUDE_PROJECT_DIR=$RDY_DIR $*")
+    if printf '%s' "$out" | grep -qF "## 📇 記憶の索引" && printf '%s' "$out" | grep -qF "isac-memory-report --turn" && [ -f "$IDX_RPT/sessions/$sid" ]; then
+        echo index
+    elif printf '%s' "$out" | grep -qF "## 📋 プロジェクト決定事項" && ! printf '%s' "$out" | grep -qF "記憶の索引" \
+        && ! printf '%s' "$out" | grep -qF "isac-memory-report" && [ ! -e "$IDX_RPT/sessions/$sid" ]; then
+        echo summary
+    else
+        echo "other: $out"
+    fi
+}
+BOTH_JSON=$(jq -n -c --argjson a "$READY_HOOK_JSON" --argjson b "$READY_PERM_JSON" '$a * $b')
+# $1: 期待（index|summary） $2: 説明 $3: settings.json $4: settings.local.json $5: 本人の settings.json $6: 追加の環境変数
+rdy_case() {
+    make_project_settings "$RDY_DIR" "$3" "$4"
+    rm -rf "${CLAUDE_CONFIG_DIR:?}"; mkdir -p "$CLAUDE_CONFIG_DIR"
+    [ -n "$5" ] && printf '%s\n' "$5" > "$CLAUDE_CONFIG_DIR/settings.json"
+    assert_equals "$1" "$(idx_mode_of ${6:-})" "索引の用意: $2 → $1"
+}
+rdy_case index   "settings.json にフックと許可"                              "$BOTH_JSON" "" ""
+rdy_case index   "フックは settings.json・許可は settings.local.json"         "$READY_HOOK_JSON" "$READY_PERM_JSON" ""
+rdy_case index   "フックは settings.local.json・許可は本人の settings.json"   "" "$READY_HOOK_JSON" "$READY_PERM_JSON"
+rdy_case summary "settings が無い"                                           "" "" ""
+rdy_case summary "フックだけ（許可が無い）"                                  "$READY_HOOK_JSON" "" ""
+rdy_case summary "許可だけ（Stop のフックが無い。isac init 前）"              "$READY_PERM_JSON" "" ""
+rdy_case summary "フックが本人の settings.json だけ（プロジェクトに無い）"    "$READY_PERM_JSON" "" "$READY_HOOK_JSON"
+rdy_case summary "Stop のフックが別のコマンドだけ"                           '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-stop.sh"}]}]},"permissions":{"allow":["Bash(isac-memory-report:*)"]}}' "" ""
+rdy_case summary "許可の書き方が違う（Bash(isac-memory-report)）"            '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"on-stop-memory-report.sh"}]}]},"permissions":{"allow":["Bash(isac-memory-report)"]}}' "" ""
+rdy_case summary "フックが Stop でなく SessionStart にある"                  '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"on-stop-memory-report.sh"}]}]},"permissions":{"allow":["Bash(isac-memory-report:*)"]}}' "" ""
+rdy_case summary "settings.json が JSON でない"                              '{"hooks": broken' "" ""
+rdy_case index   "settings.json が壊れていても settings.local.json に両方"   '{"hooks": broken' "$BOTH_JSON" ""
+rdy_case summary "ISAC_CONTEXT_MODE=index でも用意が無ければ"                "$READY_HOOK_JSON" "" "" "ISAC_CONTEXT_MODE=index"
+rdy_case summary "用意があっても ISAC_CONTEXT_MODE=summary"                  "$BOTH_JSON" "" "" "ISAC_CONTEXT_MODE=summary"
+rm -rf "${CLAUDE_CONFIG_DIR:?}"
+# CLAUDE_PROJECT_DIR が無ければ、今のディレクトリのプロジェクトを見る
+make_project_settings "$TEST_DIR" "$BOTH_JSON"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"rdy-pwd"}' | env -u ISAC_CONTEXT_MODE -u CLAUDE_PROJECT_DIR ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引の用意: CLAUDE_PROJECT_DIR が無ければ今のディレクトリの settings を見る"
+rm -f "$TEST_DIR/.claude/settings.json"
+rmdir "$TEST_DIR/.claude" 2>/dev/null || true
+# 用意が無くて summary にしたときは、理由をログに残す（ログは ISAC の開発のプロジェクトでだけ書かれる）
+make_project_settings "$RDY_DIR" "$READY_HOOK_JSON"
+mkdir -p "$RDY_DIR/bin" && : > "$RDY_DIR/bin/isac"
+rm -f "$IDX_HOME/logs/hooks.log"
+idx_mode_of > /dev/null
+assert_file_grep "$IDX_HOME/logs/hooks.log" "on-prompt.*summary.*not_ready" "索引の用意: 用意が無くて summary にした理由をログに残す"
+rm -f "$RDY_DIR/bin/isac"
+
+# テスト13: 前の発言が Stop で確定しないまま（Esc で止めた・Stop が来なかった）次の発言が来たら、on-prompt.sh が始めに確定する
+# （Stop のフックと同じ確定: 報告があれば reported のまま、止めた印なら forced、報告が無ければ missing。.done を作り、use・skip を覚え書きに）
+PV_INJ="$IDX_HOME/state/context-injected"
+pv_fn() { ISAC_GLOBAL_DIR="$IDX_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
+pv_prompt() { idx_run "$1" "${2:-}" "${3-}" > /dev/null; }  # 既定は空のプロンプト（Memory Service を呼ばない）
+# 報告あり → reported のまま確定
+pv_fn isac_report_save_turn pv1 c1a00001 test-index p1 p2 p3 > /dev/null
+pv_fn isac_report_write c1a00001 reported "p1" "p2" "p3" > /dev/null
+pv_prompt pv1
+assert_equals "reported" "$(jq -r '.status' "$IDX_RPT/turns/c1a00001.report.json" 2>/dev/null)" "前の発言: 報告があれば reported のまま確定する"
+assert_file_exists "$IDX_RPT/turns/c1a00001.done" "前の発言: 報告があれば .done を作る"
+assert_equals "p1,p2" "$(grep -E '^p[0-9]$' "$PV_INJ/pv1" 2>/dev/null | sort | paste -sd, -)" "前の発言: use・skip を注入の覚え書きに足し、unread は足さない"
+assert_file_not_exists "$IDX_RPT/sessions/pv1" "前の発言: 確定したら最新の印を消す"
+# 止めた後に書いた報告 → forced
+pv_fn isac_report_save_turn pv2 c1a00002 test-index p1 > /dev/null
+pv_fn isac_report_write c1a00002 reported "" "p1" "" > /dev/null
+: > "$IDX_RPT/turns/c1a00002.blocked"
+pv_prompt pv2
+assert_equals '["forced",[],["p1"]]' "$(jq -c '[.status,.use,.skip]' "$IDX_RPT/turns/c1a00002.report.json" 2>/dev/null)" "前の発言: 止めた後の報告は forced で確定し、区分の ID は保つ"
+assert_file_exists "$IDX_RPT/turns/c1a00002.done" "前の発言: forced でも .done を作る"
+# 報告なし → missing（止めた印でも同じ）
+pv_fn isac_report_save_turn pv3 c1a00003 test-index p1 > /dev/null
+: > "$IDX_RPT/turns/c1a00003.blocked"
+pv_prompt pv3
+assert_equals "missing" "$(jq -r '.status' "$IDX_RPT/turns/c1a00003.report.json" 2>/dev/null)" "前の発言: 報告が無ければ missing で確定する"
+assert_file_exists "$IDX_RPT/turns/c1a00003.done" "前の発言: missing でも .done を作る"
+assert_file_not_exists "$PV_INJ/pv3" "前の発言: missing では覚え書きに足さない"
+# すでに確定した印は書き換えない
+pv_fn isac_report_save_turn pv4 c1a00004 test-index p1 > /dev/null
+: > "$IDX_RPT/turns/c1a00004.done"
+pv_prompt pv4
+assert_file_not_exists "$IDX_RPT/turns/c1a00004.report.json" "前の発言: 確定済みの印には報告を書かない"
+assert_file_not_exists "$IDX_RPT/sessions/pv4" "前の発言: 確定済みの印も最新の印からは外す"
+# summary の発言でも確定する（状態はセッションのもの）
+pv_fn isac_report_save_turn pv5 c1a00005 test-index p1 > /dev/null
+pv_prompt pv5 "ISAC_CONTEXT_MODE=summary" "${IDX_TOKEN}について"
+assert_equals "missing" "$(jq -r '.status' "$IDX_RPT/turns/c1a00005.report.json" 2>/dev/null)" "前の発言: summary の発言でも前の印を確定する"
+# 索引を出す発言では、前の印を確定してから新しい印を作る
+pv_fn isac_report_save_turn pv6 c1a00006 test-index p1 > /dev/null
+OUTPUT=$(idx_run pv6)
+assert_equals "missing" "$(jq -r '.status' "$IDX_RPT/turns/c1a00006.report.json" 2>/dev/null)" "前の発言: 索引を出す発言でも前の印を確定する"
+PV_NEW=$(printf '%s\n' "$OUTPUT" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
+assert_not_empty "$PV_NEW" "前の発言: 確定の後も新しい印で索引を出す"
+assert_equals "$PV_NEW" "$(cat "$IDX_RPT/sessions/pv6" 2>/dev/null)" "前の発言: 確定の後、新しい印が最新になる"
+assert_file_not_exists "$IDX_RPT/turns/${PV_NEW}.done" "前の発言: 新しい印は確定しない"
+
 echo "project_id: isac" > "$TEST_DIR/.isac.yaml"
 
 echo ""
@@ -2058,7 +2194,8 @@ RULES_HEAD="## 📇 ISAC: 記憶の索引と報告の決まり"
 RULES_HOME="$TEST_DIR/rules-home"
 mkdir -p "$RULES_HOME"
 echo "project_id: test-rules" > "$TEST_DIR/.isac.yaml"
-rules_run() { (cd "$TEST_DIR" && env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$RULES_HOME" "$@" bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>/dev/null); }
+# 索引の用意をしたプロジェクト（READY_PROJ）で流す。用意の無いプロジェクトは、後で CLAUDE_PROJECT_DIR を上書きして確かめる
+rules_run() { (cd "$TEST_DIR" && env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$RULES_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" "$@" bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>/dev/null); }
 OUTPUT=$(rules_run)
 assert_contains "$OUTPUT" "$RULES_HEAD" "決まり: 既定（index）では索引の決まりを出す"
 assert_contains "$OUTPUT" "isac-memory-report" "決まり: 報告のコマンドの名前がある"
@@ -2077,6 +2214,14 @@ printf 'context_mode: bogus\n' > "$RULES_HOME/config.yaml"
 OUTPUT=$(rules_run)
 assert_contains "$OUTPUT" "$RULES_HEAD" "決まり: 知らない context_mode は index とみなして出す"
 rm -f "$RULES_HOME/config.yaml"
+# 索引の用意が無いプロジェクト（on-prompt.sh が要約の注入にする）では、ISAC_CONTEXT_MODE=index でも出さない
+RULES_NR="$TEST_DIR/rules-not-ready"
+make_project_settings "$RULES_NR" "$READY_HOOK_JSON"
+OUTPUT=$(rules_run CLAUDE_PROJECT_DIR="$RULES_NR")
+assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: 索引の用意が無いプロジェクトでは出さない"
+OUTPUT=$(rules_run CLAUDE_PROJECT_DIR="$RULES_NR" ISAC_CONTEXT_MODE=index)
+assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: ISAC_CONTEXT_MODE=index でも、索引の用意が無いプロジェクトでは出さない"
+assert_contains "$OUTPUT" "ISAC: Memory connected" "決まり: 用意が無くても 1 行のサマリーは出る"
 OUTPUT=$(rules_run MEMORY_SERVICE_URL=http://127.0.0.1:9)
 assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: Memory Service につながらないときは出さない（索引が出ないので）"
 OUTPUT=$(cd "$TEST_DIR" && env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$RULES_HOME" ISAC_AUTO_SUMMARY_WORKER=1 bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>/dev/null)

@@ -595,6 +595,32 @@ if printf '%s' "$OUT" | grep -qF "isac-memory-report --turn abcd1234 unread m1 m
 else
     test_fail "isac-memory-report（直し方の例）" "$OUT"
 fi
+# 確定した（.done がある）印には書かない（Stop のフックや次の発言が確定した後の報告で、確定した status を変えないように）
+(ISAC_GLOBAL_DIR="$MR_DIR"; source "$SCRIPT_DIR/.claude/hooks/_memory_report.sh"; isac_report_save_turn sess2 dddd0001 proj m1 m2; isac_report_write dddd0001 missing "" "" "")
+: > "$MR_DIR/state/memory-report/turns/dddd0001.done"
+OUT=$(mr --turn dddd0001 use m1 skip m2 2>&1); RC=$?
+if [ $RC -eq 1 ] && printf '%s' "$OUT" | grep -qF "この印はもう確定しています" \
+   && [ "$(jq -r '.status' "$MR_DIR/state/memory-report/turns/dddd0001.report.json")" = "missing" ]; then
+    test_pass "isac-memory-report は確定した印を断り（終了 1）、確定した報告を書き換えない"
+else
+    test_fail "isac-memory-report（確定した印）" "rc=$RC $OUT $(cat "$MR_DIR/state/memory-report/turns/dddd0001.report.json")"
+fi
+# 書けなかったときは、前の報告を消さずに残し、終了 1
+if [ "$(id -u)" != "0" ]; then
+    (ISAC_GLOBAL_DIR="$MR_DIR"; source "$SCRIPT_DIR/.claude/hooks/_memory_report.sh"; isac_report_save_turn sess3 eeee0001 proj m1 m2)
+    mr --turn eeee0001 use m1 skip m2 > /dev/null 2>&1
+    chmod 500 "$MR_DIR/state/memory-report/turns"
+    OUT=$(mr --turn eeee0001 unread m1 m2 2>&1); RC=$?
+    chmod 700 "$MR_DIR/state/memory-report/turns"
+    if [ $RC -eq 1 ] && printf '%s' "$OUT" | grep -qF "書けませんでした" \
+       && [ "$(jq -c '[.use,.skip,.unread]' "$MR_DIR/state/memory-report/turns/eeee0001.report.json" 2>/dev/null)" = '[["m1"],["m2"],[]]' ]; then
+        test_pass "isac-memory-report は書けなければ終了 1 で、前の報告を残す"
+    else
+        test_fail "isac-memory-report（書けないとき）" "rc=$RC $OUT $(cat "$MR_DIR/state/memory-report/turns/eeee0001.report.json" 2>&1)"
+    fi
+else
+    test_fail "isac-memory-report（書けないとき）" "root では chmod 500 で書けなくできないので確かめられない（root 以外で流す）"
+fi
 rm -rf "$MR_DIR"
 
 # tests/_isolate.sh: テストを本人の設定から切り離す（本番に向けた MEMORY_SERVICE_URL・キーの環境変数・~/.isac を使わない）
@@ -633,7 +659,14 @@ fi
 # リンクではない実ファイルは上書きしない
 LB_DIR=$(mktemp -d)
 printf 'my own isac\n' > "$LB_DIR/isac"
-ISAC_LOCAL_BIN_DIR="$LB_DIR" "$ISAC_CMD" update > /dev/null 2>&1
+UPDATE_OUT=$(ISAC_LOCAL_BIN_DIR="$LB_DIR" "$ISAC_CMD" update 2>&1)
+# isac update はフックを新しくするだけで、プロジェクトの settings（Stop のフック・isac-memory-report の許可）は変えない。
+# 記憶の索引を使うには、プロジェクトごとに isac init を流し直す（それまでは要約の注入のまま）と知らせる
+if printf '%s' "$UPDATE_OUT" | grep -qF "isac init" && printf '%s' "$UPDATE_OUT" | grep -qF "記憶の索引"; then
+    test_pass "isac update は、記憶の索引を使うにはプロジェクトごとに isac init を流し直すと知らせる"
+else
+    test_fail "isac update（isac init の案内）" "$UPDATE_OUT"
+fi
 if [ -L "$LB_DIR/isac-curl" ] && [ "$(readlink "$LB_DIR/isac-curl")" = "$SCRIPT_DIR/bin/isac-curl" ] \
    && [ -L "$LB_DIR/isac-memory-url" ] && [ "$(readlink "$LB_DIR/isac-memory-url")" = "$SCRIPT_DIR/bin/isac-memory-url" ] && [ ! -L "$LB_DIR/isac" ] \
    && [ -L "$LB_DIR/isac-memory-report" ] && [ "$(readlink "$LB_DIR/isac-memory-report")" = "$SCRIPT_DIR/bin/isac-memory-report" ] \

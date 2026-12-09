@@ -7,9 +7,10 @@
 #   2. ISACアップデート通知（キャッシュのみ参照、git fetch禁止）
 #   3. 現在のプロジェクトID
 #
-# 記憶の報告の決まり（context_mode が index（既定）で、Memory Service につながるときだけ出す）:
+# 記憶の報告の決まり（注入の形が index で、Memory Service につながるときだけ出す）:
 #   索引で見せた記憶の取捨選択を isac-memory-report で報告する決まり（鉄則・順番・言い訳と現実の表・赤信号）。
-#   summary のとき・Memory Service につながらないときは出さない（on-prompt.sh が索引を出さないため）
+#   注入の形は on-prompt.sh と同じ isac_context_mode（_memory_report.sh）で決める。summary のとき（設定した・プロジェクトが
+#   索引の用意をしていない）・Memory Service につながらないときは出さない（on-prompt.sh が索引を出さないため）
 #
 # あと片付け（表示はしない）:
 #   - 入力（stdin の JSON）の source が compact・clear・startup のとき、そのセッションの「注入済みの記憶の覚え書き」
@@ -56,6 +57,7 @@ elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh" ]; then
     source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh"
 else
     isac_report_prune() { return 0; }
+    isac_context_mode() { ISAC_CONTEXT_MODE_RESOLVED="summary"; ISAC_CONTEXT_MODE_REASON="no_memory_report_lib"; }
 fi
 source "${SCRIPT_DIR}/_log.sh"
 
@@ -251,19 +253,17 @@ if [ "${MEMORY_STATUS}" = "ok" ] && [ "${ISAC_SKIP_BACKUP:-}" != "1" ]; then
 fi
 
 # ========================================
-# 6. 記憶の索引の決まり（context_mode が index で、Memory Service につながるときだけ）
+# 6. 記憶の索引の決まり（注入の形が index で、Memory Service につながるときだけ）
 #    発言ごとの注入（on-prompt.sh）は鉄則の 1 行と呼び方だけにして小さく保ち、長い決まりはセッションの始めに 1 回だけ出す
 #    （startup・resume・compact・clear のどれでも出る）。文面は claude -p で確かめて決めた
 #    （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「書き方の確かめ方」の結果）
 # ========================================
-CONTEXT_MODE="${ISAC_CONTEXT_MODE:-}"
-if [ -z "${CONTEXT_MODE}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
-    CONTEXT_MODE=$(grep -E "^context_mode:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | head -1 | sed "s/^context_mode:[[:space:]]*//; s/[[:space:]]\{1,\}#.*\$//; s/[[:space:]]*\$//" | tr -d '"'"'" || true)
+#    注入の形は on-prompt.sh と同じ isac_context_mode で決める（プロジェクトが索引の用意をしていなければ summary）
+isac_context_mode
+CONTEXT_MODE="${ISAC_CONTEXT_MODE_RESOLVED:-summary}"
+if [ "${CONTEXT_MODE}" != "index" ] && [ "${ISAC_CONTEXT_MODE_REASON:-}" != "configured" ]; then
+    isac_log "on-session-start" "MODE summary reason=${ISAC_CONTEXT_MODE_REASON:-unknown}"
 fi
-case "${CONTEXT_MODE}" in
-    summary) ;;
-    *) CONTEXT_MODE="index" ;;
-esac
 
 print_report_rules() {
     cat <<'RULES'

@@ -48,17 +48,19 @@ else
     isac_injected_ids() { printf '[]'; }
     isac_injected_add() { return 0; }
 fi
-# 見せた記憶の索引と報告の状態を覚える共通関数（_memory_report.sh）。無ければ（isac update のあと isac init をまだ流していない）
-# 印を作らない関数で動く（索引は出すが、報告は求めない）
+# 見せた記憶の索引と報告の状態を覚える共通関数（_memory_report.sh）と、注入の形を決める isac_context_mode。無ければ
+# （isac update のあと isac init をまだ流していない古いインストール）要約の注入（summary）で動き、報告の状態に触れない
 if [ -f "${_ISAC_HOOK_DIR}/_memory_report.sh" ]; then
     source "${_ISAC_HOOK_DIR}/_memory_report.sh"
 elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh" ]; then
     source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh"
 else
+    isac_context_mode() { ISAC_CONTEXT_MODE_RESOLVED="summary"; ISAC_CONTEXT_MODE_REASON="no_memory_report_lib"; }
     isac_report_new_turn() { return 0; }
     isac_report_save_turn() { return 0; }
     isac_report_clear_latest() { return 0; }
     isac_report_latest() { return 1; }
+    isac_report_finalize() { return 0; }
 fi
 source "${SCRIPT_DIR}/_log.sh"
 
@@ -70,20 +72,26 @@ if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; 
     fi
 fi
 
-# 注入の形（context_mode）: index（見出し＋ID の索引。既定）か summary（要約の注入）。環境変数 ISAC_CONTEXT_MODE が
-# config.yaml の context_mode より優先（auto_summary_enabled と ISAC_AUTO_SUMMARY と同じ関係）。知らない値は index
-CONTEXT_MODE="${ISAC_CONTEXT_MODE:-}"
-if [ -z "$CONTEXT_MODE" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
-    CONTEXT_MODE=$(grep -E "^context_mode:" "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null | head -1 | sed "s/^context_mode:[[:space:]]*//; s/[[:space:]]\{1,\}#.*\$//; s/[[:space:]]*\$//" | tr -d '"'"'" || true)
+# 注入の形（context_mode）: index（見出し＋ID の索引）か summary（要約の注入）。isac_context_mode（_memory_report.sh）が決める:
+# 環境変数 ISAC_CONTEXT_MODE → config.yaml の context_mode の順に読み、summary ならいつも summary。それ以外は、プロジェクトが
+# 索引の用意（Stop のフックの登録と isac-memory-report の許可。isac init が書く）をしているときだけ index、無ければ summary
+isac_context_mode
+CONTEXT_MODE="${ISAC_CONTEXT_MODE_RESOLVED:-summary}"
+if [ "$CONTEXT_MODE" != "index" ]; then
+    CONTEXT_MODE="summary"
+    if [ "${ISAC_CONTEXT_MODE_REASON:-}" != "configured" ]; then
+        isac_log "on-prompt" "MODE summary reason=${ISAC_CONTEXT_MODE_REASON:-unknown}"
+    fi
 fi
-case "$CONTEXT_MODE" in
-    summary) ;;
-    *) CONTEXT_MODE="index" ;;
-esac
 
-# 前の発言の印を消す（この発言で索引を見せたときだけ、後で新しい印を書く）。索引を見せない発言（空のプロンプト・
-# Memory Service が落ちている・一致なし・summary）で、Stop のフックが前の発言の印を照らさないように
+# 前の発言の印が確定していなければ（Esc で止めた・Stop が来なかった）、Stop のフックと同じように確定する
+# （報告があれば reported のまま・止めた印なら forced、無ければ missing）。そのうえで前の発言の印を消す（この発言で索引を
+# 見せたときだけ、後で新しい印を書く）。索引を見せない発言（空のプロンプト・Memory Service が落ちている・一致なし・summary）で、
+# Stop のフックが前の発言の印を照らさないように
 REPORT_SID=$(printf '%s\n' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null || echo "")
+if PREV_TURN=$(isac_report_latest "${REPORT_SID}" 2>/dev/null); then
+    isac_report_finalize "${REPORT_SID}" "${PREV_TURN}" 2>/dev/null || true
+fi
 isac_report_clear_latest "${REPORT_SID}" 2>/dev/null || true
 
 # クエリが空の場合はスキップ

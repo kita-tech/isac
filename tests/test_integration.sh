@@ -30,6 +30,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 本人の設定から切り離す（接続先は ISAC_TEST_URL だけで決め、~/.isac とキーの環境変数を使わない。tests/_isolate.sh）
 source "$SCRIPT_DIR/tests/_isolate.sh"
 isac_test_isolate "$TEST_DIR"
+# 注入の形（索引か要約か）は、プロジェクトの用意（CLAUDE_PROJECT_DIR の .claude/settings*.json）と本人の settings.json
+# （CLAUDE_CONFIG_DIR）で決まる。流す人の環境から切り離し、シナリオ4 で用意したプロジェクトを明示して渡す
+unset CLAUDE_PROJECT_DIR ISAC_CONTEXT_MODE
+export CLAUDE_CONFIG_DIR="$TEST_DIR/claude-user"
 
 cleanup() {
     rm -rf "$TEST_DIR"
@@ -158,14 +162,26 @@ echo ""
 echo -e "${BLUE}シナリオ4: コンテキスト取得（Hook経由）${NC}"
 echo "----------------------------------------"
 
-# 4-1. on-prompt.sh でコンテキスト取得（既定は見出し＋ID の索引なので、保存した決定の ID が出る。要約の注入なら本文が出る）
+# 4-1. on-prompt.sh でコンテキスト取得。索引の用意（Stop のフックの登録と isac-memory-report の許可）をしたプロジェクトでは
+#      見出し＋ID の索引で出し、保存した決定の ID が出る
 cd "$TEST_DIR/my-project"
-HOOK_OUTPUT=$(echo '{"prompt":"pytestについて"}' | bash "$SCRIPT_DIR/.claude/hooks/on-prompt.sh" 2>&1)
+mkdir -p .claude
+jq -n '{hooks: {Stop: [{hooks: [{type: "command", command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-stop-memory-report.sh", timeout: 5}]}]},
+        permissions: {allow: ["Bash(isac-memory-report:*)"]}}' > .claude/settings.json
+HOOK_OUTPUT=$(echo '{"prompt":"pytestについて","session_id":"integ-1"}' | CLAUDE_PROJECT_DIR="$TEST_DIR/my-project" bash "$SCRIPT_DIR/.claude/hooks/on-prompt.sh" 2>&1)
 
-if [[ "$HOOK_OUTPUT" == *"(id: ${DECISION_ID})"* ]] || [[ "$HOOK_OUTPUT" == *"pytest"* ]]; then
-    test_pass "Hookがコンテキストを出力する"
+if [[ "$HOOK_OUTPUT" == *"## 📇 記憶の索引"* ]] && [[ "$HOOK_OUTPUT" == *"(id: ${DECISION_ID})"* ]]; then
+    test_pass "Hookがコンテキストを出力する（索引の用意をしたプロジェクトでは、索引に保存した決定の ID が出る）"
 else
-    test_fail "Hookのコンテキスト出力" "pytestまたは決定が含まれていない"
+    test_fail "Hookのコンテキスト出力（索引）" "索引に決定の ID（${DECISION_ID}）が含まれていない: ${HOOK_OUTPUT}"
+fi
+
+# 4-1b. 要約の注入（ISAC_CONTEXT_MODE=summary）では、保存した決定の本文が出る
+SUMMARY_OUTPUT=$(echo '{"prompt":"pytestについて","session_id":"integ-2"}' | CLAUDE_PROJECT_DIR="$TEST_DIR/my-project" ISAC_CONTEXT_MODE=summary bash "$SCRIPT_DIR/.claude/hooks/on-prompt.sh" 2>&1)
+if [[ "$SUMMARY_OUTPUT" == *"## 📋 プロジェクト決定事項"* ]] && [[ "$SUMMARY_OUTPUT" == *"pytestを採用する"* ]] && [[ "$SUMMARY_OUTPUT" != *"記憶の索引"* ]]; then
+    test_pass "Hookがコンテキストを出力する（ISAC_CONTEXT_MODE=summary では、決定の本文が出る）"
+else
+    test_fail "Hookのコンテキスト出力（要約）" "決定の本文が含まれていない: ${SUMMARY_OUTPUT}"
 fi
 
 # 4-2. トークン情報が出力されるか

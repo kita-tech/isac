@@ -370,6 +370,11 @@ cmd_update() {
 
     echo ""
     echo -e "${GREEN}Update complete!${NC}"
+    # isac update はフックのファイルを新しくするだけで、プロジェクトの settings（Stop のフックの登録・isac-memory-report の許可）は
+    # 変えない。フック（isac_context_mode）は用意の無いプロジェクトで要約の注入を続けるので、索引を使うには init を流し直す
+    echo ""
+    echo -e "${YELLOW}記憶の索引（見出し＋ID の注入と、使った記憶の報告）を使うには、各プロジェクトで isac init をもう一度流してください。${NC}"
+    echo "  （Stop のフックと isac-memory-report の許可を settings に足します。それまでは今までどおり要約で注入します）"
 }
 
 # プロジェクト初期化

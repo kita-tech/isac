@@ -3,7 +3,7 @@
 #
 # 使い方: isac-memory-report --turn <印> [use <ID>...] [skip <ID>...] [unread <ID>...]
 # 印と ID は、記憶の索引（on-prompt.sh の注入）に書いてある。索引の ID は、3 つの区分のどれかに必ず 1 回だけ入れる。
-# 成功は標準出力に ok・終了 0。誤りは標準エラーに直し方を出して終了 1（何も書かない）。報告は手元のファイルだけに残す
+# 成功は標準出力に ok・終了 0。誤りは標準エラーに直し方を出して終了 1（何も書かない）。確定した（.done のある）印は断る。報告は手元のファイルだけに残す
 # （.claude/hooks/_memory_report.sh。設計は docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md）。
 
 ID_RE='^[A-Za-z0-9_-]{1,128}$'
@@ -69,6 +69,10 @@ elif ! [[ "${turn}" =~ ${TURN_RE} ]]; then
 elif ! shown=$(isac_report_turn_ids "${turn}"); then
     errors+=("印「${turn}」は、知らない印です（古い、または書き写し間違いです。今の発言の索引に書いてある印を使ってください）")
     turn=""
+elif [ -e "$(isac_report_dir)/turns/${turn}.done" ]; then
+    # Stop のフック・次の発言の始め（on-prompt.sh）が確定した印。確定した status（missing など）を後から書き換えない
+    errors+=("この印はもう確定しています（印「${turn}」。その発言は終わっています。今の発言の索引に書いてある印を使ってください）")
+    turn=""
 fi
 
 if [ -n "${turn}" ]; then
@@ -106,9 +110,8 @@ if [ ${#errors[@]} -gt 0 ]; then
 fi
 
 csv() { local IFS=,; printf '%s' "$*"; }
-rm -f "$(isac_report_dir)/turns/${turn}.report.json"
-isac_report_write "${turn}" reported "$(csv ${use[@]+"${use[@]}"})" "$(csv ${skip[@]+"${skip[@]}"})" "$(csv ${unread[@]+"${unread[@]}"})"
-if [ ! -f "$(isac_report_dir)/turns/${turn}.report.json" ]; then
+# 上書きは isac_report_write が一時ファイルからの置き換えで行う（書けなければ前の報告が残る）
+if ! isac_report_write "${turn}" reported "$(csv ${use[@]+"${use[@]}"})" "$(csv ${skip[@]+"${skip[@]}"})" "$(csv ${unread[@]+"${unread[@]}"})"; then
     echo "isac-memory-report: 報告を書けませんでした（${turn}）" >&2
     exit 1
 fi
