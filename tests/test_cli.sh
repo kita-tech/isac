@@ -605,21 +605,18 @@ if [ $RC -eq 1 ] && printf '%s' "$OUT" | grep -qF "この印はもう確定し�
 else
     test_fail "isac-memory-report（確定した印）" "rc=$RC $OUT $(cat "$MR_DIR/state/memory-report/turns/dddd0001.report.json")"
 fi
-# 書けなかったときは、前の報告を消さずに残し、終了 1
-if [ "$(id -u)" != "0" ]; then
-    (ISAC_GLOBAL_DIR="$MR_DIR"; source "$SCRIPT_DIR/.claude/hooks/_memory_report.sh"; isac_report_save_turn sess3 eeee0001 proj m1 m2)
-    mr --turn eeee0001 use m1 skip m2 > /dev/null 2>&1
-    chmod 500 "$MR_DIR/state/memory-report/turns"
-    OUT=$(mr --turn eeee0001 unread m1 m2 2>&1); RC=$?
-    chmod 700 "$MR_DIR/state/memory-report/turns"
-    if [ $RC -eq 1 ] && printf '%s' "$OUT" | grep -qF "書けませんでした" \
-       && [ "$(jq -c '[.use,.skip,.unread]' "$MR_DIR/state/memory-report/turns/eeee0001.report.json" 2>/dev/null)" = '[["m1"],["m2"],[]]' ]; then
-        test_pass "isac-memory-report は書けなければ終了 1 で、前の報告を残す"
-    else
-        test_fail "isac-memory-report（書けないとき）" "rc=$RC $OUT $(cat "$MR_DIR/state/memory-report/turns/eeee0001.report.json" 2>&1)"
-    fi
+# 書けなかったときは、前の報告を消さずに残し、終了 1（一時ファイルの場所をディレクトリでふさいで書けなくする。
+# ディレクトリ自体は書けるので、書く前に前の報告を消すような作りなら、ここで報告が消えて落ちる）
+(ISAC_GLOBAL_DIR="$MR_DIR"; source "$SCRIPT_DIR/.claude/hooks/_memory_report.sh"; isac_report_save_turn sess3 eeee0001 proj m1 m2)
+mr --turn eeee0001 use m1 skip m2 > /dev/null 2>&1
+mkdir -p "$MR_DIR/state/memory-report/turns/eeee0001.report.json.tmp"
+OUT=$(mr --turn eeee0001 unread m1 m2 2>&1); RC=$?
+rmdir "$MR_DIR/state/memory-report/turns/eeee0001.report.json.tmp"
+if [ $RC -eq 1 ] && printf '%s' "$OUT" | grep -qF "書けませんでした" \
+   && [ "$(jq -c '[.use,.skip,.unread]' "$MR_DIR/state/memory-report/turns/eeee0001.report.json" 2>/dev/null)" = '[["m1"],["m2"],[]]' ]; then
+    test_pass "isac-memory-report は書けなければ終了 1 で、前の報告を残す"
 else
-    test_fail "isac-memory-report（書けないとき）" "root では chmod 500 で書けなくできないので確かめられない（root 以外で流す）"
+    test_fail "isac-memory-report（書けないとき）" "rc=$RC $OUT $(cat "$MR_DIR/state/memory-report/turns/eeee0001.report.json" 2>&1)"
 fi
 rm -rf "$MR_DIR"
 
