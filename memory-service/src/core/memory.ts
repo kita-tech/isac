@@ -116,7 +116,7 @@ export function normalizeHeadline(raw: unknown): { ok: true; value: string } | {
 }
 
 /** 場面の無い保存への警告 */
-export const SCENES_MISSING = `場面（scenes）が未指定です。この記憶が要る場面を ${MEMORY_SCENES.join("・")} から選んで指定することを推奨します（無い記憶は、どの場面でも出ます）。`;
+export const SCENES_MISSING = `場面（scenes）が未指定です。この記憶が要る場面を ${MEMORY_SCENES.join("・")} から選んで指定することを推奨します（無い記憶は、どの場面でも要るものとして扱います）。`;
 
 /** 要る場面（scenes）を検査して、保存する値（決まった順・重複なし。無ければ null）にする。知らない値があれば不可 */
 export function normalizeScenes(raw: unknown): { ok: true; value: string[] | null } | { ok: false; reason: string } {

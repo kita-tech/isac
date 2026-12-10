@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import {
+  actionableWarnings,
   EMPTY_MEMORY_FORM,
   formFromMemory,
   headlineFieldNote,
@@ -290,5 +292,24 @@ describe('見出しの欄の説明（headlineFieldNote）', () => {
     expect(headlineFieldNote('decision', 'edit', { ...memory, headline: null })).toBe('本文を変えるときは必須');
     expect(headlineFieldNote('decision', 'edit', { ...memory, headline: '\u0085 ' })).toBe('本文を変えるときは必須');
     expect(headlineFieldNote('todo', 'edit', { ...memory, type: 'todo', headline: null })).toBe('省略できる');
+  });
+});
+
+describe('actionableWarnings', () => {
+  // 実物の文（memory-service/src/core/memory.ts の SCENES_MISSING）の始まり
+  const scenes = '場面（scenes）が未指定です。この記憶が要る場面を design・build から選んで指定することを推奨します';
+
+  test('画面で指定できない場面の警告だけを除き、ほかは残す', () => {
+    expect(actionableWarnings([scenes])).toEqual([]);
+    expect(actionableWarnings(['前の注意', scenes, '後の注意'])).toEqual(['前の注意', '後の注意']);
+    expect(actionableWarnings([])).toEqual([]);
+    expect(actionableWarnings(undefined)).toEqual([]);
+  });
+
+  test('Memory Service の警告の文の始まりと合っている', () => {
+    const src = readFileSync(new URL('../../../memory-service/src/core/memory.ts', import.meta.url), 'utf8');
+    const text = /SCENES_MISSING = `([^`]*)`/.exec(src)?.[1] ?? '';
+    expect(text).not.toBe('');
+    expect(actionableWarnings([text])).toEqual([]);
   });
 });
