@@ -11,7 +11,7 @@
 #     sessions/<セッション ID> そのセッションの最新の印（1 行）
 #     turns/<印>.blocked       Stop のフックが一度止めた印
 #     turns/<印>.done          確定した印（isac_report_finalize。もう書き換えない）
-#     turns/<印>.sent          Memory Service に送った印（.rejected は断られた印。どちらも、もう送らない）
+#     turns/<印>.sent          Memory Service に送った印（.rejected は断られた印か、送信を止めている（ISAC_SKIP_USAGE_SEND=1）印。どちらも、もう送らない）
 #
 # 注入の形（index か summary）は isac_context_mode が 1 か所で決める（on-prompt.sh・on-session-start.sh が使う）。
 #

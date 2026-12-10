@@ -11,6 +11,7 @@
 # 結果: accepted → <印>.sent、rejected → <印>.rejected を作り、理由の控え（<印>.reasons.json）を消して、もう送らない。
 #   422 なら 1 件ずつ送り直し、断られた発言だけを rejected にする。ほかの失敗では何も変えず、次の機会に送り直す。
 # 同じ発言を 2 回送ってもサーバーは増やさないので、同時に 2 つ動いてもよい。
+# set -e は使わない（CLAUDE.md の Bash の決まりの例外）: 1 つの発言・1 回の送信に失敗しても続け、いつも 0 で終わるため。
 # macOS の bash 3.2 でも動くように、連想配列・mapfile・${var,,} は使わない。
 
 [ "${ISAC_AUTO_SUMMARY_WORKER:-}" = "1" ] && exit 0

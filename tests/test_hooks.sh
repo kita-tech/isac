@@ -1549,7 +1549,7 @@ idx_run() {
         body=$(jq -n --arg p "$prompt" '{prompt: $p}')
     fi
     # shellcheck disable=SC2086
-    (cd "$TEST_DIR" && printf '%s' "$body" | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" CLAUDE_PROJECT_DIR="$READY_PROJ" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+    (cd "$TEST_DIR" && printf '%s' "$body" | env -u ISAC_CONTEXT_MODE -u ISAC_SKIP_USAGE_SEND ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" CLAUDE_PROJECT_DIR="$READY_PROJ" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 }
 # 出力の索引の ID を並びのままコンマでつなぐ
 idx_ids() { printf '%s\n' "$1" | sed -n '/^## 📇 記憶の索引$/,/^$/p' | grep -oE '\(id: [A-Za-z0-9_-]+\)' | sed 's/^(id: //; s/)$//' | paste -sd, -; }
@@ -1588,6 +1588,11 @@ assert_equals "true" "$(jq -r --arg a "$IDX_H1" '.[$a] | (.terms | index("ナナ
 assert_equals "600" "$(stat -c %a "$IDX_REASONS" 2>/dev/null || stat -f %Lp "$IDX_REASONS" 2>/dev/null)" "理由: ファイルは本人だけが読める"
 assert_not_contains "$(cat "$IDX_REASONS" 2>/dev/null)" "クロガネモチ" "理由: 発言に無い本文の語は残さない"
 assert_equals "$MEMORY_SERVICE_URL" "$(jq -r '.memory_url' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "理由: 接続先を turns/<印>.json に書く"
+assert_file_not_exists "$IDX_RPT/turns/${IDX_TURN}.rejected" "理由: 送信を止めていなければ、送らない印を付けない"
+# 送信を止めている（ISAC_SKIP_USAGE_SEND=1）発言は、理由を控えず、ほかのプロジェクトのセッションの送信役にも送らせない
+IDX_NSTURN=$(idx_run "idx-nosend" "ISAC_SKIP_USAGE_SEND=1" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
+assert_file_exists "$IDX_RPT/turns/${IDX_NSTURN}.rejected" "理由: ISAC_SKIP_USAGE_SEND=1 の発言には、送らない印を付ける"
+assert_file_not_exists "$IDX_RPT/turns/${IDX_NSTURN}.reasons.json" "理由: ISAC_SKIP_USAGE_SEND=1 の発言では理由を控えない"
 # 100 文字を超える語は控えない
 IDX_L100=$(printf 'q%.0s' $(seq 1 100)); IDX_L101=$(printf 'z%.0s' $(seq 1 101))
 IDX_LONG=$(jq -n --arg c "長い語 ${IDX_L100} と ${IDX_L101}" '{headline:"長い語の記憶",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",category:"other",tags:["idx-test"]}' | idx_store)
@@ -2318,9 +2323,9 @@ rm -rf "$US_HOOKS"
 # 本物の Memory Service に送ると、集計に出る
 us_reset
 US_REAL_PROJ="us-real-$$"
-us_fn isac_report_save_turn us-real aa00001d "$US_REAL_PROJ" m1 m2 m3
+us_fn isac_report_save_turn "us-real-$$" aa00001d "$US_REAL_PROJ" m1 m2 m3
 us_fn isac_report_write aa00001d reported m1 m2 m3
-us_fn isac_report_finalize us-real aa00001d
+us_fn isac_report_finalize "us-real-$$" aa00001d
 env -u ISAC_SKIP_USAGE_SEND ISAC_GLOBAL_DIR="$US_HOME" bash "$HOOKS_DIR/memory-report-send.sh"
 assert_equals "yes 3 1" "$(us_mark aa00001d sent) $(curl -s "$MEMORY_SERVICE_URL/usage/daily?project_id=$US_REAL_PROJ&days=1" | jq -r '.days[-1] | "\(.shown) \(.used)"')" "送信: 本物の Memory Service に届き、日ごとの集計に出る"
 

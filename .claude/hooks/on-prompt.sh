@@ -294,16 +294,21 @@ def title: if ((.headline // "") | type) == "string" and ((.headline // "") | on
         # 書けたときだけ報告を求める（書けないまま求めると、コマンドが「知らない印」と断る）
         if [ -n "$TURN" ] && [ "$(isac_report_latest "${SESSION_ID}" 2>/dev/null || true)" = "$TURN" ]; then
             REPORT_OK="true"
-            # 索引に出た理由を控える。matched_terms が無ければ（GET に戻した・debug の無い古いサーバー）書かない。
-            # 100 文字を超える語は落とす（記録の API の上限）
-            REASONS=$(printf '%s\n' "$CONTEXT" | jq -c '
+            if [ "${ISAC_SKIP_USAGE_SEND:-}" = "1" ]; then
+                # 送信を止めているプロジェクトの発言は、ほかのプロジェクトのセッションの送信役にも送らせない（状態の置き場は共通）
+                ( umask 077; : > "$(isac_report_dir)/turns/${TURN}.rejected" ) 2>/dev/null || true
+            else
+                # 索引に出た理由を控える。matched_terms が無ければ（GET に戻した・debug の無い古いサーバー）書かない。
+                # 100 文字を超える語は落とす（記録の API の上限）
+                REASONS=$(printf '%s\n' "$CONTEXT" | jq -c '
 [(["global_knowledge", "team_knowledge", "project_decisions", "project_recent"][]) as $l | .[$l][]? | . + {_layer: $l}]
 | map(select((.id | type) == "string" and (.id | test("^[A-Za-z0-9_-]{1,128}$")) and (.matched_terms | type) == "array"))
 | reduce .[] as $m ({}; if has($m.id) then . else . + {($m.id): {layer: $m._layer, score: $m.score, weight: $m.weight,
     terms: [$m.matched_terms[] | strings | select(length <= 100)]}} end)
 | if . == {} then empty else . end' 2>/dev/null || true)
-            if [ -n "$REASONS" ]; then
-                printf '%s\n' "$REASONS" | isac_report_save_reasons "$TURN" 2>/dev/null || true
+                if [ -n "$REASONS" ]; then
+                    printf '%s\n' "$REASONS" | isac_report_save_reasons "$TURN" 2>/dev/null || true
+                fi
             fi
         fi
     fi
