@@ -1580,6 +1580,32 @@ assert_contains "$OUTPUT" "/memory/{id}?turn=${IDX_TURN}\"" "索引: 全文の�
 assert_contains "$OUTPUT" "isac-memory-report --turn ${IDX_TURN} use" "索引: 報告の呼び方を出す"
 assert_contains "$OUTPUT" "isac-memory-report を呼ぶまで" "索引: 鉄則を出す"
 assert_not_contains "$(cat "$IDX_RPT/turns/${IDX_TURN}.json")" "${IDX_TOKEN}" "索引: 状態にプロンプトや本文を残さない"
+# テスト2b: 索引に出た理由（層・点数・重み・一致した語）を turns/<印>.reasons.json に控える
+IDX_REASONS="$IDX_RPT/turns/${IDX_TURN}.reasons.json"
+assert_equals "$(printf '%s\n' "$IDX_SHOWN" | tr ',' '\n' | sort | paste -sd, -)" "$(jq -r 'keys | join(",")' "$IDX_REASONS" 2>/dev/null | tr ',' '\n' | sort | paste -sd, -)" "理由: 索引の記憶だけを控える（todo は入らない）"
+assert_equals "project_decisions project_recent" "$(jq -r --arg a "$IDX_H1" --arg b "$IDX_H2" '"\(.[$a].layer) \(.[$b].layer)"' "$IDX_REASONS" 2>/dev/null)" "理由: 記憶の層を控える"
+assert_equals "true" "$(jq -r --arg a "$IDX_H1" '.[$a] | (.terms | index("ナナカマド") != null) and (.score | type) == "number" and .weight == 1' "$IDX_REASONS" 2>/dev/null)" "理由: 一致した語・点数・重みを控える"
+assert_equals "600" "$(stat -c %a "$IDX_REASONS" 2>/dev/null || stat -f %Lp "$IDX_REASONS" 2>/dev/null)" "理由: ファイルは本人だけが読める"
+assert_not_contains "$(cat "$IDX_REASONS" 2>/dev/null)" "クロガネモチ" "理由: 発言に無い本文の語は残さない"
+assert_equals "$MEMORY_SERVICE_URL" "$(jq -r '.memory_url' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "理由: 接続先を turns/<印>.json に書く"
+# 100 文字を超える語は控えない
+IDX_L100=$(printf 'q%.0s' $(seq 1 100)); IDX_L101=$(printf 'z%.0s' $(seq 1 101))
+IDX_LONG=$(jq -n --arg c "長い語 ${IDX_L100} と ${IDX_L101}" '{headline:"長い語の記憶",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",category:"other",tags:["idx-test"]}' | idx_store)
+IDX_LTURN=$(idx_run "idx-long" "" "${IDX_L100} ${IDX_L101}" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
+assert_equals "$IDX_L100" "$(jq -r --arg i "$IDX_LONG" '.[$i].terms | join(",")' "$IDX_RPT/turns/${IDX_LTURN}.reasons.json" 2>/dev/null)" "理由: 100 文字の語は控え、101 文字の語は控えない"
+# 書けない・形の違う入力でも止まらない
+idx_fn() { ISAC_GLOBAL_DIR="$IDX_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
+mkdir -p "$IDX_RPT/turns/eeee0001.reasons.json"
+assert_equals "0" "$(printf '{"a":{}}' | idx_fn isac_report_save_reasons eeee0001 > /dev/null 2>&1; echo $?)" "理由: 書けなくても 0"
+rmdir "$IDX_RPT/turns/eeee0001.reasons.json" 2>/dev/null
+for BAD in '[]' 'broken' ''; do
+    printf '%s' "$BAD" | idx_fn isac_report_save_reasons eeee0002
+    assert_file_not_exists "$IDX_RPT/turns/eeee0002.reasons.json" "理由: オブジェクトでない入力（${BAD:-空}）は書かない"
+done
+printf '{"a":{}}' | idx_fn isac_report_save_reasons ../x
+assert_file_not_exists "$IDX_RPT/x.reasons.json" "理由: 形の違う印では書かない"
+assert_empty "$(ls "$IDX_RPT/turns" | grep '\.tmp$')" "理由: 一時ファイルを残さない"
+
 OUTPUT2=$(idx_run "idx-s1")
 IDX_TURN2=$(printf '%s\n' "$OUTPUT2" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
 [ -n "$IDX_TURN2" ] && [ "$IDX_TURN2" != "$IDX_TURN" ] && { echo -e "${GREEN}✓ PASS${NC}: 索引: 発言ごとに新しい印を作る"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: 索引: 印が新しくならない（${IDX_TURN} → ${IDX_TURN2}）"; FAILED=$((FAILED + 1)); }

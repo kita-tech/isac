@@ -4,7 +4,8 @@
 # on-prompt.sh が見せた記憶の ID を「ターンの印」と一緒に書き、isac-memory-report が報告を書き、Stop のフックが報告の有無を読む
 # （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md）。状態は手元のファイルだけ。
 #   ${ISAC_GLOBAL_DIR:-$HOME/.isac}/state/memory-report/
-#     turns/<印>.json          見せた記憶（{"turn","session_id","project_id","ids":[...],"created_at"}）
+#     turns/<印>.json          見せた記憶（{"turn","session_id","project_id","ids":[...],"created_at"}。接続先が分かれば "memory_url" も）
+#     turns/<印>.reasons.json  索引に出た理由（{"<記憶 ID>": {"layer","score","weight","terms":[一致した語]}}。本文は残さない）
 #     turns/<印>.report.json   報告（{"turn","status","use":[],"skip":[],"unread":[],"reported_at"}）
 #     sessions/<セッション ID> そのセッションの最新の印（1 行）
 #     turns/<印>.blocked       Stop のフックが一度止めた印
@@ -35,7 +36,8 @@ isac_report_new_turn() {
 
 # 見せた記憶の ID を turns/<印>.json に書き、sessions/<セッション ID> に最新の印を書く。形に合わない ID・印・セッションは書かない。
 # 同じ印の turns/<印>.json がすでにあれば（ほかの発言の印とぶつかった）、上書きせず最新の印も変えずに 1 を返す（呼ぶ側が印を作り直す）。
-# ファイルは noclobber（O_EXCL）で作るので、同時に 2 つが同じ印を作っても片方だけが書く
+# ファイルは noclobber（O_EXCL）で作るので、同時に 2 つが同じ印を作っても片方だけが書く。
+# 変数 ISAC_REPORT_MEMORY_URL が空でなければ、記憶を読んだ接続先として memory_url に書く（ほかの接続先に記録を送らないため）
 isac_report_save_turn() {
     local sid="${1:-}" turn="${2:-}" pid="${3:-}" d id ids="" rc=0
     shift 3 2>/dev/null || shift "$#" 2>/dev/null || true
@@ -52,13 +54,34 @@ isac_report_save_turn() {
         # 空のファイルを排他的に作る（すでにあれば失敗）。作れたものだけに書く
         ( set -C; : > "${d}/turns/${turn}.json" ) 2>/dev/null || { [ -e "${d}/turns/${turn}.json" ] && exit 2; exit 0; }
         printf '%s' "${ids}" | jq -R -s -c --arg turn "${turn}" --arg sid "${sid}" --arg pid "${pid}" \
-            --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{turn:$turn, session_id:$sid, project_id:$pid, ids:(split("\n") | map(select(. != ""))), created_at:$now}' \
+            --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg url "${ISAC_REPORT_MEMORY_URL:-}" \
+            '{turn:$turn, session_id:$sid, project_id:$pid, ids:(split("\n") | map(select(. != ""))), created_at:$now}
+             + (if $url == "" then {} else {memory_url:$url} end)' \
             >| "${d}/turns/${turn}.json" 2>/dev/null || { rm -f "${d}/turns/${turn}.json"; exit 0; }
         printf '%s\n' "${turn}" > "${d}/sessions/${sid}" 2>/dev/null
         exit 0
     ) 2>/dev/null || rc=$?
     [ "${rc}" = 2 ] && return 1
+    return 0
+}
+
+# 標準入力の JSON オブジェクト（索引に出た理由）を turns/<印>.reasons.json に書く。形に合わない印・オブジェクトでない入力は書かない
+isac_report_save_reasons() {
+    local turn="${1:-}" d
+    [[ "${turn}" =~ ${_ISAC_REPORT_TURN_RE} ]] || return 0
+    d="$(isac_report_dir)/turns"
+    (
+        umask 077
+        mkdir -p "${d}" 2>/dev/null || exit 0
+        # 置き換える先がディレクトリだと mv がその中へ入れてしまうので、先に断る
+        if [ ! -d "${d}/${turn}.reasons.json" ] \
+            && jq -c -e 'select(type == "object")' > "${d}/${turn}.reasons.json.tmp" 2>/dev/null \
+            && mv -f "${d}/${turn}.reasons.json.tmp" "${d}/${turn}.reasons.json" 2>/dev/null; then
+            exit 0
+        fi
+        rm -f "${d}/${turn}.reasons.json.tmp"
+        exit 0
+    ) 2>/dev/null || true
     return 0
 }
 

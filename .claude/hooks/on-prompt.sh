@@ -58,6 +58,7 @@ else
     isac_context_mode() { ISAC_CONTEXT_MODE_RESOLVED="summary"; ISAC_CONTEXT_MODE_REASON="no_memory_report_lib"; }
     isac_report_new_turn() { return 0; }
     isac_report_save_turn() { return 0; }
+    isac_report_save_reasons() { return 0; }
     isac_report_clear_latest() { return 0; }
     isac_report_latest() { return 1; }
     isac_report_read() { return 1; }
@@ -179,7 +180,9 @@ EXCLUDE_IDS=$(isac_injected_ids "${SESSION_ID}" 2>/dev/null || echo "[]")
 if ! printf '%s\n' "${EXCLUDE_IDS}" | jq -e 'type == "array"' > /dev/null 2>&1; then EXCLUDE_IDS="[]"; fi
 # GET に戻すときに渡すカンマ区切りの形（空なら送らない。古いサーバーは知らない項目を無視する）
 EXCLUDE_IDS_CSV=$(printf '%s\n' "${EXCLUDE_IDS}" | jq -r 'join(",")' 2>/dev/null || echo "")
+# 索引のときだけ debug で、選んだ理由（点数・一致した語）も返してもらう（手元に控えて、後で記憶の使われ方の記録に付ける）
 CONTEXT_BODY=$(jq -n \
+    --arg mode "$CONTEXT_MODE" \
     --arg query "$QUERY" \
     --argjson exclude_ids "${EXCLUDE_IDS}" \
     --argjson max_tokens "${MAX_TOKENS:-2000}" \
@@ -188,7 +191,8 @@ CONTEXT_BODY=$(jq -n \
     '{query: $query[0:20000], max_tokens: $max_tokens}
      + (if $session_id == "" then {} else {session_id: $session_id} end)
      + (if $owner == "" then {} else {owner: $owner} end)
-     + (if ($exclude_ids | length) == 0 then {} else {exclude_ids: $exclude_ids} end)' 2>/dev/null || echo "")
+     + (if ($exclude_ids | length) == 0 then {} else {exclude_ids: $exclude_ids} end)
+     + (if $mode == "index" then {debug: true} else {} end)' 2>/dev/null || echo "")
 
 CONTEXT=""
 if [ -n "$CONTEXT_BODY" ]; then
@@ -270,6 +274,9 @@ def title: if ((.headline // "") | type) == "string" and ((.headline // "") | on
     # ターンの印を作り、見せた ID を手元に覚える。セッション ID が無い・危険なら、Stop のフックで照らせないので報告を求めない
     TURN=""
     REPORT_OK="false"
+    # 記憶を読んだ接続先を turns/<印>.json に書く（isac_report_save_turn が使う）
+    # shellcheck disable=SC2034
+    ISAC_REPORT_MEMORY_URL="$MEMORY_URL"
     if [ -n "$INDEX_IDS" ] && [[ "$SESSION_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
         # 作った印がほかの発言の印とぶつかったら（save_turn が 1 を返す）、作り直す（3 回まで）
         for _ISAC_TRY in 1 2 3; do
@@ -287,6 +294,17 @@ def title: if ((.headline // "") | type) == "string" and ((.headline // "") | on
         # 書けたときだけ報告を求める（書けないまま求めると、コマンドが「知らない印」と断る）
         if [ -n "$TURN" ] && [ "$(isac_report_latest "${SESSION_ID}" 2>/dev/null || true)" = "$TURN" ]; then
             REPORT_OK="true"
+            # 索引に出た理由を控える。matched_terms が無ければ（GET に戻した・debug の無い古いサーバー）書かない。
+            # 100 文字を超える語は落とす（記録の API の上限）
+            REASONS=$(printf '%s\n' "$CONTEXT" | jq -c '
+[(["global_knowledge", "team_knowledge", "project_decisions", "project_recent"][]) as $l | .[$l][]? | . + {_layer: $l}]
+| map(select((.id | type) == "string" and (.id | test("^[A-Za-z0-9_-]{1,128}$")) and (.matched_terms | type) == "array"))
+| reduce .[] as $m ({}; if has($m.id) then . else . + {($m.id): {layer: $m._layer, score: $m.score, weight: $m.weight,
+    terms: [$m.matched_terms[] | strings | select(length <= 100)]}} end)
+| if . == {} then empty else . end' 2>/dev/null || true)
+            if [ -n "$REASONS" ]; then
+                printf '%s\n' "$REASONS" | isac_report_save_reasons "$TURN" 2>/dev/null || true
+            fi
         fi
     fi
 
