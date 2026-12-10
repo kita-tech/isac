@@ -831,7 +831,7 @@ python3 scripts/backfill-scenes.py plan --project <project_id>     # そのプ�
 python3 scripts/backfill-scenes.py apply ~/.isac/scenes/plan-YYYYmmdd-HHMMSS.json   # 人が確かめた案を反映する（場面だけを PATCH で送る）
 ```
 
-- **先に、場面の欄のある Memory Service に更新しておく**。古い版は `scenes` を断らずに捨てるので、`apply` は応答の場面を見て、付いていなければ「失敗」に数える。
+- **先に、場面の欄のある Memory Service に更新しておく**。古い版は `apply` の `PATCH` を 400（更新するものが無い）で断る。
 - **案を人が確かめてから `apply` する**。`plan` の最後に出る「場面ごとの件数」と「1 件平均」で、どの記憶にもほとんど全部の場面が付いていないか
   （付きすぎると、場面で引いても絞れない）を見る。案のファイル（`~/.isac/scenes/`。ディレクトリ 700・ファイル 600）を直してから流してよい。
 - **対象**: 場面の無い記憶。todo・廃止済み・暫定は飛ばす。何度流してもよい。

@@ -225,13 +225,11 @@ def apply_one(url: str, item: object) -> tuple[str, str]:
     except (OSError, ValueError) as err:
         return "failed", f"✗ {memory_id}: 取得できない（{describe_error(err)}）"
     try:
-        after = http_json("PATCH", mem_url, {"scenes": scenes})
+        http_json("PATCH", mem_url, {"scenes": scenes})
     except (OSError, ValueError) as err:
         if isinstance(err, urllib.error.HTTPError) and err.code == 403:   # ほかの人が書いた記憶。失敗ではなく飛ばす
             return "skipped", f"⏭  {memory_id}: 編集できない（HTTP 403。ほかの人の記憶。書いた本人か管理者が流すこと）"
         return "failed", f"✗ {memory_id}: 更新できない（{describe_error(err)}）"
-    if after.get("scenes") != scenes:   # 場面の欄が無い古い Memory Service は、断らずに捨てる
-        return "failed", f"✗ {memory_id}: 場面が付かなかった（Memory Service が古い可能性がある）"
     return "updated", ""
 
 

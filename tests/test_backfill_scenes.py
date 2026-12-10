@@ -193,11 +193,10 @@ class TestPlan:
 class FakeService:
     """GET・PATCH /memory/{id} の代わり。patch_errors に ID → 例外を入れると PATCH で出す"""
 
-    def __init__(self, *memories, knows_scenes=True):
+    def __init__(self, *memories):
         self.memories = {m["id"]: dict(m) for m in memories}
         self.calls: list[tuple] = []
         self.patch_errors: dict[str, Exception] = {}
-        self.knows_scenes = knows_scenes
 
     def __call__(self, method, url, body=None):
         self.calls.append((method, url, body))
@@ -207,8 +206,7 @@ class FakeService:
         if method == "PATCH":
             if memory_id in self.patch_errors:
                 raise self.patch_errors[memory_id]
-            if self.knows_scenes:
-                self.memories[memory_id].update(body)
+            self.memories[memory_id].update(body)
         return dict(self.memories[memory_id])
 
     def patches(self):
@@ -259,12 +257,6 @@ class TestApply:
         assert self.apply(S, tmp_path, monkeypatch, svc, items) == 1
         assert svc.calls == []
         assert "反映 0 件・飛ばした 0 件・失敗 5 件" in capsys.readouterr().out
-
-    def test_old_service_that_ignores_scenes_is_a_failure(self, S, tmp_path, monkeypatch, capsys):
-        """場面の欄が無い古い Memory Service は PATCH を受けて捨てる。付いていないのに「反映」と数えない"""
-        svc = FakeService(mem("a"), knows_scenes=False)
-        assert self.apply(S, tmp_path, monkeypatch, svc, [("a", ["test"])]) == 1
-        assert "反映 0 件・飛ばした 0 件・失敗 1 件" in capsys.readouterr().out
 
     def test_other_service_or_broken_plan(self, S, tmp_path, monkeypatch):
         svc = FakeService(mem("a"))
