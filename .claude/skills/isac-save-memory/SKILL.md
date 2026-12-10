@@ -165,6 +165,7 @@ RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
   "type": "work|decision|knowledge",
   "category": "backend|frontend|infra|security|database|api|ui|test|docs|architecture|github|tooling|process|operations|other",
   "tags": ["タグ1", "タグ2"],
+  "scenes": ["場面1", "場面2"],
   "summary": "作業内容の1行要約（50文字以内）",
   "headline": "何についての記憶か。どんなときに要るか（80文字以内の1行）",
   "importance": 0.5
@@ -208,6 +209,20 @@ RESULT=$(isac-curl -s --get "$MEMORY_URL/search" \
 - 作業種別: bugfix, refactor, feature, optimization
 - ドメイン: auth, payment, user, api
 
+**scenes（場面）:**
+その記憶が要る場面を、下の表から当てはまるだけ選ぶ（1 個以上。念のための場面は入れない）。何についての記憶かではなく、
+どの場面の作業をする人が、始める前に知っておくべきかで選ぶ。一覧に無い値は 422 で断られる。
+
+| scenes の値 | 場面 |
+|------------|------|
+| design | 設計。方針を決める、案を比べる、仕様を相談する、設計書や計画を書く。その話題を変える人が知るべき理由・制約・採らなかった案もここ |
+| build | 実装。コード・フック・スキル・文書を書く、直す |
+| test | テスト。テストを書く・流す、効果を測る |
+| review | PR・レビュー。コミット、PR を作る、コードレビュー、CI |
+| release | リリース。マージ後の後片付け、デプロイ、更新の配布、データの移行 |
+| investigate | 調査。原因や現状を調べる、ログ・データ・記憶を見る、集計する |
+| operate | 起動・操作。サーバーや画面の起動・停止、ブラウザや外部サービスの操作、環境の準備 |
+
 **headline（見出し。必須）:**
 記憶の索引に使う。無いと保存が 422 で断られる。
 「何についての記憶か」と「どんなときに要るか」を 80 文字以内の 1 行で書く。答え（事実・数字・手順・結論）は書かない。
@@ -239,6 +254,7 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
     --arg scope_id "$PROJECT_ID" \
     --arg category "categoryの値" \
     --argjson tags '["タグ1", "タグ2"]' \
+    --argjson scenes '["場面1", "場面2"]' \
     --argjson supersedes '["廃止対象ID1", "廃止対象ID2"]' \
     '{
       content: $content,
@@ -249,6 +265,7 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
       scope_id: $scope_id,
       category: $category,
       tags: $tags,
+      scenes: $scenes,
       supersedes: $supersedes,
       metadata: {
         supersede_reason: "auto-detected"

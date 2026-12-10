@@ -142,6 +142,14 @@ export function storeBody(form: MemoryForm): Record<string, unknown> {
   return body;
 }
 
+/**
+ * 保存の応答の警告のうち、画面で利用者に見せるもの。場面（scenes）の欄はこの画面に無く、警告を出しても直せないので除く
+ * （Memory Service の SCENES_MISSING。文の始まりで見分ける）。
+ */
+export function actionableWarnings(warnings: string[] | undefined): string[] {
+  return (warnings ?? []).filter((w) => !w.startsWith('場面（scenes）が未指定'));
+}
+
 /** 記憶から編集の入力欄を作る。 */
 export function formFromMemory(m: Memory): MemoryForm {
   return {

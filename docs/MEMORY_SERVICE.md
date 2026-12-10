@@ -242,7 +242,7 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
 
 ### データベーススキーマ
 
-スキーマの元は `memory-service/migrations/*.sql`（`0001_initial.sql`・`0002_derived_columns.sql`・`0003_headline.sql`・`0004_usage.sql`）。Docker 版は起動時に、まだ当てていない
+スキーマの元は `memory-service/migrations/*.sql`（`0001_initial.sql`・`0002_derived_columns.sql`・`0003_headline.sql`・`0004_usage.sql`・`0005_scenes.sql`）。Docker 版は起動時に、まだ当てていない
 ファイルを番号順に当て、当てたファイルの名前を `schema_migrations` 表に記録する。下は主な表の抜粋（説明のコメントつき）。
 
 ```sql
@@ -255,6 +255,7 @@ CREATE TABLE memories (
     content TEXT NOT NULL,            -- 記憶の本文
     summary TEXT,                     -- 要約（100文字以内）
     headline TEXT,                    -- 見出し（何についての記憶か・いつ要るか。80 文字以内の 1 行。0003_headline.sql。無ければ NULL）
+    scenes TEXT,                      -- 要る場面（JSON の配列。0005_scenes.sql。無ければ NULL）
     importance REAL DEFAULT 0.5,      -- 重要度（0.0〜1.0）
     metadata TEXT,                    -- JSON形式のメタデータ
     category TEXT,                    -- カテゴリ（v2.1.0〜）
@@ -299,6 +300,7 @@ CREATE TABLE memory_revisions (
     summary TEXT, category TEXT, tags TEXT, importance REAL, metadata TEXT,
     expires_at TEXT, provisional INTEGER, source_ref TEXT,
     headline TEXT,                    -- その版の見出し（0003_headline.sql）
+    scenes TEXT,                      -- その版の要る場面（0005_scenes.sql）
     changed_by TEXT,                  -- その版を置き換えた人
     changed_at TEXT NOT NULL,         -- 置き換えた時刻
     PRIMARY KEY (memory_id, revision)
@@ -599,6 +601,29 @@ NUL 以外の制御文字が列に入っていても戻せる）。URL の中の
 - 以前に保存された記憶と、取り込みで見出しが無いまま入った記憶には見出しが無い。`scripts/backfill-headlines.py` で付ける（下の「[既存の記憶に見出しを付ける](#既存の記憶に見出しを付けるscriptsbackfill-headlinespy)」）。
 - 手元の ISAC が古い（スキル・フックが見出しを送らない）まま、この版の Memory Service に保存すると 422 になる。ISAC のリポジトリで `git pull` してから `isac update` で更新する。
 
+### 場面（scenes）
+
+その記憶が**要る場面**（2026-12-11。設計は [superpowers/specs/2026-12-11-memory-scene-selection-design.md](superpowers/specs/2026-12-11-memory-scene-selection-design.md)）。
+何についての記憶かではなく、どの場面の作業をする人が、始める前に知っておくべきかで選ぶ。注入を場面で選ぶ形にするための準備で、今の注入・検索には使わない。
+
+| 値 | 場面 | 説明 |
+|----|------|------|
+| `design` | 設計 | 方針を決める、案を比べる、仕様を相談する、設計書や計画を書く。その話題を変える人が知るべき理由・制約・採らなかった案もここ |
+| `build` | 実装 | コード・フック・スキル・文書を書く、直す |
+| `test` | テスト | テストを書く・流す、効果を測る |
+| `review` | PR・レビュー | コミット、PR を作る、コードレビュー、CI |
+| `release` | リリース | マージ後の後片付け、デプロイ、更新の配布、データの移行 |
+| `investigate` | 調査 | 原因や現状を調べる、ログ・データ・記憶を見る、集計する |
+| `operate` | 起動・操作 | サーバーや画面の起動・停止、ブラウザや外部サービスの操作、環境の準備 |
+
+- 一覧の元は `memory-service/src/core/constants.ts` の `MEMORY_SCENES`（自動要約のワーカーの `SCENES` と一致することをテストが確かめる）。検査は `normalizeScenes`。
+- 1 つの記憶に複数付けられる。保存するときに上の表の順に並べ、重複を除く。記憶を返すすべての応答に `scenes`（無ければ `[]`）が入る。
+- **任意**。todo 以外で場面が付かなければ、応答の `warnings` で知らせる（保存はする）。場面の無い記憶は、どの場面でも要るものとして扱う。
+- `POST /store`・`/batch`: 知らない値は 422。空の配列・`null` は省略と同じ。`key` での上書きで省略すると、前の場面が残る。
+- `PATCH /memory/{id}`: 送った値で置き換える。空の配列で外す。`null`・省略は変えない。知らない値は 422。
+- `POST /import`・`POST /projects/{project_id}/import`: 持ち運ぶ。不正な値は場面だけを無しにして記憶は入れる。
+- 場面の無い既存の記憶には、`scripts/backfill-scenes.py` で付ける（下の「[既存の記憶に場面を付ける](#既存の記憶に場面を付けるscriptsbackfill-scenespy)」）。
+
 ### 項目の長さの上限
 
 1 つの記憶の行は、D1 の書き出し（バックアップ・移行）で SQL 文 1 つになり、D1 は 1 つの文が 99,999 バイトまで
@@ -621,8 +646,8 @@ NUL 以外の制御文字が列に入っていても戻せる）。URL の中の
 | 要確認の理由（`review_reason`） | 200 文字（以前から） | コードポイント | 800 |
 
 - 超えると 422。`/batch` は 1 件でも超えると全体を断る。`/import` は超える項目を飛ばし、その ID を応答の `skipped_too_long` で知らせる。
-- ✅ どの項目も上限まで、1 文字 4 バイトの文字で埋めた記憶の行は **95,833 バイト**で、書き出したファイルを空の D1 に戻せる
-  （`--local` で確認。見出しを足す前は 95,502 バイト（2026-12-04）、足した後が 95,833 バイト（2026-12-07）。`tests/test_service_worker.sh` が毎回確かめる。
+- ✅ どの項目も上限まで、1 文字 4 バイトの文字で埋めた記憶の行は **95,913 バイト**で、書き出したファイルを空の D1 に戻せる
+  （`--local` で確認。見出しを足す前は 95,502 バイト（2026-12-04）、足した後が 95,833 バイト（2026-12-07）、場面を足した後が 95,913 バイト（2026-12-11）。`tests/test_service_worker.sh` が毎回確かめる。
   ⚠️ `--remote` で確かめたのは見出しを足す前の記憶だけ（[TEAM_SHARING.md](TEAM_SHARING.md) 6.4）。
   上限を上げるときは、このテストが通ることを確かめる。
 - 値の根拠: 手元の記憶の最大は、要約 200 文字・メタデータ 247 バイト・タグ 23 文字・`scope_id` 8 文字（2026-12-04）。
@@ -794,6 +819,23 @@ python3 scripts/backfill-headlines.py apply ~/.isac/headlines/plan-YYYYmmdd-HHMM
   チームの記憶に付けるときは管理者のキーで流す。
 - 本文・要約・カテゴリ・タグは変えない。前の版は `GET /memory/{id}/revisions` に残る。操作者は `X-ISAC-Actor: backfill-headlines`。
 - 終了コード: 0 は成功（403 で飛ばした記憶があっても 0）、1 は見出しを作れなかった記憶（`plan`）・反映の失敗（`apply`）がある、2 は使い方・ファイル・接続の誤り。
+
+#### 既存の記憶に場面を付ける（`scripts/backfill-scenes.py`）
+
+場面（「[場面（scenes）](#場面scenes)」）の欄を足す前に保存された記憶と、場面を付けずに保存された記憶に、場面を付ける。自動要約と同じ決まり
+（`auto-summary-worker.py` の `SCENE_RULES`）で、別の Claude（`claude -p`）に 20 件ずつ選ばせる。
+
+```bash
+isac backup                                                        # まとめて変える前にバックアップ
+python3 scripts/backfill-scenes.py plan --project <project_id>     # そのプロジェクトと全体共有の記憶の案を作る（記憶は変えない）
+python3 scripts/backfill-scenes.py apply ~/.isac/scenes/plan-YYYYmmdd-HHMMSS.json   # 人が確かめた案を反映する（場面だけを PATCH で送る）
+```
+
+- **先に、場面の欄のある Memory Service に更新しておく**。古い版は `apply` の `PATCH` を 400（更新するものが無い）で断る。
+- **案を人が確かめてから `apply` する**。`plan` の最後に出る「場面ごとの件数」と「1 件平均」で、どの記憶にもほとんど全部の場面が付いていないか
+  （付きすぎると、場面で引いても絞れない）を見る。案のファイル（`~/.isac/scenes/`。ディレクトリ 700・ファイル 600）を直してから流してよい。
+- **対象**: 場面の無い記憶。todo・廃止済み・暫定は飛ばす。何度流してもよい。
+- `--project` の有無、接続先の確認、他人の記憶の 403 の扱い、終了コードは、上の `backfill-headlines.py` と同じ。操作者は `X-ISAC-Actor: backfill-scenes`。
 
 #### カテゴリ・タグの付け方
 
@@ -1244,6 +1286,7 @@ TypeScript への書き直し（v3.0.0）で、API の形は変えていない�
   "importance": 0.8,       // 0.0〜1.0（デフォルト: 0.5）
   "summary": "短い要約",    // 省略時は自動生成
   "headline": "何についての記憶か。どんなときに要るか", // 見出し（todo 以外は必須。80 文字以内の 1 行。答えは書かない。「見出し（headline）」）
+  "scenes": ["design", "build"], // 要る場面（指定を推奨。「場面（scenes）」）
   "metadata": {},          // 任意のメタデータ
   "category": "backend",   // カテゴリ（指定を推奨。省略時は本文から自動推定し、warnings で知らせる）
   "tags": ["jwt", "auth"], // タグ（指定を推奨。指定すればそれだけを使う。省略時は本文から自動抽出し、warnings で知らせる）
@@ -1455,6 +1498,7 @@ POST /memory/{id}/feedback
   "importance": 0.8,               // 新しい重要度（任意）
   "summary": "新しい要約",          // 新しい要約（任意）
   "headline": "新しい見出し",       // 見出し（todo 以外で本文の値を変えるときは必須。それ以外は任意。null・省略は変えない）
+  "scenes": ["test"],              // 要る場面を置き換え（任意。空の配列で外す。null・省略は変えない）
   "metadata": {"status": "done"},  // メタデータの更新（既存とマージ、任意）
   "provisional": false,            // 暫定を確定させる（任意）
   "source_ref": "...",             // 根拠の場所（任意）
@@ -1682,7 +1726,7 @@ git のメールアドレスは PC やリポジトリごとに変わりうるの
   生き返り、書いたセッションでしか使われない暫定の記憶が、確定の記憶として取り込み先の全員の `/context` に入るため）。
   廃止済みなどを含めた全件のバックアップが要るときは、`isac backup`（データベースの写し）か、
   Cloudflare 版なら `wrangler d1 export` を使う（[TEAM_SHARING.md](TEAM_SHARING.md)）
-- `memories` の 1 件の形は、`POST /import`・`POST /projects/{project_id}/import` が受け取る形と同じ（見出し `headline` も入る。無ければ `null`）
+- `memories` の 1 件の形は、`POST /import`・`POST /projects/{project_id}/import` が受け取る形と同じ（見出し `headline`（無ければ `null`）と場面 `scenes`（無ければ `[]`）も入る）
 
 #### POST /projects/{project_id}/import - 新しい記憶として取り込む
 
@@ -1694,10 +1738,11 @@ git のメールアドレスは PC やリポジトリごとに変わりうるの
 ```
 
 - 取り込む記憶は、新しい ID・スコープ `project`・スコープ ID は URL の `project_id` で作る。`source` は `import`、`source_ref` に元の ID を残す。
-  作成日時・作成者・タイプ・本文・要約・見出し・重要度・メタデータ・カテゴリ・タグは元のまま。有効期限は、タイプとメタデータから新しく決める
+  作成日時・作成者・タイプ・本文・要約・見出し・場面・重要度・メタデータ・カテゴリ・タグは元のまま。有効期限は、タイプとメタデータから新しく決める
 - **見出し**: 無い記憶はそのまま（見出しなしで）入れる。不正な見出し（空・80 文字を超える・改行入りなど）は見出しだけを無しにして記憶は入れ、
   元の ID を `headline_dropped` で知らせる（実際に入れた項目だけ。重複で飛ばした項目は挙げない。無ければこの項目は付かない）。
   見出しの無い記憶には、後で `scripts/backfill-headlines.py` で付ける
+- **場面**: 無い記憶はそのまま入れる。不正な場面は場面だけを無しにして記憶は入れる
 - スコープが `project` でない記憶（global・team）は飛ばす（`skipped_scope`）。形の合わない項目は飛ばす（`skipped_invalid`）
 - **元の ID（`id`）が無い・空・文字列でない項目は飛ばす**（`skipped_invalid`。重複を確かめられず、取り込むたびに増えるため。
   `POST /import` は今までどおり、ID が無ければ作って入れる）

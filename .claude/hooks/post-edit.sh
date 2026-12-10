@@ -292,6 +292,7 @@ PAYLOAD=$(jq -n \
         scope_id: $scope_id,
         category: $category,
         tags: $tags,
+        scenes: ["build"],
         source: "hook:post-edit",
         session_id: (if $session_id == "" then null else $session_id end),
         metadata: {

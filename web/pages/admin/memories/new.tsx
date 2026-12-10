@@ -5,7 +5,7 @@ import { AppShell } from '@/components/app-shell';
 import { MemoryFormView } from '@/components/memory-form-view';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { memorySend } from '@/lib/api';
-import { EMPTY_MEMORY_FORM, storeBody } from '@/lib/memory-form';
+import { actionableWarnings, EMPTY_MEMORY_FORM, storeBody } from '@/lib/memory-form';
 
 type StoreResponse = { id: string; warnings?: string[] };
 
@@ -53,7 +53,8 @@ function NewMemory() {
         cancelHref="/"
         onSubmit={async (form) => {
           const res = await memorySend<StoreResponse>('POST', '/store', storeBody(form));
-          if (res.warnings && res.warnings.length > 0) setStored(res);
+          const warnings = actionableWarnings(res.warnings);
+          if (warnings.length > 0) setStored({ ...res, warnings });
           else window.location.assign(`/memories/${encodeURIComponent(res.id)}`);
         }}
       />

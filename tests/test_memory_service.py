@@ -3521,6 +3521,7 @@ class TestTodoMetadata:
             "scope_id": "todo-meta-test",
             "category": "process",
             "tags": ["todo-meta-test"],
+            "scenes": ["build"],
         }))
         assert response.status_code == 200
         assert response.json().get("warnings", []) == []
@@ -3535,6 +3536,7 @@ class TestClassificationWarnings:
             "type": "work",
             "scope": "project",
             "scope_id": "classification-warning-test",
+            "scenes": ["build"],   # 場面の警告を混ぜない
             **extra,
         }))
         assert response.status_code == 200, response.text
@@ -3615,9 +3617,9 @@ class TestClassificationWarnings:
         """/batch でも、操作ごとに分類の警告を返す"""
         response = requests.post(f"{BASE_URL}/batch", json=with_headline({"operations": [
             {"op": "store", "entry": {"content": "買い物に行く", "type": "work", "scope": "project",
-                                      "scope_id": "classification-warning-test"}},
+                                      "scope_id": "classification-warning-test", "scenes": ["build"]}},
             {"op": "store", "entry": {"content": "買い物に行く", "type": "work", "scope": "project",
-                                      "scope_id": "classification-warning-test", "category": "other", "tags": ["shopping"]}},
+                                      "scope_id": "classification-warning-test", "category": "other", "tags": ["shopping"], "scenes": ["build"]}},
         ]}))
         assert response.status_code == 200, response.text
         assert [len(r["warnings"]) for r in response.json()["results"]] == [2, 0]

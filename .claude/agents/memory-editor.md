@@ -27,6 +27,7 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 |-----------|------|-----|
 | category | カテゴリ | backend, frontend, infra など |
 | tags | タグ（配列） | ["python", "api", "refactor"] |
+| scenes | 要る場面（配列。`design` / `build` / `test` / `review` / `release` / `investigate` / `operate`。空の配列で外す） | ["design", "build"] |
 | importance | 重要度（0.0-1.0） | 0.8 |
 | summary | 要約文 | "認証機能を実装" |
 | content | 本文（直すときは `headline` も必ず送る） | "直した本文" |
@@ -87,12 +88,24 @@ isac-curl -X PATCH "$(isac-memory-url)/memory/{id}" \
     '{content: $content, headline: $headline}')"
 ```
 
-### 7. 使用中のタグ一覧
+### 7. 場面を直す（送った場面で丸ごと置き換わる）
+
+どの場面の作業をする人が、始める前に知っておくべきかで、当てはまるだけ選ぶ（一覧に無い値は 422）。
+
+```bash
+isac-curl -X PATCH "$(isac-memory-url)/memory/{id}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "scenes": ["design", "build"]
+  }'
+```
+
+### 8. 使用中のタグ一覧
 ```bash
 isac-curl -s "$(isac-memory-url)/tags/{project_id}"
 ```
 
-### 8. カテゴリ一覧
+### 9. カテゴリ一覧
 ```bash
 isac-curl -s "$(isac-memory-url)/categories"
 ```

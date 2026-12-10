@@ -20,12 +20,12 @@ function newMemoryStatement(item: ImportItem, projectId: string, newId: string):
   const derived = derivedColumns(item.content, item.tags);
   return {
     sql: `INSERT INTO memories
-          (id, scope, scope_id, type, content, summary, headline, importance, metadata, category, tags, created_by, created_at, expires_at,
+          (id, scope, scope_id, type, content, summary, headline, scenes, importance, metadata, category, tags, created_by, created_at, expires_at,
            source, source_ref, tokens, content_norm, tags_norm)
-          SELECT ?, 'project', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'import', ?, ?, ?, ?
+          SELECT ?, 'project', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'import', ?, ?, ?, ?
           WHERE NOT EXISTS (SELECT 1 FROM memories WHERE scope = 'project' AND scope_id = ? AND source = 'import' AND source_ref = ?
                             AND (deprecated IS NULL OR deprecated = FALSE))`,
-    params: [newId, projectId, item.type, item.content, item.summary, item.headline, item.importance, JSON.stringify(item.metadata), item.category,
+    params: [newId, projectId, item.type, item.content, item.summary, item.headline, item.scenes && JSON.stringify(item.scenes), item.importance, JSON.stringify(item.metadata), item.category,
       JSON.stringify(item.tags), item.created_by, item.created_at, defaultExpiresAt(item.type, item.metadata), item.id,
       derived.tokens, derived.content_norm, derived.tags_norm, projectId, item.id],
   };

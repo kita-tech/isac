@@ -957,6 +957,40 @@ else
 fi
 rm -rf "$HL_DIR"
 
+# todo 以外の保存（POST /store）のコード例は、場面（scenes）も送る（無いと、場面で引いたときに「場面なし」としてしか出ない）
+NO_SCENES=$(examples_missing_keys store scenes "${HEADLINE_FILES[@]}")
+if [ -z "$NO_SCENES" ] && [ "${#HEADLINE_FILES[@]}" -ge 5 ]; then
+    test_pass "todo 以外の保存の例が scenes を送る"
+else
+    test_fail "scenes の無い保存の例がある" "$NO_SCENES"
+fi
+# 検査そのものの確認
+SC_DIR=$(mktemp -d)
+printf '%s\n' '```bash' "$HL_POST -d \"\$(jq -n '{content: \$c, headline: \$h}')\"" '```' > "$SC_DIR/01-none.md"
+printf '%s\n' '```bash' "$HL_POST -d '{\"content\": \"x\", \"metadata\": {\"scenes\": [\"test\"]}}'" '```' > "$SC_DIR/02-meta-only.md"
+printf '%s\n' '```bash' "$HL_POST -d '{\"content\": \"x\", \"scenes\": [\"test\"]}'" '```' > "$SC_DIR/03-ok.md"
+SC_OUT=$(examples_missing_keys store scenes "$SC_DIR"/*.md | sed "s|^$SC_DIR/||")
+if [ "$SC_OUT" = "01-none.md:2: scenes が無い
+02-meta-only.md:2: scenes が無い" ]; then
+    test_pass "scenes の検査が、場面の無い保存（metadata の中だけを含む）を見つける"
+else
+    test_fail "scenes の検査" "$SC_OUT"
+fi
+rm -rf "$SC_DIR"
+# 場面を選ぶスキル・定義ファイルに、Memory Service の場面の一覧（MEMORY_SCENES）がすべて載っている
+SCENE_VALUES=$(sed -n 's/^export const MEMORY_SCENES = \[\(.*\)\] as const;$/\1/p' "$SCRIPT_DIR/memory-service/src/core/constants.ts" | tr -d '",')
+SCENE_MISSING=""
+for f in skills/isac-decide/SKILL.md skills/isac-save-memory/SKILL.md skills/isac-memory/SKILL.md agents/memory-classifier.md; do
+    for v in $SCENE_VALUES; do
+        grep -q "^| $v |" <(sed -n '/^| scenes の値 |/,/^$/p' "$SCRIPT_DIR/.claude/$f") || SCENE_MISSING="$SCENE_MISSING $f:$v"
+    done
+done
+if [ "$(printf '%s\n' $SCENE_VALUES | wc -l | tr -d ' ')" = "7" ] && [ -z "$SCENE_MISSING" ]; then
+    test_pass "場面を選ぶスキル・定義ファイルに 7 つの場面がすべて載っている"
+else
+    test_fail "場面の一覧が欠けている（場面: ${SCENE_VALUES}）" "$SCENE_MISSING"
+fi
+
 # PR レビューの「実施側の問題点の保存」の節（/isac-pr-review）
 self_issues_block() { sed -n '/<!-- self-issues:begin/,/<!-- self-issues:end -->/p' "$1"; }
 SI_V1=$(self_issues_block "$SCRIPT_DIR/.claude/skills/isac-pr-review/SKILL.md")

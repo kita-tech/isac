@@ -4,7 +4,7 @@ import { requireAdmin, requireProjectAccess } from "../core/auth";
 import { hashApiKey } from "../core/auth-hash";
 import { MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MAX_TAGS, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES } from "../core/constants";
 import { HttpError, validationError } from "../core/errors";
-import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, tagsTooLong } from "../core/memory";
+import { type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, normalizeScenes, parseScenes, tagsTooLong } from "../core/memory";
 import { pyLen } from "../core/py";
 import { isEmailUserId, normalizeUserId } from "../core/user_id";
 import { nowIso } from "../core/time";
@@ -211,7 +211,7 @@ export async function exportMemories(c: Ctx): Promise<Response> {
   const projectId = c.req.param("project_id")!;
   await requireProjectAccess(user, projectId);
   const rows = await c.get("db").all<MemoryRow>(
-    `SELECT id, scope, scope_id, type, content, summary, headline, importance, metadata, category, tags, created_by, created_at
+    `SELECT id, scope, scope_id, type, content, summary, headline, scenes, importance, metadata, category, tags, created_by, created_at
      FROM memories WHERE (scope_id = ? OR scope = 'global') AND (deprecated IS NULL OR deprecated = FALSE)
        AND (expires_at IS NULL OR expires_at > ?) AND COALESCE(provisional, 0) = 0`, [projectId, nowIso()]);
   const memories = rows.map((row) => ({
@@ -222,6 +222,7 @@ export async function exportMemories(c: Ctx): Promise<Response> {
     content: row.content,
     summary: row.summary,
     headline: row.headline ?? null,
+    scenes: parseScenes(row.scenes),
     importance: row.importance,
     metadata: JSON.parse(row.metadata || "{}"),
     category: row.category,
@@ -250,6 +251,8 @@ export interface ImportItem {
   headline: string | null;
   /** 送られた見出しが不正で、見出しだけを無しにした（記憶は入れる。応答の headline_dropped で知らせる） */
   headline_dropped: boolean;
+  /** 要る場面（無い・不正なら null） */
+  scenes: string[] | null;
   importance: number;
   metadata: Record<string, unknown>;
   category: string | null;
@@ -301,7 +304,10 @@ export function parseImportItem(m: unknown, userId: string): ImportItem | null {
   const checked = rawHeadline === null ? null : normalizeHeadline(rawHeadline);
   const headline = checked?.ok ? checked.value : null;
   const headlineDropped = checked !== null && !checked.ok;
-  return { id, scope: scope as string, scope_id: scopeId, type: type as string, content, summary, headline, headline_dropped: headlineDropped, importance, metadata,
+  // 場面も同じ（不正なら場面だけを無しにする）
+  const checkedScenes = normalizeScenes(get("scenes", null));
+  const scenes = checkedScenes.ok ? checkedScenes.value : null;
+  return { id, scope: scope as string, scope_id: scopeId, type: type as string, content, summary, headline, headline_dropped: headlineDropped, scenes, importance, metadata,
     category: category as string | null, tags: tags as string[], created_by: createdBy, created_at: createdAt };
 }
 
@@ -310,9 +316,9 @@ function importStatement(item: ImportItem): Statement {
   const derived = derivedColumns(item.content, item.tags);
   return {
     sql: `INSERT OR REPLACE INTO memories
-          (id, scope, scope_id, type, content, summary, headline, importance, metadata, category, tags, created_by, created_at, expires_at, tokens, content_norm, tags_norm)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    params: [item.id, item.scope, item.scope_id, item.type, item.content, item.summary, item.headline, item.importance, JSON.stringify(item.metadata), item.category,
+          (id, scope, scope_id, type, content, summary, headline, scenes, importance, metadata, category, tags, created_by, created_at, expires_at, tokens, content_norm, tags_norm)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [item.id, item.scope, item.scope_id, item.type, item.content, item.summary, item.headline, item.scenes && JSON.stringify(item.scenes), item.importance, JSON.stringify(item.metadata), item.category,
       JSON.stringify(item.tags), item.created_by, item.created_at, defaultExpiresAt(item.type, item.metadata), derived.tokens, derived.content_norm, derived.tags_norm],
   };
 }

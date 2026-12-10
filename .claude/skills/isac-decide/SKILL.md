@@ -80,6 +80,19 @@ fi
 | operations | 本番の運用（監視、アラーム、障害、負荷の実測） |
 | other | 上記に当てはまらないもの |
 
+**場面は、トップレベルの `scenes` に入れる。** その記憶が要る場面を、下の表から当てはまるだけ選ぶ（1 個以上。念のための場面は入れない）。何についての記憶かではなく、
+どの場面の作業をする人が、始める前に知っておくべきかで選ぶ。一覧に無い値は 422 で断られる。
+
+| scenes の値 | 場面 |
+|------------|------|
+| design | 設計。方針を決める、案を比べる、仕様を相談する、設計書や計画を書く。その話題を変える人が知るべき理由・制約・採らなかった案もここ |
+| build | 実装。コード・フック・スキル・文書を書く、直す |
+| test | テスト。テストを書く・流す、効果を測る |
+| review | PR・レビュー。コミット、PR を作る、コードレビュー、CI |
+| release | リリース。マージ後の後片付け、デプロイ、更新の配布、データの移行 |
+| investigate | 調査。原因や現状を調べる、ログ・データ・記憶を見る、集計する |
+| operate | 起動・操作。サーバーや画面の起動・停止、ブラウザや外部サービスの操作、環境の準備 |
+
 本文の改行は、**文字列の中に実際の改行を書く**（`"...\n..."` と書くと、`jq --arg` は改行にせず `\n` という 2 文字のまま保存する）。
 
 ```bash
@@ -100,6 +113,7 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
     --arg scope_id "$PROJECT_ID" \
     --arg category "security" \
     --argjson tags '["auth", "jwt"]' \
+    --argjson scenes '["design", "build"]' \
     --arg decision "JWT採用" \
     '{
       content: $content,
@@ -110,6 +124,7 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
       scope_id: $scope_id,
       category: $category,
       tags: $tags,
+      scenes: $scenes,
       metadata: {
         decision: $decision
       }
@@ -141,6 +156,7 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
     --arg headline "全プロジェクトで使う Python の版を決めた経緯。環境を作るときや版を上げるときに要る" \
     --arg category "architecture" \
     --argjson tags '["python", "technology-stack"]' \
+    --argjson scenes '["design", "operate"]' \
     '{
       content: $content,
       headline: $headline,
@@ -148,7 +164,8 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
       importance: 0.9,
       scope: "global",
       category: $category,
-      tags: $tags
+      tags: $tags,
+      scenes: $scenes
     }')")
 
 # 保存結果の確認

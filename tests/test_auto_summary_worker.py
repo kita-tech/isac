@@ -1418,3 +1418,45 @@ class TestUserAgent:
         W.http_json("POST", "https://memory.example/store", {"content": "x"})
         assert sent[0].get_header("User-agent") == "isac-auto-summary"
         assert sent[0].get_header("X-api-key") == "k"
+
+
+# ======================================================================
+# 場面（scenes）: 記憶ごとに、要る場面を要約役に選ばせて送る（設計書 2026-12-11-memory-scene-selection）
+# ======================================================================
+
+class TestScenes:
+    def test_scenes_match_memory_service(self, W):
+        """ワーカーの場面の一覧が Memory Service の MEMORY_SCENES と同じ（ずれると、送った場面が 422 で断られる）"""
+        import re
+        src = (HOOKS.parent.parent / "memory-service" / "src" / "core" / "constants.ts").read_text(encoding="utf-8")
+        body = src.split("export const MEMORY_SCENES = [", 1)[1].split("] as const;", 1)[0]
+        assert tuple(re.findall(r'"([a-z]+)"', body)) == W.SCENES and len(W.SCENES) == 7
+
+    def test_clean_scenes(self, W):
+        # 知らない値・文字列でない値を落とし、決まった順・重複なしにする
+        assert W.clean_scenes(["test", "design", "設計", 3, "test", None, {"a": 1}]) == ["design", "test"]
+        assert W.clean_scenes([" Build ", "OPERATE"]) == ["build", "operate"]
+        assert W.clean_scenes(list(reversed(W.SCENES))) == list(W.SCENES)
+        for bad in ("design", None, 3, {"design": 1}, [], ["xx"]):
+            assert W.clean_scenes(bad) == []
+
+    def test_parse_and_build_send_scenes(self, W):
+        mems = W.parse_memories(_memories_reply([
+            {"topic": "a", "type": "knowledge", "content": "c", "headline": "h", "scenes": ["test", "xx"]},
+            {"topic": "b", "type": "knowledge", "content": "c", "headline": "h"},
+            {"topic": "c", "type": "knowledge", "content": "c", "headline": "h", "scenes": ["xx"]},
+        ]))
+        assert [m["scenes"] for m in mems] == [["test"], [], []]
+        entries = [o["entry"] for o in W.build_operations(mems, "s", "p", "r", provisional=True)]
+        assert entries[0]["scenes"] == ["test"]
+        # 空なら送らない（key の上書きで、前に付けた場面を残すため）
+        assert "scenes" not in entries[1] and "scenes" not in entries[2]
+
+    def test_instructions_ask_for_scenes(self, W):
+        ins = W.INSTRUCTIONS
+        assert W.SCENE_RULES in ins and '"scenes": ["' in ins
+        for s in W.SCENES:
+            assert f"- {s}: " in W.SCENE_RULES, s
+        assert "__SCENES__" not in ins
+        p = W.build_prompt("会話", {}, "proj", final=False)
+        assert p.index("【場面（scenes）】") < p.index("【出力】") < p.index("<transcript>")
