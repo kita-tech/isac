@@ -603,7 +603,7 @@ done
 store_new() {   # $1: 本文、$2: 見出し
     isac-curl -s --max-time 10 -X POST "$MEMORY_URL/store" -H "Content-Type: application/json" \
       -d "$(jq -n --arg content "$1" --arg headline "$2" --argjson topic "$TOPIC_TAGS" \
-        '{content: $content, headline: $headline, type: "knowledge", scope: "global", importance: 0.8, category: "process",
+        '{content: $content, headline: $headline, type: "knowledge", scope: "global", importance: 0.8, category: "process", scenes: ["review"],
           tags: (["pr-review", "verification"] + ([$topic[] | select(. != "pr-review" and . != "verification")] | .[0:3]))}')"
 }
 

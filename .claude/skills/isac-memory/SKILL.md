@@ -81,6 +81,19 @@ fi
 「何についての記憶か」と「どんなときに要るか」を 80 文字以内の 1 行で書く。答え（事実・数字・手順・結論）は書かない。
 ×「記憶の本文は 10,000 文字までに決めた」、○「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」
 
+場面（`scenes`）も付ける（todo は任意）。その記憶が要る場面を、下の表から当てはまるだけ選ぶ（1 個以上。念のための場面は入れない）。何についての記憶かではなく、
+どの場面の作業をする人が、始める前に知っておくべきかで選ぶ。一覧に無い値は 422 で断られる。
+
+| scenes の値 | 場面 |
+|------------|------|
+| design | 設計。方針を決める、案を比べる、仕様を相談する、設計書や計画を書く。その話題を変える人が知るべき理由・制約・採らなかった案もここ |
+| build | 実装。コード・フック・スキル・文書を書く、直す |
+| test | テスト。テストを書く・流す、効果を測る |
+| review | PR・レビュー。コミット、PR を作る、コードレビュー、CI |
+| release | リリース。マージ後の後片付け、デプロイ、更新の配布、データの移行 |
+| investigate | 調査。原因や現状を調べる、ログ・データ・記憶を見る、集計する |
+| operate | 起動・操作。サーバーや画面の起動・停止、ブラウザや外部サービスの操作、環境の準備 |
+
 ```bash
 PROJECT_ID=$(grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'"'" || echo "${CLAUDE_PROJECT:-default}")
 MEMORY_URL=$(isac-memory-url) || { echo "❌ isac-memory-url がありません。isac update を流してください"; exit 1; }   # ~/.isac/config.yaml の memory_service_url（環境変数 MEMORY_SERVICE_URL が優先）
@@ -95,6 +108,7 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
     --arg scope_id "$PROJECT_ID" \
     --arg category "backend" \
     --argjson tags '["auth", "jwt"]' \
+    --argjson scenes '["build"]' \
     '{
       content: $content,
       headline: $headline,
@@ -103,7 +117,8 @@ RESPONSE=$(isac-curl -s -X POST "$MEMORY_URL/store" \
       scope: "project",
       scope_id: $scope_id,
       category: $category,
-      tags: $tags
+      tags: $tags,
+      scenes: $scenes
     }')")
 
 # 保存結果の確認

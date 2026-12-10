@@ -81,6 +81,21 @@ grep "project_id:" .isac.yaml 2>/dev/null | sed 's/project_id: *//' | tr -d '"'
 | 0.3-0.5 | 通常の作業記録 |
 | 0.1-0.2 | 軽微な変更 |
 
+## 場面（scenes）
+
+その記憶が要る場面を、下の表から当てはまるだけ選ぶ（1 個以上。念のための場面は入れない）。何についての記憶かではなく、
+どの場面の作業をする人が、始める前に知っておくべきかで選ぶ。一覧に無い値は 422 で断られる。
+
+| scenes の値 | 場面 |
+|------------|------|
+| design | 設計。方針を決める、案を比べる、仕様を相談する、設計書や計画を書く。その話題を変える人が知るべき理由・制約・採らなかった案もここ |
+| build | 実装。コード・フック・スキル・文書を書く、直す |
+| test | テスト。テストを書く・流す、効果を測る |
+| review | PR・レビュー。コミット、PR を作る、コードレビュー、CI |
+| release | リリース。マージ後の後片付け、デプロイ、更新の配布、データの移行 |
+| investigate | 調査。原因や現状を調べる、ログ・データ・記憶を見る、集計する |
+| operate | 起動・操作。サーバーや画面の起動・停止、ブラウザや外部サービスの操作、環境の準備 |
+
 ## 見出し（headline。必須）
 
 記憶の索引に使う。無いと保存が 422 で断られる。
@@ -103,7 +118,8 @@ isac-curl -X POST "$(isac-memory-url)/store" \
     "scope": "project",
     "scope_id": "{project_id}",
     "category": "backend",
-    "tags": ["python", "feature"]
+    "tags": ["python", "feature"],
+    "scenes": ["build"]
   }'
 
 # global スコープの場合（scope_id は null）
@@ -117,14 +133,15 @@ isac-curl -X POST "$(isac-memory-url)/store" \
     "scope": "global",
     "scope_id": null,
     "category": "backend",
-    "tags": ["python", "best-practice"]
+    "tags": ["python", "best-practice"],
+    "scenes": ["design", "build"]
   }'
 ```
 
 ## 処理フロー
 
 1. メインエージェントから作業内容の概要を受け取る
-2. 内容を分析して type, scope, category, tags, importance を決定
+2. 内容を分析して type, scope, category, tags, scenes, importance を決定
    - scope判定: 主語がツール/言語/FWなら `global`、プロジェクト固有なら `project`。迷ったら `project`
 3. 50文字以内の要約と、80文字以内の見出し（上の「見出し」の決まり）を作成
 4. Memory Serviceに保存（globalの場合はscope_id=null）
@@ -151,6 +168,7 @@ isac-curl -X POST "$(isac-memory-url)/store" \
 - **スコープ**: {scope}
 - **カテゴリ**: {category}
 - **タグ**: {tags}
+- **場面**: {scenes}
 - **重要度**: {importance}
 - **ID**: {response.id}
 ```

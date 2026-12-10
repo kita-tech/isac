@@ -697,6 +697,15 @@ else
     echo -e "${RED}✗ FAIL${NC}: post-edit.shの source/session_id が期待と違う（source=$SRC session_id=$SID）"
     FAILED=$((FAILED + 1))
 fi
+# 場面（scenes）: 編集の記録は決まった値
+SCN=$(printf '%s\n' "$SRC_RESULT" | jq -c '.memories[0].scenes // null')
+if [ "$SCN" = '["build"]' ]; then
+    echo -e "${GREEN}✓ PASS${NC}: post-edit.shが場面（build）を付けて記録"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: post-edit.shの場面が期待と違う（scenes=$SCN）"
+    FAILED=$((FAILED + 1))
+fi
 # 見出し（headline）: 普通のファイル名は決まった形、長い名前は 80 文字以内に収めて保存する
 HL=$(printf '%s\n' "$SRC_RESULT" | jq -r '.memories[0].headline // ""')
 if [ "$HL" = "「source_check.py」の編集の記録。このファイルの変更の経緯を追うときに要る" ]; then
