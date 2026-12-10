@@ -2,6 +2,7 @@
 // 検証ライブラリを使わないのは、エラーの形を今の API（422 の detail）に合わせるため。
 import {
   BATCH_MAX_OPERATIONS, CONTEXT_MAX_EXCLUDE_IDS, CONTEXT_MAX_QUERY_LENGTH, MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES,
+  USAGE_KEEP_DAYS, USAGE_MAX_ITEMS, USAGE_MAX_TERMS, USAGE_MAX_TERM_LENGTH, USAGE_MAX_TURNS,
 } from "./constants";
 import { pyLen } from "./py";
 
@@ -329,6 +330,43 @@ export const DeprecateRequestModel: Model = {
   superseded_by: optStr(MAX_ID_LENGTH),
 };
 
+// ---- 記憶の使われ方（routes/usage.ts） ----
+
+/** 発言の印（フックが作る 8 文字の小文字の 16 進） */
+export const USAGE_TURN_PATTERN = "^[0-9a-f]{8}$";
+
+const requiredId: FieldSpec = { field: { kind: "str", min: 1, max: MAX_ID_LENGTH }, required: true };
+const UsageItemModel: Model = {
+  memory_id: requiredId,
+  outcome: { field: { kind: "enum", values: ["used", "skipped", "unread"] }, nullable: true },
+  layer: optStr(32),
+  score: { field: { kind: "float" }, nullable: true },
+  weight: { field: { kind: "float" }, nullable: true },
+  terms: { field: { kind: "strList", max: USAGE_MAX_TERMS, itemMax: USAGE_MAX_TERM_LENGTH }, nullable: true },
+};
+const UsageTurnModel: Model = {
+  turn: { field: { kind: "str", pattern: USAGE_TURN_PATTERN }, required: true },
+  session_id: requiredId,
+  project_id: requiredId,
+  status: { field: { kind: "enum", values: ["reported", "forced", "missing", "interrupted"] }, required: true },
+  shown_at: { field: { kind: "str", max: MAX_DATETIME_LENGTH }, required: true },
+  items: { field: { kind: "modelList", model: UsageItemModel, min: 1, max: USAGE_MAX_ITEMS }, required: true },
+};
+export const UsageReportModel: Model = {
+  turns: { field: { kind: "modelList", model: UsageTurnModel, min: 1, max: USAGE_MAX_TURNS }, required: true },
+};
+
+export interface UsageReport {
+  turns: {
+    turn: string;
+    session_id: string;
+    project_id: string;
+    status: string;
+    shown_at: string;
+    items: { memory_id: string; outcome: string | null; layer: string | null; score: number | null; weight: number | null; terms: string[] | null }[];
+  }[];
+}
+
 // ---- クエリ文字列のモデル（GET のエンドポイント。値は文字列で届き、ここで変換する） ----
 
 export const ContextQueryModel: Model = {
@@ -346,6 +384,15 @@ export const ContextQueryModel: Model = {
   min_score: minScore,
   min_ratio: minRatio,
   min_weight: minWeight,
+};
+
+const usageProject: FieldSpec = { field: { kind: "str", min: 1 }, required: true };
+const usageDays: FieldSpec = { field: { kind: "int", ge: 1, le: USAGE_KEEP_DAYS }, default: () => 30 };
+export const UsageDailyQueryModel: Model = { project_id: usageProject, days: usageDays };
+export const UsageMemoriesQueryModel: Model = {
+  project_id: usageProject,
+  days: usageDays,
+  limit: { field: { kind: "int", ge: 1, le: 200 }, default: () => 50 },
 };
 
 export const SearchQueryModel: Model = {

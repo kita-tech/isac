@@ -10,6 +10,8 @@ ISAC Memory Service 権限テスト
     ISAC_TEST_URL=http://localhost:8201 pytest tests/test_permission.py -v
 """
 
+from datetime import datetime, timezone
+
 import pytest
 import requests
 from conftest import BASE_URL, APIClient, UserInfo, with_headline
@@ -527,3 +529,64 @@ class TestTodoOwner:
         r = admin_client.post("/store", json={"content": "共有キーの todo", "type": "todo", "scope": "project", "scope_id": unique_scope_id,
                                               "category": "test", "tags": ["todo"], "metadata": {"owner": self.OTHER}})
         assert admin_client.get(f"/memory/{r.json()['id']}").json()["metadata"]["owner"] == self.OTHER
+
+
+class TestUsage:
+    """記憶の使われ方（POST /usage/report・GET /usage/daily・GET /usage/memories）の権限"""
+
+    def _turn(self, project_id: str, turn: str = "ab12cd34", memory_id: str = "mem-x", **extra) -> dict:
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        return {"turn": turn, "session_id": f"s-{project_id}", "project_id": project_id, "status": "reported", "shown_at": now,
+                "items": [{"memory_id": memory_id, "outcome": "unread", "terms": ["ナイショの語"]}], **extra}
+
+    def _results(self, client: APIClient, *turns: dict) -> list[str]:
+        r = client.post("/usage/report", json={"turns": list(turns)})
+        assert r.status_code == 200, r.text
+        return [x["result"] for x in r.json()["results"]]
+
+    def test_only_readable_projects_are_accepted(self, user_a_client, user_b_client, project_with_user_a):
+        """読めるプロジェクトの発言だけを受け、読めない発言だけを断る"""
+        assert self._results(user_a_client, self._turn(project_with_user_a), self._turn(f"{project_with_user_a}-other")) == ["accepted", "rejected"]
+        assert self._results(user_b_client, self._turn(project_with_user_a)) == ["rejected"]
+
+    def test_viewer_can_report(self, admin_client, user_a_client, test_users, unique_scope_id):
+        """閲覧だけのメンバーの発言も受ける"""
+        body = {"user_id": test_users["user_a"].user_id, "role": "viewer"}
+        assert admin_client.post(f"/projects/{unique_scope_id}/members", json=body).status_code == 200
+        assert self._results(user_a_client, self._turn(unique_scope_id)) == ["accepted"]
+
+    def test_anonymous_gets_401(self, anonymous_client):
+        """キーなしは 401"""
+        assert anonymous_client.post("/usage/report", json={"turns": [self._turn("p")]}).status_code == 401
+
+    def _memory(self, admin: APIClient, scope_id: str) -> str:
+        r = admin.post("/store", json=with_headline({"content": "使われ方の権限", "type": "work", "scope": "project", "scope_id": scope_id,
+                                                     "category": "other", "tags": ["usage"]}))
+        assert r.status_code == 200, r.text
+        return r.json()["id"]
+
+    @pytest.mark.parametrize("path", ["/usage/daily", "/usage/memories"])
+    def test_summary_needs_project_access(self, path, user_a_client, user_b_client, anonymous_client, project_with_user_a):
+        """集計はプロジェクトを読める人だけ"""
+        params = {"project_id": project_with_user_a}
+        assert user_a_client.get(path, params=params).status_code == 200
+        assert user_b_client.get(path, params=params).status_code == 403
+        assert anonymous_client.get(path, params=params).status_code == 401
+
+    def test_unreadable_memory_is_hidden(self, admin_client, user_a_client, project_with_user_a):
+        """読めない記憶の ID を報告に混ぜても、記憶ごとの集計に出ない"""
+        mine, others = self._memory(admin_client, project_with_user_a), self._memory(admin_client, f"{project_with_user_a}-other")
+        turn = self._turn(project_with_user_a)
+        turn["items"] = [{"memory_id": mine, "outcome": "unread"}, {"memory_id": others, "outcome": "unread"}]
+        assert self._results(user_a_client, turn) == ["accepted"]
+        listed = user_a_client.get("/usage/memories", params={"project_id": project_with_user_a}).json()["memories"]
+        assert [m["id"] for m in listed] == [mine]
+
+    def test_user_comes_from_the_key(self, admin_client, user_a_client, test_users, project_with_user_a):
+        """送った user_id は使わない（本人の読み取りと突き合う）"""
+        mid = self._memory(admin_client, project_with_user_a)
+        assert user_a_client.get(f"/memory/{mid}", params={"turn": "ab12cd34"}).status_code == 200
+        turn = self._turn(project_with_user_a, memory_id=mid, user_id=test_users["user_b"].user_id)
+        assert self._results(user_a_client, turn) == ["accepted"]
+        day = user_a_client.get("/usage/daily", params={"project_id": project_with_user_a}).json()["days"][-1]
+        assert (day["shown"], day["read"], day["used"]) == (1, 1, 0)

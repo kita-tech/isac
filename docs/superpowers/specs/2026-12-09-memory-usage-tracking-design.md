@@ -2,6 +2,8 @@
 
 2026-12-09。前提: [2026-12-06-memory-index-trial-design.md](2026-12-06-memory-index-trial-design.md)（idx-must の試作）、[2026-12-07-memory-headline-design.md](2026-12-07-memory-headline-design.md)（見出し）、[docs/EVAL_context.md](../../EVAL_context.md)
 
+> **段階 2（§3 の送信と §4）は [2026-12-10-memory-usage-stage2-design.md](2026-12-10-memory-usage-stage2-design.md) で決め直した**（食い違う所はそちらが優先）。
+
 ## 目的と経緯
 
 - 記憶のヒット率を、普段の作業の中で定量的に見たい。管理画面で、日ごとに「使われた記憶／使われなかった記憶」をグラフで見られるようにする（本人の希望）。
@@ -129,6 +131,8 @@ Claude ─▶ isac-curl /memory/{id}（②読んだ を記録）
 - 自動要約のワーカーの `claude -p`（`ISAC_AUTO_SUMMARY_WORKER=1`）と、評価・試作の `claude -p` の中では動かない（`on-auto-summary.sh` と同じ条件）。
 
 ## 4. 記録（Memory Service）
+
+> 2026-12-10: この節と §3 の送信は [2026-12-10-memory-usage-stage2-design.md](2026-12-10-memory-usage-stage2-design.md) で決め直した（一致した語も残す・返答の後にフックがまとめて送る）。食い違う所は新しい方が優先。
 
 - 新しい表（`memory-service/migrations/` に新しい番号のファイル）。出来事を 1 行ずつ残す。
   - 必要な項目: 日時・プロジェクト・記憶の ID・利用者・セッション・ターンの印・段階（`shown`・`read`・`used`・`skipped`・`unread`）・報告の状態（③の行のみ）。

@@ -1549,7 +1549,7 @@ idx_run() {
         body=$(jq -n --arg p "$prompt" '{prompt: $p}')
     fi
     # shellcheck disable=SC2086
-    (cd "$TEST_DIR" && printf '%s' "$body" | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" CLAUDE_PROJECT_DIR="$READY_PROJ" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
+    (cd "$TEST_DIR" && printf '%s' "$body" | env -u ISAC_CONTEXT_MODE -u ISAC_SKIP_USAGE_SEND ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" CLAUDE_PROJECT_DIR="$READY_PROJ" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 }
 # 出力の索引の ID を並びのままコンマでつなぐ
 idx_ids() { printf '%s\n' "$1" | sed -n '/^## 📇 記憶の索引$/,/^$/p' | grep -oE '\(id: [A-Za-z0-9_-]+\)' | sed 's/^(id: //; s/)$//' | paste -sd, -; }
@@ -1580,6 +1580,40 @@ assert_contains "$OUTPUT" "/memory/{id}?turn=${IDX_TURN}\"" "索引: 全文の�
 assert_contains "$OUTPUT" "isac-memory-report --turn ${IDX_TURN} use" "索引: 報告の呼び方を出す"
 assert_contains "$OUTPUT" "isac-memory-report を呼ぶまで" "索引: 鉄則を出す"
 assert_not_contains "$(cat "$IDX_RPT/turns/${IDX_TURN}.json")" "${IDX_TOKEN}" "索引: 状態にプロンプトや本文を残さない"
+# テスト2b: 索引に出た理由（層・点数・重み・一致した語）を turns/<印>.reasons.json に控える
+IDX_REASONS="$IDX_RPT/turns/${IDX_TURN}.reasons.json"
+assert_equals "$(printf '%s\n' "$IDX_SHOWN" | tr ',' '\n' | sort | paste -sd, -)" "$(jq -r 'keys | join(",")' "$IDX_REASONS" 2>/dev/null | tr ',' '\n' | sort | paste -sd, -)" "理由: 索引の記憶だけを控える（todo は入らない）"
+assert_equals "project_decisions project_recent" "$(jq -r --arg a "$IDX_H1" --arg b "$IDX_H2" '"\(.[$a].layer) \(.[$b].layer)"' "$IDX_REASONS" 2>/dev/null)" "理由: 記憶の層を控える"
+assert_equals "true" "$(jq -r --arg a "$IDX_H1" '.[$a] | (.terms | index("ナナカマド") != null) and (.score | type) == "number" and .weight == 1' "$IDX_REASONS" 2>/dev/null)" "理由: 一致した語・点数・重みを控える"
+assert_equals "600" "$(stat -c %a "$IDX_REASONS" 2>/dev/null || stat -f %Lp "$IDX_REASONS" 2>/dev/null)" "理由: ファイルは本人だけが読める"
+assert_not_contains "$(cat "$IDX_REASONS" 2>/dev/null)" "クロガネモチ" "理由: 発言に無い本文の語は残さない"
+assert_equals "$MEMORY_SERVICE_URL" "$(jq -r '.memory_url' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "理由: 接続先を turns/<印>.json に書く"
+assert_file_not_exists "$IDX_RPT/turns/${IDX_TURN}.rejected" "理由: 送信を止めていなければ、送らない印を付けない"
+# 送信を止めている（ISAC_SKIP_USAGE_SEND=1）発言は、理由を控えず、ほかのプロジェクトのセッションの送信役にも送らせない
+IDX_NSOUT=$(idx_run "idx-nosend" "ISAC_SKIP_USAGE_SEND=1")
+assert_contains "$IDX_NSOUT" "/memory/{id}\"" "理由: ISAC_SKIP_USAGE_SEND=1 でも全文の読み方を出す"
+assert_not_contains "$IDX_NSOUT" "?turn=" "理由: ISAC_SKIP_USAGE_SEND=1 の発言では、読んだことも記録させない（URL に印を付けない）"
+IDX_NSTURN=$(printf '%s\n' "$IDX_NSOUT" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
+assert_file_exists "$IDX_RPT/turns/${IDX_NSTURN}.rejected" "理由: ISAC_SKIP_USAGE_SEND=1 の発言には、送らない印を付ける"
+assert_file_not_exists "$IDX_RPT/turns/${IDX_NSTURN}.reasons.json" "理由: ISAC_SKIP_USAGE_SEND=1 の発言では理由を控えない"
+# 100 文字を超える語は控えない
+IDX_L100=$(printf 'q%.0s' $(seq 1 100)); IDX_L101=$(printf 'z%.0s' $(seq 1 101))
+IDX_LONG=$(jq -n --arg c "長い語 ${IDX_L100} と ${IDX_L101}" '{headline:"長い語の記憶",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",category:"other",tags:["idx-test"]}' | idx_store)
+IDX_LTURN=$(idx_run "idx-long" "" "${IDX_L100} ${IDX_L101}" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
+assert_equals "$IDX_L100" "$(jq -r --arg i "$IDX_LONG" '.[$i].terms | join(",")' "$IDX_RPT/turns/${IDX_LTURN}.reasons.json" 2>/dev/null)" "理由: 100 文字の語は控え、101 文字の語は控えない"
+# 書けない・形の違う入力でも止まらない
+idx_fn() { ISAC_GLOBAL_DIR="$IDX_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
+mkdir -p "$IDX_RPT/turns/eeee0001.reasons.json"
+assert_equals "0" "$(printf '{"a":{}}' | idx_fn isac_report_save_reasons eeee0001 > /dev/null 2>&1; echo $?)" "理由: 書けなくても 0"
+rmdir "$IDX_RPT/turns/eeee0001.reasons.json" 2>/dev/null
+for BAD in '[]' 'broken' ''; do
+    printf '%s' "$BAD" | idx_fn isac_report_save_reasons eeee0002
+    assert_file_not_exists "$IDX_RPT/turns/eeee0002.reasons.json" "理由: オブジェクトでない入力（${BAD:-空}）は書かない"
+done
+printf '{"a":{}}' | idx_fn isac_report_save_reasons ../x
+assert_file_not_exists "$IDX_RPT/x.reasons.json" "理由: 形の違う印では書かない"
+assert_empty "$(ls "$IDX_RPT/turns" | grep '\.tmp$')" "理由: 一時ファイルを残さない"
+
 OUTPUT2=$(idx_run "idx-s1")
 IDX_TURN2=$(printf '%s\n' "$OUTPUT2" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
 [ -n "$IDX_TURN2" ] && [ "$IDX_TURN2" != "$IDX_TURN" ] && { echo -e "${GREEN}✓ PASS${NC}: 索引: 発言ごとに新しい印を作る"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: 索引: 印が新しくならない（${IDX_TURN} → ${IDX_TURN2}）"; FAILED=$((FAILED + 1)); }
@@ -2033,6 +2067,274 @@ assert_file_not_exists "$SR_DIR/turns/a0000001.json" "Stop: on-session-start.sh 
 assert_file_not_exists "$SR_DIR/turns/a0000001.done" "Stop: on-session-start.sh が 8 日前の .done を消す"
 [ -e "$SR_DIR/turns/b0000002.json" ] && sr_ok "Stop: on-session-start.sh は今日の報告の状態を残す" || sr_ng "Stop: on-session-start.sh が今日の状態を消した"
 rm -rf "$SR_HOME"
+
+echo ""
+
+# ========================================
+# 報告の送信（memory-report-send.sh。docs/superpowers/specs/2026-12-10-memory-usage-stage2-design.md「2. 送信役」）のテスト
+# 偽の Memory Service（受けた POST /usage/report の本文を 1 行 1 件で残す）に向けて流す
+# ========================================
+echo "----------------------------------------"
+echo "報告の送信（memory-report-send.sh）テスト"
+echo "----------------------------------------"
+
+US_HOME="$TEST_DIR/usage-send-home"
+US_DIR="$US_HOME/state/memory-report"
+US_T="$US_DIR/turns"
+US_SRV="$TEST_DIR/usage-send-srv"
+mkdir -p "$US_SRV"
+cat > "$TEST_DIR/fake_usage.py" <<'PY'
+"""偽の Memory Service。引数のディレクトリのファイルで応答を変える:
+code=状態コード（既定 200）、delay=応答までの秒、bad=この印を含む本文は 422、reject=この印は rejected、raw=応答の本文"""
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+d = sys.argv[1]
+
+
+def conf(name, default=""):
+    try:
+        with open(os.path.join(d, name), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+class H(BaseHTTPRequestHandler):
+    def reply(self, code, body):
+        data = body.encode()
+        try:
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            pass
+
+    def do_GET(self):
+        self.reply(200, "{}")
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        if self.path != "/usage/report":
+            return self.reply(404, "{}")
+        turns = json.loads(body)["turns"]
+        with open(os.path.join(d, "reqs"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"key": self.headers.get("X-API-Key"), "turns": turns}, ensure_ascii=False) + "\n")
+        time.sleep(float(conf("delay", "0") or 0))
+        code = int(conf("code", "200") or 200)
+        if conf("bad") and any(t["turn"] in conf("bad").split() for t in turns):
+            code = 422
+        if os.path.exists(os.path.join(d, "raw")):
+            return self.reply(code, conf("raw"))
+        rej = conf("reject").split()
+        self.reply(code, json.dumps({"results": [
+            {"turn": t["turn"], "session_id": t["session_id"], "result": "rejected" if t["turn"] in rej else "accepted"} for t in turns]}))
+
+    def log_message(self, *a):
+        pass
+
+
+s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+with open(os.path.join(d, "port.tmp"), "w") as f:
+    f.write(str(s.server_port))
+os.rename(os.path.join(d, "port.tmp"), os.path.join(d, "port"))
+s.serve_forever()
+PY
+python3 "$TEST_DIR/fake_usage.py" "$US_SRV" > /dev/null 2>&1 &
+US_PID=$!
+for _ in $(seq 1 50); do [ -s "$US_SRV/port" ] && break; sleep 0.1; done
+US_URL="http://127.0.0.1:$(cat "$US_SRV/port" 2>/dev/null)"
+
+us_fn() { ISAC_GLOBAL_DIR="$US_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
+us_reset() { rm -rf "$US_HOME"; rm -f "$US_SRV/reqs" "$US_SRV/code" "$US_SRV/delay" "$US_SRV/bad" "$US_SRV/reject" "$US_SRV/raw"; }
+us_send() { env -u ISAC_SKIP_USAGE_SEND ISAC_GLOBAL_DIR="$US_HOME" MEMORY_SERVICE_URL="$US_URL" "$@" bash "$HOOKS_DIR/memory-report-send.sh" < /dev/null 2>&1; echo "rc=$?"; }
+us_reqs() { cat "$US_SRV/reqs" 2>/dev/null | grep -c . || true; }
+us_last() { tail -1 "$US_SRV/reqs" 2>/dev/null; }
+# 発言を作る。$1 印、$2 状態（reported・forced・missing・none＝確定しない）、$3 セッション
+us_turn() {
+    local t="$1" st="$2" sid="${3:-us-s}"
+    us_fn isac_report_save_turn "$sid" "$t" us-proj m1 m2 m3
+    printf '%s' '{"m1":{"layer":"project_decisions","score":1.5,"weight":2,"terms":["坂","舗装"]}}' > "$US_T/$t.reasons.json"
+    case "$st" in
+        reported) us_fn isac_report_write "$t" reported m1 m2 m3 ;;
+        forced) : > "$US_T/$t.blocked"; us_fn isac_report_write "$t" reported m1 m2 m3 ;;
+    esac
+    [ "$st" = none ] || us_fn isac_report_finalize "$sid" "$t"
+}
+us_mark() { [ -e "$US_T/$1.$2" ] && echo yes || echo no; }
+us_wait() { local i; for i in $(seq 1 "$(( $2 * 5 ))"); do [ "$(us_reqs)" -ge "$1" ] && break; sleep 0.2; done; us_reqs; }
+
+# 送る
+us_reset
+us_turn aa000001 reported
+assert_equals "rc=0" "$(us_send)" "送信: 何も出さず 0 で終わる"
+assert_equals "aa000001|us-s|us-proj|reported" "$(us_last | jq -r '.turns[0] | [.turn,.session_id,.project_id,.status] | join("|")')" "送信: 印・セッション・プロジェクト・状態を送る"
+assert_equals "$(jq -r .created_at "$US_T/aa000001.json")" "$(us_last | jq -r '.turns[0].shown_at')" "送信: 見せた日時を送る"
+assert_equals "m1:used m2:skipped m3:unread" "$(us_last | jq -r '.turns[0].items | map("\(.memory_id):\(.outcome)") | join(" ")')" "送信: 記憶ごとの結果を送る"
+assert_equals '["project_decisions",1.5,2,["坂","舗装"]]' "$(us_last | jq -c '.turns[0].items[0] | [.layer,.score,.weight,.terms]')" "送信: 索引に出た理由を送る"
+assert_equals "false" "$(us_last | jq -r '.turns[0].items[1] | has("terms")')" "送信: 理由の無い記憶には付けない"
+assert_equals "yes no no" "$(us_mark aa000001 sent) $(us_mark aa000001 reasons.json) $(us_mark aa000001 rejected)" "送信: 送った印を残し、理由の控えを消す"
+us_send > /dev/null
+assert_equals "1" "$(us_reqs)" "送信: 送った発言は二度送らない"
+
+# 状態
+us_reset
+us_turn aa000002 missing
+us_send > /dev/null
+assert_equals "missing null null null" "$(us_last | jq -r '.turns[0] | "\(.status) \(.items | map(.outcome | tostring) | join(" "))"')" "送信: missing は結果なし（null）で送る"
+us_turn aa000003 forced
+us_send > /dev/null
+assert_equals "forced" "$(us_last | jq -r '.turns[0].status')" "送信: forced を送る"
+us_reset
+us_turn aa000004 none
+us_send > /dev/null
+assert_equals "0" "$(us_reqs)" "送信: 確定していない新しい発言は送らない"
+
+# 24 時間たっても確定しなかった発言
+us_reset
+us_turn aa000005 none us-old
+us_fn isac_report_save_turn us-old aa000006 us-proj m1
+touch -d '25 hours ago' "$US_T/aa000005.json"
+echo 500 > "$US_SRV/code"
+us_send > /dev/null
+echo 200 > "$US_SRV/code"
+us_send > /dev/null
+assert_equals "interrupted interrupted" "$(jq -r '.turns[0].status' "$US_SRV/reqs" | paste -sd ' ' -)" "送信: 24 時間確定しない発言は interrupted（送り直しても同じ）"
+assert_equals "yes aa000006" "$(us_mark aa000005 done) $(cat "$US_DIR/sessions/us-old")" "送信: 確定し、同じセッションの最新の印は消さない"
+us_reset
+us_turn aa000007 none; us_fn isac_report_write aa000007 reported m1 m2 m3
+us_turn aa000008 none; us_fn isac_report_write aa000008 reported m1 m2 m3; : > "$US_T/aa000008.blocked"
+touch -d '25 hours ago' "$US_T/aa000007.json" "$US_T/aa000008.json"
+us_send > /dev/null
+assert_equals "aa000007:reported aa000008:forced" "$(us_last | jq -r '.turns | sort_by(.turn) | map("\(.turn):\(.status)") | join(" ")')" "送信: 24 時間たった報告は reported、止めた後なら forced"
+
+# 失敗したら残して、次に送り直す
+for C in 500 404 401; do
+    us_reset
+    us_turn aa000009 reported
+    echo "$C" > "$US_SRV/code"
+    us_send > /dev/null
+    assert_equals "no no yes" "$(us_mark aa000009 sent) $(us_mark aa000009 rejected) $(us_mark aa000009 reasons.json)" "送信: ${C} なら何も変えない"
+    rm -f "$US_SRV/code"
+    us_send > /dev/null
+    assert_equals "yes 2" "$(us_mark aa000009 sent) $(us_reqs)" "送信: ${C} の後、次に送り直す"
+done
+us_reset
+us_turn aa00000a reported
+assert_equals "rc=0" "$(us_send MEMORY_SERVICE_URL=http://127.0.0.1:1)" "送信: つながらなくても何も出さず 0"
+jq -c '.memory_url = "http://127.0.0.1:1"' "$US_T/aa00000a.json" > "$US_T/x" && mv "$US_T/x" "$US_T/aa00000a.json"
+us_send MEMORY_SERVICE_URL=http://127.0.0.1:1 > /dev/null
+assert_equals "no no yes" "$(us_mark aa00000a sent) $(us_mark aa00000a rejected) $(us_mark aa00000a reasons.json)" "送信: つながらなければ何も変えない"
+for RAW in 'not json' '{}' '[]' ''; do
+    us_reset
+    us_turn aa00000b reported
+    printf '%s' "$RAW" > "$US_SRV/raw"
+    us_send > /dev/null
+    assert_equals "1 no no yes" "$(us_reqs) $(us_mark aa00000b sent) $(us_mark aa00000b rejected) $(us_mark aa00000b reasons.json)" "送信: 壊れた応答（${RAW:-空}）なら何も変えない"
+done
+
+# 断られた発言
+us_reset
+us_turn aa00000c reported; us_turn aa00000d reported
+echo aa00000c > "$US_SRV/reject"
+us_send > /dev/null; us_send > /dev/null
+assert_equals "yes no no / yes / 1" "$(us_mark aa00000c rejected) $(us_mark aa00000c sent) $(us_mark aa00000c reasons.json) / $(us_mark aa00000d sent) / $(us_reqs)" "送信: rejected の発言だけ印を残し、もう送らない"
+us_reset
+us_turn aa00000e reported; us_turn aa00000f reported; us_turn aa000010 reported
+echo aa00000f > "$US_SRV/bad"
+us_send > /dev/null
+assert_equals "yes no yes yes" "$(us_mark aa00000e sent) $(us_mark aa00000f sent) $(us_mark aa00000f rejected) $(us_mark aa000010 sent)" "送信: 422 なら 1 件ずつ送り直し、悪い発言だけを断られた扱いにする"
+us_send > /dev/null
+assert_equals "4" "$(us_reqs)" "送信: 422 の後（束 1 回＋1 件ずつ 3 回）、もう送らない"
+
+# 接続先・壊れたファイル
+us_reset
+us_turn aa000011 reported; us_turn aa000012 reported; us_turn aa000013 reported
+jq -c '.memory_url = "http://other.example"' "$US_T/aa000011.json" > "$US_T/x" && mv "$US_T/x" "$US_T/aa000011.json"
+jq -c --arg u "$US_URL" '.memory_url = $u' "$US_T/aa000012.json" > "$US_T/x" && mv "$US_T/x" "$US_T/aa000012.json"
+us_send > /dev/null
+assert_equals "aa000012 aa000013" "$(us_last | jq -r '.turns | map(.turn) | sort | join(" ")')" "送信: 別の接続先で見せた発言は送らない"
+us_reset
+us_turn aa000014 reported; us_turn aa000015 reported; us_turn aa000016 reported
+: > "$US_T/aa000014.json"
+printf 'broken' > "$US_T/aa000015.reasons.json"
+us_send > /dev/null
+assert_equals "aa000015 aa000016" "$(us_last | jq -r '.turns | map(.turn) | sort | join(" ")')" "送信: 壊れた発言は飛ばし、理由の控えが壊れた発言は理由なしで送る"
+
+# 20 件ずつ
+us_reset
+for I in $(seq 10 34); do
+    us_turn "bb0000$I" reported
+    touch -d "$((40 - I)) minutes ago" "$US_T/bb0000$I.json"
+done
+us_send > /dev/null
+assert_equals "20 bb000034 bb000015" "$(us_last | jq -r '"\(.turns | length) \(.turns[0].turn) \(.turns[19].turn)"')" "送信: 1 回に 20 件まで、新しい順"
+us_send > /dev/null
+assert_equals "5 2" "$(us_last | jq -r '.turns | length') $(us_reqs)" "送信: 残りは次に送る"
+
+# 大きい理由の控え（引数の長さの上限を超える）と、API の上限
+us_reset
+us_turn aa000017 reported
+python3 -c 'import json; print(json.dumps({"m1": {"layer": "x", "score": 1, "weight": 1, "terms": ["語%04d" % i + "あ" * 90 for i in range(3000)]}}))' > "$US_T/aa000017.reasons.json"
+us_send > /dev/null
+assert_equals "40 yes" "$(us_last | jq -r '.turns[0].items[0].terms | length') $(us_mark aa000017 sent)" "送信: 理由の控えが大きくても送る（語は 40 個まで）"
+
+# API キーを付ける・止める設定
+us_reset
+us_turn aa000018 reported
+us_send ISAC_AUTO_SUMMARY_WORKER=1 > /dev/null; us_send ISAC_SKIP_USAGE_SEND=1 > /dev/null
+assert_equals "0" "$(us_reqs)" "送信: 自動要約のワーカーの中・ISAC_SKIP_USAGE_SEND=1 では送らない"
+us_send ISAC_MEMORY_API_KEY=test-key > /dev/null
+assert_equals "test-key" "$(us_last | jq -r .key)" "送信: API キーを付ける"
+us_reset
+assert_equals "rc=0 0" "$(us_send) $(us_reqs)" "送信: 状態のディレクトリが無くても 0"
+
+# フックから: 応答が遅くても待たない
+us_hook() { env -u ISAC_SKIP_USAGE_SEND ISAC_GLOBAL_DIR="$US_HOME" MEMORY_SERVICE_URL="$US_URL" bash "$1" 2>/dev/null; echo "rc=$?"; }
+us_reset
+us_turn aa000019 none us-stop; us_fn isac_report_write aa000019 reported m1 m2 m3
+echo 8 > "$US_SRV/delay"
+T0=$(date +%s)
+OUTPUT=$(printf '%s\n' '{"session_id":"us-stop"}' | us_hook "$HOOKS_DIR/on-stop-memory-report.sh")
+T1=$(date +%s)
+assert_equals "rc=0" "$OUTPUT" "送信: Stop のフックは何も出さず 0 で終わる"
+assert_equals "fast" "$([ $((T1 - T0)) -le 3 ] && echo fast || echo "$((T1 - T0)) 秒")" "送信: Memory Service が遅くても Stop のフックは待たない"
+assert_equals "1 reported" "$(us_wait 1 15) $(us_last | jq -r '.turns[0].status')" "送信: Stop のフックの後、裏で届く"
+
+# セッションの始めに拾い直す
+us_reset
+us_turn aa00001a reported
+(cd "$TEST_DIR" && printf '%s\n' '{"session_id":"us-start","source":"startup"}' | ISAC_SKIP_UPDATE_CHECK=1 us_hook "$HOOKS_DIR/on-session-start.sh" > /dev/null)
+assert_equals "1" "$(us_wait 1 10)" "送信: セッションの始めに、残りを送る"
+
+# 送信役がプロジェクトに無くても、~/.isac/hooks のものを使う
+us_reset
+US_HOOKS=$(mktemp -d)
+cp "$HOOKS_DIR/on-stop-memory-report.sh" "$HOOKS_DIR/_memory_report.sh" "$HOOKS_DIR/_injected.sh" "$US_HOOKS/"
+mkdir -p "$US_HOME/hooks"
+cp "$HOOKS_DIR/memory-report-send.sh" "$US_HOME/hooks/" 2>/dev/null
+us_turn aa00001b none us-place; us_fn isac_report_write aa00001b reported m1 m2 m3
+printf '%s\n' '{"session_id":"us-place"}' | us_hook "$US_HOOKS/on-stop-memory-report.sh" > /dev/null
+assert_equals "1" "$(us_wait 1 10)" "送信: 送信役が隣に無ければ ~/.isac/hooks のものを使う"
+# どこにも無くても止まらない
+us_reset
+us_turn aa00001c none us-none; us_fn isac_report_write aa00001c reported m1 m2 m3
+assert_equals "rc=0 yes" "$(printf '%s\n' '{"session_id":"us-none"}' | us_hook "$US_HOOKS/on-stop-memory-report.sh") $(us_mark aa00001c done)" "送信: 送信役がどこにも無くても 0 で終わり、確定する"
+rm -rf "$US_HOOKS"
+
+# 本物の Memory Service に送ると、集計に出る
+us_reset
+US_REAL_PROJ="us-real-$$"
+us_fn isac_report_save_turn "us-real-$$" aa00001d "$US_REAL_PROJ" m1 m2 m3
+us_fn isac_report_write aa00001d reported m1 m2 m3
+us_fn isac_report_finalize "us-real-$$" aa00001d
+env -u ISAC_SKIP_USAGE_SEND ISAC_GLOBAL_DIR="$US_HOME" bash "$HOOKS_DIR/memory-report-send.sh"
+assert_equals "yes 3 1" "$(us_mark aa00001d sent) $(curl -s "$MEMORY_SERVICE_URL/usage/daily?project_id=$US_REAL_PROJ&days=1" | jq -r '.days[-1] | "\(.shown) \(.used)"')" "送信: 本物の Memory Service に届き、日ごとの集計に出る"
+
+kill "$US_PID" 2>/dev/null
+wait "$US_PID" 2>/dev/null
+rm -rf "$US_HOME" "$US_SRV"
 
 echo ""
 

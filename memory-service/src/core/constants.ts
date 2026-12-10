@@ -47,3 +47,15 @@ export const SUMMARY_MARK = "（要約。全文は GET /memory/{id}）";
 export const CONTEXT_MIN_SCORE: number | null = null;
 export const CONTEXT_MIN_RATIO: number | null = null;
 export const CONTEXT_MIN_WEIGHT: number | null = 1;
+
+// ---- 記憶の使われ方（routes/usage.ts） ----
+/** 1 回の報告の発言の数・1 つの発言の記憶の数・一致した語の数と長さ */
+export const USAGE_MAX_TURNS = 20;
+export const USAGE_MAX_ITEMS = 100;
+export const USAGE_MAX_TERMS = 40;
+export const USAGE_MAX_TERM_LENGTH = 100;
+/** 1 回の報告を JSON にしたときのバイト数（D1 の 1 つの値の上限より十分小さくする） */
+export const USAGE_MAX_REPORT_BYTES = 1_000_000;
+/** 記録を残す日数と、1 回の報告のついでに表ごとに消す行数 */
+export const USAGE_KEEP_DAYS = 90;
+export const USAGE_CLEANUP_ROWS = 200;

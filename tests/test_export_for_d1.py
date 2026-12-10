@@ -290,3 +290,18 @@ def test_bad_arguments_and_missing_file(E, tmp_path, capsys):
     assert E.main([]) == 1
     assert E.main([str(tmp_path / "none.db"), str(tmp_path / "out.sql")]) == 1
     assert "データベースが無い" in capsys.readouterr().err
+
+
+def test_usage_records_are_not_exported(E, tmp_path):
+    """記憶の使われ方の記録（捨ててよい）は移さない"""
+    src = tmp_path / "src.db"
+    conn = new_db(src)
+    add_memory(conn, "a", "本文")
+    conn.execute("INSERT INTO usage_turns (user_id, session_id, turn, project_id, status, shown_at, received_at) VALUES ('u', 's', 'aaaa0001', 'p', 'reported', 'x', 'x')")
+    conn.execute("INSERT INTO usage_items (user_id, session_id, turn, memory_id) VALUES ('u', 's', 'aaaa0001', 'a')")
+    conn.execute("INSERT INTO usage_reads (turn, user_id, memory_id, read_at) VALUES ('aaaa0001', 'u', 'a', 'x')")
+    conn.commit()
+    out = tmp_path / "out.sql"
+    assert E.main([str(src), str(out)]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "usage_" not in text and "本文" in text

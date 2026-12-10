@@ -24,7 +24,8 @@ import sys
 from pathlib import Path
 
 # D1 が当てたマイグレーションを別の表（d1_migrations）で持つので、Docker 版の記録は入れない
-SKIP_TABLES = {"schema_migrations", "sqlite_sequence"}
+# 記憶の使われ方の記録（usage_*）は、90 日で消える捨ててよいものなので移さない
+SKIP_TABLES = {"schema_migrations", "sqlite_sequence", "usage_turns", "usage_items", "usage_reads"}
 # D1 が受け付ける SQL 文 1 つの大きさ（バイト。末尾の「;」を含む）の最大。資料の上の上限は 100 KB で、ちょうど 100,000 バイトの文は
 # 断られる（✅ 2026-12-04 に wrangler 4.170.0 の `d1 execute --local --file` で確認: 99,999 バイトは通り、100,000 バイトは
 # 「statement too long: SQLITE_TOOBIG」。⚠️ --remote では未確認）
