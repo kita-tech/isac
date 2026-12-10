@@ -5,6 +5,7 @@
 // 順位を付けた後、しきい値（min_score・min_ratio・min_weight。自分の todo の層とカテゴリが一致した記憶には当てない）で弱い一致を落とし、
 // exclude_ids の記憶を外し、予算内の選択をアプリの中で行い、選ばれた記憶と、短くするために中身が要る記憶だけ本文を読む（§5）。
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
+import { myTodosFilter } from "../core/auth";
 import { type BudgetPick, perItemLimit, planWithinBudget } from "../core/budget";
 import { CONTEXT_CATEGORY_BONUS, CONTEXT_MAX_CANDIDATES, CONTEXT_MIN_RATIO, CONTEXT_MIN_SCORE, CONTEXT_MIN_WEIGHT } from "../core/constants";
 import { HttpError, validationError } from "../core/errors";
@@ -145,11 +146,17 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
       `scope = 'project' AND scope_id = ${p.add(projectId)} AND type IN ('work', 'knowledge') AND ${settled(p)}${editLogs}`, "created_at DESC"),
   });
   if (req.owner) {
-    // 自分の未完了の todo（クエリに一致したものだけ。一致が無ければ入れない）
+    // 自分の（持ち主の決め方は myTodosFilter）未完了の todo（クエリに一致したものだけ。一致が無ければ入れない）
+    const mine = myTodosFilter(user, req.owner);
+    // 条件の ? を、値を積みながら番号つきの印に置き換える（search.ts の readableWhere と同じ）
+    const mineWhere = (p: Params) => {
+      let nth = 0;
+      return mine.sql.replace(/\?/g, () => p.add(mine.params[nth++]));
+    };
     layers.push({
       name: "my_todos", kind: "context:my_todos", detail: projectId, budget: budget(0.1),
       statement: layerStatement((p) =>
-        `scope = 'project' AND scope_id = ${p.add(projectId)} AND type = 'todo' AND json_extract(metadata, '$.owner') = ${p.add(req.owner)}` +
+        `scope = 'project' AND scope_id = ${p.add(projectId)} AND type = 'todo' AND ${mineWhere(p)}` +
         " AND COALESCE(json_extract(metadata, '$.status'), 'pending') = 'pending'", byImportance),
     });
   }

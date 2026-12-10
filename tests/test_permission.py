@@ -433,3 +433,97 @@ class TestListMemories:
     def test_anonymous_gets_401(self, anonymous_client: APIClient):
         """キーなしは 401"""
         assert anonymous_client.get("/memories").status_code == 401
+
+
+class TestTodoOwner:
+    """自分の todo は API キーのユーザーで決まる（送った owner は使わない）"""
+
+    OTHER = "other-git@example.com"  # 利用者ではない git のアドレス
+
+    def _seed(self, admin: APIClient, pid: str, name: str, created_by: str, owner: str, **extra) -> str:
+        mid = f"{pid}-{name}"
+        item = {"id": mid, "scope": "project", "scope_id": pid, "type": "todo", "content": f"署名付きクッキーの点検 {name}",
+                "created_by": created_by, "metadata": {"owner": owner, "status": "pending"}, **extra}
+        r = admin.post("/import", json={"memories": [item]})
+        assert r.status_code == 200 and r.json()["imported"] == 1, r.text
+        return mid
+
+    def _ids(self, client: APIClient, pid: str, owner: str, status: str = "pending") -> set[str]:
+        r = client.get("/my/todos", params={"project_id": pid, "owner": owner, "status": status})
+        assert r.status_code == 200, r.text
+        return {t["id"] for t in r.json()["todos"]}
+
+    @pytest.fixture
+    def seeded(self, admin_client, test_users, project_with_both_users):
+        pid, a, b = project_with_both_users, test_users["user_a"].user_id, test_users["user_b"].user_id
+        ids = {
+            "created": self._seed(admin_client, pid, "created", a, self.OTHER),
+            "owned": self._seed(admin_client, pid, "owned", "admin", a),
+            "a_for_b": self._seed(admin_client, pid, "a_for_b", a, b),
+            "b": self._seed(admin_client, pid, "b", b, b),
+            "done": self._seed(admin_client, pid, "done", a, self.OTHER, metadata={"owner": self.OTHER, "status": "done"}),
+            "knowledge": self._seed(admin_client, pid, "knowledge", a, a, type="knowledge"),
+            "elsewhere": self._seed(admin_client, pid, "elsewhere", a, a, scope_id=f"{pid}-x"),
+            "deprecated": self._seed(admin_client, pid, "deprecated", a, a),
+        }
+        assert admin_client.patch(f"/memory/{ids['deprecated']}/deprecate", json={"deprecated": True}).status_code == 200
+        return pid, ids
+
+    def test_list_ignores_sent_owner(self, seeded, user_a_client, user_b_client, test_users):
+        pid, ids = seeded
+        mine = {ids["created"], ids["owned"], ids["a_for_b"]}
+        b = test_users["user_b"].user_id
+        for owner in (self.OTHER, test_users["user_a"].user_id, b):  # 他人を指定しても自分の todo
+            assert self._ids(user_a_client, pid, owner) == mine
+        assert self._ids(user_a_client, pid, self.OTHER, "done") == {ids["done"]}
+        assert self._ids(user_a_client, pid, self.OTHER, "all") == mine | {ids["done"]}
+        assert self._ids(user_b_client, pid, self.OTHER) == {ids["b"], ids["a_for_b"]}
+
+    def test_response_owner_is_the_one_used(self, seeded, user_a_client, test_users):
+        pid, _ = seeded
+        r = user_a_client.get("/my/todos", params={"project_id": pid, "owner": self.OTHER}).json()
+        assert r["owner"] == test_users["user_a"].user_id
+
+    def test_owner_param_is_still_required(self, user_a_client, project_with_user_a):
+        assert user_a_client.get("/my/todos", params={"project_id": project_with_user_a}).status_code == 422
+
+    def test_shared_admin_key_uses_sent_owner(self, seeded, admin_client, test_users):
+        pid, ids = seeded
+        assert self._ids(admin_client, pid, self.OTHER) == {ids["created"]}
+        assert self._ids(admin_client, pid, test_users["user_a"].user_id) == {ids["owned"]}
+
+    def test_personal_admin_sees_only_own(self, seeded, admin_client, unique_scope_id):
+        pid, _ = seeded
+        uid = f"adm-{unique_scope_id}"[:48].lower() + "@example.com"
+        key = admin_client.post("/admin/users", json={"id": uid, "role": "admin"}).json()["api_key"]
+        try:
+            mine = self._seed(admin_client, pid, "adm", uid, self.OTHER)
+            assert self._ids(APIClient(key), pid, self.OTHER) == {mine}
+        finally:
+            admin_client.delete(f"/admin/users/{uid}")
+
+    def test_context_my_todos(self, seeded, user_a_client, admin_client):
+        pid, ids = seeded
+        def todos(client, body):
+            r = client.post(f"/context/{pid}", json={"query": "署名付きクッキー", "max_tokens": 8000, "min_weight": 0, **body})
+            assert r.status_code == 200, r.text
+            return {m["id"] for m in r.json()["my_todos"]}
+        assert todos(user_a_client, {"owner": self.OTHER}) == {ids["created"], ids["owned"], ids["a_for_b"]}
+        assert todos(user_a_client, {}) == set()
+        assert todos(admin_client, {"owner": self.OTHER}) == {ids["created"]}
+
+    @pytest.mark.parametrize("path", ["/store", "/batch"])
+    def test_save_replaces_owner(self, path, user_a_client, test_users, project_with_user_a):
+        entry = {"content": "保存の持ち主", "type": "todo", "scope": "project", "scope_id": project_with_user_a,
+                 "category": "test", "tags": ["todo"], "metadata": {"owner": self.OTHER}}
+        body = entry if path == "/store" else {"operations": [{"op": "store", "entry": entry}]}
+        r = user_a_client.post(path, json=body)
+        assert r.status_code == 200, r.text
+        saved = r.json() if path == "/store" else r.json()["results"][0]
+        assert not saved.get("warnings")
+        assert user_a_client.get(f"/memory/{saved['id']}").json()["metadata"]["owner"] == test_users["user_a"].user_id
+
+    def test_shared_admin_key_keeps_sent_owner(self, admin_client, unique_scope_id):
+        r = admin_client.post("/store", json={"content": "共有キーの todo", "type": "todo", "scope": "project", "scope_id": unique_scope_id,
+                                              "category": "test", "tags": ["todo"], "metadata": {"owner": self.OTHER}})
+        assert admin_client.get(f"/memory/{r.json()['id']}").json()["metadata"]["owner"] == self.OTHER

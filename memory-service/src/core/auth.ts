@@ -122,3 +122,19 @@ export async function canReadMemory(user: CurrentUser, row: { scope: string; sco
   if (row.scope === "project") return row.scope_id !== null && (await user.canAccessProject(row.scope_id));
   return false;
 }
+
+/** API キーから特定できた個人の ID。キーなし（anonymous）と、全員が同じ利用者になる共有の管理者キーは null */
+export function identifiedUserId(user: CurrentUser): string | null {
+  return user.userId === "anonymous" || user.isSharedAdminKey ? null : user.userId;
+}
+
+/**
+ * 「自分の todo」に絞る SQL の条件（"(...)" の形）と引数、絞り込みに使った持ち主。
+ * 個人を特定できれば、本人が作ったか本人が持ち主の todo（送られた owner は使わない。git のメールアドレスは環境ごとに違いうるため）。
+ * 特定できなければ、送られた owner が持ち主の todo。
+ */
+export function myTodosFilter(user: CurrentUser, sentOwner: string): { sql: string; params: string[]; owner: string } {
+  const id = identifiedUserId(user);
+  if (id === null) return { sql: "(json_extract(metadata, '$.owner') = ?)", params: [sentOwner], owner: sentOwner };
+  return { sql: "(created_by = ? OR json_extract(metadata, '$.owner') = ?)", params: [id, id], owner: id };
+}

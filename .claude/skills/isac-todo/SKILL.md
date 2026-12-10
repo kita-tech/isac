@@ -493,7 +493,7 @@ Memory Service を起動してから再実行してください。
 
 ### owner は自動設定（手動変更禁止）
 
-`metadata.owner` には `git config user.email` の値を自動設定する。
+`metadata.owner` には `git config user.email` の値を自動設定して送る（個人の API キーがあれば、サーバーが置き換える。次の節）。
 以下のような手動設定は**禁止**:
 
 ```bash
@@ -503,11 +503,17 @@ metadata: { owner: "shared", ... }
 metadata: { owner: "other-user@example.com", ... }
 ```
 
-### owner は後から変えられない（git の user.email を変えたとき）
+### 持ち主は、個人の API キーがあればサーバーが決める
 
-Memory Service の `PATCH /memory/{id}` は `metadata.owner` を変更しない（送っても反映されず、応答の `ignored_fields` に
-`metadata.owner` が入る）。`git config user.email` を変えると、それ以前の todo は新しいメールアドレスの一覧に出なくなる。
-移したい todo は、新しいメールアドレスで `/isac-todo add` し直し、古い方を `/isac-todo done` で完了にする。
+個人の API キーで Memory Service につないでいるときは、送った `owner` ではなく **API キーのユーザー**が持ち主になる。
+一覧にも、そのユーザーが作った・持ち主になっている todo が出る（`git config user.email` が PC やリポジトリごとに違っても、変えても、出る）。
+コード例はそのまま使ってよい（送った `owner` は使われないだけ）。
+
+認証なし（手元の Docker 版）と共有の管理者キーでは個人を特定できないので、`git config user.email` が持ち主になる。このときは:
+
+- `git config user.email` を変えると、それ以前の todo は新しいメールアドレスの一覧に出なくなる
+- `PATCH /memory/{id}` は `metadata.owner` を変更しない（送っても反映されず、応答の `ignored_fields` に `metadata.owner` が入る）。
+  移したい todo は、新しいメールアドレスで `/isac-todo add` し直し、古い方を `/isac-todo done` で完了にする
 
 ### チーム共有タスクは Todo に入れない
 

@@ -1,6 +1,6 @@
 // プロジェクト・タグ・統計・todo の一覧（Python 版だった頃の main.py の同名の処理の移植）。
 import { type Ctx, currentUser, readBody, readQuery } from "../context";
-import { readableScopeFilter, requireProjectAccess } from "../core/auth";
+import { myTodosFilter, readableScopeFilter, requireProjectAccess } from "../core/auth";
 import { MAX_ID_LENGTH, MEMORY_CATEGORIES } from "../core/constants";
 import { HttpError } from "../core/errors";
 import { type MemoryRow, rowToMemory } from "../core/memory";
@@ -107,24 +107,25 @@ export async function listTags(c: Ctx): Promise<Response> {
   return c.json({ scope_id: scopeId, tags: sorted.map(([tag, count]) => ({ tag, count })), total: sorted.length });
 }
 
-/** GET /my/todos（/isac-todo が使う。プロジェクトと owner で絞る） */
+/** GET /my/todos（/isac-todo が使う。プロジェクトと持ち主で絞る。持ち主の決め方は myTodosFilter） */
 export async function getMyTodos(c: Ctx): Promise<Response> {
   const user = await currentUser(c);
   const q = readQuery<{ project_id: string; owner: string; status: string }>(c, TodosQueryModel);
   await requireProjectAccess(user, q.project_id);
+  const mine = myTodosFilter(user, q.owner);
   let sql = `SELECT * FROM memories
     WHERE scope = 'project' AND scope_id = ? AND type = 'todo'
-    AND json_extract(metadata, '$.owner') = ?
+    AND ${mine.sql}
     AND (expires_at IS NULL OR expires_at > ?)
     AND (deprecated IS NULL OR deprecated = FALSE)`;
-  const params: unknown[] = [q.project_id, q.owner, nowIso()];
+  const params: unknown[] = [q.project_id, ...mine.params, nowIso()];
   if (q.status !== "all") {
     sql += " AND json_extract(metadata, '$.status') = ?";
     params.push(q.status);
   }
   const rows = await c.get("db").all<MemoryRow>(`${sql} ORDER BY created_at DESC`, params);
   const todos = rows.map(rowToMemory);
-  return c.json({ project_id: q.project_id, owner: q.owner, todos, count: todos.length });
+  return c.json({ project_id: q.project_id, owner: mine.owner, todos, count: todos.length });
 }
 
 /** GET /projects（記憶のあるプロジェクトの一覧。メンバーのプロジェクトだけ） */
