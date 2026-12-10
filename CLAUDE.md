@@ -405,7 +405,7 @@ curl -X PATCH http://localhost:8100/memory/{id}/deprecate -d '{"deprecated": tru
   （全体共有の知見、`category: process`、タグに `pr-review` と `verification`。同じ型の記憶があれば追記）。
 - **生API直叩きは最小限に**。やむを得ず直叩きする場合は、保存先と同じ scope/type の既存
   レコードを 1〜2 件サンプリング（`GET /search` 等）して metadata の慣例を踏襲する。
-- todo の `owner` はサーバ側でも認証principalから自動補完を試み、補完できない場合は
+- todo の `owner` は、個人の API キーならサーバがキーのユーザーにする（送った値は使わない）。個人を特定できず、`owner` も無い場合は
   レスポンスの `warnings` で通知する（[docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md)「type別メタデータスキーマ」）。
   `warnings` が返ったら内容を確認すること。
 - 保存には、記憶の主題に合う `category` と `tags` をトップレベルに必ず付ける（`metadata.category` には入れない）。

@@ -182,7 +182,7 @@ bash tests/test_web.sh
 
 ### 権限テスト (`test_permission.py`)
 
-認証あり（`REQUIRE_AUTH=true`）のサービス（ポート 8201）に向けて、認証なしの拒否、他人の記憶の廃止・置き換えの拒否、プロジェクトのメンバーでない利用者の拒否などを確かめる。`run_all_tests.sh` が `ISAC_TEST_URL` を 8201 に向けて実行する
+認証あり（`REQUIRE_AUTH=true`）のサービス（ポート 8201）に向けて、認証なしの拒否、他人の記憶の廃止・置き換えの拒否、プロジェクトのメンバーでない利用者の拒否、自分の todo を API キーのユーザーで決めること（`TestTodoOwner`）などを確かめる。`run_all_tests.sh` が `ISAC_TEST_URL` を 8201 に向けて実行する
 （単独で実行するときは `ISAC_TEST_URL=http://localhost:8201 pytest tests/test_permission.py -v`）。
 
 ### Memory Service の単体テスト (`test_service_unit.sh` → `memory-service/test/*.test.ts`)
@@ -201,6 +201,7 @@ bash tests/test_web.sh
 | `write.test.ts` | 書き込みの操作。同時の PATCH・`/batch` と `/store` の競合で版と履歴が欠けない、`/batch` は失敗したら何も書かない、同じ `/batch` の中で前の操作の結果を後の操作が使う、他人の記憶への操作の拒否、本文・タグを変えたときの検索用の列 |
 | `review.test.ts` | テストケースのレビュー（設計書 §21）で足したもの。監査ログの絞り込み、`/import` のタグの文字列と辞書でない本文、`/batch` の自動の変更の一覧と回数制限、メンバーの重複、マイグレーションの失敗の取り消し、時刻の繰り上がりと週の形式、真偽値・小数の変換 |
 | `gaps.test.ts` | テストの残りの穴（設計書 §21.2 の 10〜13）。`/context` が候補を読んだ直後に記憶が消されたときの 4 つの道（DB の差し込み口を包んで、その瞬間に消す。応答が、初めから無いときと同じになる）。記憶が数千件あっても、DB に送る文の数と本文まで読む行の数が増えないこと（候補の上限も）。Cloudflare の差し込み口（`db/d1.ts`）を D1 と同じ形の偽物で（真偽値の変換、`undefined` を断る、空の batch、失敗の種類、取り消し）。Cloudflare 版の入口（`entry-worker.ts`。認証の強制、`ALLOW_NO_AUTH`、呼び出し元の IP、回数制限を数えない）。Docker 版の入口（`entry-node.ts`）を別のプロセスで起動して、マイグレーション・`REBUILD_DERIVED_COLUMNS`・止める合図（SIGTERM・SIGINT）で DB を閉じて 0 で終わること・受け付けられないリクエストで落ちないこと |
+| `todo_owner.test.ts` | 「自分の todo」の持ち主の決め方（個人の API キー・キーなし・共有の管理者キー） |
 | `admin.test.ts` | 管理と取り込み。API キーは DB にハッシュだけを置く・再発行で古いキーが使えなくなる、外部キーを確かめない、形の合わない取り込みを飛ばす・取り込んだ記憶が検索に当たる、自動の変更の無作為の抜き取りと監査、期限切れの掃除 |
 
 正解データ（`memory-service/test/fixtures/golden.json`）は、Memory Service が Python で書かれていた頃の実装の出力を書き出したもの。
