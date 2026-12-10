@@ -130,6 +130,8 @@ Claude ─▶ isac-curl /memory/{id}（②読んだ を記録）
 
 ## 4. 記録（Memory Service）
 
+> 2026-12-10: この節と §3 の送信は [2026-12-10-memory-usage-stage2-design.md](2026-12-10-memory-usage-stage2-design.md) で決め直した（一致した語も残す・返答の後にフックがまとめて送る）。食い違う所は新しい方が優先。
+
 - 新しい表（`memory-service/migrations/` に新しい番号のファイル）。出来事を 1 行ずつ残す。
   - 必要な項目: 日時・プロジェクト・記憶の ID・利用者・セッション・ターンの印・段階（`shown`・`read`・`used`・`skipped`・`unread`）・報告の状態（③の行のみ）。
   - 列の形・索引は作る人に任せる。D1 で動くこと（`Db` の差し込み口だけを使う）。
