@@ -322,7 +322,12 @@ def title: if ((.headline // "") | type) == "string" and ((.headline // "") | on
             echo '```'
             echo "索引を確かめて isac-memory-report を呼ぶまで、返答も作業も始めない"
             echo '```'
-            echo "要る記憶は全文を読む: isac-curl \"${MEMORY_URL}/memory/{id}?turn=${TURN}\""
+            # 印を付けた URL で読むと、読んだことがサーバーに残る。送信を止めているときは付けない
+            if [ "${ISAC_SKIP_USAGE_SEND:-}" = "1" ]; then
+                echo "要る記憶は全文を読む: isac-curl \"${MEMORY_URL}/memory/{id}\""
+            else
+                echo "要る記憶は全文を読む: isac-curl \"${MEMORY_URL}/memory/{id}?turn=${TURN}\""
+            fi
             echo "報告: isac-memory-report --turn ${TURN} use <ID>… skip <ID>… unread <ID>…"
             echo "（use=読んで使った・skip=読んだが使わなかった・unread=見出しだけで外した。索引の ID はすべてどれかに入れる）"
         else

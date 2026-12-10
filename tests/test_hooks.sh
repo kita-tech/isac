@@ -1590,7 +1590,10 @@ assert_not_contains "$(cat "$IDX_REASONS" 2>/dev/null)" "クロガネモチ" "�
 assert_equals "$MEMORY_SERVICE_URL" "$(jq -r '.memory_url' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "理由: 接続先を turns/<印>.json に書く"
 assert_file_not_exists "$IDX_RPT/turns/${IDX_TURN}.rejected" "理由: 送信を止めていなければ、送らない印を付けない"
 # 送信を止めている（ISAC_SKIP_USAGE_SEND=1）発言は、理由を控えず、ほかのプロジェクトのセッションの送信役にも送らせない
-IDX_NSTURN=$(idx_run "idx-nosend" "ISAC_SKIP_USAGE_SEND=1" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
+IDX_NSOUT=$(idx_run "idx-nosend" "ISAC_SKIP_USAGE_SEND=1")
+assert_contains "$IDX_NSOUT" "/memory/{id}\"" "理由: ISAC_SKIP_USAGE_SEND=1 でも全文の読み方を出す"
+assert_not_contains "$IDX_NSOUT" "?turn=" "理由: ISAC_SKIP_USAGE_SEND=1 の発言では、読んだことも記録させない（URL に印を付けない）"
+IDX_NSTURN=$(printf '%s\n' "$IDX_NSOUT" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
 assert_file_exists "$IDX_RPT/turns/${IDX_NSTURN}.rejected" "理由: ISAC_SKIP_USAGE_SEND=1 の発言には、送らない印を付ける"
 assert_file_not_exists "$IDX_RPT/turns/${IDX_NSTURN}.reasons.json" "理由: ISAC_SKIP_USAGE_SEND=1 の発言では理由を控えない"
 # 100 文字を超える語は控えない

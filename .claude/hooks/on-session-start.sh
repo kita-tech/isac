@@ -284,7 +284,7 @@ print_report_rules() {
 索引が出た発言では、isac-memory-report を呼ぶまで、返答も作業も始めない
 ```
 
-順番: ① 見出しを見て要りそうな記憶を選ぶ → ② 選んだ記憶は索引の下の isac-curl で全文を読む（?turn=<印> を付けたまま）
+順番: ① 見出しを見て要りそうな記憶を選ぶ → ② 選んだ記憶は索引の下の isac-curl で全文を読む（索引の URL に ?turn=<印> があれば付けたまま）
 → ③ isac-memory-report --turn <印> で、索引の ID をすべて use・skip・unread のどれか 1 つに入れて呼ぶ（ok と出れば済み）→ ④ 返答・作業を始める
 
 - use=読んで使った・skip=読んだが使わなかった・unread=見出しだけで外した
