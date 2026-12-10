@@ -10,6 +10,8 @@ ISAC Memory Service 権限テスト
     ISAC_TEST_URL=http://localhost:8201 pytest tests/test_permission.py -v
 """
 
+from datetime import datetime, timezone
+
 import pytest
 import requests
 from conftest import BASE_URL, APIClient, UserInfo, with_headline
@@ -527,3 +529,32 @@ class TestTodoOwner:
         r = admin_client.post("/store", json={"content": "共有キーの todo", "type": "todo", "scope": "project", "scope_id": unique_scope_id,
                                               "category": "test", "tags": ["todo"], "metadata": {"owner": self.OTHER}})
         assert admin_client.get(f"/memory/{r.json()['id']}").json()["metadata"]["owner"] == self.OTHER
+
+
+class TestUsage:
+    """記憶の使われ方（POST /usage/report・GET /usage/daily・GET /usage/memories）の権限"""
+
+    def _turn(self, project_id: str, turn: str = "ab12cd34", memory_id: str = "mem-x", **extra) -> dict:
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        return {"turn": turn, "session_id": f"s-{project_id}", "project_id": project_id, "status": "reported", "shown_at": now,
+                "items": [{"memory_id": memory_id, "outcome": "unread", "terms": ["ナイショの語"]}], **extra}
+
+    def _results(self, client: APIClient, *turns: dict) -> list[str]:
+        r = client.post("/usage/report", json={"turns": list(turns)})
+        assert r.status_code == 200, r.text
+        return [x["result"] for x in r.json()["results"]]
+
+    def test_only_readable_projects_are_accepted(self, user_a_client, user_b_client, project_with_user_a):
+        """読めるプロジェクトの発言だけを受け、読めない発言だけを断る"""
+        assert self._results(user_a_client, self._turn(project_with_user_a), self._turn(f"{project_with_user_a}-other")) == ["accepted", "rejected"]
+        assert self._results(user_b_client, self._turn(project_with_user_a)) == ["rejected"]
+
+    def test_viewer_can_report(self, admin_client, user_a_client, test_users, unique_scope_id):
+        """閲覧だけのメンバーの発言も受ける"""
+        body = {"user_id": test_users["user_a"].user_id, "role": "viewer"}
+        assert admin_client.post(f"/projects/{unique_scope_id}/members", json=body).status_code == 200
+        assert self._results(user_a_client, self._turn(unique_scope_id)) == ["accepted"]
+
+    def test_anonymous_gets_401(self, anonymous_client):
+        """キーなしは 401"""
+        assert anonymous_client.post("/usage/report", json={"turns": [self._turn("p")]}).status_code == 401
