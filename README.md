@@ -366,7 +366,7 @@ isac/
 │   ├── isac                    # メインCLI
 │   ├── isac-curl               # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける。スキル・サブエージェントのコード例はすべてこれを使う）
 │   ├── isac-memory-url         # Memory Service の URL を出す（環境変数 → config.yaml → 既定の順。スキル・サブエージェントはこれで URL を取る）
-│   └── isac-memory-report      # 索引で見せた記憶のうち、使った・使わなかった・読まなかったものを Claude が報告するコマンド（手元に残す）
+│   └── isac-memory-report      # 索引で見せた記憶のうち、使った・使わなかった・読まなかったものを Claude が報告するコマンド（手元に残し、フックが Memory Service に送る）
 ├── .claude/
 │   ├── settings.json           # Hooks設定（MCPサーバーは~/.claude.jsonで管理）
 │   ├── hooks/
@@ -377,6 +377,7 @@ isac/
 │   │   ├── _memory_report.sh   # 記憶の報告の状態を手元に覚える共通関数（~/.isac/state/memory-report/）
 │   │   ├── on-prompt.sh        # 記憶検索（クエリに一致した記憶を、既定は見出し＋ID の索引で注入。索引は isac init で用意したプロジェクトでだけで、ほかは要約で注入。同じセッションで注入済みの記憶は exclude_ids で外す）
 │   │   ├── on-stop-memory-report.sh # Stop で記憶の報告を確かめ、無ければ 1 回だけ書き足させる
+│   │   ├── memory-report-send.sh # 記憶の報告を Memory Service に送る（裏で動く）
 │   │   ├── on-auto-summary.sh  # 自動要約のきっかけ（ワーカーを裏で起動）
 │   │   ├── auto-summary-worker.py # 自動要約のワーカー
 │   │   ├── memory-backup.py    # 記憶のデータベースのバックアップ（isac backup・自動バックアップ）

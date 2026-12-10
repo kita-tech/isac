@@ -109,7 +109,7 @@ python3 scripts/eval-context.py --save --compare  # 結果を ~/.isac/eval/resul
   全文を読んだ記憶（報告の `use`・`skip`）と todo だけで、見出しだけで外した記憶は次の発言でまた索引に出る。そのため `--sequence` の繰り返しの数は、
   索引では実際より少なく出る（`context_mode: summary` とは同じ）
 - 記憶が実際に使われたか（見せた → 読んだ → 使った）は、この評価では測れない。作り置きのケースでは推移を見られなかったため、
-  普段のセッションで Claude が報告したものを手元に残して数える（`isac-memory-report`。設計は
+  普段のセッションで Claude が報告したものを Memory Service に集めて数える（`isac-memory-report`・`GET /usage/daily`・`GET /usage/memories`。設計は
   [2026-12-09-memory-usage-tracking-design.md](superpowers/specs/2026-12-09-memory-usage-tracking-design.md)）。仕組みの版を比べるときは、今までどおりこの評価を使う（データを固定して比べる）
 
 ## 最初の測定（2026-12-01）

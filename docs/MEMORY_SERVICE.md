@@ -91,6 +91,7 @@ Memory Serviceは、ISACシステムの中核を担う**長期記憶管理サー
 │  │  │  • on-prompt.sh   → コンテキスト取得（注入済みを除く）│    │      │
 │  │  │  • on-auto-summary.sh → 自動要約（裏で要約・保存）│    │      │
 │  │  │  • post-edit.sh   → 作業履歴保存                │    │      │
+│  │  │  • memory-report-send.sh → 記憶の使われ方を送る │    │      │
 │  │  └─────────────────────────────────────────────────┘    │      │
 │  └───────────────────────────┬─────────────────────────────┘      │
 │                              │ HTTP REST API                       │
@@ -215,6 +216,10 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
        │
        ▼
 8. Memory Service の /store API で作業履歴を保存
+       │
+       ▼
+9. 記憶を索引で見せた発言では、返答の後に memory-report-send.sh が裏で、記憶の使われ方を /usage/report に送る
+   （「記憶の使われ方の記録と集計」）
 ```
 
 **同じセッションで注入した記憶は、繰り返さない**: `on-prompt.sh` は、注入した記憶の ID（5 つの層の `id`）を、
@@ -237,7 +242,7 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
 
 ### データベーススキーマ
 
-スキーマの元は `memory-service/migrations/*.sql`（`0001_initial.sql`・`0002_derived_columns.sql`・`0003_headline.sql`）。Docker 版は起動時に、まだ当てていない
+スキーマの元は `memory-service/migrations/*.sql`（`0001_initial.sql`・`0002_derived_columns.sql`・`0003_headline.sql`・`0004_usage.sql`）。Docker 版は起動時に、まだ当てていない
 ファイルを番号順に当て、当てたファイルの名前を `schema_migrations` 表に記録する。下は主な表の抜粋（説明のコメントつき）。
 
 ```sql
@@ -318,7 +323,8 @@ CREATE INDEX idx_memories_underived ON memories(id) WHERE content_norm IS NULL;
 
 ほかの表: `teams`・`users`・`project_members`（認証と権限）、`audit_logs`（監査ログ）、`auto_change_audits`（自動の変更の抜き取り監査の結果）、
 `schema_migrations`（当てたマイグレーションの記録）、`service_state`（プロセスをまたいで持つ小さな状態。「要確認」の印付けを最後に行った時刻）、
-`_guard`（同時の書き込みを見つけるための表。行は入らない）。
+`_guard`（同時の書き込みを見つけるための表。行は入らない）、`usage_turns`・`usage_items`・`usage_reads`（記憶の使われ方。`0004_usage.sql`。
+「[記憶の使われ方の記録と集計](#記憶の使われ方の記録と集計usage)」）。
 
 ### 記憶のライフサイクル
 
@@ -561,7 +567,7 @@ NUL 以外の制御文字が列に入っていても戻せる）。URL の中の
 
 記憶 1 件ごとの 1 行の見出し（2026-12-07。設計は [superpowers/specs/2026-12-07-memory-headline-design.md](superpowers/specs/2026-12-07-memory-headline-design.md)）。
 「何についての記憶か」と「どんなときに要るか」を書き、**答え（事実・数字・手順・結論）は書かない**（答えが見出しにあると、Claude が本文を開かずに済ませてしまう）。
-注入を「見出し＋ID の索引」にするための準備で、`on-prompt.sh` の注入はまだ変えていない（次の段階）。
+`on-prompt.sh` の注入を「見出し＋ID の索引」にするために使う（2026-12-09 から既定）。
 
 - × 答えを書いてしまう例: 「記憶の本文は 10,000 文字までに決めた」
 - ○ 何についてかを書く例: 「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」
@@ -1156,7 +1162,7 @@ Claudeが今回の作業を分析し、保存の形（記憶 / Skill / Hooks）�
 | GET | /search | 記憶を検索 | オプション |
 | GET | /me | キーの持ち主（利用者・チーム・役割・管理者か・メンバーのプロジェクト）。管理画面のログインと表示の出し分け用 | オプション |
 | GET | /memories | 記憶の一覧（新しい順・絞り込み・ページ送り。管理画面用） | オプション |
-| GET | /memory/{id} | 特定の記憶を取得 | オプション |
+| GET | /memory/{id} | 特定の記憶を取得（`?turn=<印>` を付けると、その発言で読んだことを記録する） | オプション |
 | GET | /memory/{id}/revisions | 記憶の以前の版の一覧（古い順。今の版は含めない） | オプション |
 | POST | /memory/{id}/feedback | 記憶へのフィードバック（stale / wrong は「要確認」の印を付ける。useful は記録だけ） | オプション |
 | GET | /auto-changes/summary | 自動で行われた操作の件数（`X-ISAC-Actor` ごと）と、要確認の記憶の数 | オプション |
@@ -1175,6 +1181,9 @@ Claudeが今回の作業を分析し、保存の形（記憶 / Skill / Hooks）�
 | GET | /projects | プロジェクト一覧 | オプション |
 | GET | /projects/suggest | 類似プロジェクト提案 | オプション |
 | GET | /stats/{project_id} | 統計情報 | オプション |
+| POST | /usage/report | 記憶の使われ方（見せた・読んだ・使った）を記録する（フックが呼ぶ） | オプション |
+| GET | /usage/daily | 記憶の使われ方の、日ごとの合計 | オプション |
+| GET | /usage/memories | 記憶の使われ方の、記憶ごとの合計（使われなかった順） | オプション |
 | GET | /export/{project_id} | エクスポート（廃止済み・期限切れ・暫定の記憶は含めない） | オプション |
 | POST | /import | インポート（ID・作成者を保ったまま上書きする。CLI 用。形の合わない項目は飛ばす。50 件ずつ書き込む） | 管理者 |
 | POST | /projects/{project_id}/import | 書き出した記憶を、新しい記憶として別のプロジェクトに取り込む（管理画面用。元の記憶は変えない） | 管理者 |
@@ -1709,6 +1718,52 @@ git のメールアドレスは PC やリポジトリごとに変わりうるの
 
 見出しを落とした項目があったときは `"headline_dropped": ["<元の ID>", ...]` が付く。
 
+#### 記憶の使われ方の記録と集計（usage）
+
+注入した記憶が、実際に読まれ、使われたかを記録する（2026-12-10。設計は [superpowers/specs/2026-12-10-memory-usage-stage2-design.md](superpowers/specs/2026-12-10-memory-usage-stage2-design.md)。実装は `memory-service/src/routes/usage.ts`）。
+記憶を索引で見せた発言（`on-prompt.sh`。「[データフロー](#データフロー)」）ごとに、フック（`.claude/hooks/memory-report-send.sh`）が返答の後に裏で送る。要約で見せた発言（`context_mode: summary`）は記録しない。
+
+- **残すもの**: 発言の印・セッション・プロジェクト・利用者・日時、記憶の ID、結果（使った・読んで使わなかった・読まなかった）、索引に出た理由（層・点数・重みと、
+  プロンプトと記憶の両方に出てきた語）。**プロンプト・返答・記憶の本文は残さない。** 一致した語は、記憶を消した・書き換えた後も残るが、応答には出さない
+- **90 日で消す**: `POST /usage/report` のついでに、90 日より古い行を表ごとに 200 行まで消す。記憶そのものには触れない。記憶を消しても、その記憶の使われ方の行は残る（90 日で消える）
+- **送るのを止める**: 環境変数 `ISAC_SKIP_USAGE_SEND=1`（フックの送信だけが止まる）。送信や記録に失敗しても、作業・記憶の読み取りは止まらない。送れなかった発言は、
+  手元（`~/.isac/state/memory-report/`。約 8 日で消える）に残り、次の返答の後かセッションの始めに送り直す
+- 索引の注入を使うプロジェクトのデータだけがたまる。別のプロジェクトでためるには、`isac update` の後、そのプロジェクトで `isac init` を流し直す
+
+**`POST /usage/report`**
+
+```json
+{"turns": [{"turn": "0a1b2c3d", "session_id": "...", "project_id": "my-project", "status": "reported", "shown_at": "2026-12-10T01:23:45Z",
+  "items": [{"memory_id": "abc12345", "outcome": "used", "layer": "project_decisions", "score": 3.2, "weight": 2, "terms": ["認証", "jwt"]}]}]}
+```
+
+- `turns` は 1〜20 件、`items` は 1〜100 件、`terms` は 40 個・各 100 文字まで、全体で 1,000,000 バイトまで。形が合わなければ全体を 422 で断る
+- `turn` は 8 文字の小文字の 16 進。`status` は `reported`（報告あり）・`forced`（Stop のフックに止められて報告）・`missing`（報告なし）・`interrupted`（中断。返答が終わらなかった）。
+  `outcome` は `used`・`skipped`・`unread`・`null`（報告が無く、分からない）。`layer`・`score`・`weight`・`terms` は省略できる
+- 利用者は API キーで決める（送る欄は無い）。利用者・セッション・印が同じ発言は、最初に届いたものだけを残す（送り直しても、別の中身でも、変わらない）
+- 応答は発言ごと: `{"results": [{"turn", "session_id", "result": "accepted" | "rejected", "reason"}]}`。読めないプロジェクトと、`shown_at` が日時でない・90 日より前・1 日より先の発言は `rejected`（記録しない）
+
+**`GET /memory/{id}?turn=<印>`**: その発言で全文を読んだことを記録する。印の形でなければ無視する。`turn` の無い読み取り（管理画面など）は記録しない。
+
+**`GET /usage/daily?project_id=<ID>&days=30`**: 日ごとの合計（古い順。記録の無い日も 0 で返す）。`days` は 1〜90（既定 30。今日を含む）。日は日本時間の、見せた日時で決める。
+
+```json
+{"project_id": "my-project", "timezone": "Asia/Tokyo", "days": [{"date": "2026-12-10", "shown": 40, "read": 9, "used": 6, "skipped": 2, "unread": 30, "unknown": 2,
+  "read_outside": 1, "turns": {"reported": 8, "forced": 1, "missing": 0, "interrupted": 1}}]}
+```
+
+- 数え方は「発言×記憶」（同じ記憶を 2 つの発言で見せたら 2）。`shown` ＝ `used` ＋ `skipped` ＋ `unread` ＋ `unknown`。`turns` は発言の数
+- `read`: 全文の読み取りの記録があるものと、読んだと報告したもの（`used`・`skipped`）。`shown` ≧ `read` ≧ `used` がいつも成り立つ
+- `read_outside`: その発言で読んだが、索引に無かった記憶の数。読み取りの記録は、印と利用者の両方が合う発言があるときだけ数える
+
+**`GET /usage/memories?project_id=<ID>&days=30&limit=50`**: 記憶ごとの合計。「見せたのに使わなかった回数」（`skipped` ＋ `unread`）の多い順、同じなら `used` の少ない順。`limit` は 1〜200。
+消えた・廃止済み・期限切れ・呼んだ人が読めない記憶は出さない（日ごとの合計には数える）。
+
+```json
+{"project_id": "my-project", "memories": [{"id": "abc12345", "headline": "...", "type": "decision", "scope": "project",
+  "shown": 12, "read": 1, "used": 0, "skipped": 1, "unread": 10, "unknown": 1}]}
+```
+
 ---
 
 ## デプロイメント
@@ -1850,6 +1905,8 @@ spec:
 | `GET /search` | 読める記憶だけを返す（一致が無いときの一覧も同じ） |
 | `GET /memory/{id}`・`/revisions`・`POST /feedback` | 読めない記憶は 404（存在しない記憶と区別しない） |
 | `GET/POST /context/{project_id}`・`GET /stats/{project_id}`・`GET /my/todos`・`GET /export/{project_id}` | メンバーでないプロジェクトは 403 |
+| `POST /usage/report` | 読めるプロジェクトの発言だけ記録する（ほかの発言は `rejected`）。閲覧だけの人も送れる |
+| `GET /usage/daily`・`GET /usage/memories` | メンバーでないプロジェクトは 403。利用者ごとの内訳は返さない。記憶ごとの方は、読める記憶だけ |
 | `GET /memories` | `GET /search` と同じ範囲（読める記憶だけ）を返す |
 | `GET /me` | 自分のことだけ返す（誰でも読める） |
 | `DELETE /projects/{project_id}/members/{user_id}` | 管理者か、そのプロジェクトの admin（それ以外は 403） |

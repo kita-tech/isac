@@ -440,7 +440,7 @@ v3.0.0 で Python（FastAPI）から書き直した。HTTP API は変えてい�
 | `src/context.ts` | リクエストの処理で共有する型と道具（設定の読み取り、本文・クエリの検証、利用者の特定） |
 | `src/core/` | 実行環境に依らない処理（検索の照合 `text_match.ts`、トークン数 `tokens.ts`、分類 `classify.ts`、予算内の選択 `budget.ts`、入力の検証 `validate.ts`、認証・権限 `auth.ts`、定数 `constants.ts` ほか） |
 | `src/db/` | DB の差し込み口（`sqlite.ts` = Node の `node:sqlite`、`d1.ts` = Cloudflare D1）と、起動時のマイグレーションの適用（`migrate.ts`） |
-| `src/routes/` | エンドポイント（`store.ts`・`batch.ts`・`update.ts`・`memory.ts`・`search.ts`・`context.ts`、管理と書き出し・取り込みの `admin.ts`、プロジェクト・タグ・統計・todo の `projects.ts`、自動整理の一覧と監査の `auto_changes.ts`） |
+| `src/routes/` | エンドポイント（`store.ts`・`batch.ts`・`update.ts`・`memory.ts`・`search.ts`・`context.ts`、管理と書き出し・取り込みの `admin.ts`、プロジェクト・タグ・統計・todo の `projects.ts`、自動整理の一覧と監査の `auto_changes.ts`、記憶の使われ方の記録と集計の `usage.ts`） |
 | `src/entry-node.ts` / `src/entry-worker.ts` | Docker 版・Cloudflare Workers 版の入口 |
 | `migrations/*.sql` | スキーマ（両方の環境で同じ SQL を当てる。Docker 版は起動時に番号順に当て、`schema_migrations` 表に記録する） |
 | `test/` | 単体テストと、Python 版だった頃の実装から作った正解データ（`fixtures/`） |

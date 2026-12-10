@@ -2,6 +2,8 @@
 
 2026-12-09。前提: [2026-12-06-memory-index-trial-design.md](2026-12-06-memory-index-trial-design.md)（idx-must の試作）、[2026-12-07-memory-headline-design.md](2026-12-07-memory-headline-design.md)（見出し）、[docs/EVAL_context.md](../../EVAL_context.md)
 
+> **段階 2（§3 の送信と §4）は [2026-12-10-memory-usage-stage2-design.md](2026-12-10-memory-usage-stage2-design.md) で決め直した**（食い違う所はそちらが優先）。
+
 ## 目的と経緯
 
 - 記憶のヒット率を、普段の作業の中で定量的に見たい。管理画面で、日ごとに「使われた記憶／使われなかった記憶」をグラフで見られるようにする（本人の希望）。
