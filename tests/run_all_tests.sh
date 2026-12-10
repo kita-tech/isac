@@ -377,7 +377,7 @@ if [ "$RUN_API" = true ]; then
 
     cd "$PROJECT_DIR"
 
-    if pytest tests/test_memory_service.py tests/test_auto_summary_worker.py tests/test_memory_backup.py tests/test_eval_context.py tests/test_trial_memory_index.py tests/test_trial_memory_report.py tests/test_retag_memories.py tests/test_backfill_headlines.py tests/test_prune_memory_fragments.py tests/test_export_for_d1.py tests/test_make_prod_wrangler.py tests/test_make_worker_secrets.py tests/test_isolation.py -v --tb=short; then
+    if pytest tests/test_memory_service.py tests/test_auto_summary_worker.py tests/test_memory_backup.py tests/test_eval_context.py tests/test_trial_memory_index.py tests/test_trial_memory_report.py tests/test_retag_memories.py tests/test_backfill_headlines.py tests/test_backfill_scenes.py tests/test_prune_memory_fragments.py tests/test_export_for_d1.py tests/test_make_prod_wrangler.py tests/test_make_worker_secrets.py tests/test_isolation.py -v --tb=short; then
         RESULTS+=("API Tests: ${GREEN}PASSED${NC}")
     else
         RESULTS+=("API Tests: ${RED}FAILED${NC}")

@@ -622,6 +622,7 @@ NUL 以外の制御文字が列に入っていても戻せる）。URL の中の
 - `POST /store`・`/batch`: 知らない値は 422。空の配列・`null` は省略と同じ。`key` での上書きで省略すると、前の場面が残る。
 - `PATCH /memory/{id}`: 送った値で置き換える。空の配列で外す。`null`・省略は変えない。知らない値は 422。
 - `POST /import`・`POST /projects/{project_id}/import`: 持ち運ぶ。不正な値は場面だけを無しにして記憶は入れる。
+- 場面の無い既存の記憶には、`scripts/backfill-scenes.py` で付ける（下の「[既存の記憶に場面を付ける](#既存の記憶に場面を付けるscriptsbackfill-scenespy)」）。
 
 ### 項目の長さの上限
 
@@ -818,6 +819,23 @@ python3 scripts/backfill-headlines.py apply ~/.isac/headlines/plan-YYYYmmdd-HHMM
   チームの記憶に付けるときは管理者のキーで流す。
 - 本文・要約・カテゴリ・タグは変えない。前の版は `GET /memory/{id}/revisions` に残る。操作者は `X-ISAC-Actor: backfill-headlines`。
 - 終了コード: 0 は成功（403 で飛ばした記憶があっても 0）、1 は見出しを作れなかった記憶（`plan`）・反映の失敗（`apply`）がある、2 は使い方・ファイル・接続の誤り。
+
+#### 既存の記憶に場面を付ける（`scripts/backfill-scenes.py`）
+
+場面（「[場面（scenes）](#場面scenes)」）の欄を足す前に保存された記憶と、場面を付けずに保存された記憶に、場面を付ける。自動要約と同じ決まり
+（`auto-summary-worker.py` の `SCENE_RULES`）で、別の Claude（`claude -p`）に 20 件ずつ選ばせる。
+
+```bash
+isac backup                                                        # まとめて変える前にバックアップ
+python3 scripts/backfill-scenes.py plan --project <project_id>     # そのプロジェクトと全体共有の記憶の案を作る（記憶は変えない）
+python3 scripts/backfill-scenes.py apply ~/.isac/scenes/plan-YYYYmmdd-HHMMSS.json   # 人が確かめた案を反映する（場面だけを PATCH で送る）
+```
+
+- **先に、場面の欄のある Memory Service に更新しておく**。古い版は `scenes` を断らずに捨てるので、`apply` は応答の場面を見て、付いていなければ「失敗」に数える。
+- **案を人が確かめてから `apply` する**。`plan` の最後に出る「場面ごとの件数」と「1 件平均」で、どの記憶にもほとんど全部の場面が付いていないか
+  （付きすぎると、場面で引いても絞れない）を見る。案のファイル（`~/.isac/scenes/`。ディレクトリ 700・ファイル 600）を直してから流してよい。
+- **対象**: 場面の無い記憶。todo・廃止済み・暫定は飛ばす。何度流してもよい。
+- `--project` の有無、接続先の確認、他人の記憶の 403 の扱い、終了コードは、上の `backfill-headlines.py` と同じ。操作者は `X-ISAC-Actor: backfill-scenes`。
 
 #### カテゴリ・タグの付け方
 
