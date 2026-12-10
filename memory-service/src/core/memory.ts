@@ -1,6 +1,6 @@
 // 記憶の行と応答の変換、保存時に一緒に作る列。
 import { sanitizeControlChars } from "./classify";
-import { MAX_CONTENT_LENGTH, MAX_HEADLINE_LENGTH, MAX_METADATA_BYTES, MAX_TAGS, MAX_TAG_LENGTH } from "./constants";
+import { MAX_CONTENT_LENGTH, MAX_HEADLINE_LENGTH, MAX_METADATA_BYTES, MAX_TAGS, MAX_TAG_LENGTH, MEMORY_SCENES } from "./constants";
 import { pyLen, pyStrip } from "./py";
 import { normalize } from "./text_match";
 import { countTokens } from "./tokens";
@@ -115,6 +115,22 @@ export function normalizeHeadline(raw: unknown): { ok: true; value: string } | {
   return { ok: true, value };
 }
 
+/** 場面の無い保存への警告 */
+export const SCENES_MISSING = `場面（scenes）が未指定です。この記憶が要る場面を ${MEMORY_SCENES.join("・")} から選んで指定することを推奨します（無い記憶は、どの場面でも出ます）。`;
+
+/** 要る場面（scenes）を検査して、保存する値（決まった順・重複なし。無ければ null）にする。知らない値があれば不可 */
+export function normalizeScenes(raw: unknown): { ok: true; value: string[] | null } | { ok: false; reason: string } {
+  if (raw === null || raw === undefined) return { ok: true, value: null };
+  const known: readonly unknown[] = MEMORY_SCENES;
+  if (!Array.isArray(raw) || !raw.every((scene) => known.includes(scene))) {
+    return { ok: false, reason: `scenes は ${MEMORY_SCENES.join(", ")} の配列で指定してください` };
+  }
+  return { ok: true, value: raw.length ? MEMORY_SCENES.filter((scene) => raw.includes(scene)) : null };
+}
+
+/** DB の場面の列（JSON の文字列か NULL）を配列にする */
+export const parseScenes = (stored: string | null | undefined): string[] => (stored ? JSON.parse(stored) : []);
+
 export interface MemoryRow {
   id: string;
   scope: string;
@@ -123,6 +139,7 @@ export interface MemoryRow {
   content: string;
   summary: string | null;
   headline: string | null;
+  scenes: string | null;
   importance: number;
   metadata: string | null;
   category: string | null;
@@ -154,6 +171,8 @@ export interface MemoryResponse {
   summary: string | null;
   /** 見出し（何についての記憶か・いつ要るか。無ければ null） */
   headline: string | null;
+  /** 要る場面（無ければ空） */
+  scenes: string[];
   importance: number;
   metadata: Record<string, unknown>;
   category: string | null;
@@ -191,6 +210,7 @@ export function rowToMemory(row: MemoryRow): MemoryResponse {
     content: row.content,
     summary: row.summary,
     headline: row.headline ?? null,
+    scenes: parseScenes(row.scenes),
     importance: row.importance,
     metadata: JSON.parse(row.metadata || "{}"),
     category: row.category,

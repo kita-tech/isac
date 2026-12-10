@@ -226,6 +226,8 @@ export const MemoryEntryModel: Model = {
   key: optStr(200, { min: 1 }),
   // 見出し。長さ・改行・空の検査は、前後の空白を除いてから normalizeHeadline（core/memory.ts）で行う
   headline: optStr(),
+  // 要る場面。値の検査は normalizeScenes（core/memory.ts）で行う
+  scenes: { field: { kind: "strList" }, nullable: true },
 };
 
 export interface MemoryEntry {
@@ -246,6 +248,7 @@ export interface MemoryEntry {
   provisional: boolean;
   key: string | null;
   headline: string | null;
+  scenes: string[] | null;
 }
 
 export const MemoryUpdateModel: Model = {
@@ -263,6 +266,8 @@ export const MemoryUpdateModel: Model = {
   review_reason: optStr(200),
   // 見出し（null・省略なら変えない。検査は normalizeHeadline）
   headline: optStr(),
+  // 要る場面（null・省略なら変えない。空の配列なら外す。検査は normalizeScenes）
+  scenes: { field: { kind: "strList" }, nullable: true },
 };
 
 export const ContextRequestModel: Model = {

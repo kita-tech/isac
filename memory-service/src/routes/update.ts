@@ -5,7 +5,7 @@ import type { CurrentUser } from "../core/auth";
 import { actorOf, contentNotEmpty } from "../core/classify";
 import { MAX_TAGS } from "../core/constants";
 import { HttpError } from "../core/errors";
-import { HEADLINE_REQUIRED, type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, tagsTooLong, utf8Bytes } from "../core/memory";
+import { HEADLINE_REQUIRED, type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, normalizeScenes, parseScenes, tagsTooLong, utf8Bytes } from "../core/memory";
 import { pyPrefix, pyStrip } from "../core/py";
 import { nowIso } from "../core/time";
 import { DeprecateRequestModel, FeedbackRequestModel, MemoryUpdateModel } from "../core/validate";
@@ -34,6 +34,7 @@ interface MemoryUpdate {
   review_flag: string | null;
   review_reason: string | null;
   headline: string | null;
+  scenes: string[] | null;
 }
 
 /**
@@ -117,6 +118,11 @@ export async function updateMemory(c: Ctx): Promise<Response> {
       const headline = normalizeHeadline(update.headline);
       if (!headline.ok) throw new HttpError(422, headline.reason);
       set("headline = ?", headline.value);
+    }
+    if (update.scenes !== null) {
+      const scenes = normalizeScenes(update.scenes);
+      if (!scenes.ok) throw new HttpError(422, scenes.reason);
+      set("scenes = ?", scenes.value && JSON.stringify(scenes.value)); // 空の配列なら外す（NULL）
     }
     if (update.category !== null) set("category = ?", update.category);
     if (update.importance !== null) set("importance = ?", update.importance);
@@ -290,6 +296,7 @@ interface RevisionRow {
   content: string;
   summary: string | null;
   headline: string | null;
+  scenes: string | null;
   category: string | null;
   tags: string | null;
   importance: number | null;
@@ -316,6 +323,7 @@ export async function getMemoryRevisions(c: Ctx): Promise<Response> {
       content: r.content,
       summary: r.summary,
       headline: r.headline ?? null,
+      scenes: parseScenes(r.scenes),
       category: r.category,
       tags: r.tags ? JSON.parse(r.tags) : [],
       importance: r.importance,

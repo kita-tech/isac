@@ -8,6 +8,9 @@ export const MEMORY_CATEGORIES = [
   "github", "tooling", "process", "operations", "other",
 ] as const;
 
+/** 記憶が要る場面（scenes）。設計・実装・テスト・PR とレビュー・リリース・調査・起動と操作。自動要約のワーカーの SCENES と同じ並び（tests/test_auto_summary_worker.py が確かめる） */
+export const MEMORY_SCENES = ["design", "build", "test", "review", "release", "investigate", "operate"] as const;
+
 // 本文の上限（文字数。コードポイントで数える）。Cloudflare D1 は SQL 文 1 つが 99,999 バイトまでで、1 つの記憶は書き出し（バックアップ・移行）で
 // 本文と検索用の写し（content_norm）を 1 つの文に持つ。10,000 文字なら、すべて 4 バイトの文字でも約 80,000 バイトで収まる。
 // 以前の 65,536 文字では、日本語でおよそ 1.6 万字を超える記憶があると、書き出したファイルを戻せなかった（docs/TEAM_SHARING.md 6.4）

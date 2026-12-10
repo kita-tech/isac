@@ -4,7 +4,7 @@ import { type CurrentUser, identifiedUserId } from "../core/auth";
 import { actorOf, autoDetectCategory, contentNotEmpty, createSummary, mergeTags, sanitizeControlChars, sanitizeMetadata } from "../core/classify";
 import { HttpError } from "../core/errors";
 import { MAX_ID_LENGTH } from "../core/constants";
-import { HEADLINE_REQUIRED, type MemoryRow, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, tagsTooLong } from "../core/memory";
+import { HEADLINE_REQUIRED, type MemoryRow, SCENES_MISSING, contentTooLong, derivedColumns, generateId, metadataTooLarge, normalizeHeadline, normalizeScenes, tagsTooLong } from "../core/memory";
 import { pyFalsy, pyLen, pyStrip } from "../core/py";
 import { checkRateLimit } from "../core/state";
 import { daysFromNow, isIsoDatetime, nowIso } from "../core/time";
@@ -88,6 +88,9 @@ export async function prepareEntry(entry: MemoryEntry, user: CurrentUser): Promi
     if (!headline.ok) throw new HttpError(422, headline.reason);
     entry.headline = headline.value;
   }
+  const scenes = normalizeScenes(entry.scenes);
+  if (!scenes.ok) throw new HttpError(422, scenes.reason);
+  entry.scenes = scenes.value;
   entry.content = sanitizeControlChars(entry.content);
   if (entry.summary) entry.summary = sanitizeControlChars(entry.summary);
   entry.metadata = sanitizeMetadata(entry.metadata);
@@ -139,9 +142,9 @@ export interface StoreResult {
 export function saveRevisionStatement(row: MemoryRow, changedBy: string | null): Statement {
   return {
     sql: `INSERT OR REPLACE INTO memory_revisions
-            (memory_id, revision, content, summary, headline, category, tags, importance, metadata, expires_at, provisional, source_ref, changed_by, changed_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    params: [row.id, row.revision || 1, row.content, row.summary, row.headline ?? null, row.category, row.tags, row.importance, row.metadata, row.expires_at,
+            (memory_id, revision, content, summary, headline, scenes, category, tags, importance, metadata, expires_at, provisional, source_ref, changed_by, changed_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [row.id, row.revision || 1, row.content, row.summary, row.headline ?? null, row.scenes ?? null, row.category, row.tags, row.importance, row.metadata, row.expires_at,
       row.provisional ?? 0, row.source_ref, changedBy, nowIso()],
   };
 }
@@ -260,7 +263,10 @@ export async function planStore(view: MemoryView, entry: MemoryEntry, user: Curr
   // 指定されたタグの長さは prepareEntry が確かめてある。ここで落ちるのは、ファイル名から拾った長いタグだけ
   const tags = mergeTags(entry.tags, entry.content, filePath).filter((tag) => tagsTooLong([tag]) === null);
   const derived = derivedColumns(entry.content, tags);
+  // 要る場面。上書きで省略されたら、前の場面を残す
+  const scenes = entry.scenes ? JSON.stringify(entry.scenes) : (existing?.scenes ?? null);
   warnings.push(...classificationWarnings(entry, category, tags));
+  if (scenes === null && entry.type !== "todo") warnings.push(SCENES_MISSING);
 
   const statements = view.statements;
 
@@ -292,28 +298,28 @@ export async function planStore(view: MemoryView, entry: MemoryEntry, user: Curr
     statements.push(saveRevisionStatement(existing, userId));
     statements.push({
       sql: `UPDATE memories
-            SET content = ?, summary = ?, summary_source = ?, headline = ?, importance = ?, metadata = ?, category = ?, tags = ?, expires_at = ?,
+            SET content = ?, summary = ?, summary_source = ?, headline = ?, scenes = ?, importance = ?, metadata = ?, category = ?, tags = ?, expires_at = ?,
                 source_ref = ?, provisional = ?, revision = ?, tokens = ?, content_norm = ?, tags_norm = ?
             WHERE id = ?`,
-      params: [entry.content, summary, summarySource, entry.headline, entry.importance, JSON.stringify(entry.metadata), category, JSON.stringify(tags), expiresAt,
+      params: [entry.content, summary, summarySource, entry.headline, scenes, entry.importance, JSON.stringify(entry.metadata), category, JSON.stringify(tags), expiresAt,
         entry.source_ref, entry.provisional ? 1 : 0, revision, derived.tokens, derived.content_norm, derived.tags_norm, memoryId],
     });
     view.set({
-      ...existing, content: entry.content, summary, summary_source: summarySource, headline: entry.headline, importance: entry.importance, metadata: JSON.stringify(entry.metadata),
+      ...existing, content: entry.content, summary, summary_source: summarySource, headline: entry.headline, scenes, importance: entry.importance, metadata: JSON.stringify(entry.metadata),
       category, tags: JSON.stringify(tags), expires_at: expiresAt, source_ref: entry.source_ref, provisional: entry.provisional ? 1 : 0, revision,
       tokens: derived.tokens,
     });
   } else {
     statements.push({
       sql: `INSERT INTO memories (id, scope, scope_id, type, content, summary, importance, metadata, category, tags, created_by, created_at, expires_at, deprecated,
-                                  source, session_id, source_ref, provisional, revision, memory_key, summary_source, headline, tokens, content_norm, tags_norm)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+                                  source, session_id, source_ref, provisional, revision, memory_key, summary_source, headline, scenes, tokens, content_norm, tags_norm)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
       params: [memoryId, entry.scope, entry.scope_id, entry.type, entry.content, summary, entry.importance, JSON.stringify(entry.metadata), category,
         JSON.stringify(tags), userId, now, expiresAt, entry.source, entry.session_id, entry.source_ref, entry.provisional ? 1 : 0, entry.key, summarySource,
-        entry.headline, derived.tokens, derived.content_norm, derived.tags_norm],
+        entry.headline, scenes, derived.tokens, derived.content_norm, derived.tags_norm],
     });
     view.set({
-      id: memoryId, scope: entry.scope, scope_id: entry.scope_id, type: entry.type, content: entry.content, summary, headline: entry.headline, importance: entry.importance,
+      id: memoryId, scope: entry.scope, scope_id: entry.scope_id, type: entry.type, content: entry.content, summary, headline: entry.headline, scenes, importance: entry.importance,
       metadata: JSON.stringify(entry.metadata), category, tags: JSON.stringify(tags), created_by: userId, created_at: now, expires_at: expiresAt,
       deprecated: 0, superseded_by: null, source: entry.source, session_id: entry.session_id, source_ref: entry.source_ref,
       provisional: entry.provisional ? 1 : 0, revision: 1, memory_key: entry.key, summary_source: summarySource,
