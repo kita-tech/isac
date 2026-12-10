@@ -2,7 +2,7 @@
 // 検証ライブラリを使わないのは、エラーの形を今の API（422 の detail）に合わせるため。
 import {
   BATCH_MAX_OPERATIONS, CONTEXT_MAX_EXCLUDE_IDS, CONTEXT_MAX_QUERY_LENGTH, MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES,
-  USAGE_MAX_ITEMS, USAGE_MAX_TERMS, USAGE_MAX_TERM_LENGTH, USAGE_MAX_TURNS,
+  USAGE_KEEP_DAYS, USAGE_MAX_ITEMS, USAGE_MAX_TERMS, USAGE_MAX_TERM_LENGTH, USAGE_MAX_TURNS,
 } from "./constants";
 import { pyLen } from "./py";
 
@@ -384,6 +384,15 @@ export const ContextQueryModel: Model = {
   min_score: minScore,
   min_ratio: minRatio,
   min_weight: minWeight,
+};
+
+const usageProject: FieldSpec = { field: { kind: "str", min: 1 }, required: true };
+const usageDays: FieldSpec = { field: { kind: "int", ge: 1, le: USAGE_KEEP_DAYS }, default: () => 30 };
+export const UsageDailyQueryModel: Model = { project_id: usageProject, days: usageDays };
+export const UsageMemoriesQueryModel: Model = {
+  project_id: usageProject,
+  days: usageDays,
+  limit: { field: { kind: "int", ge: 1, le: 200 }, default: () => 50 },
 };
 
 export const SearchQueryModel: Model = {

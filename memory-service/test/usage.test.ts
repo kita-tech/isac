@@ -178,3 +178,138 @@ test("掃除は 1 回に表ごとに 200 行まで。記憶の行が残る発言
   await report(call, turnOf({ turn: "aaaa0002" }));
   assert.deepEqual([await countOf(db, "usage_turns", "dddd0001"), await countOf(db, "usage_items", "dddd0001"), await countOf(db, "usage_reads", "dddd0001")], [0, 0, 0]);
 });
+
+// ---- 集計 ----
+
+const JST = 9 * 3600000;
+/** 日本時間で今日から n 日前の日付 */
+const jstDate = (daysAgo: number) => new Date(Date.now() + JST - daysAgo * DAY).toISOString().slice(0, 10);
+/** 記憶 ID → 結果 の表から、報告の items を作る */
+const itemsOf = (outcomes: Record<string, string | null>) => Object.entries(outcomes).map(([memory_id, outcome]) => ({ memory_id, outcome }));
+async function daily(call: Call, qs = ""): Promise<any[]> {
+  const r = await call("GET", `/usage/daily?project_id=p${qs}`);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return r.body.days;
+}
+const today = async (call: Call) => (await daily(call)).at(-1);
+const ZERO = { shown: 0, read: 0, used: 0, skipped: 0, unread: 0, unknown: 0, read_outside: 0, turns: { reported: 0, forced: 0, missing: 0, interrupted: 0 } };
+
+test("日ごと: 見せた・読んだ・使った を 発言×記憶 で数える", async () => {
+  const call = client(newDb());
+  const [m4, m9] = [await store(call, "索引から読む記憶"), await store(call, "索引の外の記憶")];
+  for (const id of [m4, m9]) await call("GET", `/memory/${id}?turn=aaaa0001`);
+  await report(call,
+    turnOf({ items: itemsOf({ m1: "used", m2: "skipped", m3: "unread", [m4]: "unread" }) }),
+    turnOf({ turn: "aaaa0002", status: "missing", items: itemsOf({ m1: null }) }));
+  assert.deepEqual(await today(call), {
+    date: jstDate(0), shown: 5, read: 3, used: 1, skipped: 1, unread: 2, unknown: 1, read_outside: 1,
+    turns: { reported: 1, forced: 0, missing: 1, interrupted: 0 },
+  });
+});
+
+test("日ごと: 使ったと報告した記憶を実際にも読んでいても、読んだは 1 件", async () => {
+  const call = client(newDb());
+  const id = await store(call, "読んで使った記憶");
+  await call("GET", `/memory/${id}?turn=aaaa0001`);
+  await report(call, turnOf({ items: itemsOf({ [id]: "used" }) }));
+  const d = await today(call);
+  assert.deepEqual([d.shown, d.read, d.used, d.read_outside], [1, 1, 1, 0]);
+});
+
+test("日ごと: 日本時間の 0 時で区切り、0 件の日も出す", async () => {
+  const call = client(newDb());
+  // 日本時間で 2 日前の 0 時（UTC では 3 日前の 15:00）と、その 1 ミリ秒前
+  const midnight = Date.parse(`${jstDate(2)}T00:00:00+09:00`);
+  const at = (ms: number) => new Date(ms).toISOString();
+  await report(call, turnOf({ turn: mark(1), shown_at: at(midnight - 1), items: itemsOf({ a: "unread" }) }),
+    turnOf({ turn: mark(2), shown_at: at(midnight), items: itemsOf({ b: "unread", c: "unread" }) }));
+  const days = await daily(call, "&days=7");
+  assert.deepEqual(days.map((d) => d.date), [6, 5, 4, 3, 2, 1, 0].map(jstDate));
+  assert.deepEqual(days.map((d) => d.shown), [0, 0, 0, 1, 2, 0, 0]);
+  assert.deepEqual(days.map((d) => d.turns.reported), [0, 0, 0, 1, 1, 0, 0]);
+  assert.deepEqual(days[0], { date: jstDate(6), ...ZERO });
+  // 期間の始まりも日本時間の 0 時
+  assert.deepEqual((await daily(call, "&days=3")).map((d) => d.shown), [2, 0, 0]);
+  assert.equal((await daily(call)).length, 30, "既定は 30 日");
+});
+
+test("日ごと: 相手の発言の無い読み取り・別の利用者の同じ印の読み取りは数えない", async () => {
+  const db = newDb();
+  const call = client(db);
+  const id = await store(call, "読む記憶");
+  await call("GET", `/memory/${id}?turn=ffff0001`);
+  assert.deepEqual(await today(call), { date: jstDate(0), ...ZERO });
+  await report(call, turnOf({ items: itemsOf({ m1: "unread" }) }));
+  for (const memory of ["m1", "m8"]) await db.run("INSERT INTO usage_reads (turn, user_id, memory_id, read_at) VALUES ('aaaa0001', 'bob', ?, ?)", [memory, toIso(Date.now())]);
+  const d = await today(call);
+  assert.deepEqual([d.shown, d.read, d.read_outside], [1, 0, 0]);
+});
+
+test("日ごと: ほかのプロジェクト・期間の外の発言は入らない", async () => {
+  const call = client(newDb());
+  await report(call, turnOf({ project_id: "q" }), turnOf({ turn: "aaaa0002", shown_at: new Date(Date.now() - 8 * DAY).toISOString() }));
+  assert.ok((await daily(call, "&days=7")).every((d) => d.shown === 0 && d.turns.reported === 0));
+});
+
+async function memories(call: Call, qs = ""): Promise<any[]> {
+  const r = await call("GET", `/usage/memories?project_id=p${qs}`);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return r.body.memories;
+}
+
+test("記憶別: 使わなかった回数の多い順、同じなら使った回数の少ない順", async () => {
+  const call = client(newDb());
+  const ids: Record<string, string> = {};
+  for (const name of ["a", "b", "c", "d"]) ids[name] = await store(call, `記憶${name}`);
+  const plan: [string, string | null][][] = [
+    [["a", "unread"], ["b", "used"], ["c", "unread"], ["d", null]],
+    [["a", "unread"], ["b", "used"], ["c", "unread"], ["d", null]],
+    [["a", "unread"], ["b", "skipped"], ["d", null]],
+    [["b", "unread"], ["d", null]],
+    [["d", null]],
+  ];
+  await report(call, ...plan.map((p, i) => turnOf({ turn: mark(i), items: p.map(([n, outcome]) => ({ memory_id: ids[n], outcome })) })));
+  const list = await memories(call);
+  assert.deepEqual(list.map((m) => m.id), [ids.a, ids.c, ids.b, ids.d]);
+  assert.deepEqual(list[2], { id: ids.b, headline: "記憶bの見出し", type: "work", scope: "project", shown: 4, read: 3, used: 2, skipped: 1, unread: 1, unknown: 0 });
+  assert.deepEqual([list[3].shown, list[3].unknown, list[3].unread, list[3].read], [5, 5, 0, 0]);
+  assert.deepEqual((await memories(call, "&limit=1")).map((m) => m.id), [ids.a]);
+});
+
+test("記憶別: 廃止済み・期限切れ・消えた記憶、ほかのプロジェクトの発言は出ない", async () => {
+  const db = newDb();
+  const call = client(db);
+  const ok = await store(call, "残る記憶");
+  const deprecated = await store(call, "廃止する記憶");
+  const expired = await store(call, "期限の切れる記憶");
+  await call("PATCH", `/memory/${deprecated}/deprecate`, { deprecated: true });
+  await db.run("UPDATE memories SET expires_at = ? WHERE id = ?", [toIso(Date.now() - 1000), expired]);
+  await report(call, turnOf({ items: itemsOf({ [ok]: "unread", [deprecated]: "unread", [expired]: "unread", gone: "unread" }) }),
+    turnOf({ turn: "aaaa0002", project_id: "q", items: itemsOf({ [ok]: "unread" }) }));
+  const list = await memories(call);
+  assert.deepEqual(list.map((m) => [m.id, m.shown]), [[ok, 1]]);
+});
+
+test("集計の引数: days は 1〜90、limit は 1〜200。project_id は必須", async () => {
+  const call = client(newDb());
+  const status = async (path: string) => (await call("GET", path)).status;
+  for (const path of ["/usage/daily", "/usage/memories"]) {
+    assert.equal(await status(path), 422, path);
+    for (const days of ["0", "91", "x"]) assert.equal(await status(`${path}?project_id=p&days=${days}`), 422, `${path} ${days}`);
+    for (const days of ["1", "90"]) assert.equal(await status(`${path}?project_id=p&days=${days}`), 200, `${path} ${days}`);
+  }
+  for (const limit of ["0", "201"]) assert.equal(await status(`/usage/memories?project_id=p&limit=${limit}`), 422);
+  for (const limit of ["1", "200"]) assert.equal(await status(`/usage/memories?project_id=p&limit=${limit}`), 200);
+});
+
+test("集計の応答に、利用者・セッション・一致した語が出ない", async () => {
+  const call = client(newDb());
+  const id = await store(call, "見せた記憶");
+  await report(call, turnOf({ session_id: "session-secret", items: [{ memory_id: id, outcome: "unread", terms: ["ナイショの語"] }] }));
+  for (const path of ["/usage/daily", "/usage/memories"]) {
+    const r = await call("GET", `${path}?project_id=p`);
+    const text = JSON.stringify(r.body);
+    assert.ok(text.includes('"shown":1'), path);
+    for (const secret of ["anonymous", "session-secret", "ナイショの語"]) assert.ok(!text.includes(secret), `${path} ${secret}`);
+  }
+});

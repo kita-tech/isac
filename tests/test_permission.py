@@ -558,3 +558,35 @@ class TestUsage:
     def test_anonymous_gets_401(self, anonymous_client):
         """キーなしは 401"""
         assert anonymous_client.post("/usage/report", json={"turns": [self._turn("p")]}).status_code == 401
+
+    def _memory(self, admin: APIClient, scope_id: str) -> str:
+        r = admin.post("/store", json=with_headline({"content": "使われ方の権限", "type": "work", "scope": "project", "scope_id": scope_id,
+                                                     "category": "other", "tags": ["usage"]}))
+        assert r.status_code == 200, r.text
+        return r.json()["id"]
+
+    @pytest.mark.parametrize("path", ["/usage/daily", "/usage/memories"])
+    def test_summary_needs_project_access(self, path, user_a_client, user_b_client, anonymous_client, project_with_user_a):
+        """集計はプロジェクトを読める人だけ"""
+        params = {"project_id": project_with_user_a}
+        assert user_a_client.get(path, params=params).status_code == 200
+        assert user_b_client.get(path, params=params).status_code == 403
+        assert anonymous_client.get(path, params=params).status_code == 401
+
+    def test_unreadable_memory_is_hidden(self, admin_client, user_a_client, project_with_user_a):
+        """読めない記憶の ID を報告に混ぜても、記憶ごとの集計に出ない"""
+        mine, others = self._memory(admin_client, project_with_user_a), self._memory(admin_client, f"{project_with_user_a}-other")
+        turn = self._turn(project_with_user_a)
+        turn["items"] = [{"memory_id": mine, "outcome": "unread"}, {"memory_id": others, "outcome": "unread"}]
+        assert self._results(user_a_client, turn) == ["accepted"]
+        listed = user_a_client.get("/usage/memories", params={"project_id": project_with_user_a}).json()["memories"]
+        assert [m["id"] for m in listed] == [mine]
+
+    def test_user_comes_from_the_key(self, admin_client, user_a_client, test_users, project_with_user_a):
+        """送った user_id は使わない（本人の読み取りと突き合う）"""
+        mid = self._memory(admin_client, project_with_user_a)
+        assert user_a_client.get(f"/memory/{mid}", params={"turn": "ab12cd34"}).status_code == 200
+        turn = self._turn(project_with_user_a, memory_id=mid, user_id=test_users["user_b"].user_id)
+        assert self._results(user_a_client, turn) == ["accepted"]
+        day = user_a_client.get("/usage/daily", params={"project_id": project_with_user_a}).json()["days"][-1]
+        assert (day["shown"], day["read"], day["used"]) == (1, 1, 0)
