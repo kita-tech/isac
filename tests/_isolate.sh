@@ -24,4 +24,6 @@ isac_test_isolate() {
     mkdir -p "${dir}/isac-global"
     ISAC_GLOBAL_DIR="${dir}/isac-global"
     export ISAC_GLOBAL_DIR
+    # 記憶の報告の送信役（memory-report-send.sh）を止める（裏で動いて、テストの状態とテスト用の Memory Service を変えないように）
+    export ISAC_SKIP_USAGE_SEND=1
 }

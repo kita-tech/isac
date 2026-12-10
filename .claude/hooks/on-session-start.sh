@@ -19,6 +19,10 @@
 #   - 記憶の報告の状態（~/.isac/state/memory-report/。on-prompt.sh・isac-memory-report・on-stop-memory-report.sh が書く）も、
 #     同じく 7 日を超えたものを消す
 #
+# 裏で動かすもの（待たない）:
+#   - 記憶の報告のうち、まだ Memory Service に送っていないものを送る（memory-report-send.sh）
+#   - 記憶のデータベースの自動バックアップ（memory-backup.py）
+#
 # パフォーマンス制約:
 #   - git fetch は絶対に実行しない
 #   - 全体で2秒以内に完了
@@ -57,6 +61,7 @@ elif [ -f "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh" ]; then
     source "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory_report.sh"
 else
     isac_report_prune() { return 0; }
+    isac_report_spawn_send() { return 0; }
     isac_context_mode() { ISAC_CONTEXT_MODE_RESOLVED="summary"; ISAC_CONTEXT_MODE_REASON="no_memory_report_lib"; }
 fi
 source "${SCRIPT_DIR}/_log.sh"
@@ -89,6 +94,10 @@ if HEALTH=$(isac_curl -s --connect-timeout 1 "${MEMORY_URL}/health" 2>/dev/null)
     MEMORY_STATUS="ok"
 else
     MEMORY_STATUS="down"
+fi
+# まだ送っていない記憶の報告があれば、裏で送る（通信の失敗などの拾い直し。待たない）
+if [ "${MEMORY_STATUS}" = "ok" ]; then
+    isac_report_spawn_send || true
 fi
 
 # ========================================

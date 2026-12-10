@@ -15,7 +15,8 @@
 #   true でも、自分がまだ止めていなければ 1 回止める。自分が止めた印は、stop_hook_active が false で来ても 2 回は止めない）
 #
 # 確定 = turns/<印>.done を作り、use・skip の ID を注入の覚え書き（_injected.sh。exclude_ids）に足し、最新の印を消す。
-# unread（読まなかった記憶）は覚え書きに足さない（次の発言でまた見せる）。段階 1 では Memory Service に何も送らない。
+# unread（読まなかった記憶）は覚え書きに足さない（次の発言でまた見せる）。確定したら、報告を Memory Service に送る送信役
+# （memory-report-send.sh）を裏で起動する（待たない。isac_report_spawn_send）。
 # 確定は _memory_report.sh の isac_report_finalize が行う（Stop が来なかった発言のうち報告のあるものを、次の発言の始めに確定する on-prompt.sh と共通）。
 #
 # 失敗してもセッションを止めない: 状態が読めない・書けない・セッション ID が危険なら、何もせず 0 で終わる。
@@ -65,6 +66,7 @@ fi
 if { REPORT=$(isac_report_read "${TURN}" 2>/dev/null) && [ -n "${REPORT}" ]; } \
     || [ -e "${TURNS_DIR}/${TURN}.blocked" ]; then
     isac_report_finalize "${SESSION_ID}" "${TURN}" || true
+    isac_report_spawn_send || true
     exit 0
 fi
 

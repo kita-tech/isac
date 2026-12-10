@@ -229,7 +229,7 @@ def run_trial(variant: str, groups: list[list[dict]], url: str, key: str, model:
             env = dict(os.environ)
             env.pop("ISAC_AUTO_SUMMARY_WORKER", None)
             env.update({"ISAC_GLOBAL_DIR": str(gdir), "MEMORY_SERVICE_URL": url, "ISAC_MEMORY_API_KEY": key,
-                        "ISAC_AUTO_SUMMARY": "0", "ISAC_SKIP_UPDATE_CHECK": "1", "ISAC_SKIP_BACKUP": "1",
+                        "ISAC_AUTO_SUMMARY": "0", "ISAC_SKIP_UPDATE_CHECK": "1", "ISAC_SKIP_BACKUP": "1", "ISAC_SKIP_USAGE_SEND": "1",
                         "ISAC_CONTEXT_MODE": "index", "PATH": f"{bindir}:{env.get('PATH', '')}"})
             state = gdir / "state" / "memory-report"
             allowed = [*ti.ALLOWED_TOOLS, "Bash(isac-memory-report:*)"]

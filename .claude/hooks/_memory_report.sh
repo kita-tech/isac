@@ -2,7 +2,8 @@
 # _memory_report.sh - 「見せた記憶のうち、どれを使ったか」の報告の状態を手元のファイルに覚える共通関数（フックとコマンドから source する）
 #
 # on-prompt.sh が見せた記憶の ID を「ターンの印」と一緒に書き、isac-memory-report が報告を書き、Stop のフックが報告の有無を読む
-# （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md）。状態は手元のファイルだけ。
+# （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md）。確定した報告は、memory-report-send.sh が Memory Service に送る
+# （isac_report_spawn_send が裏で起動する。docs/superpowers/specs/2026-12-10-memory-usage-stage2-design.md）。
 #   ${ISAC_GLOBAL_DIR:-$HOME/.isac}/state/memory-report/
 #     turns/<印>.json          見せた記憶（{"turn","session_id","project_id","ids":[...],"created_at"}。接続先が分かれば "memory_url" も）
 #     turns/<印>.reasons.json  索引に出た理由（{"<記憶 ID>": {"layer","score","weight","terms":[一致した語]}}。本文は残さない）
@@ -10,6 +11,7 @@
 #     sessions/<セッション ID> そのセッションの最新の印（1 行）
 #     turns/<印>.blocked       Stop のフックが一度止めた印
 #     turns/<印>.done          確定した印（isac_report_finalize。もう書き換えない）
+#     turns/<印>.sent          Memory Service に送った印（.rejected は断られた印。どちらも、もう送らない）
 #
 # 注入の形（index か summary）は isac_context_mode が 1 か所で決める（on-prompt.sh・on-session-start.sh が使う）。
 #
@@ -188,6 +190,19 @@ isac_report_finalize() {
 # 報告の JSON（$1）の区分（$2）の ID をコンマでつないで出す
 _isac_report_csv() {
     printf '%s\n' "${1:-}" | jq -r --arg k "${2:-}" '(.[$k] // []) | map(strings) | join(",")' 2>/dev/null || true
+}
+
+# 送信役（memory-report-send.sh）を裏で起動して、すぐ戻る（標準入出力を切り離さないと、フックが終わるまで待たされる）。
+# 呼んだフックの隣（_ISAC_HOOK_DIR）に無ければ ~/.isac/hooks のものを使い、どこにも無ければ何もしない
+isac_report_spawn_send() {
+    local f
+    [ "${ISAC_SKIP_USAGE_SEND:-}" = "1" ] && return 0
+    for f in "${_ISAC_HOOK_DIR:-}/memory-report-send.sh" "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/memory-report-send.sh"; do
+        [ -f "${f}" ] || continue
+        nohup bash "${f}" < /dev/null > /dev/null 2>&1 &
+        return 0
+    done
+    return 0
 }
 
 # プロジェクトが記憶の索引の用意をしているか（用意があれば 0、無ければ 1）。用意 = 次の 3 つがそろっている:
