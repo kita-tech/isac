@@ -1,7 +1,7 @@
 # ISAC Memory Service 詳細ドキュメント
 
 > このドキュメントは10人の専門家による議論を経て作成されました。
-> 最終更新: 2026-12-07 | バージョン: 3.0.0
+> 最終更新: 2026-12-10 | バージョン: 3.0.0
 
 ---
 
@@ -520,12 +520,12 @@ Memory Serviceは記憶を**4つのタイプ**に分類します。適切なタ�
 
 | type | キー | 必須 | 既定値 | 取りうる値 | 補完・検証の挙動 |
 |------|------|------|--------|-----------|----------------|
-| todo | `owner` | ✓ | （自動補完） | 文字列（メール等） | 未指定時は認証principal（匿名・管理者を除く）から自動補完。補完できない場合は **400で弾かず**レスポンスの `warnings` に追記して保存する（後方互換維持） |
+| todo | `owner` | ✓ | （自動補完） | 文字列（メール等） | 個人の API キーなら、送られた値に関係なく**キーのユーザーの ID にする**（警告は出さない。2026-12-10）。キーなし・共有の `ADMIN_API_KEY` なら送られた値のまま。未指定なら **400で弾かず**レスポンスの `warnings` に追記して保存する（後方互換維持） |
 | todo | `status` | ✓ | `pending` | `pending` / `done` | 未指定時は `pending` を補完。`pending`/`done` 以外は **422エラー** |
 
 **設計方針**:
-- **owner は必須化（400）しない**。owner の無い todo は `/my/todos` の owner フィルタに現れないだけで、データ自体は有効。安全側に倒し、警告で気付けるようにする。
-- owner を確実に設定したい場合は **生API直叩きではなく `/isac-todo`（`isac-todo add`）スキルを使う**こと。スキルが `git config user.email` を owner に設定する。
+- **owner は必須化（400）しない**。owner の無い todo（キーなし・共有の管理者キーで保存したもの）は `/my/todos` の owner フィルタに現れないだけで、データ自体は有効。安全側に倒し、警告で気付けるようにする。
+- owner を確実に設定したい場合は **生API直叩きではなく `/isac-todo`（`isac-todo add`）スキルを使う**こと。スキルが `git config user.email` を owner として送る（個人の API キーなら、サーバーがキーのユーザーに置き換える）。
 - enum 違反（status の不正値など）は明確な誤りなので 422 で弾く。
 
 **`warnings` フィールド**（`POST /store` のレスポンス）:
@@ -1303,7 +1303,8 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
 **パラメータ**:
 - `query` (必須): 検索クエリ
 - `max_tokens` (オプション): 最大トークン数（デフォルト: 2000。1〜100,000。範囲の外は 422）
-- `owner` (オプション): この人の未完了の todo のうち、クエリに一致するものを `my_todos` に入れる（一致が無ければ空。予算の10%）
+- `owner` (オプション): 送ると、自分の未完了の todo のうち、クエリに一致するものを `my_todos` に入れる（一致が無ければ空。予算の10%）。
+  「自分」の決め方は [`GET /my/todos`](#get-mytodos---個人todo一覧) と同じ（個人の API キーなら、送った値ではなくキーのユーザー）
 - `include_edit_logs` (オプション): `true` で、編集の自動記録（post-edit の「X を編集」。`source: hook:post-edit`、または `metadata.action: edit` の work）も
   最近の作業に含める。既定は含めない（中身が薄く、注入の枠を占めていたため。検索では引ける）
 - `debug` (オプション): `true` で各記憶に `score`（一致のスコア）・`matched_terms`（効いた検索語）・`weight`（一致した語の重みの合計）を付ける
@@ -1528,7 +1529,7 @@ POST /memory/{id}/feedback
 
 **パラメータ**:
 - `project_id` (必須): プロジェクトID
-- `owner` (必須): オーナー（git config user.email の値）
+- `owner` (必須): オーナー（git config user.email の値）。個人の API キーで呼んだときは使わない（下の「自分の todo」の決め方）
 - `status` (オプション): `pending`（未完了）, `done`（完了）, `all`（全て）。デフォルト: `pending`
 
 **レスポンス**:
@@ -1551,6 +1552,17 @@ POST /memory/{id}/feedback
   "count": 1
 }
 ```
+
+**「自分の todo」の決め方**（2026-12-10。実装は `memory-service/src/core/auth.ts` の `myTodosFilter`。`/context` の `my_todos` も同じ）:
+
+| 呼び方 | 返す todo | 応答の `owner` |
+|---|---|---|
+| 個人の API キー（role が admin のユーザーも） | `created_by` か `metadata.owner` がキーのユーザーのもの。送られた `owner` は使わない（他人を指定しても自分の todo） | キーのユーザー |
+| キーなし（認証なしのサーバー）・共有の `ADMIN_API_KEY` | `metadata.owner` が、送られた `owner` と同じもの | 送られた `owner` |
+
+git のメールアドレスは PC やリポジトリごとに変わりうるので、個人を特定できるときは API キーを正とする。これは「自分の todo」の一覧の話で、
+記憶を読む権限ではない（他人の todo も、プロジェクトのメンバーなら `/search` や ID で読める）。
+設計は [superpowers/specs/2026-12-10-todo-owner-from-api-key-design.md](superpowers/specs/2026-12-10-todo-owner-from-api-key-design.md)。
 
 #### GET /me - キーの持ち主
 
@@ -1613,9 +1625,8 @@ POST /memory/{id}/feedback
   長さは小文字にした後で 128 文字まで。合わなければ 422（`detail[0].msg` が `ID はメールアドレスの形（例: alice@example.com）で指定する`）。
   実装は `memory-service/src/core/user_id.ts`（管理画面の `web/src/lib/users.ts` に同じ検査がある）
 - 理由: 後でメールの疎通確認（確認のメールを送る等）を入れるときに、ID をそのまま宛先に使えるようにする準備。
-  todo の `owner`（`/isac-todo` は `git config user.email` をそのまま使う）と同じ形になる。ただし ID は小文字にそろえ、owner の比べ方
-  （`/my/todos?owner=`）は大文字小文字を区別するので、git の `user.email` に大文字があると、owner を付けずに保存した todo
-  （ID から owner を補う）は `/isac-todo list` に出ない
+  todo の `owner`（`/isac-todo` は `git config user.email` をそのまま使う）と同じ形になる（個人の API キーなら、サーバーが `owner` をこの ID にし、
+  一覧もこの ID で絞るので、git の `user.email` と大文字小文字が違っても `/isac-todo list` に出る）
 - **検査するのは作るときだけ**。以前に作った、メールアドレスの形でない ID のユーザー（`alice` など）は、そのまま使える
   （ログイン・読み書き・更新・削除・キーの再発行・プロジェクトのメンバーへの追加）。ID を変える API は無い
 - `admin`・`anonymous`（共有の管理者キーとキーなしの呼び出しが記録に使う名前）は、メールアドレスの形でないので作れない
@@ -1638,7 +1649,7 @@ POST /memory/{id}/feedback
 
 管理者だけ。利用者と、そのプロジェクトのメンバー情報（`project_members`）を 1 つのトランザクションで消す。
 **その人が書いた記憶は消さない**（`created_by` にその ID が残る）。存在しないユーザーは 404。削除は監査ログ（`delete_user`）に残る。
-削除した後に**同じ ID の利用者を作り直すと、前の人の記憶の作成者・todo の持ち主（`metadata.owner` がその ID のもの）として扱われる**
+削除した後に**同じ ID の利用者を作り直すと、前の人の記憶の作成者・todo の持ち主（`created_by` か `metadata.owner` がその ID のもの）として扱われる**
 （記憶は ID だけで作成者・持ち主を見るため。前の人の記憶を編集・削除できる）。別の人には別の ID を使う。
 
 - **自分自身は削除できない**: 自分のユーザー ID を指定すると 400。共有の `ADMIN_API_KEY` は対象外（`users` に行が無い）
