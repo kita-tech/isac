@@ -1,6 +1,6 @@
 // POST /store（Python 版だった頃の main.py の prepare_entry / store_entry_tx / store_memory の移植）。
 import { type Ctx, clientIp, currentUser, readBody } from "../context";
-import type { CurrentUser } from "../core/auth";
+import { type CurrentUser, identifiedUserId } from "../core/auth";
 import { actorOf, autoDetectCategory, contentNotEmpty, createSummary, mergeTags, sanitizeControlChars, sanitizeMetadata } from "../core/classify";
 import { HttpError } from "../core/errors";
 import { MAX_ID_LENGTH } from "../core/constants";
@@ -29,17 +29,14 @@ function enforceTypeMetadata(entry: MemoryEntry, user: CurrentUser): string[] {
   const warnings: string[] = [];
   if (entry.type !== "todo") return warnings;
   const md = entry.metadata;
-  let ownerWarned = false;
-  if (pyFalsy(md.owner)) {
-    if (user.userId !== "anonymous" && user.userId !== "admin") md.owner = user.userId;
-    else {
-      warnings.push("type=todo に metadata.owner が未指定です。owner の無い todo は /my/todos の owner フィルタに現れません。" +
-        "isac-todo スキル経由での登録、または metadata.owner の明示指定を推奨します。");
-      ownerWarned = true;
-    }
+  const userId = identifiedUserId(user);
+  // 個人を特定できれば、送られた owner（/isac-todo は git のメールアドレスを毎回送る）は使わない。警告もしない
+  if (userId !== null) md.owner = userId;
+  else if (pyFalsy(md.owner)) {
+    warnings.push("type=todo に metadata.owner が未指定です。owner の無い todo は /my/todos の owner フィルタに現れません。" +
+      "isac-todo スキル経由での登録、または metadata.owner の明示指定を推奨します。");
   }
   if (pyFalsy(md.status)) md.status = "pending";
-  if (pyFalsy(md.owner) && !ownerWarned) warnings.push("type=todo に metadata.owner が未指定です。");
   if (!TODO_STATUSES.includes(md.status as string)) {
     throw new HttpError(422, `metadata.status は ['pending', 'done'] のいずれかである必要があります（指定値: ${String(md.status)}）`);
   }
