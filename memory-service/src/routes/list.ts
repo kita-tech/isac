@@ -24,6 +24,12 @@ export async function listMemories(c: Ctx): Promise<Response> {
   if (q.type) where += ` AND type = ${p.add(q.type)}`;
   if (q.category) where += ` AND category = ${p.add(q.category)}`;
   if (q.tag) where += ` AND EXISTS (SELECT 1 FROM json_each(memories.tags) WHERE lower(json_each.value) = ${p.add(q.tag.toLowerCase())})`;
+  if (q.scene === "none") {
+    // 付け忘れ: 場面が無く、暫定（確定するときに付く）でも todo（場面は要らない）でもないもの
+    where += " AND (scenes IS NULL OR scenes = '[]') AND type != 'todo' AND (provisional IS NULL OR provisional = FALSE)";
+  } else if (q.scene) {
+    where += ` AND EXISTS (SELECT 1 FROM json_each(memories.scenes) WHERE json_each.value = ${p.add(q.scene)})`;
+  }
   if (terms.length > 0) where += ` AND replace(${maskSql(terms.length)}, '0', '') != ''`;
 
   // 件数と行は同じ条件で 2 回問い合わせる。bind は共通なので、行の LIMIT・OFFSET は後ろに足す

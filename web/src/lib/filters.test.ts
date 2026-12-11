@@ -19,8 +19,7 @@ describe('絞り込みと URL', () => {
       project: 'my-proj',
       scope: 'project',
       type: 'decision',
-      category: 'backend',
-      tag: 'api',
+      scene: 'design',
       includeDeprecated: true,
       q: '認証 キー',
       offset: 50,
@@ -30,8 +29,7 @@ describe('絞り込みと URL', () => {
       scope_id: 'my-proj',
       scope: 'project',
       type: 'decision',
-      category: 'backend',
-      tag: 'api',
+      scene: 'design',
       include_deprecated: 'true',
       query: '認証 キー',
       limit: String(PAGE_SIZE),
@@ -43,7 +41,7 @@ describe('絞り込みと URL', () => {
     const f = {
       ...EMPTY_FILTERS,
       project: 'a&b=c',
-      tag: '#タグ/1',
+      scene: 'none',
       q: '"引用" & <x> 100%',
       includeDeprecated: true,
       offset: 100,
@@ -52,7 +50,7 @@ describe('絞り込みと URL', () => {
   });
 
   test('前後の空白だけの値は送らない', () => {
-    const f = { ...EMPTY_FILTERS, tag: '  ', q: ' \t' };
+    const f = { ...EMPTY_FILTERS, project: '  ', q: ' \t' };
     expect(memoriesPath(f)).toBe(`/memories?limit=${PAGE_SIZE}&offset=0`);
     expect(filtersToSearch(f)).toBe('');
   });
@@ -68,6 +66,8 @@ describe('絞り込みと URL', () => {
 
   test('知らない引数は無視する', () => {
     expect(filtersFromSearch('?foo=bar&apiKey=x')).toEqual(EMPTY_FILTERS);
+    // 以前の絞り込み（カテゴリ・タグ）の URL を開いても、絞らない一覧になる
+    expect(filtersFromSearch('?category=api&tag=x')).toEqual(EMPTY_FILTERS);
   });
 });
 

@@ -452,6 +452,8 @@ export const ListQueryModel: Model = {
   type: { field: { kind: "enum", values: MEMORY_TYPES }, nullable: true },
   category: optCategory,
   tag: optStr(),
+  // 場面。none は「場面の付け忘れ」（routes/list.ts）
+  scene: { field: { kind: "enum", values: [...MEMORY_SCENES, "none"] }, nullable: true },
   query: optStr(),
   include_deprecated: flag,
   // 負の値は断る（SQLite の LIMIT -1 は「上限なし」で、le の上限をすり抜ける）
@@ -465,6 +467,7 @@ export interface ListQuery {
   type: string | null;
   category: string | null;
   tag: string | null;
+  scene: string | null;
   query: string | null;
   include_deprecated: boolean;
   limit: number;

@@ -69,7 +69,7 @@ export async function seedDev(baseUrl: string, adminKey: string, fetchImpl: type
   await store({
     content: 'dev-p1 の見本の決定: 管理画面の確認は web/dev.sh dev で行う',
     headline: '見本の決定。決定の表示を確かめるときに使う',
-    type: 'decision', scope: 'project', scope_id: 'dev-p1', category: 'process', tags: ['sample'],
+    type: 'decision', scope: 'project', scope_id: 'dev-p1', category: 'process', tags: ['sample'], scenes: ['design', 'operate'],
   });
   const old = await knowledge('project', 'dev-p1', 'dev-p1 の廃止済みの見本の記憶', '廃止済みの見本。廃止の表示を確かめるときに使う', ['sample', 'deprecated']);
   if (typeof old.id !== 'string') throw new Error('POST /store の応答に id がありません');

@@ -50,6 +50,7 @@ const memory: Memory = {
   key: null,
   review_flag: null,
   review_reason: null,
+  scenes: [],
 };
 
 describe('parseTags', () => {

@@ -264,6 +264,45 @@ test("GET /memories: type・category・tag・query で絞る。query の語は�
   assert.equal((await list(`type=knowledge&tag=ops&query=${encodeURIComponent("デプロイ")}`)).total, 1);
 });
 
+test("GET /memories?scene=: 場面で絞る。none は付け忘れ（場面が無く、暫定でも todo でもない）だけ", async () => {
+  const db = newDb(); const call = client(db);
+  const alice = (await call("POST", "/admin/users", { key: ADMIN_KEY, json: { id: "alice@example.com" } })).body.api_key;
+  await call("POST", "/projects/p1/members", { key: ADMIN_KEY, json: { user_id: "alice@example.com", role: "member" } });
+  await store(call, ADMIN_KEY, { content: "設計だけ", scenes: ["design"] });
+  await store(call, ADMIN_KEY, { content: "設計と実装", scenes: ["design", "build"], type: "decision" });
+  await store(call, ADMIN_KEY, { content: "場面なし" });
+  const cleared = await store(call, ADMIN_KEY, { content: "場面を外した", scenes: ["test"] });
+  await call("PATCH", `/memory/${cleared}`, { key: ADMIN_KEY, json: { scenes: [] } });
+  await store(call, ADMIN_KEY, { content: "空の配列" });
+  await db.run("UPDATE memories SET scenes = '[]' WHERE content = '空の配列'");
+  await store(call, ADMIN_KEY, { content: "暫定", provisional: true, session_id: "s1" });
+  await store(call, ADMIN_KEY, { content: "暫定の設計", provisional: true, session_id: "s1", scenes: ["design"] });
+  await store(call, ADMIN_KEY, { content: "やること", type: "todo" });
+  const old = await store(call, ADMIN_KEY, { content: "廃止した設計", scenes: ["design"] });
+  await call("PATCH", `/memory/${old}/deprecate`, { key: ADMIN_KEY, json: { deprecated: true } });
+  await store(call, ADMIN_KEY, { content: "p2 の設計", scope_id: "p2", scenes: ["design"] });
+  await store(call, ADMIN_KEY, { content: "p2 の場面なし", scope_id: "p2" });
+  const list = async (qs: string, key = alice) => {
+    const r = await call("GET", `/memories?${qs}`, { key });
+    assert.equal(r.status, 200, qs);
+    assert.equal(r.body.total, r.body.memories.length, qs);
+    return r.body.memories.map((m: any) => m.content);
+  };
+  assert.deepEqual(await list("scene=design"), ["暫定の設計", "設計と実装", "設計だけ"]);
+  assert.deepEqual(await list("scene=build"), ["設計と実装"]);
+  assert.deepEqual(await list("scene=review"), []);
+  assert.deepEqual(await list("scene=none"), ["空の配列", "場面を外した", "場面なし"]);
+  assert.deepEqual(await list("scene=design&include_deprecated=true"), ["廃止した設計", "暫定の設計", "設計と実装", "設計だけ"]);
+  assert.deepEqual(await list("scene=design&type=decision"), ["設計と実装"]);
+  assert.deepEqual(await list("scene=design&scope_id=p2", ADMIN_KEY), ["p2 の設計"]);
+  for (const bad of ["scene=", "scene=extra", "scene=Design", "scene=design,build", `scene=${encodeURIComponent("設計' OR 1=1 --")}`]) {
+    assert.equal((await call("GET", `/memories?${bad}`, { key: ADMIN_KEY })).status, 422, bad);
+  }
+  for (const ok of ["design", "build", "test", "review", "release", "investigate", "operate", "none"]) {
+    assert.equal((await call("GET", `/memories?scene=${ok}`, { key: ADMIN_KEY })).status, 200, ok);
+  }
+});
+
 test("GET /memories: limit は 1〜100、offset は 0 以上。外れたら 422", async () => {
   const call = client(newDb());
   for (const qs of ["limit=0", "limit=101", "limit=-1", "offset=-1", "type=nope", "scope=nope"]) {

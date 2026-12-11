@@ -45,7 +45,7 @@ export async function createUser(id: string, role: 'admin' | 'member' | 'viewer'
 }
 
 /** 記憶を置いて、ID を返す（boss が書く）。 */
-export async function storeMemory(scopeId: string, content: string): Promise<string> {
+export async function storeMemory(scopeId: string, content: string, extra: Record<string, unknown> = {}): Promise<string> {
   const r = await api('POST', '/store', KEYS.boss, {
     content,
     headline: '通しのテストの記憶の見出し',
@@ -54,6 +54,7 @@ export async function storeMemory(scopeId: string, content: string): Promise<str
     scope_id: scopeId,
     category: 'test',
     tags: ['e2e'],
+    ...extra,
   });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body.id as string;

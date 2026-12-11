@@ -11,8 +11,8 @@ export type Filters = {
   project: string;
   scope: string;
   type: string;
-  category: string;
-  tag: string;
+  /** 場面（none は付け忘れ） */
+  scene: string;
   includeDeprecated: boolean;
   /** キーワード（GET /memories の query） */
   q: string;
@@ -23,8 +23,7 @@ export const EMPTY_FILTERS: Filters = {
   project: '',
   scope: '',
   type: '',
-  category: '',
-  tag: '',
+  scene: '',
   includeDeprecated: false,
   q: '',
   offset: 0,
@@ -35,8 +34,7 @@ const TEXT_FIELDS = [
   ['project', 'project', 'scope_id'],
   ['scope', 'scope', 'scope'],
   ['type', 'type', 'type'],
-  ['category', 'category', 'category'],
-  ['tag', 'tag', 'tag'],
+  ['scene', 'scene', 'scene'],
   ['q', 'q', 'query'],
 ] as const;
 
