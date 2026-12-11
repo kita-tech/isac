@@ -1,14 +1,15 @@
 #!/bin/bash
-# memory-report-send.sh - 記憶の報告（見せた記憶・索引に出た理由・use/skip/unread）を Memory Service に送る
+# memory-report-send.sh - 記憶の報告（選んだ場面・合った記憶・use/skip/unread）を Memory Service に送る
 #
 # on-stop-memory-report.sh と on-session-start.sh が、裏で起動する（_memory_report.sh の isac_report_spawn_send）。
 # 引数なし・出力なし・いつも 0 で終わる。手元の状態（_memory_report.sh の turns/）を読み、POST /usage/report で送る
 # （docs/superpowers/specs/2026-12-10-memory-usage-stage2-design.md「2. 送信役」）。
 #
+# 場面で引く発言（matched がある）は、記憶を出さなかった発言も送る（missing の数を数えるため）。
 # 送る発言: 未送信（<印>.sent も <印>.rejected も無い）で、確定済み（<印>.done）か、24 時間たっても確定しなかったもの。
 #   新しい順に 1 回 20 件まで。見せたときの接続先（memory_url）が今と違う発言は送らない。
 # 状態は毎回ファイルから決める: 報告なし → interrupted、reported で <印>.blocked あり → forced、ほかは報告の status。
-# 結果: accepted → <印>.sent、rejected → <印>.rejected を作り、理由の控え（<印>.reasons.json）を消して、もう送らない。
+# 結果: accepted → <印>.sent、rejected → <印>.rejected を作り、古い版が書いた理由の控え（<印>.reasons.json）を消して、もう送らない。
 #   422 なら 1 件ずつ送り直し、断られた発言だけを rejected にする。ほかの失敗では何も変えず、次の機会に送り直す。
 # 同じ発言を 2 回送ってもサーバーは増やさないので、同時に 2 つ動いてもよい。
 # set -e は使わない（CLAUDE.md の Bash の決まりの例外）: 1 つの発言・1 回の送信に失敗しても続け、いつも 0 で終わるため。
@@ -37,24 +38,32 @@ if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; 
 fi
 
 # 1 発言の JSON を 1 行で出す（送れない発言は何も出さない）。$1: 印
+# 新しい形の印（場面で引く発言。matched がある）は、items に use・skip だけ（100 件まで）、matched（500 件まで）と scenes を送る。
+# 古い形の印は、見せた ID すべてを items に入れて送る（理由は付けない）
 turn_json() {
-    local base="${TURNS_DIR}/$1" report="${TURNS_DIR}/$1.report.json" reasons="${TURNS_DIR}/$1.reasons.json" blocked=false
+    local base="${TURNS_DIR}/$1" report="${TURNS_DIR}/$1.report.json" blocked=false
     # 無い・壊れているファイルは、無いものとして扱う
     jq -e 'type == "object"' "${report}" > /dev/null 2>&1 || report=/dev/null
-    jq -e 'type == "object"' "${reasons}" > /dev/null 2>&1 || reasons=/dev/null
     [ -e "${base}.blocked" ] && blocked=true
-    # 件数・長さを切るのは API の上限（1 発言に記憶 100 件、語は 40 個）に合わせるため
+    # 件数を切るのは API の上限（1 発言に記憶 100 件、matched 500 件）に合わせるため
     jq -c --arg turn "$1" --arg url "${MEMORY_URL}" --argjson blocked "${blocked}" \
-        --slurpfile report "${report}" --slurpfile reasons "${reasons}" '
-        ($report[0] // {}) as $r | ($reasons[0] // {}) as $why
+        --slurpfile report "${report}" '
+        ($report[0] // {}) as $r
         | def has_id($k; $id): ($r[$k] // []) | index($id) != null;
+        def outcome($id): if has_id("use"; $id) then "used"
+            elif has_id("skip"; $id) then "skipped" elif has_id("unread"; $id) then "unread" else null end;
         select((.memory_url // $url) == $url)
+        | (.matched | type) as $find
         | {turn: $turn, session_id, project_id, shown_at: .created_at,
-           status: (if $r.status == null then "interrupted" elif $r.status == "reported" and $blocked then "forced" else $r.status end),
-           items: [.ids[:100][] | . as $id | {memory_id: $id, outcome: (if has_id("use"; $id) then "used"
-               elif has_id("skip"; $id) then "skipped" elif has_id("unread"; $id) then "unread" else null end)}
-               + (if ($why[$id] | type) == "object" then ($why[$id] | {layer, score, weight, terms: (.terms // [])[:40]}) else {} end)]}
-        | select((.items | length) > 0)' "${base}.json" 2>/dev/null
+           status: (if $r.status == null then "interrupted" elif $r.status == "reported" and $blocked then "forced" else $r.status end)}
+          + (if $find == "object" then
+               {items: [(.ids // [])[] | . as $id | outcome($id) as $o | select($o == "used" or $o == "skipped") | {memory_id: $id, outcome: $o}][:100],
+                matched: [.matched | to_entries[:500][] | {memory_id: .key, scenes: .value}],
+                scenes: ((.scenes // []) | map(strings))}
+             else
+               {items: [.ids[:100][] | . as $id | {memory_id: $id, outcome: outcome($id)}]}
+             end)
+        | select($find == "object" or (.items | length) > 0)' "${base}.json" 2>/dev/null
 }
 
 # 標準入力の発言（1 行に 1 件）を送る。応答の状態コードを CODE、本文を RESPONSE に入れる

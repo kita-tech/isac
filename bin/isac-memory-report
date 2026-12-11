@@ -34,6 +34,11 @@ if [ -z "${lib}" ]; then
 fi
 # shellcheck disable=SC1090
 source "${lib}"
+# 古い _memory_report.sh（isac update の前）には find の呼び方を出す関数が無い。同じ呼び方を出す
+declare -F isac_report_find_usage > /dev/null || isac_report_find_usage() {
+    echo "isac-memory-report find --turn ${1:-<印>} --scene <場面,…> '<これからする作業を 1〜2 行で>'"
+    echo "（場面: ${SCENES}。これから通りそうなものをすべて。無ければ none）"
+}
 
 # 区切りの記号（半角と全角のカンマ・読点）を空白に変える
 split_commas() {

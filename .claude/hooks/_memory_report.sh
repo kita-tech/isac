@@ -8,7 +8,7 @@
 #     turns/<印>.json          見せた記憶（{"turn","session_id","project_id","ids":[...],"created_at"}。接続先が分かれば "memory_url" も）。
 #                              場面で引く発言（isac-memory-report find）の印は "matched"（{"<記憶 ID>":[合った場面]}。extra＝場面の外から言葉で
 #                              合った・none＝場面の無い記憶）を持ち、find の後は "scenes"（選んだ場面）も持つ
-#     turns/<印>.reasons.json  索引に出た理由（場面で引く前の版が書いたもの。今は書かない。{"<記憶 ID>": {"layer","score","weight","terms":[一致した語]}}。本文は残さない）
+#     turns/<印>.reasons.json  索引に出た理由（場面で引く前の版が書いたもの。今は書かないし、送信役も読まない（残っていれば送信で消す）。{"<記憶 ID>": {"layer","score","weight","terms":[一致した語]}}。本文は残さない）
 #     turns/<印>.report.json   報告（{"turn","status","use":[],"skip":[],"unread":[],"reported_at"}）
 #     sessions/<セッション ID> そのセッションの最新の印（1 行）
 #     turns/<印>.blocked       Stop のフックが一度止めた印

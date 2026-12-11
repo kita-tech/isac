@@ -1760,6 +1760,64 @@ else
     echo -e "${RED}✗ FAIL${NC}: 索引: on-prompt.sh が遅い（2 回で $((T1 - T0)) 秒）"; FAILED=$((FAILED + 1))
 fi
 
+# テスト11b: /context が遅くても、index では 5 秒以内に終わる（3 秒で打ち切り、案内は出す）。/context だけ 8 秒かかる偽の Memory Service に向ける
+SLOW_SRV="$TEST_DIR/slow-ctx"
+mkdir -p "$SLOW_SRV"
+cat > "$TEST_DIR/fake_slow_context.py" <<'PYEOF'
+"""偽の Memory Service。/context への POST だけ 8 秒待ってから空の応答を返し、ほかは空の JSON をすぐ返す"""
+import os, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+d = sys.argv[1]
+
+
+class H(BaseHTTPRequestHandler):
+    def reply(self):
+        data = b"{}"
+        try:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            pass
+
+    def do_GET(self):
+        self.reply()
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.startswith("/context"):
+            time.sleep(8)
+        self.reply()
+
+    def log_message(self, *a):
+        pass
+
+
+s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+s.daemon_threads = True
+with open(os.path.join(d, "port.tmp"), "w") as f:
+    f.write(str(s.server_port))
+os.rename(os.path.join(d, "port.tmp"), os.path.join(d, "port"))
+s.serve_forever()
+PYEOF
+python3 "$TEST_DIR/fake_slow_context.py" "$SLOW_SRV" > /dev/null 2>&1 &
+SLOW_PID=$!
+for _ in $(seq 1 50); do [ -s "$SLOW_SRV/port" ] && break; sleep 0.1; done
+T0=$(date +%s%N)
+OUTPUT=$(idx_run "idx-slow" "MEMORY_SERVICE_URL=http://127.0.0.1:$(cat "$SLOW_SRV/port" 2>/dev/null)")
+T1=$(date +%s%N)
+MS=$(( (T1 - T0) / 1000000 ))
+kill "$SLOW_PID" 2>/dev/null
+wait "$SLOW_PID" 2>/dev/null
+if [ "$MS" -lt 5000 ]; then
+    echo -e "${GREEN}✓ PASS${NC}: 索引: /context が遅くても on-prompt.sh は ${MS} ms で終わる（5 秒未満）"; PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: 索引: /context が遅いとき on-prompt.sh が遅い（${MS} ms）"; FAILED=$((FAILED + 1))
+fi
+assert_contains "$OUTPUT" "$IDX_HEAD" "索引: /context が遅くても案内（印）は出す"
+
 # テスト12: 索引は、プロジェクトが索引の用意をしているときだけ使う（Stop のフックの登録が .claude/settings.json か
 # settings.local.json に、isac-memory-report の許可がそのどちらかか本人の settings.json にある）。用意が無ければ summary と同じ
 # （isac update だけでフックが新しくなり、isac init を流し直していないプロジェクトで、毎回の許可の確認と報告の取りこぼしを防ぐ）
@@ -2255,8 +2313,8 @@ assert_equals "rc=0" "$(us_send)" "送信: 何も出さず 0 で終わる"
 assert_equals "aa000001|us-s|us-proj|reported" "$(us_last | jq -r '.turns[0] | [.turn,.session_id,.project_id,.status] | join("|")')" "送信: 印・セッション・プロジェクト・状態を送る"
 assert_equals "$(jq -r .created_at "$US_T/aa000001.json")" "$(us_last | jq -r '.turns[0].shown_at')" "送信: 見せた日時を送る"
 assert_equals "m1:used m2:skipped m3:unread" "$(us_last | jq -r '.turns[0].items | map("\(.memory_id):\(.outcome)") | join(" ")')" "送信: 記憶ごとの結果を送る"
-assert_equals '["project_decisions",1.5,2,["坂","舗装"]]' "$(us_last | jq -c '.turns[0].items[0] | [.layer,.score,.weight,.terms]')" "送信: 索引に出た理由を送る"
-assert_equals "false" "$(us_last | jq -r '.turns[0].items[1] | has("terms")')" "送信: 理由の無い記憶には付けない"
+assert_equals "false false false false" "$(us_last | jq -r '.turns[0].items[0] | "\(has("layer")) \(has("score")) \(has("weight")) \(has("terms"))"')" "送信: 古い理由の控え（reasons.json）があっても理由は送らない"
+assert_equals "false false" "$(us_last | jq -r '.turns[0] | "\(has("matched")) \(has("scenes"))"')" "送信: 古い形の印には matched・scenes を付けない"
 assert_equals "yes no no" "$(us_mark aa000001 sent) $(us_mark aa000001 reasons.json) $(us_mark aa000001 rejected)" "送信: 送った印を残し、理由の控えを消す"
 us_send > /dev/null
 assert_equals "1" "$(us_reqs)" "送信: 送った発言は二度送らない"
@@ -2345,6 +2403,59 @@ printf 'broken' > "$US_T/aa000015.reasons.json"
 us_send > /dev/null
 assert_equals "aa000015 aa000016" "$(us_last | jq -r '.turns | map(.turn) | sort | join(" ")')" "送信: 壊れた発言は飛ばし、理由の控えが壊れた発言は理由なしで送る"
 
+# 新しい形の印（find で場面を選んだ発言）。$1 印、$2 状態（reported・none＝確定しない）、$3 場面（コンマ区切り）、$4 合った記憶（[{"id","scenes"}]）
+us_find_turn() {
+    local t="$1" st="$2" sid="us-s"
+    ISAC_REPORT_FIND=1 us_fn isac_report_save_turn "$sid" "$t" us-proj
+    printf '%s' "$4" | us_fn isac_report_add_found "$t" "$3"
+    if [ "$st" = reported ]; then
+        us_fn isac_report_write "$t" reported m1 m2
+        us_fn isac_report_finalize "$sid" "$t"
+    fi
+}
+US_M3='[{"id":"m1","scenes":["design"]},{"id":"m2","scenes":["design","test"]},{"id":"m3","scenes":["extra"]}]'
+us_reset
+us_find_turn d1000001 reported design,test "$US_M3"
+us_send > /dev/null
+assert_equals "2 m1:used m2:skipped" "$(us_last | jq -r '.turns[0] | "\(.items | length) \(.items | map("\(.memory_id):\(.outcome)") | join(" "))"')" "送信（場面）: items は use・skip だけ（unread は入れない）"
+assert_equals '[{"memory_id":"m1","scenes":["design"]},{"memory_id":"m2","scenes":["design","test"]},{"memory_id":"m3","scenes":["extra"]}]' "$(us_last | jq -c '.turns[0].matched')" "送信（場面）: 合った記憶と場面を matched で送る"
+assert_equals '["design","test"]' "$(us_last | jq -c '.turns[0].scenes')" "送信（場面）: 選んだ場面を送る"
+assert_equals "false false" "$(us_last | jq -r '.turns[0].items[0] | "\(has("layer")) \(has("terms"))"')" "送信（場面）: 理由は付けない"
+assert_equals "yes" "$(us_mark d1000001 sent)" "送信（場面）: 送った印を残す"
+# none・find を呼ばずに missing: 空でも送る（missing の数を数えるため）
+us_reset
+us_find_turn d1000002 reported "" "[]"
+ISAC_REPORT_FIND=1 us_fn isac_report_save_turn us-s d1000003 us-proj
+us_fn isac_report_write d1000003 missing
+us_fn isac_report_finalize us-s d1000003
+us_send > /dev/null
+assert_equals 'd1000002 [] [] []|d1000003 [] [] []' "$(us_last | jq -r '.turns | sort_by(.turn) | map("\(.turn) \(.items | tojson) \(.matched | tojson) \(.scenes | tojson)") | join("|")')" "送信（場面）: none と find なしの missing は items・matched・scenes を空で送る"
+assert_equals "missing" "$(us_last | jq -r '.turns | map(select(.turn == "d1000003")) | .[0].status')" "送信（場面）: find を呼ばない発言は missing のまま送る"
+# 検査から外した印（.rejected）は送らない
+us_reset
+us_find_turn d1000004 reported design "$US_M3"
+us_fn isac_report_exempt d1000004
+us_find_turn d1000005 reported design "$US_M3"
+us_send > /dev/null
+assert_equals "d1000005" "$(us_last | jq -r '.turns | map(.turn) | join(" ")')" "送信（場面）: 検査から外した印（.rejected）は送らない"
+# 件数の上限: matched は先頭の 500 件、items は 100 件
+us_reset
+BIG=$(jq -n -c '[range(0;501) | {id: ("mm" + (. + 1000 | tostring)), scenes: ["build"]}]')
+USE_IDS=$(jq -r -n '[range(0;150) | "mm" + (. + 1000 | tostring)] | join(",")')
+us_find_turn d1000006 none build "$BIG"
+us_fn isac_report_write d1000006 reported "$USE_IDS"
+us_fn isac_report_finalize us-s d1000006
+us_send > /dev/null
+assert_equals "500 mm1000 mm1499 100" "$(us_last | jq -r '.turns[0] | "\(.matched | length) \(.matched[0].memory_id) \(.matched[-1].memory_id) \(.items | length)"')" "送信（場面）: matched は先頭の 500 件、items は 100 件まで"
+# 20 件ずつ
+us_reset
+for I in $(seq 10 34); do
+    us_find_turn "c10000$I" reported design "$US_M3"
+    touch -d "$((40 - I)) minutes ago" "$US_T/c10000$I.json"
+done
+us_send > /dev/null
+assert_equals "20 c1000034 c1000015" "$(us_last | jq -r '"\(.turns | length) \(.turns[0].turn) \(.turns[19].turn)"')" "送信（場面）: 新しい形でも 1 回に 20 件まで、新しい順"
+
 # 20 件ずつ
 us_reset
 for I in $(seq 10 34); do
@@ -2355,13 +2466,6 @@ us_send > /dev/null
 assert_equals "20 bb000034 bb000015" "$(us_last | jq -r '"\(.turns | length) \(.turns[0].turn) \(.turns[19].turn)"')" "送信: 1 回に 20 件まで、新しい順"
 us_send > /dev/null
 assert_equals "5 2" "$(us_last | jq -r '.turns | length') $(us_reqs)" "送信: 残りは次に送る"
-
-# 大きい理由の控え（引数の長さの上限を超える）と、API の上限
-us_reset
-us_turn aa000017 reported
-python3 -c 'import json; print(json.dumps({"m1": {"layer": "x", "score": 1, "weight": 1, "terms": ["語%04d" % i + "あ" * 90 for i in range(3000)]}}))' > "$US_T/aa000017.reasons.json"
-us_send > /dev/null
-assert_equals "40 yes" "$(us_last | jq -r '.turns[0].items[0].terms | length') $(us_mark aa000017 sent)" "送信: 理由の控えが大きくても送る（語は 40 個まで）"
 
 # API キーを付ける・止める設定
 us_reset
@@ -2839,6 +2943,11 @@ mkdir -p "$FD_OLD/hooks"
 sed '/^isac_report_is_find()/,/^}/d; /^isac_report_found()/,/^}/d; /^isac_report_add_found()/,/^}/d; /^isac_report_exempt()/,/^}/d; /^isac_seen_/,/^}/d' "$HOOKS_DIR/_memory_report.sh" > "$FD_OLD/hooks/_memory_report.sh"
 ISAC_GLOBAL_DIR="$FD_OLD" bash -c 'source "$1"; isac_report_save_turn s abcd0001 p m1 m2' _ "$FD_OLD/hooks/_memory_report.sh"
 assert_equals "ok" "$(ISAC_GLOBAL_DIR="$FD_OLD" bash "$BIN_DIR/isac-memory-report" --turn abcd0001 use m1 unread rest 2>&1)" "報告: 古い _memory_report.sh でも、今までの報告は動く"
+# find の呼び方（isac_report_find_usage）が無い古い _memory_report.sh でも、呼び方の誤りで command not found にならず、呼び方を出す
+sed -i '/^isac_report_find_usage()/,/^}/d' "$FD_OLD/hooks/_memory_report.sh"
+OUTPUT=$(ISAC_GLOBAL_DIR="$FD_OLD" bash "$BIN_DIR/isac-memory-report" find --turn abcd0001 2>&1)
+assert_not_contains "$OUTPUT" "command not found" "find: 呼び方の関数が無い古い _memory_report.sh でも command not found を出さない"
+assert_contains "$OUTPUT" "isac-memory-report find --turn abcd0001 --scene" "find: 呼び方の関数が無い古い _memory_report.sh でも、find の呼び方を出す"
 
 kill "$FD_PID" 2>/dev/null
 wait "$FD_PID" 2>/dev/null
