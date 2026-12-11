@@ -165,30 +165,37 @@ echo ""
 echo -e "${BLUE}シナリオ4: コンテキスト取得（Hook経由）${NC}"
 echo "----------------------------------------"
 
-# 4-1. on-prompt.sh でコンテキスト取得。索引の用意（Stop のフックの登録と isac-memory-report の許可）をしたプロジェクトでは
-#      見出し＋ID の索引で出し、保存した決定の ID が出る
+# 4-1. on-prompt.sh。索引の用意（Stop のフックの登録と isac-memory-report の許可）をしたプロジェクトでは、印と
+#      find の呼び方だけを出し、記憶は Claude が find で引く（保存した決定の ID が出る）
 cd "$TEST_DIR/my-project"
 mkdir -p .claude
 jq -n '{hooks: {Stop: [{hooks: [{type: "command", command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/on-stop-memory-report.sh", timeout: 5}]}]},
         permissions: {allow: ["Bash(isac-memory-report:*)"]}}' > .claude/settings.json
 HOOK_OUTPUT=$(echo '{"prompt":"pytestについて","session_id":"integ-1"}' | CLAUDE_PROJECT_DIR="$TEST_DIR/my-project" bash "$SCRIPT_DIR/.claude/hooks/on-prompt.sh" 2>&1)
 
-if [[ "$HOOK_OUTPUT" == *"## 📇 記憶の索引"* ]] && [[ "$HOOK_OUTPUT" == *"(id: ${DECISION_ID})"* ]]; then
-    test_pass "Hookがコンテキストを出力する（索引の用意をしたプロジェクトでは、索引に保存した決定の ID が出る）"
+HOOK_TURN=$(printf '%s\n' "$HOOK_OUTPUT" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
+if [ -n "$HOOK_TURN" ] && [[ "$HOOK_OUTPUT" == *"isac-memory-report find --turn"* ]] && [[ "$HOOK_OUTPUT" != *"${DECISION_ID}"* ]]; then
+    test_pass "Hookが印と find の呼び方を出す（言葉で合った記憶は出さない）"
 else
-    test_fail "Hookのコンテキスト出力（索引）" "索引に決定の ID（${DECISION_ID}）が含まれていない: ${HOOK_OUTPUT}"
+    test_fail "Hookの出力（印と find の呼び方）" "${HOOK_OUTPUT}"
+fi
+FIND_OUTPUT=$(bash "$SCRIPT_DIR/bin/isac-memory-report" find --turn "$HOOK_TURN" --scene test "pytest のテストを書く" 2>&1)
+if [[ "$FIND_OUTPUT" == *"## 📇 記憶の見出し"* ]] && [[ "$FIND_OUTPUT" == *"(id: ${DECISION_ID})"* ]]; then
+    test_pass "Hookが出した印で find を呼ぶと、保存した決定の見出しが出る"
+else
+    test_fail "find の出力" "決定の ID（${DECISION_ID}）が無い: ${FIND_OUTPUT}"
 fi
 
 # 4-1b. 要約の注入（ISAC_CONTEXT_MODE=summary）では、保存した決定の本文が出る
 SUMMARY_OUTPUT=$(echo '{"prompt":"pytestについて","session_id":"integ-2"}' | CLAUDE_PROJECT_DIR="$TEST_DIR/my-project" ISAC_CONTEXT_MODE=summary bash "$SCRIPT_DIR/.claude/hooks/on-prompt.sh" 2>&1)
-if [[ "$SUMMARY_OUTPUT" == *"## 📋 プロジェクト決定事項"* ]] && [[ "$SUMMARY_OUTPUT" == *"pytestを採用する"* ]] && [[ "$SUMMARY_OUTPUT" != *"記憶の索引"* ]]; then
+if [[ "$SUMMARY_OUTPUT" == *"## 📋 プロジェクト決定事項"* ]] && [[ "$SUMMARY_OUTPUT" == *"pytestを採用する"* ]] && [[ "$SUMMARY_OUTPUT" != *"📇"* ]]; then
     test_pass "Hookがコンテキストを出力する（ISAC_CONTEXT_MODE=summary では、決定の本文が出る）"
 else
     test_fail "Hookのコンテキスト出力（要約）" "決定の本文が含まれていない: ${SUMMARY_OUTPUT}"
 fi
 
-# 4-2. トークン情報が出力されるか
-if [[ "$HOOK_OUTPUT" == *"tokens"* ]]; then
+# 4-2. トークン情報が出力されるか（要約の注入）
+if [[ "$SUMMARY_OUTPUT" == *"tokens"* ]]; then
     test_pass "トークン情報が出力される"
 else
     test_fail "トークン情報の出力" "tokensが含まれていない"

@@ -1522,10 +1522,10 @@ rm -rf "$RPT_HOME"
 echo ""
 
 # ========================================
-# 索引の注入（context_mode。既定は索引。docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「1. 索引の注入」）のテスト
+# 場面で引かせる案内（on-prompt.sh。context_mode の既定の index。docs/superpowers/specs/2026-12-11-memory-scene-selection-design.md「4. フック」）のテスト
 # ========================================
 echo "----------------------------------------"
-echo "索引の注入 テスト"
+echo "場面で引かせる案内（on-prompt.sh）テスト"
 echo "----------------------------------------"
 
 # ここからは既定（ISAC_CONTEXT_MODE なし）で流す。上の on-prompt・注入の覚え書きのテストは summary で流している。
@@ -1539,14 +1539,6 @@ idx_store() { curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: appl
 IDX_H1=$(jq -n --arg c "${IDX_TOKEN}は石畳で舗装する。本文だけの語クロガネモチ" '{headline:"ナナカマド坂の舗装方針。坂の工事の前に要る",content:$c,type:"decision",scope:"project",scope_id:"test-index",importance:0.9,category:"other",tags:["idx-test"]}' | idx_store)
 curl -s -X POST "$MEMORY_SERVICE_URL/memory/$IDX_H1/feedback" -H "Content-Type: application/json" -d '{"verdict":"stale","reason":"今は別の舗装"}' > /dev/null
 IDX_H2=$(jq -n --arg c "${IDX_TOKEN}の側溝を掃除した。本文だけの語シラカシ" '{headline:"ナナカマド坂の側溝の掃除の経緯。側溝を触るときに要る",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",source:"auto-summary",category:"other",tags:["idx-test"]}' | idx_store)
-# 見出しの無い記憶は /import で入れる（保存では見出しが必須）。前後に空白と改行があり、81 文字目以降に「末尾の語」がある
-IDX_NOH_BODY="${IDX_TOKEN}の古い記録$(printf 'う%.0s' $(seq 1 80))末尾の語"
-IDX_NOH_EXPECT=$(python3 -c 'import sys; print(sys.argv[1].strip()[:80])' "$IDX_NOH_BODY")
-curl -s -X POST "$MEMORY_SERVICE_URL/import" -H "Content-Type: application/json" -d "$(jq -n --arg c "  
-${IDX_NOH_BODY}
-" '{memories:[
-    {id:"idx-noh-1",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",importance:0.5},
-    {id:"idx-noh-2",content:"ナナカマド坂の要約つきの記録の本文。本文だけの語ヤマボウシ",summary:"  ナナカマド坂の要約  ",type:"knowledge",scope:"project",scope_id:"test-index",importance:0.5}]}')" > /dev/null
 IDX_TODO=$(jq -n --arg c "${IDX_TOKEN}のタスクを片付ける" '{content:$c,type:"todo",scope:"project",scope_id:"test-index",metadata:{owner:"hook-tester@example.com"}}' | idx_store)
 
 # 指定したセッション ID（空なら無し）でプロンプトを 1 回送る。$2 は追加の環境変数、$3 はプロンプト
@@ -1560,150 +1552,171 @@ idx_run() {
     # shellcheck disable=SC2086
     (cd "$TEST_DIR" && printf '%s' "$body" | env -u ISAC_CONTEXT_MODE -u ISAC_SKIP_USAGE_SEND ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" CLAUDE_PROJECT_DIR="$READY_PROJ" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 }
-# 出力の索引の ID を並びのままコンマでつなぐ
-idx_ids() { printf '%s\n' "$1" | sed -n '/^## 📇 記憶の索引$/,/^$/p' | grep -oE '\(id: [A-Za-z0-9_-]+\)' | sed 's/^(id: //; s/)$//' | paste -sd, -; }
-idx_line() { printf '%s\n' "$1" | grep -F "(id: $2)" | head -1; }
+# 出力にある印
+idx_turn() { printf '%s\n' "$1" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //'; }
+IDX_HEAD="## 📇 記憶（この発言の印: "
+IDX_RULE="場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない"
+yn() { if "$@" > /dev/null 2>&1; then echo yes; else echo no; fi; }
+# 案内が無く、最新の印も無いこと。$1: 出力、$2: セッション、$3: 説明
+idx_silent() {
+    assert_not_contains "$1" "📇" "$3（案内を出さない）"
+    assert_not_contains "$1" "isac-memory-report" "$3（コマンドに触れない）"
+    assert_file_not_exists "$IDX_RPT/sessions/$2" "$3（前の発言の印も消す）"
+}
 
-# テスト1: 既定は索引。見出し＋ID で出し、本文の語は出さない
+# テスト1: 既定は、言葉での索引を出さず、印・鉄則・find の呼び方だけを出す
 rm -rf "$IDX_HOME"
 OUTPUT=$(idx_run "idx-s1")
-assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: 既定（ISAC_CONTEXT_MODE なし）は索引の見出しを出す"
-assert_contains "$OUTPUT" "- ナナカマド坂の舗装方針。坂の工事の前に要る (id: ${IDX_H1})" "索引: 見出しと ID の行を出す"
-assert_contains "$OUTPUT" "(id: ${IDX_H2})" "索引: AI の要約の記憶も索引に出る"
-for W in クロガネモチ シラカシ ヤマボウシ 末尾の語; do
-    assert_not_contains "$OUTPUT" "$W" "索引: 本文の語（${W}）は出さない"
+IDX_TURN=$(idx_turn "$OUTPUT")
+assert_contains "$OUTPUT" "${IDX_HEAD}${IDX_TURN}）
+\`\`\`
+${IDX_RULE}
+\`\`\`
+isac-memory-report find --turn ${IDX_TURN} --scene <場面,…> '<これからする作業を 1〜2 行で>'
+（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）" "発言: 印・鉄則・find の呼び方・場面の一覧を出す"
+for W in "記憶の索引" 舗装方針 側溝 クロガネモチ シラカシ "$IDX_H1" "unread" "## 📋" "isac-curl"; do
+    assert_not_contains "$OUTPUT" "$W" "発言: 言葉で合った記憶の見出しも中身も出さない（${W}）"
 done
-assert_not_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: 要約の注入の節は出さない"
-IDX_SHOWN=$(idx_ids "$OUTPUT")
-for I in "$IDX_H1" "$IDX_H2" idx-noh-1 idx-noh-2; do
-    case ",${IDX_SHOWN}," in *",${I},"*) echo -e "${GREEN}✓ PASS${NC}: 索引: 一致した記憶（${I}）が索引の ID に入る"; PASSED=$((PASSED + 1)) ;; *) echo -e "${RED}✗ FAIL${NC}: 索引: 一致した記憶（${I}）が索引の ID に無い（${IDX_SHOWN}）"; FAILED=$((FAILED + 1)) ;; esac
-done
-
-# テスト2: 印が状態と一致し、turns/<印>.json の ids が索引の ID と同じ並び
-IDX_TURN=$(printf '%s\n' "$OUTPUT" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
-assert_not_empty "$IDX_TURN" "索引: 報告の呼び方に --turn <8 文字の印> がある"
-assert_equals "$IDX_TURN" "$(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "索引: 出力の印が sessions/<セッション> の最新の印と同じ"
-assert_equals "$IDX_SHOWN" "$(jq -r '.ids | join(",")' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "索引: turns/<印>.json の ids が索引の ID と同じ並び"
-assert_equals "test-index" "$(jq -r '.project_id' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "索引: turns/<印>.json にプロジェクト ID を書く"
-assert_contains "$OUTPUT" "/memory/{id}?turn=${IDX_TURN}\"" "索引: 全文の読み方の URL に ?turn=<印> が付く"
-assert_contains "$OUTPUT" "isac-memory-report --turn ${IDX_TURN} use" "索引: 報告の呼び方を出す"
-assert_contains "$OUTPUT" "isac-memory-report を呼ぶまで" "索引: 鉄則を出す"
-assert_not_contains "$(cat "$IDX_RPT/turns/${IDX_TURN}.json")" "${IDX_TOKEN}" "索引: 状態にプロンプトや本文を残さない"
-# テスト2b: 索引に出た理由（層・点数・重み・一致した語）を turns/<印>.reasons.json に控える
-IDX_REASONS="$IDX_RPT/turns/${IDX_TURN}.reasons.json"
-assert_equals "$(printf '%s\n' "$IDX_SHOWN" | tr ',' '\n' | sort | paste -sd, -)" "$(jq -r 'keys | join(",")' "$IDX_REASONS" 2>/dev/null | tr ',' '\n' | sort | paste -sd, -)" "理由: 索引の記憶だけを控える（todo は入らない）"
-assert_equals "project_decisions project_recent" "$(jq -r --arg a "$IDX_H1" --arg b "$IDX_H2" '"\(.[$a].layer) \(.[$b].layer)"' "$IDX_REASONS" 2>/dev/null)" "理由: 記憶の層を控える"
-assert_equals "true" "$(jq -r --arg a "$IDX_H1" '.[$a] | (.terms | index("ナナカマド") != null) and (.score | type) == "number" and .weight == 1' "$IDX_REASONS" 2>/dev/null)" "理由: 一致した語・点数・重みを控える"
-assert_equals "600" "$(stat -c %a "$IDX_REASONS" 2>/dev/null || stat -f %Lp "$IDX_REASONS" 2>/dev/null)" "理由: ファイルは本人だけが読める"
-assert_not_contains "$(cat "$IDX_REASONS" 2>/dev/null)" "クロガネモチ" "理由: 発言に無い本文の語は残さない"
-assert_equals "$MEMORY_SERVICE_URL" "$(jq -r '.memory_url' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "理由: 接続先を turns/<印>.json に書く"
-assert_file_not_exists "$IDX_RPT/turns/${IDX_TURN}.rejected" "理由: 送信を止めていなければ、送らない印を付けない"
-# 送信を止めている（ISAC_SKIP_USAGE_SEND=1）発言は、理由を控えず、ほかのプロジェクトのセッションの送信役にも送らせない
-IDX_NSOUT=$(idx_run "idx-nosend" "ISAC_SKIP_USAGE_SEND=1")
-assert_contains "$IDX_NSOUT" "/memory/{id}\"" "理由: ISAC_SKIP_USAGE_SEND=1 でも全文の読み方を出す"
-assert_not_contains "$IDX_NSOUT" "?turn=" "理由: ISAC_SKIP_USAGE_SEND=1 の発言では、読んだことも記録させない（URL に印を付けない）"
-IDX_NSTURN=$(printf '%s\n' "$IDX_NSOUT" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
-assert_file_exists "$IDX_RPT/turns/${IDX_NSTURN}.rejected" "理由: ISAC_SKIP_USAGE_SEND=1 の発言には、送らない印を付ける"
-assert_file_not_exists "$IDX_RPT/turns/${IDX_NSTURN}.reasons.json" "理由: ISAC_SKIP_USAGE_SEND=1 の発言では理由を控えない"
-# 100 文字を超える語は控えない
-IDX_L100=$(printf 'q%.0s' $(seq 1 100)); IDX_L101=$(printf 'z%.0s' $(seq 1 101))
-IDX_LONG=$(jq -n --arg c "長い語 ${IDX_L100} と ${IDX_L101}" '{headline:"長い語の記憶",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",category:"other",tags:["idx-test"]}' | idx_store)
-IDX_LTURN=$(idx_run "idx-long" "" "${IDX_L100} ${IDX_L101}" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
-assert_equals "$IDX_L100" "$(jq -r --arg i "$IDX_LONG" '.[$i].terms | join(",")' "$IDX_RPT/turns/${IDX_LTURN}.reasons.json" 2>/dev/null)" "理由: 100 文字の語は控え、101 文字の語は控えない"
-# 書けない・形の違う入力でも止まらない
-idx_fn() { ISAC_GLOBAL_DIR="$IDX_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
-mkdir -p "$IDX_RPT/turns/eeee0001.reasons.json"
-assert_equals "0" "$(printf '{"a":{}}' | idx_fn isac_report_save_reasons eeee0001 > /dev/null 2>&1; echo $?)" "理由: 書けなくても 0"
-rmdir "$IDX_RPT/turns/eeee0001.reasons.json" 2>/dev/null
-for BAD in '[]' 'broken' ''; do
-    printf '%s' "$BAD" | idx_fn isac_report_save_reasons eeee0002
-    assert_file_not_exists "$IDX_RPT/turns/eeee0002.reasons.json" "理由: オブジェクトでない入力（${BAD:-空}）は書かない"
-done
-printf '{"a":{}}' | idx_fn isac_report_save_reasons ../x
-assert_file_not_exists "$IDX_RPT/x.reasons.json" "理由: 形の違う印では書かない"
-assert_empty "$(ls "$IDX_RPT/turns" | grep '\.tmp$')" "理由: 一時ファイルを残さない"
-
+assert_equals "$IDX_TURN" "$(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "発言: 出した印が最新の印と同じ"
+assert_equals "[[],{},false,\"idx-s1\",\"test-index\",\"$MEMORY_SERVICE_URL\"]" "$(jq -c '[.ids,.matched,has("scenes"),.session_id,.project_id,.memory_url]' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "発言: 印の記録は、見せた ID が空・matched が空で、セッション・プロジェクト・接続先を持つ"
+assert_file_not_exists "$IDX_RPT/turns/${IDX_TURN}.reasons.json" "発言: 索引に出た理由は控えない"
+assert_file_not_exists "$IDX_RPT/turns/${IDX_TURN}.rejected" "発言: 送信を止めていなければ、送らない印を付けない"
+assert_empty "$(grep -rl "$IDX_TOKEN" "$IDX_HOME" 2>/dev/null)" "発言: 発言も記憶の本文も手元に残さない"
+assert_file_not_exists "$IDX_HOME/state/memory-seen" "発言: 見出しを出していないので、見出しの覚え書きを作らない"
 OUTPUT2=$(idx_run "idx-s1")
-IDX_TURN2=$(printf '%s\n' "$OUTPUT2" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
-[ -n "$IDX_TURN2" ] && [ "$IDX_TURN2" != "$IDX_TURN" ] && { echo -e "${GREEN}✓ PASS${NC}: 索引: 発言ごとに新しい印を作る"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: 索引: 印が新しくならない（${IDX_TURN} → ${IDX_TURN2}）"; FAILED=$((FAILED + 1)); }
-assert_equals "$IDX_TURN2" "$(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "索引: 最新の印は後の発言の印に替わる"
+IDX_TURN2=$(idx_turn "$OUTPUT2")
+assert_equals "8 yes $IDX_TURN2" "${#IDX_TURN2} $(yn [ "$IDX_TURN2" != "$IDX_TURN" ]) $(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "発言: 発言ごとに新しい印を作り、最新の印が替わる"
 
-# テスト3: 見出しの無い記憶は、要約（無ければ本文）の先頭 80 文字と（見出しなし）
-assert_contains "$OUTPUT" "- ${IDX_NOH_EXPECT}（見出しなし） (id: idx-noh-1)" "索引: 見出しの無い記憶は本文の前後の空白・改行を除いた先頭 80 文字と（見出しなし）"
-assert_contains "$OUTPUT" "- ナナカマド坂の要約（見出しなし） (id: idx-noh-2)" "索引: 見出しの無い記憶に要約があれば要約を使う"
+# テスト2: 関係する自分の todo は全文で出し、その ID だけを注入の覚え書きに足す
+assert_contains "$OUTPUT" "## ✅ 関連する自分の未完了タスク
+- ${IDX_TOKEN}のタスクを片付ける" "発言: 関係する todo は今までどおり全文で出す"
+assert_equals "$IDX_TODO" "$(paste -sd, - < "$IDX_HOME/state/context-injected/idx-s1")" "発言: 注入の覚え書きに足すのは todo の ID だけ"
+assert_not_contains "$OUTPUT2" "のタスクを片付ける" "発言: 同じ会話で出した todo は、もう出さない"
+# 一部だけ見せた todo・要確認の todo には、読み方・確かめ方を添える
+IDX_TODO2=$(jq -n --arg c "エゾマツ林道の点検。$(printf '長%.0s' $(seq 1 120))" '{content:$c,type:"todo",scope:"project",scope_id:"test-index",metadata:{owner:"hook-tester@example.com"}}' | idx_store)
+OUTPUT=$(idx_run "idx-t2" "" "エゾマツ林道について")
+assert_contains "$OUTPUT" "(id: ${IDX_TODO2})" "発言: 長い todo には ID を添える"
+assert_contains "$OUTPUT" "isac-curl \"${MEMORY_SERVICE_URL}/memory/{id}\" で読む" "発言: 一部だけ見せた todo には、全文の読み方を添える"
+assert_not_contains "$OUTPUT" "要確認" "発言: 要確認の todo が無ければ、確かめ方を添えない"
+curl -s -X POST "$MEMORY_SERVICE_URL/memory/$IDX_TODO2/feedback" -H "Content-Type: application/json" -d '{"verdict":"stale","reason":"もう済んだ"}' > /dev/null
+OUTPUT=$(idx_run "idx-t3" "" "エゾマツ林道について")
+assert_contains "$OUTPUT" "⚠️要確認: 古い可能性: もう済んだ" "発言: 要確認の todo に印を付ける"
+assert_contains "$OUTPUT" "PATCH /memory/{id} で review_flag を null に" "発言: 要確認の todo には、確かめ方を添える"
+# 確かめ方の文は _memory_report.sh の 1 か所だけにある
+assert_equals "$HOOKS_DIR/_memory_report.sh" "$(grep -l 'PATCH /memory/{id} で review_flag を null に' "$HOOKS_DIR"/*.sh "$BIN_DIR/isac-memory-report" | paste -sd, -)" "発言: 要確認の確かめ方の文は _memory_report.sh の 1 か所にある"
 
-# テスト4: AI の要約・要確認の印
-assert_contains "$(idx_line "$OUTPUT" "$IDX_H2")" "（AI要約）" "索引: source=auto-summary の記憶に（AI要約）"
-assert_contains "$(idx_line "$OUTPUT" "$IDX_H1")" "⚠️要確認: 古い可能性: 今は別の舗装" "索引: 要確認の記憶に ⚠️要確認: <理由>"
-assert_not_contains "$(idx_line "$OUTPUT" "$IDX_H1")" "（AI要約）" "索引: 人の記憶には（AI要約）を付けない"
-
-# テスト5: todo は今の節で全文のまま出て、索引には入らない。todo の ID だけを注入の覚え書きに足す
-assert_contains "$OUTPUT" "## ✅ 関連する自分の未完了タスク" "索引: todo は今の節で出す"
-assert_contains "$OUTPUT" "${IDX_TOKEN}のタスクを片付ける" "索引: todo は全文のまま出す"
-case ",${IDX_SHOWN}," in *",${IDX_TODO},"*) echo -e "${RED}✗ FAIL${NC}: 索引: todo の ID が索引に入った"; FAILED=$((FAILED + 1)) ;; *) echo -e "${GREEN}✓ PASS${NC}: 索引: todo の ID は索引に入らない"; PASSED=$((PASSED + 1)) ;; esac
-assert_file_grep "$IDX_HOME/state/context-injected/idx-s1" "^${IDX_TODO}$" "索引: todo の ID は注入の覚え書きに足す"
-for I in "$IDX_H1" "$IDX_H2" idx-noh-1 idx-noh-2; do
-    assert_not_file_grep "$IDX_HOME/state/context-injected/idx-s1" "^${I}$" "索引: 索引の記憶（${I}）は注入した時点では覚え書きに足さない"
+# テスト3: /context は todo のためだけに 1 回呼ぶ（アクセスを記録させない・理由を求めない）。失敗しても案内は出す
+IDX_STUB="$TEST_DIR/idx-curl-stub"
+mkdir -p "$IDX_STUB"
+cat > "$IDX_STUB/curl" <<STUBEOF
+#!/bin/bash
+# /context への呼び出しを IDX_CURL_LOG に残し、IDX_CURL_MODE のとおりに答える。ほかは本物の curl
+case "\$*" in
+    */context/*)
+        printf '%s' "\$*" | tr '\n' ' ' >> "\$IDX_CURL_LOG"; echo >> "\$IDX_CURL_LOG"
+        case "\${IDX_CURL_MODE:-}" in
+            empty) echo '{}'; exit 0 ;;
+            none) exit 0 ;;
+            broken) echo 'x{'; exit 0 ;;
+            array) echo '[1]'; exit 0 ;;
+            fail) exit 22 ;;
+        esac ;;
+esac
+exec "$(command -v curl)" "\$@"
+STUBEOF
+chmod 755 "$IDX_STUB/curl"
+IDX_LOG="$TEST_DIR/idx-curl.log"
+idx_stub() { rm -f "$IDX_LOG"; idx_run "$1" "PATH=$IDX_STUB:$CMD_BIN:/usr/local/bin:/usr/bin:/bin IDX_CURL_LOG=$IDX_LOG IDX_CURL_MODE=$2"; }
+OUTPUT=$(idx_stub idx-ctx "")
+assert_contains "$OUTPUT" "のタスクを片付ける" "発言: /context から todo を取る"
+assert_equals "1 1 0" "$(grep -c . "$IDX_LOG") $(grep -c '"record_access": false' "$IDX_LOG") $(grep -c '"debug"' "$IDX_LOG")" "発言: /context は 1 回だけ、record_access を false にし、debug は付けずに呼ぶ"
+for M in empty none broken array fail; do
+    OUTPUT=$(idx_stub "idx-ctx-$M" "$M")
+    assert_contains "$OUTPUT" "$IDX_RULE" "発言: /context が ${M} でも案内を出す"
+    assert_equals "$(idx_turn "$OUTPUT") 1" "$(cat "$IDX_RPT/sessions/idx-ctx-$M" 2>/dev/null) $(grep -c . "$IDX_LOG")" "発言: /context が ${M} でも最新の印を覚え、呼び直さない"
 done
 
-# テスト6: 索引が 0 件なら索引も報告の呼び方も出さず、前の発言の印を消す
-mkdir -p "$IDX_RPT/sessions"
+# テスト4: 送信を止めている（ISAC_SKIP_USAGE_SEND=1）発言には、送らない印を付ける
+IDX_TURN=$(idx_turn "$(idx_run "idx-nosend" "ISAC_SKIP_USAGE_SEND=1")")
+assert_file_exists "$IDX_RPT/turns/${IDX_TURN}.rejected" "発言: ISAC_SKIP_USAGE_SEND=1 の発言には、送らない印を付ける"
+
+# テスト5: 何も求めない発言
 echo "deadbeef" > "$IDX_RPT/sessions/idx-s0"
-OUTPUT=$(idx_run "idx-s0" "" "まったく関係のない話 zqxv")
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: 何も一致しなければ索引の節を出さない"
-assert_not_contains "$OUTPUT" "isac-memory-report" "索引: 何も一致しなければ報告の呼び方を出さない"
-assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: 何も一致しなければ前の発言の印を消す"
-echo "project_id: test-index-todo-only" > "$TEST_DIR/.isac.yaml"
-jq -n '{content:"ヤチダモ並木の剪定を頼む",type:"todo",scope:"project",scope_id:"test-index-todo-only",metadata:{owner:"hook-tester@example.com"}}' | idx_store > /dev/null
+idx_silent "$(idx_run "idx-s0" "" "")" idx-s0 "発言: 空のプロンプトでは何も求めない"
 echo "deadbeef" > "$IDX_RPT/sessions/idx-s0"
-OUTPUT=$(idx_run "idx-s0" "" "ヤチダモ並木の件")
-assert_contains "$OUTPUT" "ヤチダモ並木の剪定を頼む" "索引: todo だけのときも todo は出る"
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: todo だけなら索引の節を出さない"
-assert_not_contains "$OUTPUT" "isac-memory-report" "索引: todo だけなら報告の呼び方を出さない"
-assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: todo だけなら前の発言の印を消す"
-echo "project_id: test-index" > "$TEST_DIR/.isac.yaml"
-# 空のプロンプト（注入しない発言）でも前の発言の印を消す
-echo "deadbeef" > "$IDX_RPT/sessions/idx-s0"
-idx_run "idx-s0" "" "" > /dev/null
-assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: 空のプロンプトでも前の発言の印を消す"
+idx_silent "$(idx_run "idx-s0" "MEMORY_SERVICE_URL=http://127.0.0.1:9")" idx-s0 "発言: Memory Service が落ちていれば何も求めない"
+assert_contains "$(idx_run "idx-s0" "" "まったく関係のない話 zqxv")" "$IDX_RULE" "発言: 合う記憶が無くても案内は出す"
+
+# テスト6: 背景の通知の発言では、何も出さず、前の発言の印にも報告にも触れない（作業中に来ても Stop で確かめられる）
+idx_fn() { ISAC_GLOBAL_DIR="$IDX_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
+nt_state() { find "$IDX_HOME/state" -type f -exec cksum {} + 2>/dev/null | sort; }
+rm -rf "$IDX_HOME"
+idx_run "nt-1" > /dev/null
+NT_TURN=$(idx_fn isac_report_latest nt-1)
+idx_fn isac_report_save_turn nt-2 c2a00002 test-index p1
+idx_fn isac_report_write c2a00002 reported "" "p1" ""
+for P in "<task-notification>
+<task-id>x</task-id>
+</task-notification>" "
+ 	<task-notification>済んだ" "Another Claude session sent a message: 済んだ" "
+
+  Another Claude session sent a message"; do
+    BEFORE=$(nt_state)
+    LABEL=$(printf '%s' "$P" | tr '\n\t' '  ' | cut -c1-30)
+    assert_empty "$(idx_run nt-1 "" "$P")$(idx_run nt-2 "" "$P")" "通知「${LABEL}」: 何も出さない"
+    assert_equals "$BEFORE" "$(nt_state)" "通知「${LABEL}」: 前の印・報告・最新の印が変わらない"
+done
+assert_not_empty "$NT_TURN" "通知: 前の発言の印がある"
+assert_equals "$NT_TURN" "$(idx_fn isac_report_latest nt-1)" "通知: 作業中の印が最新のまま残る"
+OUTPUT=$(printf '{"session_id":"nt-1"}\n' | ISAC_GLOBAL_DIR="$IDX_HOME" bash "$HOOKS_DIR/on-stop-memory-report.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "find --turn ${NT_TURN}" "通知: 通知の後の Stop でも、作業中の印を確かめて止める"
+for P in "調べて: <task-notification> って何" "<task-notification" "<task-notifications>" "さっき Another Claude session sent a message と出た"; do
+    assert_contains "$(idx_run nt-3 "" "$P")" "$IDX_RULE" "通知でない発言「${P}」: いつもどおり案内を出す"
+done
+idx_run nt-2 "" "ふつうの発言" > /dev/null
+assert_file_exists "$IDX_RPT/turns/c2a00002.done" "通知: 次のふつうの発言で、報告のある前の印を確定する"
+# summary の形では、通知も今までどおり
+idx_fn isac_report_save_turn nt-4 c2a00004 test-index p1
+idx_fn isac_report_write c2a00004 reported "" "p1" ""
+assert_contains "$(idx_run nt-4 "ISAC_CONTEXT_MODE=summary" "<task-notification> ${IDX_TOKEN}について")" "## 📋 プロジェクト決定事項" "通知: summary の形では、今までどおり要約を出す"
+assert_file_exists "$IDX_RPT/turns/c2a00004.done" "通知: summary の形では、前の印を確定する"
 
 # テスト7: summary は今の出力のまま、状態を書かない。環境変数が設定に勝つ。知らない値は索引
 IDX_SUM_HOME="$TEST_DIR/idx-sum-isac"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" ISAC_CONTEXT_MODE=summary bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: ISAC_CONTEXT_MODE=summary は要約の注入"
 assert_contains "$OUTPUT" "クロガネモチ" "索引: summary は本文を出す"
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: summary は索引を出さない"
+assert_not_contains "$OUTPUT" "📇" "索引: summary は案内を出さない"
 assert_not_contains "$OUTPUT" "isac-memory-report" "索引: summary は報告を求めない"
 assert_file_not_exists "$IDX_SUM_HOME/state/memory-report/turns" "索引: summary は報告の状態を書かない"
 mkdir -p "$IDX_SUM_HOME"
 printf 'context_mode: "summary"   # 要約に戻す\n' > "$IDX_SUM_HOME/config.yaml"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum2"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: config.yaml の context_mode: summary（引用符・行末コメント付き）は要約の注入"
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: config.yaml の summary では索引を出さない"
+assert_not_contains "$OUTPUT" "📇" "索引: config.yaml の summary では案内を出さない"
 assert_file_not_exists "$IDX_SUM_HOME/state/memory-report/turns" "索引: config.yaml の summary では報告の状態を書かない"
 for M in index bogus Summary; do
     OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum3"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" ISAC_CONTEXT_MODE="$M" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
-    assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: ISAC_CONTEXT_MODE=${M} は config.yaml の summary に勝って索引"
+    assert_contains "$OUTPUT" "$IDX_HEAD" "索引: ISAC_CONTEXT_MODE=${M} は config.yaml の summary に勝つ"
 done
 printf 'context_mode: bogus\n' > "$IDX_SUM_HOME/config.yaml"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum4"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
-assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: config.yaml の知らない値は索引"
+assert_contains "$OUTPUT" "$IDX_HEAD" "索引: config.yaml の知らない値は index"
 
 # テスト8: 自動要約のワーカーの中では何も出さない
 OUTPUT=$(idx_run "idx-w" "ISAC_AUTO_SUMMARY_WORKER=1")
 assert_empty "$OUTPUT" "索引: ISAC_AUTO_SUMMARY_WORKER=1 では何も出さない"
 assert_file_not_exists "$IDX_RPT/sessions/idx-w" "索引: ワーカーの中では状態を書かない"
 
-# テスト9: セッション ID が無い・危険な入力では、索引は出すが報告の呼び方を出さず、状態も書かない
+# テスト9: セッション ID が無い・危険な入力では、todo は出すが何も求めず、状態も書かない
 for SID in "" "../x" "a b"; do
     rm -rf "$IDX_HOME"
     OUTPUT=$(idx_run "$SID")
     LABEL="${SID:-なし}"
-    assert_contains "$OUTPUT" "(id: ${IDX_H1})" "索引: セッション ID ${LABEL} でも索引は出す"
-    assert_not_contains "$OUTPUT" "isac-memory-report" "索引: セッション ID ${LABEL} では報告の呼び方を出さない"
-    assert_not_contains "$OUTPUT" "?turn=" "索引: セッション ID ${LABEL} では読み方に印を付けない"
-    assert_contains "$OUTPUT" "/memory/{id}\"" "索引: セッション ID ${LABEL} でも全文の読み方は出す"
-    assert_file_not_exists "$IDX_RPT" "索引: セッション ID ${LABEL} では報告の状態を書かない"
+    assert_contains "$OUTPUT" "のタスクを片付ける" "発言: セッション ID ${LABEL} でも todo は出す"
+    assert_not_contains "$OUTPUT" "isac-memory-report" "発言: セッション ID ${LABEL} では何も求めない"
+    assert_not_contains "$OUTPUT" "📇" "発言: セッション ID ${LABEL} では案内の見出しも出さない"
+    assert_file_not_exists "$IDX_RPT" "発言: セッション ID ${LABEL} では報告の状態を書かない"
 done
 
 # テスト10: _memory_report.sh が無い環境（isac update のあと isac init 前）では、用意したプロジェクトでも要約の注入にして止まらない
@@ -1712,17 +1725,27 @@ NORPT=$(mktemp -d)
 cp "$HOOKS_DIR/on-prompt.sh" "$HOOKS_DIR/_log.sh" "$HOOKS_DIR/_memory.sh" "$HOOKS_DIR/_injected.sh" "$HOOKS_DIR/resolve-project.sh" "$NORPT/"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"norpt"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$NORPT/on-prompt.sh" 2>/dev/null; echo "rc=$?")
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: _memory_report.sh が無ければ要約の注入にする"
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: _memory_report.sh が無ければ索引を出さない"
+assert_not_contains "$OUTPUT" "📇" "索引: _memory_report.sh が無ければ案内を出さない"
 assert_not_contains "$OUTPUT" "isac-memory-report" "索引: _memory_report.sh が無ければ報告の呼び方を出さない（印を覚えられない）"
 assert_contains "$OUTPUT" "rc=0" "索引: _memory_report.sh が無くても 0 で終わる"
-rm -rf "$NORPT"
+# find の関数が無い古い _memory_report.sh しか無いときも同じ（find の使えない印を出さない）。会話の始めの決まりも出さない
+sed '/^isac_report_is_find()/,/^}/d; /^isac_report_review_howto()/,/^}/d; /^isac_report_find_usage()/,/^}/d; /^isac_seen_/,/^}/d' "$HOOKS_DIR/_memory_report.sh" > "$NORPT/_memory_report.sh"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"oldrpt"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$NORPT/on-prompt.sh" 2>/dev/null; echo "rc=$?")
+assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: _memory_report.sh が古ければ要約の注入にする"
+assert_not_contains "$OUTPUT" "isac-memory-report" "索引: _memory_report.sh が古ければ何も求めない"
+assert_contains "$OUTPUT" "rc=0" "索引: _memory_report.sh が古くても（要確認の記憶が合っても）0 で終わる"
+cp "$HOOKS_DIR/on-session-start.sh" "$NORPT/"
+OUTPUT=$(cd "$TEST_DIR" && printf '{"session_id":"oldrpt","source":"startup"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" CLAUDE_PROJECT_DIR="$READY_PROJ" ISAC_SKIP_UPDATE_CHECK=1 bash "$NORPT/on-session-start.sh" 2>/dev/null; echo "rc=$?")
+assert_contains "$OUTPUT" "rc=0" "索引: _memory_report.sh が古くても会話の始めのフックは 0 で終わる"
+assert_not_contains "$OUTPUT" "isac-memory-report" "索引: _memory_report.sh が古ければ会話の始めの決まりを出さない"
+rm -rf "$NORPT" "$TEST_DIR/no-such-home"
 
 # テスト10b: isac status の発言には索引を出さず、報告も求めない（出力をそのまま表示する指示と鉄則がぶつからないように）
 rm -rf "$IDX_HOME"
 idx_run "idx-st" > /dev/null
 OUTPUT=$(idx_run "idx-st" "" "isac status ${IDX_TOKEN}")  # 一致する語を足しても索引を出さない
-assert_not_contains "$OUTPUT" "## 📇 記憶の索引" "索引: isac status の発言には索引を出さない"
-assert_not_contains "$OUTPUT" "isac-memory-report --turn" "索引: isac status の発言では報告を求めない"
+assert_not_contains "$OUTPUT" "📇" "索引: isac status の発言には案内を出さない"
+assert_not_contains "$OUTPUT" "isac-memory-report find --turn" "索引: isac status の発言では報告を求めない"
 assert_file_not_exists "$IDX_RPT/sessions/idx-st" "索引: isac status の発言では前の発言の印も消す（Stop が照らさない）"
 OUTPUT=$(idx_run "idx-st2" "ISAC_CONTEXT_MODE=summary" "isac status ${IDX_TOKEN}")
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: summary では isac status の発言にも今までどおり要約を出す"
@@ -1745,9 +1768,9 @@ RDY_DIR="$TEST_DIR/rdy-proj"
 idx_mode_of() {
     local sid="rdy-$RANDOM$RANDOM" out
     out=$(idx_run "$sid" "CLAUDE_PROJECT_DIR=$RDY_DIR $*")
-    if printf '%s' "$out" | grep -qF "## 📇 記憶の索引" && printf '%s' "$out" | grep -qF "isac-memory-report --turn" && [ -f "$IDX_RPT/sessions/$sid" ]; then
+    if printf '%s' "$out" | grep -qF "$IDX_HEAD" && printf '%s' "$out" | grep -qF "isac-memory-report find --turn" && [ -f "$IDX_RPT/sessions/$sid" ]; then
         echo index
-    elif printf '%s' "$out" | grep -qF "## 📋 プロジェクト決定事項" && ! printf '%s' "$out" | grep -qF "記憶の索引" \
+    elif printf '%s' "$out" | grep -qF "## 📋 プロジェクト決定事項" && ! printf '%s' "$out" | grep -qF "📇" \
         && ! printf '%s' "$out" | grep -qF "isac-memory-report" && [ ! -e "$IDX_RPT/sessions/$sid" ]; then
         echo summary
     else
@@ -1798,7 +1821,7 @@ rm -rf "${CLAUDE_CONFIG_DIR:?}"
 # CLAUDE_PROJECT_DIR が無ければ、今のディレクトリのプロジェクトを見る
 make_project_settings "$TEST_DIR" "$BOTH_JSON"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"rdy-pwd"}' | env -u ISAC_CONTEXT_MODE -u CLAUDE_PROJECT_DIR ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
-assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引の用意: CLAUDE_PROJECT_DIR が無ければ今のディレクトリの settings を見る"
+assert_contains "$OUTPUT" "$IDX_HEAD" "索引の用意: CLAUDE_PROJECT_DIR が無ければ今のディレクトリの settings を見る"
 rm -f "$TEST_DIR/.claude/settings.json"
 rmdir "$TEST_DIR/.claude" 2>/dev/null || true
 # 用意が無くて summary にしたときは、理由をログに残す（ログは ISAC の開発のプロジェクトでだけ書かれる）
@@ -1875,14 +1898,15 @@ printf '%s\n' '{"session_id":"pv6","stop_hook_active":false}' | ISAC_GLOBAL_DIR=
 assert_file_exists "$IDX_RPT/turns/${PV_NEW}.blocked" "前の発言: 次の Stop は新しい印で止める"
 assert_file_not_exists "$IDX_RPT/turns/c1a00006.blocked" "前の発言: 次の Stop は前の印に触れない"
 
-# テスト14: 要確認の理由に改行があっても、索引の 1 件は 1 行に保つ
-IDX_NL=$(jq -n '{headline:"ヒメシャラ通りの街灯の方針。街灯を替えるときに要る",content:"ヒメシャラ通りの街灯は LED にする",type:"decision",scope:"project",scope_id:"test-index",importance:0.9,category:"other",tags:["idx-test"]}' | idx_store)
-curl -s -X POST "$MEMORY_SERVICE_URL/memory/$IDX_NL/feedback" -H "Content-Type: application/json" -d '{"verdict":"stale","reason":"一行目の理由\n二行目の理由"}' > /dev/null
-OUTPUT=$(idx_run "idx-nl" "" "ヒメシャラ通りについて")
-NL_LINE=$(idx_line "$OUTPUT" "$IDX_NL")
-assert_contains "$NL_LINE" "一行目の理由 二行目の理由" "索引: 要確認の理由の改行は空白にして、1 件を 1 行に保つ"
-assert_not_contains "$OUTPUT" "
-二行目の理由" "索引: 要確認の理由の改行で行が分かれない"
+# テスト14: 場面で引く印（見せた ID が空）でも、報告のある前の印を確定し、報告の無い前の印は確定しない
+ISAC_REPORT_FIND=1 pv_fn isac_report_save_turn pv7 c1a00007 test-index
+pv_fn isac_report_write c1a00007 reported "" "" ""
+pv_prompt pv7
+assert_file_exists "$IDX_RPT/turns/c1a00007.done" "前の発言: 見せた ID が空の印も、空の報告があれば確定する"
+PV8=$(idx_turn "$(idx_run pv8)")
+idx_run pv8 > /dev/null
+assert_file_exists "$IDX_RPT/turns/${PV8}.json" "前の発言: 報告の無い場面の印の記録は残る"
+assert_file_not_exists "$IDX_RPT/turns/${PV8}.done" "前の発言: 報告の無い場面の印は確定しない"
 
 # テスト15: 作った印がほかの発言の印とぶつかったら（turns/<印>.json がある）、作り直す（前の記録を上書きしない）
 OD_STUB="$TEST_DIR/od-stub"
@@ -1899,7 +1923,7 @@ rm -f "$IDX_RPT/sessions/other-s"
 OUTPUT=$(idx_run "idx-dup" "PATH=$OD_STUB:$CMD_BIN:/usr/local/bin:/usr/bin:/bin OD_COUNT=$TEST_DIR/od-count")
 assert_equals "zz1" "$(pv_fn isac_report_turn_ids aaaaaaaa | paste -sd, -)" "索引: ぶつかった印の記録は上書きしない"
 assert_equals "other-s" "$(jq -r '.session_id' "$IDX_RPT/turns/aaaaaaaa.json" 2>/dev/null)" "索引: ぶつかった印のセッションは書き換えない"
-assert_contains "$OUTPUT" "--turn bbbbbbbb" "索引: 印がぶつかったら作り直した印で報告を求める"
+assert_contains "$OUTPUT" "--turn bbbbbbbb" "索引: 印がぶつかったら作り直した印で案内を出す"
 assert_equals "bbbbbbbb" "$(cat "$IDX_RPT/sessions/idx-dup" 2>/dev/null)" "索引: 作り直した印が最新になる"
 
 echo "project_id: isac" > "$TEST_DIR/.isac.yaml"
@@ -1988,6 +2012,56 @@ sr_fn isac_report_save_turn sr2b b0000012 isac m1 > /dev/null
 sr_fn isac_report_write b0000012 reported "" "m1" "" > /dev/null
 sr_hook '{"session_id":"sr2b","stop_hook_active":false}' > /dev/null
 assert_equals "forced" "$(sr_status b0000012)" "Stop: .blocked があれば stop_hook_active が false でも forced"
+
+# 場面で引く印（on-prompt.sh が出す。見せた ID は空）: find を呼んでいない → 1 回だけ止め、find の呼び方を出す
+sr_find_turn() { ISAC_REPORT_FIND=1 sr_fn isac_report_save_turn "$1" "$2" isac; }
+sr_reason() { printf '%s\n' "$1" | grep -v '^rc=' | jq -r 'select(.decision == "block") | .reason' 2>/dev/null; }
+sr_has() { yn [ -e "$SR_DIR/turns/$1" ]; }
+sr_cmd() { ISAC_GLOBAL_DIR="$SR_HOME" bash "$BIN_DIR/isac-memory-report" "$@" 2>&1; echo "rc=$?"; }
+sr_find_turn srf1 b1000001
+OUTPUT=$(sr_hook '{"session_id":"srf1","stop_hook_active":false}')
+REASON=$(sr_reason "$OUTPUT")
+assert_contains "$REASON" "isac-memory-report find --turn b1000001 --scene" "Stop: find を呼ばずに終えると止め、find の呼び方を出す"
+for S in design build test review release investigate operate none; do
+    assert_contains "$REASON" "$S" "Stop: find の呼び方に場面 $S がある"
+done
+assert_equals "yes no b1000001" "$(sr_has b1000001.blocked) $(sr_has b1000001.done) $(sr_fn isac_report_latest srf1)" "Stop: 止めたときは .blocked を作り、まだ確定せず、最新の印を残す"
+OUTPUT=$(sr_hook '{"session_id":"srf1","stop_hook_active":true}')
+assert_equals "rc=0 missing" "$OUTPUT $(sr_status b1000001)" "Stop: 場面の印も 1 回しか止めず、次は missing で確定する"
+# find の後で報告が無い → 報告の呼び方を出す
+sr_find_turn srf2 b1000002
+printf '[{"id":"m1","scenes":["test"]},{"id":"m2","scenes":["extra"]}]' | sr_fn isac_report_add_found b1000002 test
+OUTPUT=$(sr_hook '{"session_id":"srf2","stop_hook_active":false}')
+REASON=$(sr_reason "$OUTPUT")
+assert_contains "$REASON" "isac-memory-report --turn b1000002 use <ID>… skip <ID>… unread rest" "Stop: find の後で報告が無ければ止め、unread rest の呼び方を出す"
+assert_not_contains "$REASON" "find --turn" "Stop: find の後なら、find の呼び方は出さない"
+# 止めた後に報告 → forced
+sr_fn isac_report_write b1000002 reported "m1" "" "m2"
+OUTPUT=$(sr_hook '{"session_id":"srf2","stop_hook_active":true}')
+assert_equals "rc=0 forced m1" "$OUTPUT $(sr_status b1000002) $(paste -sd, - < "$SR_INJ/srf2")" "Stop: 止めた後の報告は forced で確定し、use だけを覚え書きに足す"
+# 止めた後に find と報告 → forced
+sr_find_turn srf3 b1000003
+assert_contains "$(sr_hook '{"session_id":"srf3","stop_hook_active":false}')" "block" "Stop: find を呼んでいない印を止める"
+assert_contains "$(sr_cmd find --turn b1000003 --scene none)" "rc=0" "Stop: 止められた後でも find を呼べる"
+OUTPUT=$(sr_hook '{"session_id":"srf3","stop_hook_active":true}')
+assert_equals "rc=0 forced" "$OUTPUT $(sr_status b1000003)" "Stop: 止めた後に find と報告があれば forced"
+# 空の報告がある → 止めずに確定。find の失敗で外した印 → 止めない
+sr_find_turn srf4 b1000004
+sr_cmd find --turn b1000004 --scene none > /dev/null
+OUTPUT=$(sr_hook '{"session_id":"srf4","stop_hook_active":false}')
+assert_equals "rc=0 reported yes" "$OUTPUT $(sr_status b1000004) $(sr_has b1000004.done)" "Stop: none の印は止めず、reported で確定する"
+sr_find_turn srf5 b1000005
+sr_fn isac_report_exempt b1000005
+assert_equals "rc=0 no" "$(sr_hook '{"session_id":"srf5","stop_hook_active":false}') $(sr_has b1000005.blocked)" "Stop: 外した印では止めない"
+# 古い形の印で、見せた ID が空 → 今までどおり止めない
+sr_fn isac_report_save_turn srf6 b1000006 isac
+assert_equals "rc=0 no" "$(sr_hook '{"session_id":"srf6","stop_hook_active":false}') $(sr_has b1000006.blocked)" "Stop: 古い形の印で見せた ID が空なら止めない"
+# 古い形の印（isac update の前に索引を出した発言）は、新しいフックの下でも、止められた後に報告して確定できる
+sr_fn isac_report_save_turn srf7 b1000007 isac m1 m2
+assert_contains "$(sr_reason "$(sr_hook '{"session_id":"srf7","stop_hook_active":false}')")" "m1 m2" "Stop: 古い形の印では、索引の ID を出して止める"
+assert_contains "$(sr_cmd --turn b1000007 use m1 unread m2)" "ok" "Stop: 古い形の印は find なしで報告できる"
+OUTPUT=$(sr_hook '{"session_id":"srf7","stop_hook_active":true}')
+assert_equals "rc=0 forced yes" "$OUTPUT $(sr_status b1000007) $(sr_has b1000007.done)" "Stop: 古い形の印を確定できる"
 
 # 5 行目: 報告なし・.blocked あり → missing で確定（止めない）
 sr_fn isac_report_save_turn sr3 c0000003 isac m4 m5 > /dev/null
@@ -2609,6 +2683,12 @@ fd_fail() {
     assert_equals "$FD_FAILED
 rc=0" "$out" "find の失敗（$1）: 進めてよいとだけ出し、0 で終わる"
     assert_equals "yes yes rc=0" "$(fd_has "$2.done") $(fd_has "$2.rejected") $(fd_stop fd-fail)" "find の失敗（$1）: 検査から外れ、Stop で止まらない"
+    # もう一度 find や報告を呼ばれても、直させようとせず、進めてよいと出す
+    for out in "$(fd_out find --turn "$2" --scene design "作業")" "$(fd_out find --turn "$2" --scene none)" "$(fd_out --turn "$2" unread rest)" "$(fd_out --turn "$2" use m1)"; do
+        assert_equals "記憶を出せなかった印。報告は要らない。このまま進めてよい
+rc=0" "$out" "find の失敗（$1）: 外した印でまた呼ばれたら、進めてよいと出し、0 で終わる"
+    done
+    assert_equals "no" "$(fd_has "$2.report.json")" "find の失敗（$1）: 外した印には報告を書かない"
 }
 fd_reset
 fd_fail "つながらない" fd500001 "http://127.0.0.1:1"
@@ -2620,6 +2700,17 @@ fd_resp ''; fd_fail "本文が空" fd500005
 fd_resp '{"scene":"x"}'; fd_fail "形が違う" fd500006
 fd_resp "$FD_TWO"; fd_fail "状態を書けない" fd500007
 assert_equals "[]" "$(fd_fn isac_seen_ids fd-fail)" "find の失敗: 出さなかった見出しを seen に入れない"
+
+# 確定したほかの印は、今までどおり断る（報告があって送信を断られた印・送っていない印・古い形の印）
+fd_turn fd500011 fd-cx; fd_fn isac_report_write fd500011 reported "" "" ""; : > "$FD_T/fd500011.done"; : > "$FD_T/fd500011.rejected"
+fd_turn fd500012 fd-cx; : > "$FD_T/fd500012.done"
+fd_fn isac_report_save_turn fd-cx fd500013 fd-proj m1; : > "$FD_T/fd500013.done"; : > "$FD_T/fd500013.rejected"
+for t in fd500011 fd500012 fd500013; do
+    OUTPUT=$(fd --turn $t unread rest)
+    assert_contains "$OUTPUT" "もう確定しています" "find の失敗: 外した印でない、確定した印（$t）への報告は断る"
+    assert_contains "$OUTPUT" "rc=1" "find の失敗: 外した印でない、確定した印（$t）への報告は終了 1"
+    assert_contains "$(fd find --turn $t --scene test "作業")" "rc=1" "find の失敗: 外した印でない、確定した印（$t）での find は断る"
+done
 
 # 誤り（終了 1。直し方と場面の一覧を出す。何も送らない）
 fd_reset
@@ -2994,18 +3085,30 @@ echo "project_id: " > "$TEST_DIR/.isac.yaml"
 OUTPUT=$(cd "$TEST_DIR" && bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "Project" "空のproject_idで警告が表示される"
 
-# テスト12b: 記憶の索引の決まり。context_mode が index（既定）のときだけ出し、summary・Memory Service につながらないときは出さない
-RULES_HEAD="## 📇 ISAC: 記憶の索引と報告の決まり"
+# テスト12b: 記憶の報告の決まり。context_mode が index（既定）のときだけ出し、summary・Memory Service につながらないときは出さない
+RULES_HEAD="## 📇 ISAC: 記憶の報告の決まり"
 RULES_HOME="$TEST_DIR/rules-home"
 mkdir -p "$RULES_HOME"
 echo "project_id: test-rules" > "$TEST_DIR/.isac.yaml"
 # 索引の用意をしたプロジェクト（READY_PROJ）で流す。用意の無いプロジェクトは、後で CLAUDE_PROJECT_DIR を上書きして確かめる
 rules_run() { (cd "$TEST_DIR" && env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$RULES_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" "$@" bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>/dev/null); }
 OUTPUT=$(rules_run)
-assert_contains "$OUTPUT" "$RULES_HEAD" "決まり: 既定（index）では索引の決まりを出す"
+assert_contains "$OUTPUT" "$RULES_HEAD" "決まり: 既定（index）では記憶の報告の決まりを出す"
 assert_contains "$OUTPUT" "isac-memory-report" "決まり: 報告のコマンドの名前がある"
 assert_contains "$OUTPUT" "言い訳" "決まり: 言い訳と現実の表がある"
 assert_contains "$OUTPUT" "赤信号" "決まり: 赤信号がある"
+assert_contains "$OUTPUT" "\`\`\`
+場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない
+\`\`\`" "決まり: 鉄則がある"
+assert_contains "$OUTPUT" "isac-memory-report find --turn <印> --scene <場面,…> '<作業>'" "決まり: find の呼び方がある"
+assert_contains "$OUTPUT" "isac-memory-report --turn <印> で報告する" "決まり: 報告のしかたがある"
+for S in design build test review release investigate operate; do
+    assert_contains "$OUTPUT" "
+- ${S}: " "決まり: 場面 ${S} の説明がある"
+done
+assert_not_contains "$OUTPUT" "記憶の索引" "決まり: 言葉での索引には触れない"
+RULES_LEN=$(printf '%s' "$OUTPUT" | jq -Rs 'length')
+[ "$RULES_LEN" -le 10000 ] && sr_ok "決まり: 会話の始めの出力が 10,000 文字以内（${RULES_LEN} 文字）" || sr_ng "決まり: 会話の始めの出力が 10,000 文字を超えた（${RULES_LEN} 文字）"
 assert_contains "$OUTPUT" "ISAC: Memory connected" "決まり: 今までの 1 行のサマリーも出る"
 OUTPUT=$(rules_run ISAC_CONTEXT_MODE=summary)
 assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: ISAC_CONTEXT_MODE=summary では出さない"
@@ -3031,6 +3134,17 @@ OUTPUT=$(rules_run MEMORY_SERVICE_URL=http://127.0.0.1:9)
 assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: Memory Service につながらないときは出さない（索引が出ないので）"
 OUTPUT=$(cd "$TEST_DIR" && env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$RULES_HOME" ISAC_AUTO_SUMMARY_WORKER=1 bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>/dev/null)
 assert_empty "$OUTPUT" "決まり: 自動要約のワーカーの中では何も出さない"
+
+# テスト12c: 見出しの覚え書き（memory-seen）を、compact・clear・startup で消し（同じ見出しがまた出る）、resume では残す。古いものは消す
+SEEN_DIR="$RULES_HOME/state/memory-seen"
+seen_start() { (cd "$TEST_DIR" && printf '%s' "$1" | env ISAC_GLOBAL_DIR="$RULES_HOME" bash "$HOOKS_DIR/on-session-start.sh" > /dev/null 2>&1; echo $?); }
+for SRC in compact clear startup resume; do
+    rm -rf "$SEEN_DIR"; mkdir -p "$SEEN_DIR"
+    echo m1 > "$SEEN_DIR/seen-a"; echo m1 > "$SEEN_DIR/seen-b"; echo m1 > "$SEEN_DIR/seen-old"; touch -d '8 days ago' "$SEEN_DIR/seen-old"
+    RC=$(seen_start "{\"session_id\":\"seen-a\",\"source\":\"${SRC}\"}")
+    WANT="seen-b"; [ "$SRC" = resume ] && WANT="seen-a,seen-b"
+    assert_equals "0 $WANT" "$RC $(ls "$SEEN_DIR" | paste -sd, -)" "見出しの覚え書き: ${SRC} の後に残るのは ${WANT}（8 日前のものは消す）"
+done
 
 # テスト13: settings.jsonにSessionStartフックが定義されている
 SETTINGS_FILE="$SCRIPT_DIR/.claude/settings.json"

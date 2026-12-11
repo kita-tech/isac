@@ -3,7 +3,7 @@
 #
 # 使い方: isac-memory-report --turn <印> [use <ID>...] [skip <ID>...] [unread <ID>... | unread rest]
 #         isac-memory-report find --turn <印> --scene <場面,…|none> <作業内容…>
-# 印と ID は、記憶の索引（on-prompt.sh の注入）か find の出力に書いてある。その ID は、3 つの区分のどれかに必ず 1 回だけ入れる
+# 印は発言ごとの案内（on-prompt.sh）に、ID は find の出力に書いてある。その ID は、3 つの区分のどれかに必ず 1 回だけ入れる
 # （unread rest は、ほかに書かなかった残りすべて。ID はカンマでつないでもよい）。
 # find は、これからする作業の場面に合う記憶の見出しを出す（docs/superpowers/specs/2026-12-11-memory-scene-selection-design.md「3. コマンド」）。
 # 記憶を出せなくても作業を止めない（そう出して終了 0。印を検査から外す）。呼び方の誤りだけ終了 1。作業内容は手元に残さない。
@@ -35,12 +35,6 @@ fi
 # shellcheck disable=SC1090
 source "${lib}"
 
-# find の呼び方を出す。$1: 印（分からなければ <印>）
-find_usage() {
-    echo "isac-memory-report find --turn ${1:-<印>} --scene <場面,…> '<これからする作業を 1〜2 行で>'"
-    echo "（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）"
-}
-
 # 区切りの記号（半角と全角のカンマ・読点）を空白に変える
 split_commas() {
     local s="${1//,/ }"
@@ -48,7 +42,7 @@ split_commas() {
     printf '%s' "${s//、/ }"
 }
 
-# 印を確かめる。よければ TURN_IDS に見せた ID を入れて 0、誤りなら errors に足して 1。$1: 印
+# 印を確かめる。よければ TURN_IDS に見せた ID を入れて 0、誤りなら errors に足して 1（記憶を出せずに外した印なら、そう出して終わる）。$1: 印
 check_turn() {
     TURN_IDS=""
     if [ -z "$1" ]; then
@@ -56,10 +50,16 @@ check_turn() {
     elif ! [[ "$1" =~ ${TURN_RE} ]]; then
         errors+=("印「$1」は、8 文字の小文字の 16 進ではありません")
     elif ! TURN_IDS=$(isac_report_turn_ids "$1"); then
-        errors+=("印「$1」は、知らない印です（古い、または書き写し間違いです。今の発言の索引に書いてある印を使ってください）")
+        errors+=("印「$1」は、知らない印です（古い、または書き写し間違いです。今の発言に出ている印を使ってください）")
     elif [ -e "$(isac_report_dir)/turns/$1.done" ]; then
+        # 前の find で記憶を出せずに外した印。直すことは無いので、誤りにせず作業を進めさせる
+        # （isac_report_is_exempt は、古い _memory_report.sh には無い）
+        if isac_report_is_exempt "$1" 2>/dev/null; then
+            echo "記憶を出せなかった印。報告は要らない。このまま進めてよい"
+            exit 0
+        fi
         # Stop のフック・次の発言の始め（on-prompt.sh）が確定した印。確定した status（missing など）を後から書き換えない
-        errors+=("この印はもう確定しています（印「$1」。その発言は終わっています。今の発言の索引に書いてある印を使ってください）")
+        errors+=("この印はもう確定しています（印「$1」。その発言は終わっています。今の発言に出ている印を使ってください）")
     else
         return 0
     fi
@@ -140,7 +140,7 @@ run_find() {
             echo "isac-memory-report find: 呼び方に誤りがあります（何もしていません）。"
             for e in "${errors[@]}"; do echo "  - ${e}"; done
             echo "呼び方:"
-            find_usage "${turn}"
+            isac_report_find_usage "${turn}"
         } >&2
         exit 1
     fi
@@ -204,7 +204,7 @@ run_find() {
     [ "${hidden}" -gt 0 ] && echo "（ほか ${hidden} 件は、この会話で前に出した）"
     print_howto "${turn}" "${url}"
     if printf '%s\n' "${lines}" | jq -e 'any(.[]; .review_flag == "needs_review")' > /dev/null 2>&1; then
-        echo "（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）"
+        isac_report_review_howto
     fi
     # shellcheck disable=SC2086  # 形を確かめた ID だけ
     isac_seen_add "${sid}" ${ids}
@@ -332,7 +332,7 @@ if [ ${#errors[@]} -gt 0 ]; then
         echo "isac-memory-report: 報告に誤りがあります（何も記録していません）。"
         for e in "${errors[@]}"; do echo "  - ${e}"; done
         if [ "${need_find}" = 1 ]; then
-            find_usage "${turn}"
+            isac_report_find_usage "${turn}"
         elif [ "${is_find}" = 1 ]; then
             echo "直して、もう一度呼んでください（読んだ記憶の ID だけを use・skip に書けばよい）:"
             echo "  isac-memory-report --turn ${turn} use <ID>… skip <ID>… unread rest"
@@ -340,7 +340,7 @@ if [ ${#errors[@]} -gt 0 ]; then
             echo "直して、もう一度呼んでください。例（索引の ID をすべて unread に入れた形。実際の分類に直してください）:"
             echo "  isac-memory-report --turn ${turn} unread $(printf '%s ' ${shown} | sed 's/ $//')"
         else
-            echo "呼び方: isac-memory-report --turn <印> use <ID>... skip <ID>... unread <ID>...（印と ID は、今の発言の記憶の索引に書いてあります）"
+            echo "呼び方: isac-memory-report --turn <印> use <ID>... skip <ID>... unread <ID>...（印は今の発言に、ID は find の出力に書いてあります）"
         fi
     } >&2
     exit 1

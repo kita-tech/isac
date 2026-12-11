@@ -1,14 +1,14 @@
 #!/bin/bash
 # _memory_report.sh - 「見せた記憶のうち、どれを使ったか」の報告の状態を手元のファイルに覚える共通関数（フックとコマンドから source する）
 #
-# on-prompt.sh が見せた記憶の ID を「ターンの印」と一緒に書き、isac-memory-report が報告を書き、Stop のフックが報告の有無を読む
-# （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md）。確定した報告は、memory-report-send.sh が Memory Service に送る
+# on-prompt.sh が発言ごとの「ターンの印」を書き、isac-memory-report find が見せた記憶の ID を足し、isac-memory-report が報告を書き、
+# Stop のフックが報告の有無を読む（docs/superpowers/specs/2026-12-11-memory-scene-selection-design.md）。確定した報告は、memory-report-send.sh が Memory Service に送る
 # （isac_report_spawn_send が裏で起動する。docs/superpowers/specs/2026-12-10-memory-usage-stage2-design.md）。
 #   ${ISAC_GLOBAL_DIR:-$HOME/.isac}/state/memory-report/
 #     turns/<印>.json          見せた記憶（{"turn","session_id","project_id","ids":[...],"created_at"}。接続先が分かれば "memory_url" も）。
 #                              場面で引く発言（isac-memory-report find）の印は "matched"（{"<記憶 ID>":[合った場面]}。extra＝場面の外から言葉で
 #                              合った・none＝場面の無い記憶）を持ち、find の後は "scenes"（選んだ場面）も持つ
-#     turns/<印>.reasons.json  索引に出た理由（{"<記憶 ID>": {"layer","score","weight","terms":[一致した語]}}。本文は残さない）
+#     turns/<印>.reasons.json  索引に出た理由（場面で引く前の版が書いたもの。今は書かない。{"<記憶 ID>": {"layer","score","weight","terms":[一致した語]}}。本文は残さない）
 #     turns/<印>.report.json   報告（{"turn","status","use":[],"skip":[],"unread":[],"reported_at"}）
 #     sessions/<セッション ID> そのセッションの最新の印（1 行）
 #     turns/<印>.blocked       Stop のフックが一度止めた印
@@ -18,7 +18,7 @@
 #
 # 注入の形（index か summary）は isac_context_mode が 1 か所で決める（on-prompt.sh・on-session-start.sh が使う）。
 #
-# どの関数も、失敗してもフックを止めない（常に 0 を返す）。ただし latest・turn_ids・read は無いときに 1、is_find・found は違うときに 1、
+# どの関数も、失敗してもフックを止めない（常に 0 を返す）。ただし latest・turn_ids・read は無いときに 1、is_find・found・is_exempt は違うときに 1、
 # write・add_found は書けなかったときに 1、save_turn は同じ印がすでにあるときに 1、project_ready は用意が無いときに 1 を返す。
 # 印は ^[0-9a-f]{8}$、セッション ID と記憶の ID は _injected.sh と同じ ^[A-Za-z0-9_-]{1,128}$、status は reported|forced|missing。
 # macOS の bash 3.2 でも動くように、連想配列・mapfile・${var,,} は使わない。
@@ -72,26 +72,6 @@ isac_report_save_turn() {
     return 0
 }
 
-# 標準入力の JSON オブジェクト（索引に出た理由）を turns/<印>.reasons.json に書く。形に合わない印・オブジェクトでない入力は書かない
-isac_report_save_reasons() {
-    local turn="${1:-}" d
-    [[ "${turn}" =~ ${_ISAC_REPORT_TURN_RE} ]] || return 0
-    d="$(isac_report_dir)/turns"
-    (
-        umask 077
-        mkdir -p "${d}" 2>/dev/null || exit 0
-        # 置き換える先がディレクトリだと mv がその中へ入れてしまうので、先に断る
-        if [ ! -d "${d}/${turn}.reasons.json" ] \
-            && jq -c -e 'select(type == "object")' > "${d}/${turn}.reasons.json.tmp" 2>/dev/null \
-            && mv -f "${d}/${turn}.reasons.json.tmp" "${d}/${turn}.reasons.json" 2>/dev/null; then
-            exit 0
-        fi
-        rm -f "${d}/${turn}.reasons.json.tmp"
-        exit 0
-    ) 2>/dev/null || true
-    return 0
-}
-
 # そのセッションの最新の印を消す
 isac_report_clear_latest() {
     local sid="${1:-}"
@@ -131,6 +111,25 @@ isac_report_is_find() {
 # その印で find を済ませていれば 0
 isac_report_found() {
     _isac_report_turn_test "${1:-}" '(.scenes | type) == "array"'
+}
+
+# 記憶を出せずに検査から外した印（find で引く印で、isac_report_exempt の後。報告が無い）なら 0
+isac_report_is_exempt() {
+    local d
+    isac_report_is_find "${1:-}" || return 1
+    d="$(isac_report_dir)/turns"
+    [ -e "${d}/$1.done" ] && [ -e "${d}/$1.rejected" ] && [ ! -e "${d}/$1.report.json" ]
+}
+
+# find の呼び方を出す（on-prompt.sh・Stop のフック・isac-memory-report が使う）。$1: 印（分からなければ <印>）
+isac_report_find_usage() {
+    echo "isac-memory-report find --turn ${1:-<印>} --scene <場面,…> '<これからする作業を 1〜2 行で>'"
+    echo "（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）"
+}
+
+# 要確認の記憶の確かめ方を出す（on-prompt.sh と isac-memory-report が使う）
+isac_report_review_howto() {
+    echo "（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）"
 }
 
 # turns/<印>.json（$1）が jq の条件（$2）に合えば 0、合わない・無い・読めないなら 1

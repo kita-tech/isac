@@ -8,13 +8,14 @@
 #   3. 現在のプロジェクトID
 #
 # 記憶の報告の決まり（注入の形が index で、Memory Service につながるときだけ出す）:
-#   索引で見せた記憶の取捨選択を isac-memory-report で報告する決まり（鉄則・順番・言い訳と現実の表・赤信号）。
+#   場面を選んで記憶の見出しを出し（isac-memory-report find）、どれを読んだかを報告する決まり（鉄則・順番・場面・言い訳と現実の表・赤信号）。
 #   注入の形は on-prompt.sh と同じ isac_context_mode（_memory_report.sh）で決める。summary のとき（設定した・プロジェクトが
-#   索引の用意をしていない）・Memory Service につながらないときは出さない（on-prompt.sh が索引を出さないため）
+#   索引の用意をしていない）・Memory Service につながらないときは出さない（on-prompt.sh が案内を出さないため）
 #
 # あと片付け（表示はしない）:
 #   - 入力（stdin の JSON）の source が compact・clear・startup のとき、そのセッションの「注入済みの記憶の覚え書き」
-#     （~/.isac/state/context-injected/<session_id>。on-prompt.sh が書く）を消して、数え直す。resume は消さない
+#     （~/.isac/state/context-injected/<session_id>。on-prompt.sh が書く）と「見出しを出した記憶の覚え書き」
+#     （~/.isac/state/memory-seen/<session_id>。isac-memory-report find が書く）を消して、数え直す。resume は消さない
 #   - 最後に書き換えてから 7 日を超えた覚え書きを消す（find -mtime +7。実際には 8 日以上たったもの）
 #   - 記憶の報告の状態（~/.isac/state/memory-report/。on-prompt.sh・isac-memory-report・on-stop-memory-report.sh が書く）も、
 #     同じく 7 日を超えたものを消す
@@ -72,10 +73,14 @@ INPUT=""
 SESSION_ID=$(printf '%s\n' "${INPUT}" | jq -r '.session_id // ""' 2>/dev/null || true)
 SESSION_SOURCE=$(printf '%s\n' "${INPUT}" | jq -r '.source // ""' 2>/dev/null || true)
 case "${SESSION_SOURCE}" in
-    compact|clear|startup) isac_injected_reset "${SESSION_ID}" || true ;;
+    compact|clear|startup)
+        isac_injected_reset "${SESSION_ID}" || true
+        # isac_seen_* は、古い _memory_report.sh には無い（無ければ何もしない）
+        isac_seen_reset "${SESSION_ID}" 2>/dev/null || true ;;
 esac
 isac_injected_prune || true
 isac_report_prune || true
+isac_seen_prune 2>/dev/null || true
 
 # グローバル設定からMemory URLを取得
 if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; then
@@ -262,14 +267,19 @@ if [ "${MEMORY_STATUS}" = "ok" ] && [ "${ISAC_SKIP_BACKUP:-}" != "1" ]; then
 fi
 
 # ========================================
-# 6. 記憶の索引の決まり（注入の形が index で、Memory Service につながるときだけ）
+# 6. 記憶の報告の決まり（注入の形が index で、Memory Service につながるときだけ）
 #    発言ごとの注入（on-prompt.sh）は鉄則の 1 行と呼び方だけにして小さく保ち、長い決まりはセッションの始めに 1 回だけ出す
 #    （startup・resume・compact・clear のどれでも出る）。文面は claude -p で確かめて決めた
-#    （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「書き方の確かめ方」の結果）
+#    （docs/superpowers/specs/2026-12-11-memory-scene-selection-design.md「考えた方法と試験の結果」）
 # ========================================
 #    注入の形は on-prompt.sh と同じ isac_context_mode で決める（プロジェクトが索引の用意をしていなければ summary）
 isac_context_mode
 CONTEXT_MODE="${ISAC_CONTEXT_MODE_RESOLVED:-summary}"
+# find の関数が無い古い _memory_report.sh では、on-prompt.sh も案内を出さない
+if [ "${CONTEXT_MODE}" = "index" ] && ! declare -F isac_report_is_find > /dev/null; then
+    CONTEXT_MODE="summary"
+    ISAC_CONTEXT_MODE_REASON="old_memory_report_lib"
+fi
 if [ "${CONTEXT_MODE}" != "index" ] && [ "${ISAC_CONTEXT_MODE_REASON:-}" != "configured" ]; then
     isac_log "on-session-start" "MODE summary reason=${ISAC_CONTEXT_MODE_REASON:-unknown}"
 fi
@@ -277,37 +287,42 @@ fi
 print_report_rules() {
     cat <<'RULES'
 
-## 📇 ISAC: 記憶の索引と報告の決まり
-発言ごとに「📇 記憶の索引」（今の発言に関係しうる記憶の見出しと ID）と、その発言の印（--turn の値）が出ることがある。出た発言では、次の鉄則を守る。
+## 📇 ISAC: 記憶の報告の決まり
+発言ごとに、その発言の印が出る。出た発言では、次の鉄則を守る。
 
 ```
-索引が出た発言では、isac-memory-report を呼ぶまで、返答も作業も始めない
+場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない
 ```
 
-順番: ① 見出しを見て要りそうな記憶を選ぶ → ② 選んだ記憶は索引の下の isac-curl で全文を読む（索引の URL に ?turn=<印> があれば付けたまま）
-→ ③ isac-memory-report --turn <印> で、索引の ID をすべて use・skip・unread のどれか 1 つに入れて呼ぶ（ok と出れば済み）→ ④ 返答・作業を始める
+順番: ① 発言を受けてこれからする作業を 1〜2 行にまとめ、これから通りそうな場面をすべて選ぶ（何個でもよい。無ければ none）
+→ ② isac-memory-report find --turn <印> --scene <場面,…> '<作業>' を呼ぶ。関係する記憶の見出しと ID が出る（' と改行は書かない）
+→ ③ 今の作業のやり方や判断が変わりそうな記憶は全文を見て（話題が近いだけなら読まない）、どの記憶を読んだかを isac-memory-report --turn <印> で報告する（ok と出れば済み）
+→ ④ 返答・作業を始める
 
-- use=読んで使った・skip=読んだが使わなかった・unread=見出しだけで外した
-- 要る記憶が 1 つも無くても呼ぶ（全部 unread）。報告は、記憶がどれだけ役に立っているかを数えるためにある
-- 呼ぶのはツールの 1 行だけ。返答の文に報告を書かない。誤りが出たら、メッセージのとおり直して呼び直す
-- 印は発言ごとに変わる。その発言の索引に書いてある印を使う
-- 呼ばずに終えると、Stop のフックに止められて書き足すことになる（「後付け」として数えられ、失敗の扱い）
+場面:
+- design: 方針を決める、案を比べる、仕様を相談する、設計書や計画を書く
+- build: コード・フック・スキル・文書を書く、直す
+- test: テストを書く・流す、効果を測る
+- review: コミット、PR を作る、コードレビュー、CI
+- release: マージ後の後片付け、デプロイ、更新の配布、データの移行
+- investigate: 原因や現状を調べる、ログ・データ・記憶を見る、集計する
+- operate: サーバーや画面の起動・停止、ブラウザや外部サービスの操作、環境の準備
 
-### 言い訳と現実
+- use=全文を読んで使う・skip=全文を読んだが使わない・unread rest=残りは見出しだけで外した
+- 読んだ記憶が 1 つも無くても報告する（unread rest）。none と、記憶が 0 件・出せなかったときは、報告も要らない
+- 前に読んだ記憶は、読み直さずに use と報告してよい。作業の途中で場面が変わったら、同じ印でもう一度 find を呼んでよい
+- 返答の文に報告を書かない。誤りが出たら、メッセージのとおり直して呼び直す
+- 呼ばずに終えると、Stop のフックに止められて書き足すことになる（失敗の扱い）
+- 背景の完了通知など、印の出ない発言では何もしなくてよい
 
 | 言い訳 | 現実 |
 |---|---|
-| 「作業の指示だから、まず git やファイルを見てから」 | 作業の最初の 1 手より前に呼ぶ。後に回した発言だけが報告を落としている |
-| 「索引の記憶は今の依頼と関係ない」 | 関係ないと見たこと自体が報告の中身。全部 unread で 1 回呼べば済む |
-| 「作業が止まった・質問を返すだけの発言だから」 | 返答の中身に関係なく、索引が出た発言は呼ぶ。確認を返す発言でも同じ |
-| 「先に答えて、最後に報告する」 | 鉄則は「呼ぶまで始めない」。最後に回すと忘れ、止められて後付けになる |
+| 「作業の指示だから、まず git やファイルを見てから」 | 作業の最初の 1 手より前に報告する |
+| 「ただの質問・相談だから」 | 質問でも作業でも同じ。人の発言では毎回する |
+| 「続きの作業だから、場面は前と同じ」 | 前に出した見出しは出ないので、軽い。毎回呼ぶ |
+| 「先に答えて、最後に報告する」 | 鉄則は「報告するまで始めない」 |
 
-### 赤信号（どれかに気づいたら、その場で isac-memory-report を呼ぶ）
-
-- 索引が出ているのに、最初のツールが isac-memory-report でも、索引の記憶の全文の読み取り（isac-curl）でもない
-- git・テスト・ファイルの読み取りなど、作業のコマンドから始めようとしている
-- 許可されない・情報が足りないなどで作業が止まり、そのまま返答を書こうとしている
-- 「この発言は軽い・続きの作業だから」で報告を省こうとしている
+赤信号（気づいたら、その場で find を呼ぶ）: 印が出ているのに、最初のツールが isac-memory-report でない／情報が足りないなどで作業が止まり、報告せずに返答を書こうとしている
 RULES
 }
 
