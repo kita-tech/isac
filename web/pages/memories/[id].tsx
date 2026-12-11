@@ -3,6 +3,7 @@ import * as React from 'react';
 import { useParams } from '@void/react';
 import { AppShell, useSession } from '@/components/app-shell';
 import { MemoryAdminActions } from '@/components/memory-admin-actions';
+import { SceneList } from '@/components/scene-list';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -110,6 +111,7 @@ function MemoryDetail({ id }: { id: string }) {
                 ['スコープ', labelOf(SCOPE_LABELS, memory.scope)],
                 ['スコープの ID', memory.scope_id ?? '—'],
                 ['種類', labelOf(TYPE_LABELS, memory.type)],
+                ['場面', <SceneList memory={memory} blank="—" />],
                 ['カテゴリ', memory.category ?? '—'],
                 [
                   'タグ',

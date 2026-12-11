@@ -192,6 +192,46 @@ test('boss がユーザーを作るとキーが一度だけ出て、そのキー
   await frank.context.close();
 });
 
+test('一覧に場面が出て、場面で絞れる。カテゴリとタグは一覧に出ず、詳細に出る', async ({ browser }) => {
+  // ほかのテストの件数に混ざらないよう、専用のプロジェクトに置く
+  const id = await storeMemory('p-scenes', '場面が 2 つの記憶', { scenes: ['design', 'operate'] });
+  await storeMemory('p-scenes', '場面を付け忘れた記憶');
+  const provisionalId = await storeMemory('p-scenes', '途中の記憶', { provisional: true, session_id: 'e2e-scenes' });
+  await storeMemory('p-scenes', '場面の要らないやること', { type: 'todo' });
+
+  const { context, page } = await loggedInPage(browser, KEYS.boss, '/?project=p-scenes');
+  await waitForList(page);
+  expect(await page.locator('thead th').allTextContents()).toEqual(['作成日時', '種類', 'スコープ', '内容', '場面']);
+  const cell = (text: string) => rowWith(page, text).getByTestId('scenes');
+  await expect(cell('場面が 2 つの記憶').locator('[data-slot=badge]')).toHaveText(['設計', '起動と操作']);
+  await expect(cell('場面を付け忘れた記憶')).toHaveText('なし');
+  await expect(cell('途中の記憶')).toHaveText('');
+  await expect(rowWith(page, '途中の記憶').locator('[data-slot=badge]')).toHaveText(['暫定']);
+  await expect(cell('場面の要らないやること')).toHaveText('');
+  await expect(page.getByLabel('カテゴリ')).toHaveCount(0);
+  await expect(page.getByLabel('タグ', { exact: true })).toHaveCount(0);
+
+  await page.getByLabel('場面').selectOption({ label: '設計' });
+  await page.getByRole('button', { name: '絞り込む' }).click();
+  await page.waitForURL((u) => u.searchParams.get('scene') === 'design');
+  await expect(page.getByTestId('list-count')).toContainText('1 件中');
+  await expect(rowWith(page, '場面が 2 つの記憶')).toHaveCount(1);
+
+  await page.getByLabel('場面').selectOption({ label: 'なし（付け忘れ）' });
+  await page.getByRole('button', { name: '絞り込む' }).click();
+  await page.waitForURL((u) => u.searchParams.get('scene') === 'none');
+  await expect(page.getByTestId('list-count')).toContainText('1 件中');
+  await expect(rowWith(page, '場面を付け忘れた記憶')).toHaveCount(1);
+
+  await page.goto(`/memories/${encodeURIComponent(id)}`);
+  await expect(page.getByTestId('scenes').locator('[data-slot=badge]')).toHaveText(['設計', '起動と操作']);
+  await expect(page.getByText('カテゴリ', { exact: true })).toBeVisible();
+  await expect(page.getByText('タグ', { exact: true })).toBeVisible();
+  await page.goto(`/memories/${encodeURIComponent(provisionalId)}`);
+  await expect(page.getByTestId('scenes')).toHaveText('—');
+  await context.close();
+});
+
 test('boss が記憶を廃止すると alice の一覧から消え、『廃止済みを含む』で出る', async ({ browser }) => {
   const content = '廃止のテスト用の記憶（p1）';
   const id = await storeMemory('p1', content);

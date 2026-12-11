@@ -17,6 +17,8 @@ export type Memory = {
   metadata: Record<string, unknown>;
   category: string | null;
   tags: string[];
+  /** 要る場面（無ければ空） */
+  scenes: string[];
   created_by: string | null;
   created_at: string;
   expires_at: string | null;
