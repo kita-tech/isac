@@ -114,8 +114,9 @@ FINDINGS = '```json\n[{"file": "a.py", "line": 1, "summary": "s", "failure_scena
 SUMMARY = "レビュー結果は上の 7 件です"
 
 
-def hook_context(pr=7):
-    return {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [f"[ISAC-PR-REVIEW-HOOK {pr}]\n厳守: …"]}}
+def hook_context(pr=7, end=True):
+    text = f"[ISAC-PR-REVIEW-HOOK {pr}]\n厳守: …" + (f"\n[ISAC-PR-REVIEW-HOOK {pr} END]" if end else "")
+    return {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [text]}}
 
 
 def said(text):
@@ -127,14 +128,18 @@ def bash_use(tool_id, command):
     return {"type": "assistant", "session_id": "sid-1", "message": {"content": [use]}}
 
 
+def finding(name):
+    return json.dumps([{"file": name, "failure_scenario": "f"}])
+
+
 def bash_result(tool_id, output):
     res = {"type": "tool_result", "tool_use_id": tool_id, "content": output}
     return {"type": "user", "session_id": "sid-1", "message": {"content": [res]}}
 
 
 def result(text=SUMMARY, denied=()):
-    denials = [{"tool_input": {"command": c}} for c in denied]
-    return {"type": "result", "session_id": "sid-1", "result": text, "permission_denials": denials}
+    denials = [{"tool_use_id": i, "tool_input": {"command": c}} for i, c in denied]
+    return {"type": "result", "subtype": "success", "is_error": False, "session_id": "sid-1", "result": text, "permission_denials": denials}
 
 
 def lines(items):
@@ -217,7 +222,7 @@ def test_truncated_last_line_keeps_the_rest(tmp_path):
 
 
 def test_denied_is_separate(tmp_path):
-    log = [bash_use("t1", "ls"), bash_result("t1", "x"), bash_use("t2", "pip install y"), result(denied=["pip install y"])]
+    log = [bash_use("t1", "ls"), bash_result("t1", "x"), bash_use("t2", "pip install y"), result(denied=[("t2", "pip install y")])]
     _, text = collect(tmp_path, log, [hook_context(), said(FINDINGS)])
     ran, denied = text.split("## 権限で拒否されたコマンド")
     assert "$ ls" in ran and "pip install y" not in ran and "$ pip install y" in denied
@@ -234,3 +239,79 @@ def test_default_projects_dir_follows_config_dir(tmp_path, M, monkeypatch):
     assert M.default_projects_dir() == tmp_path / "projects"
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
     assert M.default_projects_dir() == Path.home() / ".claude" / "projects"
+
+
+def test_reading_is_not_execution(M):
+    c = M.build_context(7, True, "/tmp/w")
+    assert "読むだけの確認は「実行」に数えず" in c and "未実行: 読解のみ" in c
+
+
+def test_context_ends_with_end_marker(M):
+    for e in (True, False):
+        assert M.build_context(7, e, "/tmp/w", "E").endswith(M.end_marker(7))
+
+
+def test_truncated_context_is_not_delivered(tmp_path):
+    line, _ = collect(tmp_path, [result()], [hook_context(end=False), said(FINDINGS)])
+    assert line.startswith("delivery=not_delivered")
+
+
+def test_lone_surrogate_does_not_lose_findings(tmp_path):
+    log = lines([bash_use("t1", "ls")]) + '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a\\ud83d"}]}}\n' + lines([result()])
+    line, text = collect(tmp_path, log, [hook_context(), said(FINDINGS)])
+    assert line == "delivery=delivered findings=subagent" and text.startswith(FINDINGS) and "$ ls" in text
+
+
+def test_prose_mentioning_the_key_is_not_findings(tmp_path):
+    records = [hook_context(), said(FINDINGS), said('すべての指摘に "failure_scenario" を付けました')]
+    _, text = collect(tmp_path, [result()], records)
+    assert text.startswith(FINDINGS)
+
+
+def test_empty_array_with_a_comment_replaces_candidates(tmp_path):
+    line, text = collect(tmp_path, [result()], [hook_context(), said(FINDINGS), said("残りません。\n```json\n[]\n```")])
+    assert line.endswith("findings=subagent") and "a.py" not in text.split("## /code-review が実行した")[0]
+
+
+def test_bare_json_array(tmp_path):
+    line, text = collect(tmp_path, [result()], [hook_context(), said(finding("x.py"))])
+    assert line.endswith("findings=subagent") and "x.py" in text
+
+
+def test_code_fence_inside_a_finding(tmp_path):
+    body = "```json\n" + json.dumps([{"file": "z.py", "failure_scenario": "a\n```\nb\n```"}]) + "\n```"
+    line, text = collect(tmp_path, [result()], [hook_context(), said(body)])
+    assert line.endswith("findings=subagent") and "z.py" in text
+
+
+def test_findings_of_all_subagents_are_kept(tmp_path):
+    for agents in (["x.py", "y.py"], ["y.py", "x.py"]):
+        _, text = collect(tmp_path, [result()], *[[hook_context(), said(finding(a))] for a in agents])
+        assert "x.py" in text and "y.py" in text
+    _, text = collect(tmp_path, [result()], [hook_context(), said(finding("x.py"))], [hook_context(), said("[]")])
+    assert "x.py" in text
+
+
+@pytest.mark.parametrize("last", [
+    {"type": "result", "session_id": "sid-1", "subtype": "success", "is_error": True, "result": "API Error: 529"},
+    {"type": "result", "session_id": "sid-1", "subtype": "error_max_turns", "is_error": False},
+    None,
+])
+def test_failed_run_is_not_success(tmp_path, last):
+    log = [bash_use("t1", "ls")] + ([last] if last else [])
+    line, text = collect(tmp_path, log, [hook_context(), said(FINDINGS)])
+    assert line == "delivery=delivered findings=failed"
+    assert text.startswith("⚠️ /code-review は途中で失敗した") and FINDINGS in text
+
+
+def test_failed_run_without_findings(tmp_path):
+    last = {"type": "result", "session_id": "sid-1", "subtype": "success", "is_error": True, "result": "API Error: 529"}
+    line, text = collect(tmp_path, [last])
+    assert line == "delivery=unknown findings=none" and "API Error: 529" in text
+
+
+def test_same_command_denied_then_allowed(tmp_path):
+    log = [bash_use("t1", "run a"), bash_use("t2", "run a"), bash_result("t2", "OK-2"), result(denied=[("t1", "run a")])]
+    _, text = collect(tmp_path, log, [hook_context(), said(FINDINGS)])
+    ran, denied = text.split("## 権限で拒否されたコマンド")
+    assert "$ run a\nOK-2" in ran and ran.count("$ run a") == 1 and "$ run a" in denied

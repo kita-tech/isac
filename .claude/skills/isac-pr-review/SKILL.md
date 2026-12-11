@@ -216,9 +216,10 @@ mkdir -p /tmp/isac-pr-review-<PR番号>-work
 ```bash
 python3 "<このスキルの Base directory>/code_review_hook.py" prepare --pr <PR番号> <--exec | --no-exec> \
   --work-dir /tmp/isac-pr-review-<PR番号>-work --out /tmp/isac-pr-review-<PR番号>-hook \
-  --env-file /tmp/isac-pr-review-<PR番号>-env.txt
+  <実行ありで、今回このレビューのために環境を用意したときだけ: --env-file /tmp/isac-pr-review-<PR番号>-env.txt>
 ```
 
+前回の中断で残った `-env.txt` を渡さない（今回用意していない環境の説明が届いてしまう）。環境の説明は短く書く（指示の全体が長いと Claude Code が途中で切り、`delivery=not_delivered` になる）。
 失敗したら（終了コードが 0 でない）、`/code-review` を起動せず、エラーを直してやり直す。
 
 ```bash
@@ -267,7 +268,8 @@ cd /tmp/isac-pr-review-<PR番号> && claude -p "/code-review high <PR番号>" \
 
   標準出力の 1 行を、手順6で使う（例: `delivery=delivered findings=subagent`）。
   - `delivery`: 指示がサブエージェントに届いたか。`delivered` 以外（`not_delivered`・`unknown`）は、届いたと見なさない。自動ではやり直さない
-  - `findings`: 指摘の取り出し元。`result` は要約だけかもしれないので、ログの assistant のテキストも見る。`none` は失敗（次の項目）
+  - `findings`: 指摘の取り出し元。`result` は要約だけかもしれないので、ログの assistant のテキストも見る。`none` は失敗（次の項目）。
+    `failed` は、指摘を書いた後に途中で失敗した（確定前の候補かもしれない）。バグの表には載せるが、ヘッダーに「⚠️ 行単位のバグ探し（/code-review）は途中で失敗」と書く
 - `/code-review` が使えない・失敗した場合は、その旨をユーザーに伝えたうえで手順5に進む（`known_findings_path` を渡さない）。
   このときレポートには **「行単位のバグ探しは未実施」と必ず明記する**（レンズはバグ探しを主目的にしていないため）。
 
@@ -314,7 +316,8 @@ cd /tmp/isac-pr-review-<PR番号> && claude -p "/code-review high <PR番号>" \
   「重要度: 要修正＝この PR が持ち込んだバグ ／ 要確認＝この PR より前からあるバグ ／ 軽微＝直すと良い小さな点。由来: この PR ／ 既存（この PR より前から）」
   `--bilingual` の英語版では、重要度を Must fix / Check / Minor、由来を This PR / Pre-existing と書く。
 - **バグの表の「検証」列**は、指摘の失敗シナリオの末尾にある「実行:」「未実行:」と、手順4の「実行したコマンド」を照らして書く。
-  - `✅実行`: 「実行:」があり、実行したコマンドに対応するものがある（自己申告だけでは付けない）
+  - `✅実行`: 「実行:」があり、実行したコマンドに対応するもの（コードやテストを実際に動かしたもの）がある（自己申告だけでは付けない）
+  - `⚠️未実行（読解のみ）`: 「実行:」とあっても、対応するコマンドが grep・cat・git show などの読み取りや検索だけ
   - `⚠️未実行（理由）`: 「未実行:」がある（理由をそのまま書く）、どちらも書かれていない（理由は「記載なし」）、「実行:」とあるのに対応するコマンドが無い（理由は「実行の記録なし」）
   - 実行なし（fork・`--no-exec`）のときは、全件 `⚠️未実行（実行なしのレビュー）`
   - 再現の結果が主張と食い違っていても、指摘は消さずに、食い違いを指摘内容に書く。失敗シナリオの欄には「実行:」「未実行:」の文も残す

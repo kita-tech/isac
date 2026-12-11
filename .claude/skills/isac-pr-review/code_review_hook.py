@@ -39,6 +39,7 @@ ENV_RULES = (
 REPRODUCE = (
     "重複をまとめた後、報告の前に、実行で確かめられる指摘は最小の再現を動かす。",
     "候補を落とすための検証ではないので、再現できなくても指摘は残す。",
+    "grep・cat・git show などの読むだけの確認は「実行」に数えず、「未実行: 読解のみ（理由）」と書く。",
     "failure_scenario の末尾に「実行: <コマンドと結果の要点>」か「未実行: <理由>」を書く。",
 )
 
@@ -46,6 +47,11 @@ REPRODUCE = (
 def marker(pr: int) -> str:
     """指示が届いたかを、後で記録から見分けるための目印。"""
     return f"[ISAC-PR-REVIEW-HOOK {pr}]"
+
+
+def end_marker(pr: int) -> str:
+    """指示の終わりの目印。長い指示は Claude Code が途中で切るので、最後まで届いたかをこれで見分ける。"""
+    return f"[ISAC-PR-REVIEW-HOOK {pr} END]"
 
 
 def build_rules(allow_exec: bool, work_dir: str) -> str:
@@ -62,6 +68,7 @@ def build_context(pr: int, allow_exec: bool, work_dir: str, env_text: str = "") 
         if env_text.strip():
             parts += [f"{ENV_HEAD} {env_text.strip()}", "".join(ENV_RULES)]
         parts.append("".join(REPRODUCE))
+    parts.append(end_marker(pr))
     return "\n".join(parts)
 
 
@@ -137,31 +144,48 @@ def subagent_records(log: list[dict[str, Any]], projects_dir: Path) -> list[Path
 
 
 def delivery_status(records: list[Path], pr: int) -> str:
-    """指示が、動いたサブエージェントのすべてに届いたか（delivered・not_delivered・unknown）。"""
+    """指示が、動いたサブエージェントのすべてに最後まで届いたか（delivered・not_delivered・unknown）。"""
     if not records:
         return "unknown"
     for path in records:
-        contexts = [r["attachment"] for r in read_jsonl(path) if r.get("type") == "attachment" and isinstance(r.get("attachment"), dict)]
-        if not any(a.get("type") == "hook_additional_context" and marker(pr) in str(a.get("content")) for a in contexts):
+        attached = [r["attachment"] for r in read_jsonl(path) if r.get("type") == "attachment" and isinstance(r.get("attachment"), dict)]
+        contexts = [str(a.get("content")) for a in attached if a.get("type") == "hook_additional_context"]
+        if not any(marker(pr) in c and end_marker(pr) in c for c in contexts):
             return "not_delivered"
     return "delivered"
 
 
-def findings_text(records: list[Path]) -> str | None:
-    """サブエージェントの記録から、指摘の本文（JSON の配列を書いた最後の発言）を取る。"""
-    found = None
-    for path in records:
-        for row in read_jsonl(path):
-            if row.get("type") != "assistant":
-                continue
-            for b in blocks(row):
-                text = b.get("text")
-                if b.get("type") != "text" or not isinstance(text, str):
-                    continue
-                empty = re.fullmatch(r"\s*(?:```(?:json)?)?\s*\[\s*\]\s*(?:```)?\s*", text)
-                if '"failure_scenario"' in text or empty:
-                    found = text
+def findings_array(text: str) -> list[Any] | None:
+    """発言の中から、指摘の JSON の配列（空を含む）のうち最後のものを読む。無ければ None。"""
+    found, end = None, 0
+    for m in re.finditer(r"^[ \t]*(?=\[)", text, re.MULTILINE):
+        if m.end() < end:
+            continue  # 読み終えた配列の内側
+        try:
+            value, end = json.JSONDecoder(strict=False).raw_decode(text, m.end())
+        except ValueError:
+            continue
+        if isinstance(value, list) and all(isinstance(v, dict) and "failure_scenario" in v for v in value):
+            found = value
     return found
+
+
+def findings_text(records: list[Path]) -> str | None:
+    """サブエージェントごとに、指摘の配列を書いた最後の発言を取る。空の配列で、別のサブエージェントの指摘を消さない。"""
+    empty: list[str] = []
+    filled: list[str] = []
+    for path in records:
+        last: tuple[list[Any], str] | None = None
+        for row in read_jsonl(path):
+            for b in blocks(row) if row.get("type") == "assistant" else []:
+                text = b.get("text")
+                if b.get("type") == "text" and isinstance(text, str):
+                    array = findings_array(text)
+                    if array is not None:
+                        last = (array, text)
+        if last:
+            (filled if last[0] else empty).append(last[1])
+    return "\n\n".join(filled or empty[:1]) or None
 
 
 def commands_text(log: list[dict[str, Any]]) -> str:
@@ -169,6 +193,7 @@ def commands_text(log: list[dict[str, Any]]) -> str:
     uses: dict[str, str] = {}
     outputs: dict[str, str] = {}
     denied: list[str] = []
+    denied_ids: set[str] = set()
     for row in log:
         for b in blocks(row):
             if b.get("type") == "tool_use" and b.get("name") == "Bash" and isinstance(b.get("input"), dict):
@@ -180,9 +205,10 @@ def commands_text(log: list[dict[str, Any]]) -> str:
                 tool_input = d.get("tool_input") if isinstance(d, dict) else None
                 if isinstance(tool_input, dict) and tool_input.get("command"):
                     denied.append(str(tool_input["command"]))
+                    denied_ids.add(str(d.get("tool_use_id")))
     text = "\n\n## /code-review が実行したコマンド（レンズは同じ確認を繰り返さず、結果を根拠に使ってよい）\n"
     for key, command in uses.items():
-        if command not in denied:
+        if key not in denied_ids:
             text += f"\n$ {command[:MAX_TEXT]}\n{outputs.get(key, '')[:MAX_TEXT]}\n"
     if denied:
         text += "\n## 権限で拒否されたコマンド\n" + "\n".join(f"$ {c[:MAX_TEXT]}" for c in denied) + "\n"
@@ -194,11 +220,17 @@ def collect(args: argparse.Namespace) -> int:
     log = read_jsonl(Path(args.log))
     records = subagent_records(log, Path(args.projects_dir) if args.projects_dir else default_projects_dir())
     findings, source = findings_text(records), "subagent"
+    last = next((r for r in reversed(log) if r.get("type") == "result"), None)
+    failed = last is None or bool(last.get("is_error")) or last.get("subtype", "success") != "success"
     if findings is None:
         results = [r["result"] for r in log if r.get("type") == "result" and isinstance(r.get("result"), str) and r["result"]]
-        source = "result" if results else "none"
+        source = "result" if results and not failed else "none"
         findings = "⚠️ 指摘の本文をサブエージェントの記録から取れなかった。\n\n" + (results[-1] if results else "")
-    Path(args.out).write_text(findings + commands_text(log), encoding="utf-8")
+    elif failed:
+        source = "failed"
+        findings = "⚠️ /code-review は途中で失敗した。次の指摘は確定前かもしれない。\n\n" + findings
+    # ログに片割れのサロゲート文字（切られた絵文字）があっても、指摘を失わない
+    Path(args.out).write_text(findings + commands_text(log), encoding="utf-8", errors="replace")
     print(f"delivery={delivery_status(records, args.pr)} findings={source}")
     return 0
 
