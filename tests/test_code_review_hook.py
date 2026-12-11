@@ -106,3 +106,131 @@ def test_bad_input(tmp_path, args):
     out = tmp_path / "o"
     r = cli("prepare", *args, "--work-dir", "/tmp/w", "--out", str(out))
     assert r.returncode != 0 and "Traceback" not in r.stderr and not out.exists()
+
+
+# ---------- collect ----------
+
+FINDINGS = '```json\n[{"file": "a.py", "line": 1, "summary": "s", "failure_scenario": "f。実行: bash run_tests.sh a.mjs → 1", "severity": "nit"}]\n```'
+SUMMARY = "レビュー結果は上の 7 件です"
+
+
+def hook_context(pr=7):
+    return {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [f"[ISAC-PR-REVIEW-HOOK {pr}]\n厳守: …"]}}
+
+
+def said(text):
+    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+
+
+def bash_use(tool_id, command):
+    use = {"type": "tool_use", "id": tool_id, "name": "Bash", "input": {"command": command}}
+    return {"type": "assistant", "session_id": "sid-1", "message": {"content": [use]}}
+
+
+def bash_result(tool_id, output):
+    res = {"type": "tool_result", "tool_use_id": tool_id, "content": output}
+    return {"type": "user", "session_id": "sid-1", "message": {"content": [res]}}
+
+
+def result(text=SUMMARY, denied=()):
+    denials = [{"tool_input": {"command": c}} for c in denied]
+    return {"type": "result", "session_id": "sid-1", "result": text, "permission_denials": denials}
+
+
+def lines(items):
+    return "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items)
+
+
+def collect(tmp_path, log, *records):
+    """ログ（文字列か行のリスト）とサブエージェントごとの記録から collect を動かし、(出力の行, ファイルの本文) を返す。"""
+    logfile, out, projects = tmp_path / "log.jsonl", tmp_path / "out.txt", tmp_path / "projects"
+    logfile.write_text(log if isinstance(log, str) else lines(log), encoding="utf-8")
+    sub = projects / "-some-project" / "sid-1" / "subagents"
+    for i, items in enumerate(records):
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / f"agent-{i}.jsonl").write_text(lines(items), encoding="utf-8")
+    r = cli("collect", "--pr", "7", "--log", str(logfile), "--out", str(out), "--projects-dir", str(projects))
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip(), out.read_text(encoding="utf-8")
+
+
+def test_findings_come_from_subagent_not_result(tmp_path):
+    log = [bash_use("t1", "bash run_tests.sh a.mjs"), bash_result("t1", "OUTPUT-1"), result()]
+    line, text = collect(tmp_path, log, [hook_context(), said(FINDINGS)])
+    assert line == "delivery=delivered findings=subagent"
+    assert text.startswith(FINDINGS) and SUMMARY not in text
+    assert "$ bash run_tests.sh a.mjs\nOUTPUT-1" in text and "⚠️" not in text
+
+
+def test_last_findings_win(tmp_path):
+    records = [hook_context(), said("failure_scenario の書き方を考える"), said(FINDINGS), said("failure_scenario を書き終えた")]
+    line, text = collect(tmp_path, [result()], records)
+    assert line.endswith("findings=subagent") and text.startswith(FINDINGS)
+
+
+def test_empty_findings_array_is_a_result(tmp_path):
+    line, text = collect(tmp_path, [result()], [hook_context(), said("```json\n[]\n```")])
+    assert line == "delivery=delivered findings=subagent" and text.startswith("```json\n[]\n```")
+
+
+def test_marker_elsewhere_is_not_delivered(tmp_path):
+    other = {"type": "attachment", "attachment": {"type": "prompt_snapshot", "systemPrompt": ["[ISAC-PR-REVIEW-HOOK 7]"]}}
+    line, _ = collect(tmp_path, [result()], [other, said(FINDINGS)])
+    assert line == "delivery=not_delivered findings=subagent"
+
+
+@pytest.mark.parametrize("pr", [8, 70, 77])
+def test_other_pr_marker_is_not_delivered(tmp_path, pr):
+    line, _ = collect(tmp_path, [result()], [hook_context(pr), said(FINDINGS)])
+    assert line.startswith("delivery=not_delivered")
+
+
+def test_every_subagent_must_have_it(tmp_path):
+    line, _ = collect(tmp_path, [result()], [hook_context(), said(FINDINGS)], [said("別の担当")])
+    assert line.startswith("delivery=not_delivered")
+
+
+def test_no_records_falls_back_to_result(tmp_path):
+    line, text = collect(tmp_path, [result("RESULT-TEXT")])
+    assert line == "delivery=unknown findings=result"
+    assert text.startswith("⚠️ 指摘の本文を") and "RESULT-TEXT" in text
+
+
+@pytest.mark.parametrize("log", [
+    "", "{壊れた\n", '{"type":"system"}\n', "[1]\n", '"x"\n', '{"session_id": 5}\n', '{"session_id": "../.."}\n',
+    '{"type":"assistant","message":{"content":[1,{"type":"tool_use","name":"Bash"}]}}\n',
+    '{"type":"result","result":null,"permission_denials":[1]}\n',
+])
+def test_broken_log(tmp_path, log):
+    line, _ = collect(tmp_path, log)
+    assert line == "delivery=unknown findings=none"
+
+
+def test_missing_log(tmp_path):
+    r = cli("collect", "--pr", "7", "--log", str(tmp_path / "no"), "--out", str(tmp_path / "o"), "--projects-dir", str(tmp_path))
+    assert r.returncode == 0 and r.stdout.strip() == "delivery=unknown findings=none"
+
+
+def test_truncated_last_line_keeps_the_rest(tmp_path):
+    line, _ = collect(tmp_path, lines([result()]) + '{"type": "resu', [hook_context(), said(FINDINGS)])
+    assert line == "delivery=delivered findings=subagent"
+
+
+def test_denied_is_separate(tmp_path):
+    log = [bash_use("t1", "ls"), bash_result("t1", "x"), bash_use("t2", "pip install y"), result(denied=["pip install y"])]
+    _, text = collect(tmp_path, log, [hook_context(), said(FINDINGS)])
+    ran, denied = text.split("## 権限で拒否されたコマンド")
+    assert "$ ls" in ran and "pip install y" not in ran and "$ pip install y" in denied
+
+
+def test_long_command_is_cut_at_1500(tmp_path):
+    log = [bash_use("t1", "a" * 1500 + "Z"), bash_result("t1", "b" * 1500 + "Y"), result()]
+    _, text = collect(tmp_path, log, [hook_context(), said(FINDINGS)])
+    assert "a" * 1500 in text and "b" * 1500 in text and "Z" not in text and "Y" not in text
+
+
+def test_default_projects_dir_follows_config_dir(tmp_path, M, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    assert M.default_projects_dir() == tmp_path / "projects"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert M.default_projects_dir() == Path.home() / ".claude" / "projects"
