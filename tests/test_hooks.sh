@@ -1818,6 +1818,23 @@ else
 fi
 assert_contains "$OUTPUT" "$IDX_HEAD" "索引: /context が遅くても案内（印）は出す"
 
+# テスト11c: 接続を受けたまま応答しない Memory Service でも、5 秒以内に終わる（索引・要約とも）
+SILENT_PORT="$TEST_DIR/silent-port"
+python3 -c 'import os, socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(16)
+open(sys.argv[1] + ".tmp", "w").write(str(s.getsockname()[1])); os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(120)' "$SILENT_PORT" > /dev/null 2>&1 &
+SILENT_PID=$!
+for _ in $(seq 1 50); do [ -s "$SILENT_PORT" ] && break; sleep 0.1; done
+for M in index summary; do
+    T0=$(date +%s%N)
+    OUTPUT=$(idx_run "idx-silent-$M" "MEMORY_SERVICE_URL=http://127.0.0.1:$(cat "$SILENT_PORT" 2>/dev/null) ISAC_CONTEXT_MODE=$M timeout 10"; echo "rc=$?")
+    MS=$(( ($(date +%s%N) - T0) / 1000000 ))
+    assert_equals "rc=0 fast" "$OUTPUT $([ "$MS" -lt 5000 ] && echo fast || echo "$MS ms")" "案内（$M）: Memory Service が応答しなくても、何も出さず 5 秒以内に終わる"
+done
+kill "$SILENT_PID" 2>/dev/null
+wait "$SILENT_PID" 2>/dev/null
+
 # テスト12: 索引は、プロジェクトが索引の用意をしているときだけ使う（Stop のフックの登録が .claude/settings.json か
 # settings.local.json に、isac-memory-report の許可がそのどちらかか本人の settings.json にある）。用意が無ければ summary と同じ
 # （isac update だけでフックが新しくなり、isac init を流し直していないプロジェクトで、毎回の許可の確認と報告の取りこぼしを防ぐ）
@@ -2422,9 +2439,32 @@ assert_equals '[{"memory_id":"m1","scenes":["design"]},{"memory_id":"m2","scenes
 assert_equals '["design","test"]' "$(us_last | jq -c '.turns[0].scenes')" "送信（場面）: 選んだ場面を送る"
 assert_equals "false false" "$(us_last | jq -r '.turns[0].items[0] | "\(has("layer")) \(has("terms"))"')" "送信（場面）: 理由は付けない"
 assert_equals "yes" "$(us_mark d1000001 sent)" "送信（場面）: 送った印を残す"
+# 前の発言で出した記憶（この印の ids に無い）を use・skip にした報告も、items に入れて送る
+us_reset
+us_find_turn d1000011 none design '[{"id":"m1","scenes":["design"]}]'
+us_fn isac_report_write d1000011 reported m1,old1 old2 ""
+us_fn isac_report_finalize us-s d1000011
+us_send > /dev/null
+assert_equals '[["m1","used"],["old1","used"],["old2","skipped"]] ["m1"]' "$(us_last | jq -r '.turns[0] | "\(.items | map([.memory_id, .outcome]) | sort) \(.matched | map(.memory_id))"')" "送信（場面）: 前の発言で出した記憶の use・skip も items に入れ、matched には入れない"
+# この発言で合った記憶が 0 件でも、前の記憶の use は送る
+us_reset
+us_find_turn d1000012 none design '[]'
+us_fn isac_report_write d1000012 reported old1 "" ""
+us_fn isac_report_finalize us-s d1000012
+us_send > /dev/null
+assert_equals '[["old1","used"]] []' "$(us_last | jq -r '.turns[0] | "\(.items | map([.memory_id, .outcome])) \(.matched)"')" "送信（場面）: 合った記憶が 0 件でも、前の発言で出した記憶の use を送る"
+# 古い形の印では、ids に無い ID は送らない（今までどおり）
+us_reset
+us_turn d1000013 none
+us_fn isac_report_write d1000013 reported m1,old1 "" ""
+us_fn isac_report_finalize us-s d1000013
+us_send > /dev/null
+assert_equals "m1 m2 m3" "$(us_last | jq -r '.turns[0].items | map(.memory_id) | join(" ")')" "送信（場面）: 古い形の印の items は、見せた ID だけ"
 # none・find を呼ばずに missing: 空でも送る（missing の数を数えるため）
 us_reset
-us_find_turn d1000002 reported "" "[]"
+us_find_turn d1000002 none "" "[]"
+us_fn isac_report_write d1000002 reported
+us_fn isac_report_finalize us-s d1000002
 ISAC_REPORT_FIND=1 us_fn isac_report_save_turn us-s d1000003 us-proj
 us_fn isac_report_write d1000003 missing
 us_fn isac_report_finalize us-s d1000003
@@ -2625,6 +2665,33 @@ RC3=$(printf '[]' | fd_rc fd_fn isac_report_add_found fdffffff design)
 RC4=$(printf '[]' | fd_rc fd_fn isac_report_add_found fd000002 design)
 assert_equals "1 1 1 1" "$RC1 $RC2 $RC3 $RC4" "find の状態: add_found は壊れた入力・空の入力・無い印・古い形の印で 1"
 assert_equals "$BEFORE" "$(cat "$FD_T/fd000001.json")" "find の状態: add_found が失敗したら、前の記録を残す"
+# 並列の find: 同じ印に同時に足しても、どの ID も消えず、JSON が壊れない
+FD_LOST=""
+for I in 1 2 3 4 5; do
+    fd_turn "fd00001$I" fd-par
+    FD_PIDS=""
+    for J in 1 2 3 4; do
+        jq -n -c --arg j "$J" '[range(30) | {id: "p\($j)-\(.)", scenes: ["design"]}]' | fd_fn isac_report_add_found "fd00001$I" design &
+        FD_PIDS="$FD_PIDS $!"
+    done
+    for J in $FD_PIDS; do wait "$J" || FD_LOST="$FD_LOST $I:rc"; done
+    J=$(fd_state "fd00001$I" '[(.ids | length), (.matched | length)]')
+    [ "$J" = "[120,120]" ] || FD_LOST="$FD_LOST $I:$J"
+done
+assert_equals "" "$FD_LOST" "find の状態: 並列に 4 つ足しても、すべての ID が残り、JSON が壊れない（5 回）"
+assert_equals "" "$(find "$FD_T" -name '*.lock' -o -name '*.tmp*')" "find の状態: 並列に足した後に、鍵も一時ファイルも残らない"
+# 鍵: ほかが持っていれば 2 秒ほど待って 1。30 秒以上前の鍵は奪う
+fd_turn fd000016 fd-par
+: > "$FD_T/fd000016.json.lock"
+BEFORE=$(cat "$FD_T/fd000016.json"); T0=$(date +%s%N)
+RC1=$(printf '[]' | fd_rc fd_fn isac_report_add_found fd000016 design)
+MS=$(( ($(date +%s%N) - T0) / 1000000 ))
+assert_equals "1 yes yes" "$RC1 $([ "$BEFORE" = "$(cat "$FD_T/fd000016.json")" ] && echo yes) $(fd_has fd000016.json.lock)" "find の状態: 鍵を取れなければ 1 で、何も変えず、ほかの鍵を消さない"
+assert_equals "ok" "$([ "$MS" -ge 1500 ] && [ "$MS" -lt 4000 ] && echo ok || echo "$MS ms")" "find の状態: 鍵を待つのは 2 秒ほど"
+touch -d '20 seconds ago' "$FD_T/fd000016.json.lock"
+assert_equals "1" "$(printf '[]' | fd_rc fd_fn isac_report_add_found fd000016 design)" "find の状態: 20 秒前の鍵は奪わない"
+touch -d '40 seconds ago' "$FD_T/fd000016.json.lock"
+assert_equals "0 no" "$(printf '[]' | fd_rc fd_fn isac_report_add_found fd000016 design) $(fd_has fd000016.json.lock)" "find の状態: 30 秒以上前の鍵は奪い、終わったら消す"
 # turn_ids: 空の配列なら 0、配列でない・壊れているなら 1
 fd_turn fd000003 fd-s
 printf '%s' '{"ids":"m1"}' > "$FD_T/fd000004.json"; printf '%s' 'x{' > "$FD_T/fd000005.json"; : > "$FD_T/fd000006.json"
@@ -2774,18 +2841,29 @@ fd_resp "$FD_TWO"
 fd find --turn fd400003 --scene design "作業" > /dev/null
 assert_equals 'no ["m1","m2"]' "$(fd_has fd400003.report.json) $(fd_state fd400003 .ids)" "find: none の後に引き直すと、空の報告は消えて報告が要る"
 
-# 失敗。$1 名前、$2 印、$3 接続先（省くと偽のサーバー）
+# 失敗。$1 名前、$2 印、$3 接続先（空なら偽のサーバー）、$4 状態コード（理由とログを確かめる。空なら理由を出さない）、$5 理由の行にある語
 fd_fail() {
-    local out
+    local out w lack="" log="$FD_HOME/logs/hooks.log"
+    rm -f "$log"
     if [ -n "${3:-}" ]; then
         ISAC_REPORT_FIND=1 ISAC_REPORT_MEMORY_URL="$3" fd_fn isac_report_save_turn fd-fail "$2" fd-proj
     else
         fd_turn "$2" fd-fail
     fi
-    [ "$1" = "状態を書けない" ] && mkdir "$FD_T/$2.json.tmp"
-    out=$(fd_out find --turn "$2" --scene design "作業")
-    assert_equals "$FD_FAILED
+    [ "$1" = "状態を書けない" ] && : > "$FD_T/$2.json.lock"
+    out=$(export CLAUDE_PROJECT_DIR="$BIN_DIR/.."; fd_out find --turn "$2" --scene design "作業")
+    if [ -z "${4:-}" ]; then
+        assert_equals "$FD_FAILED
 rc=0" "$out" "find の失敗（$1）: 進めてよいとだけ出し、0 で終わる"
+    else
+        assert_equals "$FD_FAILED
+rc=0" "$(printf '%s\n' "$out" | sed 2d)" "find の失敗（$1）: 進めてよいと、理由 1 行を出し、0 で終わる"
+        for w in "理由: " $5 "利用者に一言伝える"; do
+            case "$(printf '%s\n' "$out" | sed -n 2p)" in *"$w"*) ;; *) lack="$lack $w" ;; esac
+        done
+        assert_equals "" "$lack" "find の失敗（$1）: 理由と直し方を出す"
+        assert_equals "[isac-memory-report] FIND_FAILED code=$4" "$(sed 's/^\[[^]]*\] //' "$log" 2>/dev/null)" "find の失敗（$1）: ログに状態コードだけを残す"
+    fi
     assert_equals "yes yes rc=0" "$(fd_has "$2.done") $(fd_has "$2.rejected") $(fd_stop fd-fail)" "find の失敗（$1）: 検査から外れ、Stop で止まらない"
     # もう一度 find や報告を呼ばれても、直させようとせず、進めてよいと出す
     for out in "$(fd_out find --turn "$2" --scene design "作業")" "$(fd_out find --turn "$2" --scene none)" "$(fd_out --turn "$2" unread rest)" "$(fd_out --turn "$2" use m1)"; do
@@ -2795,9 +2873,17 @@ rc=0" "$out" "find の失敗（$1）: 外した印でまた呼ばれたら、進
     assert_equals "no" "$(fd_has "$2.report.json")" "find の失敗（$1）: 外した印には報告を書かない"
 }
 fd_reset
-fd_fail "つながらない" fd500001 "http://127.0.0.1:1"
-fd_resp '{"detail":"Not Found"}'; echo 404 > "$FD_SRV/code"; fd_fail "404" fd500002
-fd_resp "$FD_TWO"; echo 500 > "$FD_SRV/code"; fd_fail "500" fd500003
+fd_fail "つながらない" fd500001 "http://127.0.0.1:1" 000 "つながらない http://127.0.0.1:1"
+fd_resp '{"detail":"Not Found"}'
+echo 404 > "$FD_SRV/code"; fd_fail "404" fd500002 "" 404 "古い docker up --build"
+# ISAC のソースの場所が分かれば、そのまま流せるコマンドを出す
+fd_turn fd500021 fd-fail
+mkdir -p "$TEST_DIR/fd-src/memory-service"; : > "$TEST_DIR/fd-src/memory-service/docker-compose.yml"
+printf '%s\n' "$TEST_DIR/fd-src" > "$FD_HOME/.source_dir"
+assert_contains "$(fd_out find --turn fd500021 --scene design "作業")" "docker compose -f $TEST_DIR/fd-src/memory-service/docker-compose.yml up -d --build" "find の失敗（404）: ISAC のソースの場所を入れたコマンドを出す"
+rm -rf "$TEST_DIR/fd-src" "$FD_HOME/.source_dir"
+for c in 401 403; do echo $c > "$FD_SRV/code"; fd_fail "$c" "fd500$c" "" $c "API キー 権限"; done
+fd_resp "$FD_TWO"; echo 500 > "$FD_SRV/code"; fd_fail "500" fd500003 "" 500 "HTTP 500"
 echo 200 > "$FD_SRV/code"
 fd_resp '<html>'; fd_fail "JSON でない" fd500004
 fd_resp ''; fd_fail "本文が空" fd500005
@@ -2840,6 +2926,8 @@ fd_bad "日本語の場面" "「設計」" find --turn fd600001 --scene 設計 "
 fd_bad "none とほかの場面" "ほかの場面と一緒に" find --turn fd600001 --scene none,test "作業"
 fd_bad "場面なし" "--scene がありません" find --turn fd600001 "作業"
 fd_bad "場面が空" "--scene がありません" find --turn fd600001 --scene "" "作業"
+fd_bad "場面が空白だけ" "--scene がありません" find --turn fd600001 --scene "  " "作業"
+fd_bad "場面がタブと改行だけ" "--scene がありません" find --turn fd600001 --scene $' \t\n\r ' "作業"
 fd_bad "作業内容なし" "作業内容がありません" find --turn fd600001 --scene design
 fd_bad "作業内容が空白だけ" "作業内容がありません" find --turn fd600001 --scene design "
  "
@@ -2869,12 +2957,21 @@ fd_turn fd700002 fd-c7
 fd find --turn fd700002 --scene design "$FD_LONG" > /dev/null
 assert_equals "20000 長" "$(fd_last | jq -r '.body.query | "\(length) \(.[19999:])"')" "find: 3 万文字の作業内容は 2 万文字に切って送る"
 
-# 見出しが多くても壊れない
-jq -n -c '{scene: [range(400) | {id: "many-\(.)-0123456789abcdef0123456789abcdef", headline: ("長い見出し" * 14), review_flag: null, scenes: ["design"]}], extra: []}' > "$FD_SRV/resp"
+# 見出しが長いときは、合わせて 24,000 文字までを出し、残りは次の find で出す（1 行を改行込みで 120 文字にし、ちょうど 200 行で 24,000 文字）
+jq -n -c '{scene: [range(100; 500) | {id: "many-\(.)-0123456789abcdef0123456789abcde", headline: ("長い見出し" * 14), review_flag: null, scenes: ["design"]}], extra: []}' > "$FD_SRV/resp"
 fd_turn fd700003 fd-many
 OUTPUT=$(fd find --turn fd700003 --scene design "作業")
-assert_equals "400 400" "$(printf '%s\n' "$OUTPUT" | grep -c '^- 長い見出し') $(fd_state fd700003 '.ids | length')" "find: 400 件の見出しを出し、覚える"
-assert_contains "$(fd --turn fd700003 use many-399-0123456789abcdef0123456789abcdef unread rest)" "ok" "find: 400 件でも unread rest で報告できる"
+assert_equals "200 200 200 200" "$(printf '%s\n' "$OUTPUT" | grep -c '^- 長い見出し') $(fd_state fd700003 '.ids | length') $(fd_state fd700003 '.matched | length') $(fd_fn isac_seen_ids fd-many | jq length)" "find: 24,000 文字まで出し、出した分だけを ids・matched・seen に入れる"
+assert_contains "$OUTPUT" "（長いので、あと 200 件は出していない。続きを見るなら、同じ印でもう一度 find を呼ぶ）" "find: 出していない件数と、続きの見方を出す"
+assert_not_contains "$OUTPUT" "前に出した" "find: 長くて出さなかった分を、前に出したとは書かない"
+assert_contains "$(printf '%s\n' "$OUTPUT" | tail -2)" "（use=全文を読んで使う" "find: 長くても、報告のしかたは最後に出る"
+OUTPUT=$(fd find --turn fd700003 --scene design "作業")
+assert_equals "200 400 1" "$(printf '%s\n' "$OUTPUT" | grep -c '^- 長い見出し') $(fd_state fd700003 '.ids | length') $(printf '%s\n' "$OUTPUT" | grep -c 'many-499-')" "find: もう一度呼ぶと、続きが出る"
+assert_contains "$OUTPUT" "（ほか 200 件は、この会話で前に出した）" "find: 続きでは、1 回目に出した分を件数だけで出す"
+assert_not_contains "$OUTPUT" "長いので" "find: 出し切れば、続きの案内は出さない"
+OUTPUT=$(fd --turn fd700003 unread $(seq -f 'many-%g-0123456789abcdef0123456789abcde' 300 499))
+assert_contains "$OUTPUT" "どの区分にも入っていません" "find: 続きを出した後は、1 回目の ID も報告に要る"
+assert_contains "$(fd --turn fd700003 use many-499-0123456789abcdef0123456789abcde unread rest)" "ok" "find: 400 件でも unread rest で報告できる"
 assert_equals "1 399" "$(jq -r '"\(.use|length) \(.unread|length)"' "$FD_T/fd700003.report.json" 2>/dev/null)" "find: 400 件の報告の数が合う"
 
 # 送信を止めている印
@@ -2943,8 +3040,14 @@ mkdir -p "$FD_OLD/hooks"
 sed '/^isac_report_is_find()/,/^}/d; /^isac_report_found()/,/^}/d; /^isac_report_add_found()/,/^}/d; /^isac_report_exempt()/,/^}/d; /^isac_seen_/,/^}/d' "$HOOKS_DIR/_memory_report.sh" > "$FD_OLD/hooks/_memory_report.sh"
 ISAC_GLOBAL_DIR="$FD_OLD" bash -c 'source "$1"; isac_report_save_turn s abcd0001 p m1 m2' _ "$FD_OLD/hooks/_memory_report.sh"
 assert_equals "ok" "$(ISAC_GLOBAL_DIR="$FD_OLD" bash "$BIN_DIR/isac-memory-report" --turn abcd0001 use m1 unread rest 2>&1)" "報告: 古い _memory_report.sh でも、今までの報告は動く"
-# find の呼び方（isac_report_find_usage）が無い古い _memory_report.sh でも、呼び方の誤りで command not found にならず、呼び方を出す
-sed -i '/^isac_report_find_usage()/,/^}/d' "$FD_OLD/hooks/_memory_report.sh"
+OUTPUT=$(ISAC_GLOBAL_DIR="$FD_OLD" bash "$BIN_DIR/isac-memory-report" find --turn abcd0001 --scene test "作業" 2>&1; echo "rc=$?")
+assert_contains "$OUTPUT" "ISAC のフックが古い。\`isac update\` を流してください" "find: 古い _memory_report.sh では、isac update を案内する"
+assert_not_contains "$OUTPUT" "索引" "find: 古い _memory_report.sh では、索引での報告を案内しない"
+assert_contains "$OUTPUT" "rc=1" "find: 古い _memory_report.sh では終了 1"
+# find の呼び方（isac_report_find_usage）だけが無い _memory_report.sh でも、呼び方の誤りで command not found にならず、呼び方を出す
+sed '/^isac_report_find_usage()/,/^}/d' "$HOOKS_DIR/_memory_report.sh" > "$FD_OLD/hooks/_memory_report.sh"
+rm -f "$FD_OLD/state/memory-report/turns/abcd0001".*
+ISAC_REPORT_FIND=1 ISAC_GLOBAL_DIR="$FD_OLD" bash -c 'source "$1"; isac_report_save_turn s abcd0001 p' _ "$FD_OLD/hooks/_memory_report.sh"
 OUTPUT=$(ISAC_GLOBAL_DIR="$FD_OLD" bash "$BIN_DIR/isac-memory-report" find --turn abcd0001 2>&1)
 assert_not_contains "$OUTPUT" "command not found" "find: 呼び方の関数が無い古い _memory_report.sh でも command not found を出さない"
 assert_contains "$OUTPUT" "isac-memory-report find --turn abcd0001 --scene" "find: 呼び方の関数が無い古い _memory_report.sh でも、find の呼び方を出す"

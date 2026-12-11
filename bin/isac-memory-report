@@ -18,6 +18,8 @@ ID_RE='^[A-Za-z0-9_-]{1,128}$'
 TURN_RE='^[0-9a-f]{8}$'
 # 場面の一覧。Memory Service の MEMORY_SCENES（memory-service/src/core/constants.ts）と同じ並び（tests/test_cli.sh が一致を確かめる）
 SCENES="design build test review release investigate operate"
+# find が 1 回に出す見出しの行の合計（文字数）。Bash ツールが出力を切る長さ（約 30,000 文字）に、後ろの案内も入れて収める
+MAX_HEADLINES=24000
 
 # _memory_report.sh を探す（~/.isac/hooks → このコマンドのリンク元のソース）
 lib=""
@@ -86,9 +88,46 @@ print_report_howto() {
     echo "（use=全文を読んで使う・skip=全文を読んだが使わない・unread rest=残りは見出しだけで外した）"
 }
 
-# 記憶を出せなかったとき。作業を止めない。前に find を済ませた印なら、外さずに前の分の報告を求める。$1: 印
+# フックの隣にある共通のファイル（$1）のパスを出す。無ければ 1
+hook_file() {
+    local f
+    for f in "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/$1" "${src_dir}/.claude/hooks/$1"; do
+        if [ -f "${f}" ]; then printf '%s' "${f}"; return 0; fi
+    done
+    return 1
+}
+
+# Memory Service から記憶を取れなかった理由と直し方を 1 行で出し、フックのログに状態コードだけを残す。$1: HTTP の状態コード（つながらなければ 000）、$2: 接続先
+print_reason() {
+    local why d dir="" f
+    case "$1" in
+        404)
+            for d in "$(head -n 1 "${ISAC_GLOBAL_DIR:-$HOME/.isac}/.source_dir" 2>/dev/null)" "${src_dir}"; do
+                if [ -n "${d}" ] && [ -f "${d}/memory-service/docker-compose.yml" ]; then dir="${d}"; break; fi
+            done
+            why="Memory Service が古い。手元の Docker 版なら、"
+            if [ -n "${dir}" ]; then
+                why="${why}docker compose -f ${dir}/memory-service/docker-compose.yml up -d --build で作り直す"
+            else
+                why="${why}ISAC のソースの memory-service/ で docker compose up -d --build を流して作り直す"
+            fi ;;
+        401|403) why="Memory Service に断られた（HTTP $1）。API キーと、このプロジェクトの権限を確かめる" ;;
+        000|"") why="Memory Service につながらない・時間切れ。接続先: $2" ;;
+        *) why="Memory Service が HTTP $1 を返した" ;;
+    esac
+    echo "（理由: ${why}。続くようなら利用者に一言伝える）"
+    # shellcheck disable=SC1090
+    if f=$(hook_file _log.sh) && source "${f}"; then
+        # isac_log は ISAC の開発プロジェクトでだけ残す。Bash ツールの中には CLAUDE_PROJECT_DIR が無いので、今のディレクトリで見る
+        CLAUDE_PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}" isac_log "isac-memory-report" "FIND_FAILED code=${1:-000}" 2>/dev/null || true
+    fi
+}
+
+# 記憶を出せなかったとき。作業を止めない。前に find を済ませた印なら、外さずに前の分の報告を求める。
+# $1: 印、$2・$3: Memory Service が 200 以外を返したときの状態コードと接続先（理由を出す。ほかの失敗では渡さない）
 find_failed() {
     echo "記憶を出せなかった。このまま進めてよい"
+    if [ $# -gt 1 ]; then print_reason "$2" "$3"; fi
     if ! isac_report_found "$1"; then
         isac_report_exempt "$1"
     else
@@ -107,7 +146,13 @@ remind_report() {
 
 # find の本体（引数は find の後のもの）。いつも exit で終わる
 run_find() {
-    local turn="" scene_args="" scenes="" query="" words=() s e file c url pid sid out code items lines ids hidden
+    local turn="" scene_args="" scenes="" query="" words=() s e file url pid sid out code items lines ids hidden rest
+
+    # find の関数が無い古い _memory_report.sh（isac update の前）では、印の形を見分けられない
+    if ! declare -F isac_report_is_find > /dev/null; then
+        echo "isac-memory-report find: ISAC のフックが古い。\`isac update\` を流してください" >&2
+        exit 1
+    fi
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -135,7 +180,7 @@ run_find() {
     set +f
     query="${words[*]}"
     case ",${scenes}," in
-        ,,) [ -z "${scene_args// /}" ] && errors+=("--scene がありません") ;;
+        ,,) [[ "${scene_args}" =~ [^[:space:]] ]] || errors+=("--scene がありません") ;;
         ,none,) ;;
         *,none,*) errors+=("none は、ほかの場面と一緒に書けません") ;;
         *) [[ "${query}" =~ [^[:space:]] ]] || errors+=("作業内容がありません（これからする作業を 1〜2 行で書いてください）") ;;
@@ -169,10 +214,8 @@ run_find() {
     sid=$(jq -r '.session_id // ""' "${file}" 2>/dev/null)
     if [ -z "${url}" ] || [ -z "${pid}" ]; then find_failed "${turn}"; fi
 
-    for c in "${ISAC_GLOBAL_DIR:-$HOME/.isac}/hooks/_memory.sh" "${src_dir}/.claude/hooks/_memory.sh"; do
-        # shellcheck disable=SC1090
-        if [ -f "${c}" ]; then source "${c}"; break; fi
-    done
+    # shellcheck disable=SC1090
+    if file=$(hook_file _memory.sh); then source "${file}"; fi
     declare -F isac_curl > /dev/null || isac_curl() { curl "$@"; }
 
     # 作業内容は引数で渡さない（jq・curl とも標準入力。長いと引数の長さの上限を超える）。API の上限の 2 万文字に切る
@@ -181,7 +224,7 @@ run_find() {
         | isac_curl -s --connect-timeout 2 --max-time 10 -X POST "${url}/context/${pid}/find" \
             -H "Content-Type: application/json" --data-binary @- -w '\n%{http_code}' 2>/dev/null)
     code="${out##*$'\n'}"
-    [ "${code}" = "200" ] || find_failed "${turn}"
+    [ "${code}" = "200" ] || find_failed "${turn}" "${code}" "${url}"
     # 合った記憶（scene の後に extra。ID の重複は除く）。scenes は、選んだ場面のうち合ったもの（場面の無い記憶は none、extra は extra）
     items=$(printf '%s\n' "${out%$'\n'*}" | jq -c -e --arg scenes "${scenes}" --arg re "${ID_RE}" '
         ($scenes | split(",")) as $sel
@@ -195,17 +238,29 @@ run_find() {
     if [ "${items}" = "[]" ] && [ -z "${TURN_IDS}" ]; then
         finish_empty "${turn}" "${scenes}" "関係する記憶なし"
     fi
-    # 順番は「状態に書く → 見出しを出す → 前に出した ID に足す」（途中で失敗しても、出した見出しの報告は求められ、出さなかった見出しはまた出る）
-    printf '%s\n' "${items}" | jq -c 'map({id, scenes: .matched})' 2>/dev/null | isac_report_add_found "${turn}" "${scenes}" || find_failed "${turn}"
-    # まだこの会話で出していないもの
-    lines=$(printf '%s\n' "${items}" | jq -c --slurpfile seen <(isac_seen_ids "${sid}") \
-        'map(select(.id as $id | $seen[0] | index($id) == null))' 2>/dev/null) || lines="${items}"
+    # まだこの会話で出していないものを、見出しの行の合計が MAX_HEADLINES 文字になるまで出す（行の単位で止める）。
+    # 長くて出さないもの（rest）は、印にも、前に出した ID にも入れない（次の find で出る）
+    out=$(printf '%s\n' "${items}" | jq -c --slurpfile seen <(isac_seen_ids "${sid}") --argjson max "${MAX_HEADLINES}" '
+        def is_new: .id as $id | $seen[0] | index($id) == null;
+        map(. + {line: ("- \(.headline // "" | tostring | gsub("[\r\n]+"; " ")) (id: \(.id))"
+            + (if .review_flag == "needs_review" then " ⚠️要確認" else "" end))})
+        | reduce .[] as $m ({add: [], show: [], hidden: 0, rest: 0, len: 0};
+            if ($m | is_new | not) then .add += [$m] | .hidden += 1
+            elif .rest == 0 and .len + ($m.line | length) + 1 <= $max then
+                .add += [$m] | .show += [$m] | .len += ($m.line | length) + 1
+            else .rest += 1 end)' 2>/dev/null)
+    lines=$(printf '%s\n' "${out}" | jq -c '.show' 2>/dev/null)
+    hidden=$(printf '%s\n' "${out}" | jq -r '.hidden' 2>/dev/null)
+    rest=$(printf '%s\n' "${out}" | jq -r '.rest' 2>/dev/null)
     ids=$(printf '%s\n' "${lines}" | jq -r '.[].id' 2>/dev/null)
-    hidden=$(( $(printf '%s\n' "${items}" | jq length) - $(printf '%s\n' "${lines}" | jq length) ))
+    [ -n "${out}" ] || find_failed "${turn}"
+
+    # 順番は「状態に書く → 見出しを出す → 前に出した ID に足す」（途中で失敗しても、出した見出しの報告は求められ、出さなかった見出しはまた出る）
+    printf '%s\n' "${out}" | jq -c '.add | map({id, scenes: .matched})' 2>/dev/null | isac_report_add_found "${turn}" "${scenes}" || find_failed "${turn}"
 
     echo "## 📇 記憶の見出し"
-    printf '%s\n' "${lines}" | jq -r '.[] | "- \(.headline // "" | tostring | gsub("[\r\n]+"; " ")) (id: \(.id))"
-        + (if .review_flag == "needs_review" then " ⚠️要確認" else "" end)' 2>/dev/null
+    printf '%s\n' "${lines}" | jq -r '.[].line' 2>/dev/null
+    [ "${rest}" -gt 0 ] && echo "（長いので、あと ${rest} 件は出していない。続きを見るなら、同じ印でもう一度 find を呼ぶ）"
     [ "${hidden}" -gt 0 ] && echo "（ほか ${hidden} 件は、この会話で前に出した）"
     print_howto "${turn}" "${url}"
     if printf '%s\n' "${lines}" | jq -e 'any(.[]; .review_flag == "needs_review")' > /dev/null 2>&1; then

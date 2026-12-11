@@ -997,6 +997,15 @@ if [ -n "$SCENE_VALUES" ] && [ "$MR_SCENES" = "$SCENE_VALUES" ]; then
 else
     test_fail "isac-memory-report find の場面の一覧" "コマンド: ${MR_SCENES} / MEMORY_SCENES: ${SCENE_VALUES}"
 fi
+# フックが出す場面の一覧の写しも、MEMORY_SCENES と同じ（並びも）。on-prompt.sh は _memory_report.sh の一覧を出すだけで、写しを持たない
+MR_SCENES=$(sed -n 's/^    echo "（場面: \(.*\)。これから通りそうなもの.*$/\1/p' "$SCRIPT_DIR/.claude/hooks/_memory_report.sh" | sed 's/・/\n/g' | awk '{print $1}' | paste -sd ' ' -)
+SS_SCENES=$(sed -n '/^場面:$/,/^$/s/^- \([a-z]*\): .*/\1/p' "$SCRIPT_DIR/.claude/hooks/on-session-start.sh" | paste -sd ' ' -)
+if [ -n "$SCENE_VALUES" ] && [ "$MR_SCENES" = "$SCENE_VALUES" ] && [ "$SS_SCENES" = "$SCENE_VALUES" ] \
+    && grep -qE '^[[:space:]]+isac_report_find_usage "\$TURN"' "$SCRIPT_DIR/.claude/hooks/on-prompt.sh"; then
+    test_pass "フックが出す場面の一覧（_memory_report.sh・on-session-start.sh。on-prompt.sh は _memory_report.sh のもの）が MEMORY_SCENES と同じ"
+else
+    test_fail "フックが出す場面の一覧" "_memory_report.sh: ${MR_SCENES} / on-session-start.sh: ${SS_SCENES} / MEMORY_SCENES: ${SCENE_VALUES}"
+fi
 
 # PR レビューの「実施側の問題点の保存」の節（/isac-pr-review）
 self_issues_block() { sed -n '/<!-- self-issues:begin/,/<!-- self-issues:end -->/p' "$1"; }

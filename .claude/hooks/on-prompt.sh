@@ -143,7 +143,8 @@ if echo "$QUERY" | grep -qiE '^isac[[:space:]]+status'; then
 fi
 
 # Memory Serviceが起動していない場合はスキップ
-if ! isac_curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
+# （つながったまま応答しないときも、フックの 5 秒に収まるように打ち切る）
+if ! isac_curl -s --connect-timeout 1 --max-time 1.5 "$MEMORY_URL/health" > /dev/null 2>&1; then
     isac_log "on-prompt" "SKIP reason=memory_down"
     exit 0
 fi

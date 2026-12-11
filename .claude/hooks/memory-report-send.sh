@@ -38,7 +38,8 @@ if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; 
 fi
 
 # 1 発言の JSON を 1 行で出す（送れない発言は何も出さない）。$1: 印
-# 新しい形の印（場面で引く発言。matched がある）は、items に use・skip だけ（100 件まで）、matched（500 件まで）と scenes を送る。
+# 新しい形の印（場面で引く発言。matched がある）は、items に報告の use・skip だけ（前の発言で出した、この印の ids に無い
+# 記憶も。100 件まで）、matched（500 件まで）と scenes を送る。
 # 古い形の印は、見せた ID すべてを items に入れて送る（理由は付けない）
 turn_json() {
     local base="${TURNS_DIR}/$1" report="${TURNS_DIR}/$1.report.json" blocked=false
@@ -57,7 +58,7 @@ turn_json() {
         | {turn: $turn, session_id, project_id, shown_at: .created_at,
            status: (if $r.status == null then "interrupted" elif $r.status == "reported" and $blocked then "forced" else $r.status end)}
           + (if $find == "object" then
-               {items: [(.ids // [])[] | . as $id | outcome($id) as $o | select($o == "used" or $o == "skipped") | {memory_id: $id, outcome: $o}][:100],
+               {items: [(($r.use // []) + ($r.skip // []))[] | {memory_id: ., outcome: outcome(.)}][:100],
                 matched: [.matched | to_entries[:500][] | {memory_id: .key, scenes: .value}],
                 scenes: ((.scenes // []) | map(strings))}
              else

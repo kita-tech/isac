@@ -11,6 +11,7 @@
 #     turns/<印>.reasons.json  索引に出た理由（場面で引く前の版が書いたもの。今は書かないし、送信役も読まない（残っていれば送信で消す）。{"<記憶 ID>": {"layer","score","weight","terms":[一致した語]}}。本文は残さない）
 #     turns/<印>.report.json   報告（{"turn","status","use":[],"skip":[],"unread":[],"reported_at"}）
 #     sessions/<セッション ID> そのセッションの最新の印（1 行）
+#     turns/<印>.json.lock     <印>.json を書き換えている間だけある鍵（isac_report_add_found）
 #     turns/<印>.blocked       Stop のフックが一度止めた印
 #     turns/<印>.done          確定した印（isac_report_finalize。もう書き換えない）
 #     turns/<印>.sent          Memory Service に送った印（.rejected は断られた印か、送信を止めている（ISAC_SKIP_USAGE_SEND=1）印か、記憶を出せずに検査から外した印。どれも、もう送らない）
@@ -139,15 +140,36 @@ _isac_report_turn_test() {
     return 0
 }
 
+# 鍵（ファイル $1）を取る。最大 2 秒ほど待ち、取れなければ 1。30 秒以上前の鍵は、持ち主が途中で止まったものとして奪う。
+# mkdir ではなく noclobber（O_EXCL）で作る: uutils の mkdir（Ubuntu 25.10 以降）は、同時に 2 つが成功することがある
+_isac_report_lock() {
+    local lock="$1" made i
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        ( set -C; : > "${lock}" ) 2>/dev/null && return 0
+        made=$(stat -c %Y "${lock}" 2>/dev/null || stat -f %m "${lock}" 2>/dev/null) || made=""  # GNU か macOS
+        if [[ "${made}" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - made )) -ge 30 ]; then
+            rm -f "${lock}" 2>/dev/null || true
+        else
+            sleep 0.1
+        fi
+    done
+    return 1
+}
+
 # find で合った記憶（標準入力の [{"id","scenes":[合った場面]}]）と選んだ場面（$2。コンマ区切り）を、印（$1）に足す。
 # ids は今のものの後ろに重複なく足し、matched は場面を合わせる（ふつうの場面が付いたら、extra は除く）。合った記憶が変わるので、
-# 書いてあった報告は消す。書けない・場面で引く発言の印でない・入力が配列でないときは、何も変えずに 1
+# 書いてあった報告は消す。並列に呼ばれても互いの ID を消さないように、印ごとの鍵を取って読み書きする。
+# 鍵を取れない・書けない・場面で引く発言の印でない・入力が配列でないときは、何も変えずに 1
 isac_report_add_found() {
-    local turn="${1:-}" scenes="${2:-}" d
+    local turn="${1:-}" scenes="${2:-}" d tmp
     isac_report_is_find "${turn}" || return 1
     d="$(isac_report_dir)/turns"
     (
         umask 077
+        _isac_report_lock "${d}/${turn}.json.lock" || exit 1
+        tmp=""
+        trap '[ -z "${tmp}" ] || rm -f "${tmp}"; rm -f "${d}/${turn}.json.lock"' EXIT
+        tmp=$(mktemp "${d}/${turn}.json.tmp.XXXXXX") || exit 1
         if jq -s -c -e --arg scenes "${scenes}" --arg re "${_ISAC_REPORT_ID_RE}" '
                 def uniq: reduce .[] as $x ([]; if index($x) then . else . + [$x] end);
                 if length != 2 or (.[1] | type) != "array" then error("入力が配列でない") else . end
@@ -158,12 +180,11 @@ isac_report_add_found() {
                     .matched[$m.id] = ((.matched[$m.id] // []) + [$m.scenes[]? | strings] | uniq
                         | if any(.[]; . != "extra") then map(select(. != "extra")) else . end))
                 | .scenes = ((.scenes // []) + ($scenes | split(",") | map(select(. != ""))) | uniq)' \
-                "${d}/${turn}.json" /dev/stdin > "${d}/${turn}.json.tmp" 2>/dev/null \
-            && mv -f "${d}/${turn}.json.tmp" "${d}/${turn}.json" 2>/dev/null \
+                "${d}/${turn}.json" /dev/stdin > "${tmp}" 2>/dev/null \
+            && mv -f "${tmp}" "${d}/${turn}.json" 2>/dev/null \
             && rm -f "${d}/${turn}.report.json" 2>/dev/null; then
             exit 0
         fi
-        rm -f "${d}/${turn}.json.tmp"
         exit 1
     ) 2>/dev/null || return 1
     return 0
@@ -221,7 +242,8 @@ isac_report_read() {
 #   報告あり・<印>.blocked あり → status を forced に書き換える（区分ごとの ID は保つ）
 #   報告なし                    → status missing の報告を書く
 # そのあと <印>.done を作り、use・skip の ID を注入の覚え書き（_injected.sh の isac_injected_add。読み込んであれば）に足し、
-# そのセッションの最新の印を消す。unread は足さない（次の発言でまた見せる）。すでに .done がある印・見せた ID の記録が無い（読めない）印は
+# そのセッションの最新の印を消す。unread は足さない（古い形の印の索引では、次の発言でまた見せる。find では、見出しをこの会話で 2 回
+# 出さないので（isac_seen_*）、また出るのは圧縮・クリアの後だけ）。すでに .done がある印・見せた ID の記録が無い（読めない）印は
 # 確定せず、最新の印だけを消す。$1: セッション ID、$2: 印
 isac_report_finalize() {
     local sid="${1:-}" turn="${2:-}" d report keep
