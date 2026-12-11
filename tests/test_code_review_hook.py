@@ -179,7 +179,7 @@ def test_empty_findings_array_is_a_result(tmp_path):
 
 
 def test_marker_elsewhere_is_not_delivered(tmp_path):
-    other = {"type": "attachment", "attachment": {"type": "prompt_snapshot", "systemPrompt": ["[ISAC-PR-REVIEW-HOOK 7]"]}}
+    other = {"type": "attachment", "attachment": {"type": "prompt_snapshot", "systemPrompt": ["[ISAC-PR-REVIEW-HOOK 7]\n厳守: …\n[ISAC-PR-REVIEW-HOOK 7 END]"]}}
     line, _ = collect(tmp_path, [result()], [other, said(FINDINGS)])
     assert line == "delivery=not_delivered findings=subagent"
 
@@ -315,3 +315,9 @@ def test_same_command_denied_then_allowed(tmp_path):
     _, text = collect(tmp_path, log, [hook_context(), said(FINDINGS)])
     ran, denied = text.split("## 権限で拒否されたコマンド")
     assert "$ run a\nOK-2" in ran and ran.count("$ run a") == 1 and "$ run a" in denied
+
+
+@pytest.mark.parametrize("other", ['["web/a.ts", "web/b.ts"]', '[{"file": "a.py"}]'])
+def test_other_json_array_is_not_findings(tmp_path, other):
+    _, text = collect(tmp_path, [result()], [hook_context(), said(FINDINGS), said("調べたファイル:\n" + other)])
+    assert text.startswith(FINDINGS)
