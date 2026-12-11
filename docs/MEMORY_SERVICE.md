@@ -1826,13 +1826,14 @@ Claude が場面で記憶の見出しを引いた発言（`isac-memory-report fi
   "scenes": ["design", "test"], "matched": [{"memory_id": "abc12345", "scenes": ["design", "test"]}, {"memory_id": "def67890", "scenes": ["extra"]}]}]}
 ```
 
-- `turns` は 1〜20 件、`items` は 1〜100 件、`terms` は 40 個・各 100 文字まで、全体で 1,000,000 バイトまで。形が合わなければ全体を 422 で断る
+- `turns` は 1〜20 件、`items` は 1〜100 件（`matched` があれば 0 件でもよい）、`terms` は 40 個・各 100 文字まで、全体で 1,000,000 バイトまで。形が合わなければ全体を 422 で断る
 - `turn` は 8 文字の小文字の 16 進。`status` は `reported`（報告あり）・`forced`（Stop のフックに止められて報告）・`missing`（報告なし）・`interrupted`（中断。返答が終わらなかった）。
   `outcome` は `used`・`skipped`・`unread`・`null`（報告が無く、分からない）。`layer`・`score`・`weight`・`terms` は省略できる（古い版のフックが送った分。今のフックは送らない）
 - `scenes`・`matched`（どちらも省略できる）: 場面で記憶を選んだ発言が送る。`scenes` は選んだ場面（9 個まで）、`matched` は場面に合った記憶（500 件まで）と、その記憶が合った場面。
   場面の値は `design`・`build`・`test`・`review`・`release`・`investigate`・`operate` と、言葉で選んだ記憶の `extra`・場面の無い記憶の `none`（計 9 個）。知らない値は落とす（断らない）。
-  同じ記憶が `matched` に 2 つあれば 1 つにまとめる。`matched` があるときは `items` は use・skip の分だけでよく、空でもよい（空の配列でも `matched` を送れば受ける。`matched` が無くて `items` が空なら 422）
-- `matched` のある発言は、`usage_turns.shown` に「`matched` と `items` を合わせた記憶の数」を、`scenes` に選んだ場面（JSON）を残す。`matched` の外の記憶を使った報告があっても、見せた ≧ 読んだ を保つため。無い発言（古い形）は NULL
+  同じ記憶が `matched` に 2 つあれば 1 つにまとめる。`matched` があるときは `items` は use・skip の分だけでよく（この会話の前の発言で見せた、`matched` に無い記憶でもよい）、空でもよい（空の配列でも `matched` を送れば受ける。`matched` が無くて `items` が空なら 422）
+- `matched` のある発言は、`usage_turns.shown` に「`matched` と `items` を合わせた記憶の数」を、`scenes` に選んだ場面（JSON）を残す。`matched` の外の記憶を使った報告があっても、見せた ≧ 読んだ を保つため。無い発言（古い形）は NULL。
+  前の発言で見せた記憶をこの発言で使うと、`items` にだけ入る。`/usage/daily`・`/usage/memories` の `used` は増えるが、場面ごとの回数（下）は増えない（その発言では場面で合っていないため）
 - 利用者は API キーで決める（送る欄は無い）。利用者・セッション・印が同じ発言は、最初に届いたものだけを残す（送り直しても、別の中身でも、変わらない）
 - **場面ごとの回数**（`usage_scene_counts`。`0006_usage_scenes.sql`）: 報告のある発言（`reported`・`forced`）の `matched` を、記憶 × 場面 × 日（日本時間）ごとに足す。
   `shown` は合った発言の数（前に出したので画面に出さなかった分も数える）、`read` は use＋skip、`used` は use。報告の無い発言（`missing`・`interrupted`）は数えない（見たかどうか分からないため）。
@@ -1852,10 +1853,13 @@ Claude が場面で記憶の見出しを引いた発言（`isac-memory-report fi
 - 数え方は「発言×記憶」（同じ記憶を 2 つの発言で見せたら 2）。`shown` ＝ `used` ＋ `skipped` ＋ `unread` ＋ `unknown`。`turns` は発言の数
 - `usage_turns.shown` のある発言（`matched` を送った発言）は、見せた＝`shown`。報告のある発言では「`shown` − 使った − 読んで使わなかった」が `unread`、報告の無い発言では同じ数が `unknown`。`shown` の無い古い発言は、記憶の行（`items`）から数える
 - `read`: 全文の読み取りの記録があるものと、読んだと報告したもの（`used`・`skipped`）。`shown` ≧ `read` ≧ `used` がいつも成り立つ。
-  `read` には全文の読み取りの記録（`usage_reads`）の分も入るので、報告で `unread` に入れた記憶を実際には読んでいたときは、同じ記憶が `read` と `unread`（＝`shown` − `used` − `skipped`）の両方に数えられ、`read` と `unread` は重なりうる（足して `shown` にはならない）
+  `read` には全文の読み取りの記録（`usage_reads`）の分も入るので、報告で `unread` に入れた記憶を実際には読んでいたときは、同じ記憶が `read` と `unread` の両方に数えられ、`read` と `unread` は重なりうる（足して `shown` にはならない）。
+  ただし、`matched` を送った発言では、`items` にあるのは use・skip の記憶だけなので、`usage_reads` は数を変えない（`read` ＝ `used` ＋ `skipped`。読んだのに `unread` と報告した記憶は `unread` にだけ数える）。`usage_reads` が効くのは、`shown` の無い古い発言だけ
 - `read_outside`: その発言で読んだが、見せた記憶（`find` が出した見出し）に無かった記憶の数。読み取りの記録は、印と利用者の両方が合う発言があるときだけ数える。`shown` の無い発言だけで数える（`matched` を送った発言は、見せた記憶の一覧を `items` に持たないため）
 
 **`GET /usage/memories?project_id=<ID>&days=30&limit=50`**: 記憶ごとの合計。「見せたのに使わなかった回数」（`skipped` ＋ `unread`）の多い順、同じなら `used` の少ない順。`limit` は 1〜200。
+記憶の行（`items`）を数えるので、`matched` を送った発言では、使った（`used`）・読んで使わなかった（`skipped`）記憶だけが入り、読まなかった記憶は入らない（`unread` は増えず、`shown` も見せた回数ではなく「使った・読んだ」回数）。
+**見せたのに読まれない記憶を探すには、`GET /usage/scenes` を見る**（`shown` が多く `read` が少ないもの）。
 消えた・廃止済み・期限切れ・呼んだ人が読めない記憶は出さない（日ごとの合計には数える）。
 
 ```json

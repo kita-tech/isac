@@ -91,7 +91,7 @@ claude
 | コマンド | 説明 | 使うタイミング |
 |---------|------|---------------|
 | `isac install` | ~/.isac/ にhooksとskillsをインストール | 初回のみ |
-| `isac update` | ISACを更新した後、グローバル設定を最新化。`~/.local/bin` に `isac`・`isac-curl`・`isac-memory-url`・`isac-memory-report` へのリンクも置く（Claude Code の Bash ツールは `~/.zshrc` の PATH を読まないため。既存の実ファイルは上書きしない）。プロジェクトの settings は変えないので、記憶を場面で引く形（場面を選んで見出しを出し、読んだ記憶を報告する）を使うには、各プロジェクトで `isac init` を流し直す（それまでは要約の注入のまま） | ISACをgit pullした後 |
+| `isac update` | ISACを更新した後、グローバル設定を最新化。`~/.local/bin` に `isac`・`isac-curl`・`isac-memory-url`・`isac-memory-report` へのリンクも置く（Claude Code の Bash ツールは `~/.zshrc` の PATH を読まないため。既存の実ファイルは上書きしない）。プロジェクトの settings は変えないので、記憶を場面で引く形（場面を選んで見出しを出し、読んだ記憶を報告する）を使うには、各プロジェクトで `isac init` を流し直す（それまでは要約の注入のまま）。手元の Docker 版を使っているときは、Memory Service も作り直す（`memory-service/` で `docker compose up -d --build`。古いままだと、場面で記憶を引けない） | ISACをgit pullした後 |
 | `isac init` | プロジェクト初期化。既存プロジェクトで再実行すると、足りないリンクの追加と、許可設定・フック登録のマージだけを行う（非破壊） | 新しいプロジェクトを始めるとき／ISAC に新しいスキル等が増えたとき |
 | `isac init --yes` | 確認なしで初期化（CI/CD向け） | 自動化スクリプトで使う |
 | `isac init --force` | `settings.json` を作り直して再初期化（既存は `settings.json.isac-bak` に退避）。別の場所を指すリンクも張り替える | 設定をリセットしたいとき |
