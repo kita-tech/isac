@@ -565,7 +565,7 @@ class TestUsage:
         assert r.status_code == 200, r.text
         return r.json()["id"]
 
-    @pytest.mark.parametrize("path", ["/usage/daily", "/usage/memories"])
+    @pytest.mark.parametrize("path", ["/usage/daily", "/usage/memories", "/usage/scenes"])
     def test_summary_needs_project_access(self, path, user_a_client, user_b_client, anonymous_client, project_with_user_a):
         """集計はプロジェクトを読める人だけ"""
         params = {"project_id": project_with_user_a}
@@ -581,6 +581,15 @@ class TestUsage:
         assert self._results(user_a_client, turn) == ["accepted"]
         listed = user_a_client.get("/usage/memories", params={"project_id": project_with_user_a}).json()["memories"]
         assert [m["id"] for m in listed] == [mine]
+
+    def test_scenes_hide_unreadable_memories(self, admin_client, user_a_client, project_with_user_a):
+        """場面ごとの集計は、読めない記憶を出さず、利用者・セッションも出さない"""
+        mine, others = self._memory(admin_client, project_with_user_a), self._memory(admin_client, f"{project_with_user_a}-other")
+        turn = self._turn(project_with_user_a, items=[], matched=[{"memory_id": mine, "scenes": ["test"]}, {"memory_id": others, "scenes": ["test"]}])
+        assert self._results(user_a_client, turn) == ["accepted"]
+        body = user_a_client.get("/usage/scenes", params={"project_id": project_with_user_a}).json()
+        assert [(x["id"], x["scene"], x["shown"]) for x in body["scenes"]] == [(mine, "test", 1)]
+        assert "s-" not in str(body), "セッションの ID が出ている"
 
     def test_user_comes_from_the_key(self, admin_client, user_a_client, test_users, project_with_user_a):
         """送った user_id は使わない（本人の読み取りと突き合う）"""

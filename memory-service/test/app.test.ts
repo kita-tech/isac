@@ -300,7 +300,7 @@ test("マイグレーション: 2 回当てても同じ。Python 版が作った
     INSERT INTO memories (id, scope, scope_id, type, content, tags, created_at, metadata) VALUES
       ('old1', 'project', 'legacy', 'decision', 'ＪＷＴ で認証する', '["Auth", "jwt"]', '2026-01-01T00:00:00', '{"a": "\\u65e5\\u672c"}'),
       ('old2', 'project', 'legacy', 'work', 'タグが壊れた行', 'not json', '2026-01-02T00:00:00', NULL);`);
-  assert.deepEqual(applyMigrations(db, MIGRATIONS), ["0001_initial.sql", "0002_derived_columns.sql", "0003_headline.sql", "0004_usage.sql", "0005_scenes.sql"]);
+  assert.deepEqual(applyMigrations(db, MIGRATIONS), ["0001_initial.sql", "0002_derived_columns.sql", "0003_headline.sql", "0004_usage.sql", "0005_scenes.sql", "0006_usage_scenes.sql"]);
   assert.deepEqual(applyMigrations(db, MIGRATIONS), []);
   const call = client(db, { REQUIRE_AUTH: "false" });
   assert.equal((await call("GET", "/health")).body.underived_memories, 2);
@@ -403,7 +403,7 @@ test("マイグレーション: 古い版の Python で止まっていた DB（�
       ('t2', 'project', 'old', 'todo', '完了した todo', '2025-01-01T00:00:00', '2025-02-01T00:00:00', '{"status": "done"}'),
       ('d1', 'project', 'old', 'decision', '古い決定', '2025-01-01T00:00:00', '2026-01-01T00:00:00', NULL),
       ('w1', 'project', 'old', 'work', '古い作業', '2025-01-01T00:00:00', '2025-02-01T00:00:00', NULL);`);
-  assert.deepEqual(applyMigrations(db, MIGRATIONS), ["0001_initial.sql", "0002_derived_columns.sql", "0003_headline.sql", "0004_usage.sql", "0005_scenes.sql"]);
+  assert.deepEqual(applyMigrations(db, MIGRATIONS), ["0001_initial.sql", "0002_derived_columns.sql", "0003_headline.sql", "0004_usage.sql", "0005_scenes.sql", "0006_usage_scenes.sql"]);
   assert.equal(backfillDerivedColumns(db), 4);
   const expires = Object.fromEntries((db.raw.prepare("SELECT id, expires_at FROM memories").all() as { id: string; expires_at: string | null }[]).map((r) => [r.id, r.expires_at]));
   assert.deepEqual(expires, { t1: null, t2: "2025-02-01T00:00:00", d1: null, w1: "2025-02-01T00:00:00" });

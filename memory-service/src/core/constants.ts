@@ -59,6 +59,8 @@ export const CONTEXT_MIN_WEIGHT: number | null = 1;
 export const USAGE_MAX_TURNS = 20;
 export const USAGE_MAX_ITEMS = 100;
 export const USAGE_MAX_TERMS = 40;
+/** 1 つの発言で報告できる、場面に合った記憶の件数 */
+export const USAGE_MAX_MATCHED = 500;
 export const USAGE_MAX_TERM_LENGTH = 100;
 /** 1 回の報告を JSON にしたときのバイト数（D1 の 1 つの値の上限より十分小さくする） */
 export const USAGE_MAX_REPORT_BYTES = 1_000_000;

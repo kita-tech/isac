@@ -17,7 +17,7 @@ import { getMemory } from "./routes/memory";
 import { deleteMemory, deprecateMemory, getMemoryRevisions, memoryFeedback, updateMemory } from "./routes/update";
 import { searchMemories } from "./routes/search";
 import { storeMemory } from "./routes/store";
-import { getUsageDaily, getUsageMemories, postUsageReport } from "./routes/usage";
+import { getUsageDaily, getUsageMemories, getUsageScenes, postUsageReport } from "./routes/usage";
 
 export const VERSION = "3.0.0";
 
@@ -67,6 +67,7 @@ export function createApp(): Hono<AppEnv> {
   app.post("/usage/report", postUsageReport);
   app.get("/usage/daily", getUsageDaily);
   app.get("/usage/memories", getUsageMemories);
+  app.get("/usage/scenes", getUsageScenes);
   app.get("/auto-changes/summary", autoChangesSummary);
   app.get("/auto-changes", autoChanges);
   app.get("/auto-changes/sample", autoChangesSample);

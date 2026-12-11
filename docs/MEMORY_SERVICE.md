@@ -242,7 +242,7 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
 
 ### データベーススキーマ
 
-スキーマの元は `memory-service/migrations/*.sql`（`0001_initial.sql`・`0002_derived_columns.sql`・`0003_headline.sql`・`0004_usage.sql`・`0005_scenes.sql`）。Docker 版は起動時に、まだ当てていない
+スキーマの元は `memory-service/migrations/*.sql`（`0001_initial.sql`・`0002_derived_columns.sql`・`0003_headline.sql`・`0004_usage.sql`・`0005_scenes.sql`・`0006_usage_scenes.sql`）。Docker 版は起動時に、まだ当てていない
 ファイルを番号順に当て、当てたファイルの名前を `schema_migrations` 表に記録する。下は主な表の抜粋（説明のコメントつき）。
 
 ```sql
@@ -325,7 +325,7 @@ CREATE INDEX idx_memories_underived ON memories(id) WHERE content_norm IS NULL;
 
 ほかの表: `teams`・`users`・`project_members`（認証と権限）、`audit_logs`（監査ログ）、`auto_change_audits`（自動の変更の抜き取り監査の結果）、
 `schema_migrations`（当てたマイグレーションの記録）、`service_state`（プロセスをまたいで持つ小さな状態。「要確認」の印付けを最後に行った時刻）、
-`_guard`（同時の書き込みを見つけるための表。行は入らない）、`usage_turns`・`usage_items`・`usage_reads`（記憶の使われ方。`0004_usage.sql`。
+`_guard`（同時の書き込みを見つけるための表。行は入らない）、`usage_turns`・`usage_items`・`usage_reads`・`usage_scene_counts`（記憶の使われ方。`0004_usage.sql`・`0006_usage_scenes.sql`。
 「[記憶の使われ方の記録と集計](#記憶の使われ方の記録と集計usage)」）。
 
 ### 記憶のライフサイクル
@@ -1227,6 +1227,7 @@ Claudeが今回の作業を分析し、保存の形（記憶 / Skill / Hooks）�
 | POST | /usage/report | 記憶の使われ方（見せた・読んだ・使った）を記録する（フックが呼ぶ） | オプション |
 | GET | /usage/daily | 記憶の使われ方の、日ごとの合計 | オプション |
 | GET | /usage/memories | 記憶の使われ方の、記憶ごとの合計（使われなかった順） | オプション |
+| GET | /usage/scenes | 記憶の使われ方の、記憶 × 場面ごとの合計（見せた回数の多い順） | オプション |
 | GET | /export/{project_id} | エクスポート（廃止済み・期限切れ・暫定の記憶は含めない） | オプション |
 | POST | /import | インポート（ID・作成者を保ったまま上書きする。CLI 用。形の合わない項目は飛ばす。50 件ずつ書き込む） | 管理者 |
 | POST | /projects/{project_id}/import | 書き出した記憶を、新しい記憶として別のプロジェクトに取り込む（管理画面用。元の記憶は変えない） | 管理者 |
@@ -1804,19 +1805,29 @@ git のメールアドレスは PC やリポジトリごとに変わりうるの
 - **90 日で消す**: `POST /usage/report` のついでに、90 日より古い行を表ごとに 200 行まで消す。記憶そのものには触れない。記憶を消しても、その記憶の使われ方の行は残る（90 日で消える）
 - **送るのを止める**: 環境変数 `ISAC_SKIP_USAGE_SEND=1`（フックが送らず、索引の URL にも `?turn=` を付けないので、読んだことも残らない。その設定で出した発言は、ほかのプロジェクトのセッションからも送られない）。送信や記録に失敗しても、作業・記憶の読み取りは止まらない。送れなかった発言は、
   手元（`~/.isac/state/memory-report/`。約 8 日で消える）に残り、次の返答の後かセッションの始めに送り直す
+- **`use` の意味は「使うつもりで読んだ」**: Claude の申告で、実際に役立ったとは限らない（試験では、申告 59 件のうち役立ったのは 20 件）。集計の「使った」は割り引いて読み、記憶の重みづけに使うときも割り引く
 - 索引の注入を使うプロジェクトのデータだけがたまる。別のプロジェクトでためるには、`isac update` の後、そのプロジェクトで `isac init` を流し直す
 
 **`POST /usage/report`**
 
 ```json
 {"turns": [{"turn": "0a1b2c3d", "session_id": "...", "project_id": "my-project", "status": "reported", "shown_at": "2026-12-10T01:23:45Z",
-  "items": [{"memory_id": "abc12345", "outcome": "used", "layer": "project_decisions", "score": 3.2, "weight": 2, "terms": ["認証", "jwt"]}]}]}
+  "items": [{"memory_id": "abc12345", "outcome": "used", "layer": "project_decisions", "score": 3.2, "weight": 2, "terms": ["認証", "jwt"]}],
+  "scenes": ["design", "test"], "matched": [{"memory_id": "abc12345", "scenes": ["design", "test"]}, {"memory_id": "def67890", "scenes": ["extra"]}]}]}
 ```
 
 - `turns` は 1〜20 件、`items` は 1〜100 件、`terms` は 40 個・各 100 文字まで、全体で 1,000,000 バイトまで。形が合わなければ全体を 422 で断る
 - `turn` は 8 文字の小文字の 16 進。`status` は `reported`（報告あり）・`forced`（Stop のフックに止められて報告）・`missing`（報告なし）・`interrupted`（中断。返答が終わらなかった）。
   `outcome` は `used`・`skipped`・`unread`・`null`（報告が無く、分からない）。`layer`・`score`・`weight`・`terms` は省略できる
+- `scenes`・`matched`（どちらも省略できる）: 場面で記憶を選んだ発言が送る。`scenes` は選んだ場面（9 個まで）、`matched` は場面に合った記憶（500 件まで）と、その記憶が合った場面。
+  場面の値は `design`・`build`・`test`・`review`・`release`・`investigate`・`operate` と、言葉で選んだ記憶の `extra`・場面の無い記憶の `none`（計 9 個）。知らない値は落とす（断らない）。
+  同じ記憶が `matched` に 2 つあれば 1 つにまとめる。`matched` があるときは `items` は use・skip の分だけでよく、空でもよい（空の配列でも `matched` を送れば受ける。`matched` が無くて `items` が空なら 422）
+- `matched` のある発言は、`usage_turns.shown` に「`matched` と `items` を合わせた記憶の数」を、`scenes` に選んだ場面（JSON）を残す。`matched` の外の記憶を使った報告があっても、見せた ≧ 読んだ を保つため。無い発言（古い形）は NULL
 - 利用者は API キーで決める（送る欄は無い）。利用者・セッション・印が同じ発言は、最初に届いたものだけを残す（送り直しても、別の中身でも、変わらない）
+- **場面ごとの回数**（`usage_scene_counts`。`0006_usage_scenes.sql`）: 報告のある発言（`reported`・`forced`）の `matched` を、記憶 × 場面 × 日（日本時間）ごとに足す。
+  `shown` は合った発言の数（前に出したので画面に出さなかった分も数える）、`read` は use＋skip、`used` は use。報告の無い発言（`missing`・`interrupted`）は数えない（見たかどうか分からないため）。
+  足すのは、その発言がまだ記録されていないときだけ（同じ発言を送り直しても、別の中身でも増えない。今の `usage_items` と同じ守り方）。利用者・セッション・印は持たない。90 日（日付で）より古い行は、報告のついでに 200 行まで消す。
+  Docker 版から D1 に移すときは、ほかの `usage_*` と同じく移さない
 - 応答は発言ごと: `{"results": [{"turn", "session_id", "result": "accepted" | "rejected", "reason"}]}`。読めないプロジェクトと、`shown_at` が日時でない・90 日より前・1 日より先の発言は `rejected`（記録しない）
 
 **`GET /memory/{id}?turn=<印>`**: その発言で全文を読んだことを記録する。印の形でなければ無視する。`turn` の無い読み取り（管理画面など）は記録しない。
@@ -1829,8 +1840,9 @@ git のメールアドレスは PC やリポジトリごとに変わりうるの
 ```
 
 - 数え方は「発言×記憶」（同じ記憶を 2 つの発言で見せたら 2）。`shown` ＝ `used` ＋ `skipped` ＋ `unread` ＋ `unknown`。`turns` は発言の数
+- `usage_turns.shown` のある発言（`matched` を送った発言）は、見せた＝`shown`。報告のある発言では「`shown` − 使った − 読んで使わなかった」が `unread`、報告の無い発言では同じ数が `unknown`。`shown` の無い古い発言は、記憶の行（`items`）から数える
 - `read`: 全文の読み取りの記録があるものと、読んだと報告したもの（`used`・`skipped`）。`shown` ≧ `read` ≧ `used` がいつも成り立つ
-- `read_outside`: その発言で読んだが、索引に無かった記憶の数。読み取りの記録は、印と利用者の両方が合う発言があるときだけ数える
+- `read_outside`: その発言で読んだが、索引に無かった記憶の数。読み取りの記録は、印と利用者の両方が合う発言があるときだけ数える。`shown` の無い発言だけで数える（`matched` を送った発言は、見せた記憶の一覧を `items` に持たないため）
 
 **`GET /usage/memories?project_id=<ID>&days=30&limit=50`**: 記憶ごとの合計。「見せたのに使わなかった回数」（`skipped` ＋ `unread`）の多い順、同じなら `used` の少ない順。`limit` は 1〜200。
 消えた・廃止済み・期限切れ・呼んだ人が読めない記憶は出さない（日ごとの合計には数える）。
@@ -1838,6 +1850,13 @@ git のメールアドレスは PC やリポジトリごとに変わりうるの
 ```json
 {"project_id": "my-project", "memories": [{"id": "abc12345", "headline": "...", "type": "decision", "scope": "project",
   "shown": 12, "read": 1, "used": 0, "skipped": 1, "unread": 10, "unknown": 1}]}
+```
+
+**`GET /usage/scenes?project_id=<ID>&days=30`**: 記憶 × 場面ごとの合計（`days` は 1〜90、既定 30。今日を含む）。見せた回数（`shown`）の多い順、同じなら記憶の ID・場面の順。
+今も有効で、呼んだ人が読める記憶だけ出す。利用者・セッションは返さない。メンバーでないプロジェクトは 403。
+
+```json
+{"project_id": "my-project", "scenes": [{"id": "abc12345", "headline": "...", "scene": "design", "shown": 12, "read": 5, "used": 3}]}
 ```
 
 ---
@@ -1982,7 +2001,7 @@ spec:
 | `GET /memory/{id}`・`/revisions`・`POST /feedback` | 読めない記憶は 404（存在しない記憶と区別しない） |
 | `GET/POST /context/{project_id}`・`POST /context/{project_id}/find`・`GET /stats/{project_id}`・`GET /my/todos`・`GET /export/{project_id}` | メンバーでないプロジェクトは 403 |
 | `POST /usage/report` | 読めるプロジェクトの発言だけ記録する（ほかの発言は `rejected`）。閲覧だけの人も送れる |
-| `GET /usage/daily`・`GET /usage/memories` | メンバーでないプロジェクトは 403。利用者ごとの内訳は返さない。記憶ごとの方は、読める記憶だけ |
+| `GET /usage/daily`・`GET /usage/memories`・`GET /usage/scenes` | メンバーでないプロジェクトは 403。利用者ごとの内訳は返さない。記憶ごとの方は、読める記憶だけ |
 | `GET /memories` | `GET /search` と同じ範囲（読める記憶だけ）を返す |
 | `GET /me` | 自分のことだけ返す（誰でも読める） |
 | `DELETE /projects/{project_id}/members/{user_id}` | 管理者か、そのプロジェクトの admin（それ以外は 403） |

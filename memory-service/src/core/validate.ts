@@ -1,8 +1,8 @@
 // 入力の検証（Python 版の pydantic のモデルと同じ規則・同じエラーの種類と場所。test/golden.test.ts が正解データと突き合わせる）。
 // 検証ライブラリを使わないのは、エラーの形を今の API（422 の detail）に合わせるため。
 import {
-  BATCH_MAX_OPERATIONS, CONTEXT_MAX_EXCLUDE_IDS, FIND_DEFAULT_EXTRA, FIND_MAX_EXTRA, CONTEXT_MAX_QUERY_LENGTH, MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES,
-  USAGE_KEEP_DAYS, USAGE_MAX_ITEMS, USAGE_MAX_TERMS, USAGE_MAX_TERM_LENGTH, USAGE_MAX_TURNS,
+  BATCH_MAX_OPERATIONS, CONTEXT_MAX_EXCLUDE_IDS, FIND_DEFAULT_EXTRA, FIND_MAX_EXTRA, CONTEXT_MAX_QUERY_LENGTH, MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCENES, MEMORY_SCOPES, MEMORY_TYPES,
+  USAGE_KEEP_DAYS, USAGE_MAX_ITEMS, USAGE_MAX_MATCHED, USAGE_MAX_TERMS, USAGE_MAX_TERM_LENGTH, USAGE_MAX_TURNS,
 } from "./constants";
 import { pyLen } from "./py";
 
@@ -364,13 +364,22 @@ const UsageItemModel: Model = {
   weight: { field: { kind: "float" }, nullable: true },
   terms: { field: { kind: "strList", max: USAGE_MAX_TERMS, itemMax: USAGE_MAX_TERM_LENGTH }, nullable: true },
 };
+/** 報告できる場面の値（MEMORY_SCENES と、言葉で選んだ記憶の extra・場面の無い記憶の none）。知らない値は落とす */
+export const USAGE_SCENES: readonly string[] = [...MEMORY_SCENES, "extra", "none"];
+const UsageMatchedModel: Model = {
+  memory_id: requiredId,
+  scenes: { field: { kind: "strList", max: USAGE_SCENES.length }, required: true },
+};
 const UsageTurnModel: Model = {
   turn: { field: { kind: "str", pattern: USAGE_TURN_PATTERN }, required: true },
   session_id: requiredId,
   project_id: requiredId,
   status: { field: { kind: "enum", values: ["reported", "forced", "missing", "interrupted"] }, required: true },
   shown_at: { field: { kind: "str", max: MAX_DATETIME_LENGTH }, required: true },
-  items: { field: { kind: "modelList", model: UsageItemModel, min: 1, max: USAGE_MAX_ITEMS }, required: true },
+  // items が空でよいのは matched があるときだけ（postUsageReport が見る）
+  items: { field: { kind: "modelList", model: UsageItemModel, min: 0, max: USAGE_MAX_ITEMS }, required: true },
+  scenes: { field: { kind: "strList", max: USAGE_SCENES.length }, nullable: true },
+  matched: { field: { kind: "modelList", model: UsageMatchedModel, max: USAGE_MAX_MATCHED }, nullable: true },
 };
 export const UsageReportModel: Model = {
   turns: { field: { kind: "modelList", model: UsageTurnModel, min: 1, max: USAGE_MAX_TURNS }, required: true },
@@ -384,6 +393,8 @@ export interface UsageReport {
     status: string;
     shown_at: string;
     items: { memory_id: string; outcome: string | null; layer: string | null; score: number | null; weight: number | null; terms: string[] | null }[];
+    scenes: string[] | null;
+    matched: { memory_id: string; scenes: string[] }[] | null;
   }[];
 }
 
@@ -409,6 +420,7 @@ export const ContextQueryModel: Model = {
 const usageProject: FieldSpec = { field: { kind: "str", min: 1 }, required: true };
 const usageDays: FieldSpec = { field: { kind: "int", ge: 1, le: USAGE_KEEP_DAYS }, default: () => 30 };
 export const UsageDailyQueryModel: Model = { project_id: usageProject, days: usageDays };
+export const UsageScenesQueryModel: Model = { project_id: usageProject, days: usageDays };
 export const UsageMemoriesQueryModel: Model = {
   project_id: usageProject,
   days: usageDays,
