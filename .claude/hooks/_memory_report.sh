@@ -5,18 +5,21 @@
 # （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md）。確定した報告は、memory-report-send.sh が Memory Service に送る
 # （isac_report_spawn_send が裏で起動する。docs/superpowers/specs/2026-12-10-memory-usage-stage2-design.md）。
 #   ${ISAC_GLOBAL_DIR:-$HOME/.isac}/state/memory-report/
-#     turns/<印>.json          見せた記憶（{"turn","session_id","project_id","ids":[...],"created_at"}。接続先が分かれば "memory_url" も）
+#     turns/<印>.json          見せた記憶（{"turn","session_id","project_id","ids":[...],"created_at"}。接続先が分かれば "memory_url" も）。
+#                              場面で引く発言（isac-memory-report find）の印は "matched"（{"<記憶 ID>":[合った場面]}。extra＝場面の外から言葉で
+#                              合った・none＝場面の無い記憶）を持ち、find の後は "scenes"（選んだ場面）も持つ
 #     turns/<印>.reasons.json  索引に出た理由（{"<記憶 ID>": {"layer","score","weight","terms":[一致した語]}}。本文は残さない）
 #     turns/<印>.report.json   報告（{"turn","status","use":[],"skip":[],"unread":[],"reported_at"}）
 #     sessions/<セッション ID> そのセッションの最新の印（1 行）
 #     turns/<印>.blocked       Stop のフックが一度止めた印
 #     turns/<印>.done          確定した印（isac_report_finalize。もう書き換えない）
-#     turns/<印>.sent          Memory Service に送った印（.rejected は断られた印か、送信を止めている（ISAC_SKIP_USAGE_SEND=1）印。どちらも、もう送らない）
+#     turns/<印>.sent          Memory Service に送った印（.rejected は断られた印か、送信を止めている（ISAC_SKIP_USAGE_SEND=1）印か、記憶を出せずに検査から外した印。どれも、もう送らない）
+#   ${ISAC_GLOBAL_DIR:-$HOME/.isac}/state/memory-seen/<セッション ID>  その会話で見出しを出した記憶の ID（1 行に 1 つ）
 #
 # 注入の形（index か summary）は isac_context_mode が 1 か所で決める（on-prompt.sh・on-session-start.sh が使う）。
 #
-# どの関数も、失敗してもフックを止めない（常に 0 を返す）。ただし latest・turn_ids・read は無いときに 1、
-# write は書けなかったときに 1、save_turn は同じ印がすでにあるときに 1、project_ready は用意が無いときに 1 を返す。
+# どの関数も、失敗してもフックを止めない（常に 0 を返す）。ただし latest・turn_ids・read は無いときに 1、is_find・found は違うときに 1、
+# write・add_found は書けなかったときに 1、save_turn は同じ印がすでにあるときに 1、project_ready は用意が無いときに 1 を返す。
 # 印は ^[0-9a-f]{8}$、セッション ID と記憶の ID は _injected.sh と同じ ^[A-Za-z0-9_-]{1,128}$、status は reported|forced|missing。
 # macOS の bash 3.2 でも動くように、連想配列・mapfile・${var,,} は使わない。
 
@@ -39,7 +42,8 @@ isac_report_new_turn() {
 # 見せた記憶の ID を turns/<印>.json に書き、sessions/<セッション ID> に最新の印を書く。形に合わない ID・印・セッションは書かない。
 # 同じ印の turns/<印>.json がすでにあれば（ほかの発言の印とぶつかった）、上書きせず最新の印も変えずに 1 を返す（呼ぶ側が印を作り直す）。
 # ファイルは noclobber（O_EXCL）で作るので、同時に 2 つが同じ印を作っても片方だけが書く。
-# 変数 ISAC_REPORT_MEMORY_URL が空でなければ、記憶を読んだ接続先として memory_url に書く（ほかの接続先に記録を送らないため）
+# 変数 ISAC_REPORT_MEMORY_URL が空でなければ、記憶を読んだ接続先として memory_url に書く（ほかの接続先に記録を送らないため）。
+# 変数 ISAC_REPORT_FIND が 1 なら、場面で引く発言の印として matched（空）を書く（ID は find の後に isac_report_add_found が足す）
 isac_report_save_turn() {
     local sid="${1:-}" turn="${2:-}" pid="${3:-}" d id ids="" rc=0
     shift 3 2>/dev/null || shift "$#" 2>/dev/null || true
@@ -56,9 +60,10 @@ isac_report_save_turn() {
         # 空のファイルを排他的に作る（すでにあれば失敗）。作れたものだけに書く
         ( set -C; : > "${d}/turns/${turn}.json" ) 2>/dev/null || { [ -e "${d}/turns/${turn}.json" ] && exit 2; exit 0; }
         printf '%s' "${ids}" | jq -R -s -c --arg turn "${turn}" --arg sid "${sid}" --arg pid "${pid}" \
-            --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg url "${ISAC_REPORT_MEMORY_URL:-}" \
+            --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg url "${ISAC_REPORT_MEMORY_URL:-}" --arg find "${ISAC_REPORT_FIND:-}" \
             '{turn:$turn, session_id:$sid, project_id:$pid, ids:(split("\n") | map(select(. != ""))), created_at:$now}
-             + (if $url == "" then {} else {memory_url:$url} end)' \
+             + (if $url == "" then {} else {memory_url:$url} end)
+             + (if $find == "1" then {matched:{}} else {} end)' \
             >| "${d}/turns/${turn}.json" 2>/dev/null || { rm -f "${d}/turns/${turn}.json"; exit 0; }
         printf '%s\n' "${turn}" > "${d}/sessions/${sid}" 2>/dev/null
         exit 0
@@ -106,14 +111,75 @@ isac_report_latest() {
     printf '%s\n' "${turn}"
 }
 
-# その印で見せた ID を 1 行ずつ出す。無い・読めないときは 1
+# その印で見せた ID を 1 行ずつ出す。見せた ID が空なら何も出さず 0。無い・読めない・ids が配列でないときは 1
 isac_report_turn_ids() {
     local turn="${1:-}" f out
     [[ "${turn}" =~ ${_ISAC_REPORT_TURN_RE} ]] || return 1
     f="$(isac_report_dir)/turns/${turn}.json"
     [ -f "${f}" ] || return 1
+    jq -e '(.ids | type) == "array"' "${f}" > /dev/null 2>&1 || return 1
     out=$(jq -r --arg re "${_ISAC_REPORT_ID_RE}" '.ids[]? | select(type == "string" and test($re))' "${f}" 2>/dev/null) || return 1
     [ -n "${out}" ] && printf '%s\n' "${out}"
+    return 0
+}
+
+# 場面で引く発言（isac-memory-report find）の印なら 0
+isac_report_is_find() {
+    _isac_report_turn_test "${1:-}" '(.matched | type) == "object"'
+}
+
+# その印で find を済ませていれば 0
+isac_report_found() {
+    _isac_report_turn_test "${1:-}" '(.scenes | type) == "array"'
+}
+
+# turns/<印>.json（$1）が jq の条件（$2）に合えば 0、合わない・無い・読めないなら 1
+_isac_report_turn_test() {
+    [[ "${1:-}" =~ ${_ISAC_REPORT_TURN_RE} ]] || return 1
+    jq -e "$2" "$(isac_report_dir)/turns/$1.json" > /dev/null 2>&1 || return 1
+    return 0
+}
+
+# find で合った記憶（標準入力の [{"id","scenes":[合った場面]}]）と選んだ場面（$2。コンマ区切り）を、印（$1）に足す。
+# ids は今のものの後ろに重複なく足し、matched は場面を合わせる（ふつうの場面が付いたら、extra は除く）。合った記憶が変わるので、
+# 書いてあった報告は消す。書けない・場面で引く発言の印でない・入力が配列でないときは、何も変えずに 1
+isac_report_add_found() {
+    local turn="${1:-}" scenes="${2:-}" d
+    isac_report_is_find "${turn}" || return 1
+    d="$(isac_report_dir)/turns"
+    (
+        umask 077
+        if jq -s -c -e --arg scenes "${scenes}" --arg re "${_ISAC_REPORT_ID_RE}" '
+                def uniq: reduce .[] as $x ([]; if index($x) then . else . + [$x] end);
+                if length != 2 or (.[1] | type) != "array" then error("入力が配列でない") else . end
+                | (.[1] | map(objects | select((.id | type) == "string" and (.id | test($re))))) as $add
+                | .[0]
+                | .ids = ((.ids // []) + ($add | map(.id)) | uniq)
+                | reduce $add[] as $m (.;
+                    .matched[$m.id] = ((.matched[$m.id] // []) + [$m.scenes[]? | strings] | uniq
+                        | if any(.[]; . != "extra") then map(select(. != "extra")) else . end))
+                | .scenes = ((.scenes // []) + ($scenes | split(",") | map(select(. != ""))) | uniq)' \
+                "${d}/${turn}.json" /dev/stdin > "${d}/${turn}.json.tmp" 2>/dev/null \
+            && mv -f "${d}/${turn}.json.tmp" "${d}/${turn}.json" 2>/dev/null \
+            && rm -f "${d}/${turn}.report.json" 2>/dev/null; then
+            exit 0
+        fi
+        rm -f "${d}/${turn}.json.tmp"
+        exit 1
+    ) 2>/dev/null || return 1
+    return 0
+}
+
+# 記憶を出せなかった印を、検査からも送信からも外す（確定済みにして、最新の印がこれなら消す）。作業を止めないため
+isac_report_exempt() {
+    local turn="${1:-}" d sid
+    [[ "${turn}" =~ ${_ISAC_REPORT_TURN_RE} ]] || return 0
+    d="$(isac_report_dir)/turns"
+    ( umask 077; : > "${d}/${turn}.done"; : > "${d}/${turn}.rejected" ) 2>/dev/null || true
+    sid=$(jq -r '.session_id // ""' "${d}/${turn}.json" 2>/dev/null) || sid=""
+    if [ "$(isac_report_latest "${sid}" 2>/dev/null)" = "${turn}" ]; then
+        isac_report_clear_latest "${sid}" || true
+    fi
     return 0
 }
 
@@ -156,14 +222,14 @@ isac_report_read() {
 #   報告あり・<印>.blocked あり → status を forced に書き換える（区分ごとの ID は保つ）
 #   報告なし                    → status missing の報告を書く
 # そのあと <印>.done を作り、use・skip の ID を注入の覚え書き（_injected.sh の isac_injected_add。読み込んであれば）に足し、
-# そのセッションの最新の印を消す。unread は足さない（次の発言でまた見せる）。すでに .done がある印・見せた ID の記録が無い印は
+# そのセッションの最新の印を消す。unread は足さない（次の発言でまた見せる）。すでに .done がある印・見せた ID の記録が無い（読めない）印は
 # 確定せず、最新の印だけを消す。$1: セッション ID、$2: 印
 isac_report_finalize() {
     local sid="${1:-}" turn="${2:-}" d report keep
     [[ "${sid}" =~ ${_ISAC_REPORT_ID_RE} ]] || return 0
     [[ "${turn}" =~ ${_ISAC_REPORT_TURN_RE} ]] || return 0
     d="$(isac_report_dir)/turns"
-    if [ -e "${d}/${turn}.done" ] || [ -z "$(isac_report_turn_ids "${turn}" 2>/dev/null)" ]; then
+    if [ -e "${d}/${turn}.done" ] || ! isac_report_turn_ids "${turn}" > /dev/null 2>&1; then
         isac_report_clear_latest "${sid}" || true
         return 0
     fi
@@ -272,5 +338,51 @@ isac_report_prune() {
     d=$(isac_report_dir)
     [ -d "${d}" ] || return 0
     find "${d}/turns" "${d}/sessions" -type f -mtime +7 -delete 2>/dev/null || true
+    return 0
+}
+
+# その会話で見出しを出した記憶を覚える（isac-memory-report find が、同じ見出しを 2 回出さないため。_injected.sh と同じ作り）
+_isac_seen_dir() {
+    printf '%s' "${ISAC_GLOBAL_DIR:-$HOME/.isac}/state/memory-seen"
+}
+
+# 覚えた ID を JSON の配列で出す（形に合う行だけ・重複なし）。無い・読めない・危険なセッション ID なら []
+isac_seen_ids() {
+    local out=""
+    if [[ "${1:-}" =~ ${_ISAC_REPORT_ID_RE} ]]; then
+        out=$(LC_ALL=C grep -a -E "${_ISAC_REPORT_ID_RE}" "$(_isac_seen_dir)/$1" 2>/dev/null | LC_ALL=C sort -u \
+            | jq -R -s -c 'split("\n") | map(select(. != ""))' 2>/dev/null) || out=""
+    fi
+    printf '%s' "${out:-[]}"
+    return 0
+}
+
+# ID を 1 行ずつ足す（本人だけが読める umask 077 で作る）。形に合わない ID は書かない
+isac_seen_add() {
+    local sid="${1:-}" id
+    [[ "${sid}" =~ ${_ISAC_REPORT_ID_RE} ]] || return 0
+    shift
+    [ "$#" -gt 0 ] || return 0
+    (
+        umask 077
+        mkdir -p "$(_isac_seen_dir)" 2>/dev/null || exit 0
+        for id in "$@"; do
+            [[ "${id}" =~ ${_ISAC_REPORT_ID_RE} ]] && printf '%s\n' "${id}"
+        done >> "$(_isac_seen_dir)/${sid}" 2>/dev/null
+    ) 2>/dev/null || true
+    return 0
+}
+
+# そのセッションのファイルを消す
+isac_seen_reset() {
+    [[ "${1:-}" =~ ${_ISAC_REPORT_ID_RE} ]] || return 0
+    rm -f "$(_isac_seen_dir)/$1" 2>/dev/null || true
+    return 0
+}
+
+# 最後に書き換えてから 7 日を超えたファイルを消す（-mtime +7 なので、実際には 8 日以上たったもの）
+isac_seen_prune() {
+    [ -d "$(_isac_seen_dir)" ] || return 0
+    find "$(_isac_seen_dir)" -type f -mtime +7 -delete 2>/dev/null || true
     return 0
 }

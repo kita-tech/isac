@@ -990,6 +990,13 @@ if [ "$(printf '%s\n' $SCENE_VALUES | wc -l | tr -d ' ')" = "7" ] && [ -z "$SCEN
 else
     test_fail "場面の一覧が欠けている（場面: ${SCENE_VALUES}）" "$SCENE_MISSING"
 fi
+# isac-memory-report find が受ける場面が、Memory Service の場面の一覧（MEMORY_SCENES）と同じ（並びも）
+MR_SCENES=$(sed -n 's/^SCENES="\(.*\)"$/\1/p' "$SCRIPT_DIR/bin/isac-memory-report")
+if [ -n "$SCENE_VALUES" ] && [ "$MR_SCENES" = "$SCENE_VALUES" ]; then
+    test_pass "isac-memory-report find の場面の一覧が MEMORY_SCENES と同じ"
+else
+    test_fail "isac-memory-report find の場面の一覧" "コマンド: ${MR_SCENES} / MEMORY_SCENES: ${SCENE_VALUES}"
+fi
 
 # PR レビューの「実施側の問題点の保存」の節（/isac-pr-review）
 self_issues_block() { sed -n '/<!-- self-issues:begin/,/<!-- self-issues:end -->/p' "$1"; }
