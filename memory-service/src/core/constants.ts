@@ -37,6 +37,9 @@ export const CONTEXT_MAX_CANDIDATES = 2000;
 /** /context の exclude_ids の件数の上限（1 つは MAX_ID_LENGTH 文字まで）。ID を SQL に入れず、アプリの中で外すので D1 のバインドの上限には当たらない */
 export const CONTEXT_MAX_EXCLUDE_IDS = 500;
 export const CONTEXT_MAX_QUERY_LENGTH = 20000;
+/** /context/{project_id}/find の extra（場面の外から言葉で選ぶ件数）の上限と既定 */
+export const FIND_MAX_EXTRA = 50;
+export const FIND_DEFAULT_EXTRA = 10;
 export const CONTEXT_CATEGORY_BONUS = 5.0;
 export const BUDGET_PER_ITEM_RATIO = 0.5;
 export const BUDGET_MIN_TRUNCATED_TOKENS = 40;

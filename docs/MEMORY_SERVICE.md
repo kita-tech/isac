@@ -604,7 +604,7 @@ NUL 以外の制御文字が列に入っていても戻せる）。URL の中の
 ### 場面（scenes）
 
 その記憶が**要る場面**（2026-12-11。設計は [superpowers/specs/2026-12-11-memory-scene-selection-design.md](superpowers/specs/2026-12-11-memory-scene-selection-design.md)）。
-何についての記憶かではなく、どの場面の作業をする人が、始める前に知っておくべきかで選ぶ。注入を場面で選ぶ形にするための準備で、今の注入・検索には使わない。
+何についての記憶かではなく、どの場面の作業をする人が、始める前に知っておくべきかで選ぶ。注入を場面で選ぶ形にするためのもので、`/context`・`/search` の順位には使わない（`POST /context/{project_id}/find` が場面で見出しを引く。「[POST /context/{project_id}/find](#post-contextproject_idfind---場面で見出しを引く)」）。
 
 | 値 | 場面 | 説明 |
 |----|------|------|
@@ -1213,6 +1213,7 @@ Claudeが今回の作業を分析し、保存の形（記憶 / Skill / Hooks）�
 | POST | /auto-changes/audit | 抜き取り監査の結果（correct / wrong）を記録する | オプション |
 | GET | /auto-changes/audit-stats | 抜き取り監査の集計（種類ごとの誤りの率） | オプション |
 | POST | /context/{project_id} | コンテキスト取得（本文で受け取る版） | オプション |
+| POST | /context/{project_id}/find | 場面と作業内容から、記憶の見出し（と ID）を返す（記憶の本文は返さない。access_count を増やさない） | オプション |
 | POST | /batch | 複数の保存（key 付きの上書きを含む）と廃止を1つのトランザクションで行う | オプション |
 | PATCH | /memory/{id} | 記憶のコンテンツ・タグ・カテゴリ・重要度を更新 | オプション |
 | DELETE | /memory/{id} | 記憶を削除 | 必要 |
@@ -1398,6 +1399,36 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
   "total_tokens": 1850
 }
 ```
+
+#### POST /context/{project_id}/find - 場面で見出しを引く
+
+場面と作業内容から、記憶の見出しと ID を返す（2026-12-11。設計は [superpowers/specs/2026-12-11-memory-scene-selection-design.md](superpowers/specs/2026-12-11-memory-scene-selection-design.md) の §2。実装は `memory-service/src/routes/find.ts`）。
+本文は返さない。全文は `GET /memory/{id}` で読む。
+
+```json
+{"scenes": ["design", "test"], "query": "作業内容", "session_id": "...", "extra": 10}
+```
+
+- `scenes`（必須）: 1 個以上で、`design`・`build`・`test`・`review`・`release`・`investigate`・`operate` の値だけ（個数に上限は無い）。違えば 422
+- `query`（必須）: 1〜20,000 文字の作業内容。言葉での一致（`extra`）に使う
+- `session_id`（任意）: 指定すると、そのセッションが書いた暫定の記憶も対象にする。省けば暫定は入れない
+- `extra`（任意）: 場面の外から言葉で選ぶ件数。0〜50、既定 10（範囲の外・整数でない値は 422）
+- 権限・チームの扱いは `/context` と同じ（プロジェクトのメンバーでなければ 403。読めるのは global・自分のチーム・そのプロジェクトの記憶）
+
+**対象**: 読める global・自分の team・その project の、有効な（廃止・期限切れでない）決定・知見・作業。todo・編集の自動記録（`/context` と同じ条件。`include_edit_logs` は無い）・
+ほかのセッションの暫定は入れない。対象を新しい順に 2,000 件まで読む（`/context` の層と同じ上限。近づくと同じ警告が出る）。
+
+**応答**:
+
+```json
+{"scene": [{"id": "abc12345", "headline": "見出し", "review_flag": null, "scenes": ["design", "test"]}], "extra": [...]}
+```
+
+- `scene`: 選んだ場面のどれかに合う記憶と、場面の無い記憶（どの場面でも要るものとして扱う）の**全件**。新しい順
+- `extra`: `scene` に入らなかった記憶を、`query` の言葉との一致で並べた上位 `extra` 件。点数・しきい値は `/context` と同じ（既定の `min_weight` = 1。部品の語 1 つだけの一致は入れない）。
+  点数の高い順、同点は新しい順。言葉の珍しさ（IDF。多くの記憶に出る語は使わない）は、場面に入った記憶も含む対象のすべてで数える。一致が無ければ空
+- `headline`: 見出しの無い記憶は、要約（無ければ本文）の改行を空白にして先頭 80 文字を取り、「（見出しなし）」を付けたもの。`review_flag` は要確認なら `needs_review`、無ければ `null`
+- 利用者は応答に出さない。`access_count`・`last_accessed_at` は増やさない（見出しを引いただけでは使われたことにならない）
 
 #### GET /search - 記憶を検索
 
@@ -1949,7 +1980,7 @@ spec:
 |-----|--------------------------|
 | `GET /search` | 読める記憶だけを返す（一致が無いときの一覧も同じ） |
 | `GET /memory/{id}`・`/revisions`・`POST /feedback` | 読めない記憶は 404（存在しない記憶と区別しない） |
-| `GET/POST /context/{project_id}`・`GET /stats/{project_id}`・`GET /my/todos`・`GET /export/{project_id}` | メンバーでないプロジェクトは 403 |
+| `GET/POST /context/{project_id}`・`POST /context/{project_id}/find`・`GET /stats/{project_id}`・`GET /my/todos`・`GET /export/{project_id}` | メンバーでないプロジェクトは 403 |
 | `POST /usage/report` | 読めるプロジェクトの発言だけ記録する（ほかの発言は `rejected`）。閲覧だけの人も送れる |
 | `GET /usage/daily`・`GET /usage/memories` | メンバーでないプロジェクトは 403。利用者ごとの内訳は返さない。記憶ごとの方は、読める記憶だけ |
 | `GET /memories` | `GET /search` と同じ範囲（読める記憶だけ）を返す |

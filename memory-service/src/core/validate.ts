@@ -1,7 +1,7 @@
 // 入力の検証（Python 版の pydantic のモデルと同じ規則・同じエラーの種類と場所。test/golden.test.ts が正解データと突き合わせる）。
 // 検証ライブラリを使わないのは、エラーの形を今の API（422 の detail）に合わせるため。
 import {
-  BATCH_MAX_OPERATIONS, CONTEXT_MAX_EXCLUDE_IDS, CONTEXT_MAX_QUERY_LENGTH, MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES,
+  BATCH_MAX_OPERATIONS, CONTEXT_MAX_EXCLUDE_IDS, FIND_DEFAULT_EXTRA, FIND_MAX_EXTRA, CONTEXT_MAX_QUERY_LENGTH, MAX_DATETIME_LENGTH, MAX_ID_LENGTH, MAX_SUMMARY_LENGTH, MEMORY_CATEGORIES, MEMORY_SCOPES, MEMORY_TYPES,
   USAGE_KEEP_DAYS, USAGE_MAX_ITEMS, USAGE_MAX_TERMS, USAGE_MAX_TERM_LENGTH, USAGE_MAX_TURNS,
 } from "./constants";
 import { pyLen } from "./py";
@@ -305,6 +305,21 @@ export interface ContextRequest {
   min_ratio: number | null;
   /** 一致した語の重みの合計（部品の語は 0.5）がこれ未満のものを入れない */
   min_weight: number | null;
+}
+
+/** POST /context/{project_id}/find の本文。scenes の中身（MEMORY_SCENES の値か・1 個以上か）は routes/find.ts が見る */
+export const FindRequestModel: Model = {
+  scenes: { field: { kind: "strList" }, required: true },
+  query: { field: { kind: "str", min: 1, max: CONTEXT_MAX_QUERY_LENGTH }, required: true },
+  session_id: optStr(128),
+  extra: { field: { kind: "int", ge: 0, le: FIND_MAX_EXTRA }, default: () => FIND_DEFAULT_EXTRA },
+};
+
+export interface FindRequest {
+  scenes: string[];
+  query: string;
+  session_id: string | null;
+  extra: number;
 }
 
 export const BatchOperationModel: Model = {
