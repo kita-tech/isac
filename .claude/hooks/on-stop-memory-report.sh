@@ -1,9 +1,10 @@
 #!/bin/bash
 # on-stop-memory-report.sh - 応答の終わり（Stop）に、記憶の取捨選択の報告（isac-memory-report）があるかを確かめる
 #
-# on-prompt.sh が記憶の索引を出した発言には「ターンの印」があり、Claude は isac-memory-report で
-# 見せた記憶を use・skip・unread に振り分けて報告する。このフックは、その発言の報告の状態を確定する
-# （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「3. Stop のフック」）。
+# on-prompt.sh が案内を出した発言には「ターンの印」があり、Claude は isac-memory-report find で記憶の見出しを出し、
+# isac-memory-report で use・skip・unread に振り分けて報告する。このフックは、その発言の報告の状態を確定する
+# （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「3. Stop のフック」・2026-12-11-memory-scene-selection-design.md「4. フック」）。
+# 止めるときは、find を呼んでいなければ find の、呼んでいれば報告の呼び方を出す（場面で引く前の版が出した印は、索引の ID を出す）。
 #
 #   最新の印 | 報告 | <印>.blocked | すること
 #   無い     | -    | -            | 何もしない
@@ -15,7 +16,8 @@
 #   true でも、自分がまだ止めていなければ 1 回止める。自分が止めた印は、stop_hook_active が false で来ても 2 回は止めない）
 #
 # 確定 = turns/<印>.done を作り、use・skip の ID を注入の覚え書き（_injected.sh。exclude_ids）に足し、最新の印を消す。
-# unread（読まなかった記憶）は覚え書きに足さない（次の発言でまた見せる）。確定したら、報告を Memory Service に送る送信役
+# unread（読まなかった記憶）は覚え書きに足さない（古い形の印の索引では、次の発言でまた見せる。find では、見出しをこの会話で
+# 2 回出さないので（_memory_report.sh の isac_seen_*）、また出るのは圧縮・クリアの後だけ）。確定したら、報告を Memory Service に送る送信役
 # （memory-report-send.sh）を裏で起動する（待たない。isac_report_spawn_send）。
 # 確定は _memory_report.sh の isac_report_finalize が行う（Stop が来なかった発言のうち報告のあるものを、次の発言の始めに確定する on-prompt.sh と共通）。
 #
@@ -54,9 +56,12 @@ SESSION_ID=$(printf '%s\n' "${INPUT}" | jq -r '.session_id // ""' 2>/dev/null ||
 TURN=$(isac_report_latest "${SESSION_ID}" 2>/dev/null) || exit 0
 TURNS_DIR="$(isac_report_dir)/turns"
 
-# 見せた ID の記録が無い（消えた・読めない）印、すでに確定した印では検査しない
-IDS=$(isac_report_turn_ids "${TURN}" 2>/dev/null) || IDS=""
-if [ -z "${IDS}" ] || [ -e "${TURNS_DIR}/${TURN}.done" ]; then
+# 見せた ID の記録が無い（消えた・読めない）印、すでに確定した印では検査しない。場面で引く印は、find の前なら見せた ID が空でも検査する
+# （isac_report_is_find は、古い _memory_report.sh には無い。そのときは今までどおり ID が空なら検査しない）
+IS_FIND=0
+if isac_report_is_find "${TURN}" 2>/dev/null; then IS_FIND=1; fi
+IDS=$(isac_report_turn_ids "${TURN}" 2>/dev/null) || { IDS=""; IS_FIND=0; }
+if { [ -z "${IDS}" ] && [ "${IS_FIND}" = 0 ]; } || [ -e "${TURNS_DIR}/${TURN}.done" ]; then
     isac_report_clear_latest "${SESSION_ID}" || true
     exit 0
 fi
@@ -73,9 +78,18 @@ fi
 # 1 回だけ止める。.blocked が書けたときだけ止める
 ( umask 077; : > "${TURNS_DIR}/${TURN}.blocked" ) 2>/dev/null || exit 0
 
-ID_LIST=$(printf '%s\n' "${IDS}" | paste -sd ' ' - 2>/dev/null) || ID_LIST=""
-REASON="記憶の取捨選択の報告がありません（印 ${TURN}）。この発言で見せた記憶の索引の ID: ${ID_LIST}。
+if [ "${IS_FIND}" = 0 ]; then
+    ID_LIST=$(printf '%s\n' "${IDS}" | paste -sd ' ' - 2>/dev/null) || ID_LIST=""
+    REASON="記憶の取捨選択の報告がありません（印 ${TURN}）。この発言で見せた記憶の索引の ID: ${ID_LIST}。
 それぞれを use（使った）・skip（読んだが使わなかった）・unread（読まなかった）のどれか 1 つに入れて、次のように呼んでから終えてください:
 isac-memory-report --turn ${TURN} use <ID>… skip <ID>… unread <ID>…"
+elif isac_report_found "${TURN}"; then
+    REASON="出した記憶の見出しのうち、どれを読んだかの報告がありません（印 ${TURN}）。次のように呼んでから終えてください:
+isac-memory-report --turn ${TURN} use <ID>… skip <ID>… unread rest
+（use=全文を読んで使った・skip=全文を読んだが使わなかった・unread rest=残りは見出しだけで外した。読んだ記憶が無ければ unread rest だけ）"
+else
+    REASON="この発言では、記憶の見出しをまだ出していません（印 ${TURN}）。この発言の作業の場面を選んで次のように呼び、出た見出しのうちどれを読んだかを報告してから終えてください:
+$(isac_report_find_usage "${TURN}")"
+fi
 jq -n -c --arg r "${REASON}" '{decision: "block", reason: $r}' 2>/dev/null || true
 exit 0

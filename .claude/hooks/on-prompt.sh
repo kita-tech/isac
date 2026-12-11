@@ -1,6 +1,7 @@
 #!/bin/bash
 # on-prompt.sh
-# プロンプト送信時にMemory Serviceから関連記憶を取得
+# プロンプト送信時の記憶の案内。context_mode が index なら、発言の印と isac-memory-report find の呼び方を出し（記憶は Claude が場面で引く。
+# docs/superpowers/specs/2026-12-11-memory-scene-selection-design.md）、summary なら Memory Service から関連記憶を取得して出す
 #
 # 使用方法: prompt_submit hookとして設定
 # トークン予算: 2000 tokens (設定可能)
@@ -48,7 +49,7 @@ else
     isac_injected_ids() { printf '[]'; }
     isac_injected_add() { return 0; }
 fi
-# 見せた記憶の索引と報告の状態を覚える共通関数（_memory_report.sh）と、注入の形を決める isac_context_mode。無ければ
+# 発言の印と報告の状態を覚える共通関数（_memory_report.sh）と、注入の形を決める isac_context_mode。無ければ
 # （isac update のあと isac init をまだ流していない古いインストール）要約の注入（summary）で動き、報告の状態に触れない
 if [ -f "${_ISAC_HOOK_DIR}/_memory_report.sh" ]; then
     source "${_ISAC_HOOK_DIR}/_memory_report.sh"
@@ -58,12 +59,13 @@ else
     isac_context_mode() { ISAC_CONTEXT_MODE_RESOLVED="summary"; ISAC_CONTEXT_MODE_REASON="no_memory_report_lib"; }
     isac_report_new_turn() { return 0; }
     isac_report_save_turn() { return 0; }
-    isac_report_save_reasons() { return 0; }
     isac_report_clear_latest() { return 0; }
     isac_report_latest() { return 1; }
     isac_report_read() { return 1; }
     isac_report_finalize() { return 0; }
 fi
+# 古い _memory_report.sh には無い（添えないだけで、ほかは同じに動く）
+declare -F isac_report_review_howto > /dev/null || isac_report_review_howto() { return 0; }
 source "${SCRIPT_DIR}/_log.sh"
 
 # グローバル設定からMemory URLを取得
@@ -74,11 +76,16 @@ if [ -z "${MEMORY_SERVICE_URL:-}" ] && [ -f "${ISAC_GLOBAL_DIR}/config.yaml" ]; 
     fi
 fi
 
-# 注入の形（context_mode）: index（見出し＋ID の索引）か summary（要約の注入）。isac_context_mode（_memory_report.sh）が決める:
+# 注入の形（context_mode）: index（場面で引かせる案内）か summary（要約の注入）。isac_context_mode（_memory_report.sh）が決める:
 # 環境変数 ISAC_CONTEXT_MODE → config.yaml の context_mode の順に読み、summary ならいつも summary。それ以外は、プロジェクトが
 # 索引の用意（Stop のフックの登録と isac-memory-report の許可。isac init が書く）をしているときだけ index、無ければ summary
 isac_context_mode
 CONTEXT_MODE="${ISAC_CONTEXT_MODE_RESOLVED:-summary}"
+# find の関数が無い古い _memory_report.sh では、find で引く印を作れないので summary にする
+if [ "$CONTEXT_MODE" = "index" ] && ! declare -F isac_report_is_find > /dev/null; then
+    CONTEXT_MODE="summary"
+    ISAC_CONTEXT_MODE_REASON="old_memory_report_lib"
+fi
 if [ "$CONTEXT_MODE" != "index" ]; then
     CONTEXT_MODE="summary"
     if [ "${ISAC_CONTEXT_MODE_REASON:-}" != "configured" ]; then
@@ -86,12 +93,22 @@ if [ "$CONTEXT_MODE" != "index" ]; then
     fi
 fi
 
+# 背景の通知（人の発言ではない）では何も出さない。前の発言の印を確定・消去する前に見る: 作業中に通知が来ても、その作業の印が残り、
+# Stop のフックで報告を確かめられるように
+if [ "$CONTEXT_MODE" = "index" ]; then
+    case "${QUERY#"${QUERY%%[![:space:]]*}"}" in
+        "<task-notification>"*|"Another Claude session sent a message"*)
+            isac_log "on-prompt" "SKIP reason=notification"
+            exit 0 ;;
+    esac
+fi
+
 # 前の発言の印が確定していなければ（Esc で止めた・Stop が来なかった）、報告があるときだけ Stop のフックと同じように確定する
 # （reported のまま・止めた印なら forced）。報告が無ければ確定しない（missing も .done も書かない）: UserPromptSubmit は、
 # Claude がまだ前の発言の作業をしている間に、待たせた発言で来ることもあり、そこで missing にすると、まだ書けた報告を
 # 取りこぼすため。確定しなかった印にも、後から isac-memory-report で報告を書ける（最新でなくてもよい）。
-# そのうえで前の発言の印を消す（この発言で索引を見せたときだけ、後で新しい印を書く）。索引を見せない発言（空のプロンプト・
-# Memory Service が落ちている・一致なし・summary）で、Stop のフックが前の発言の印を照らさないように
+# そのうえで前の発言の印を消す（この発言で案内を出すときだけ、後で新しい印を書く）。案内を出さない発言（空のプロンプト・
+# Memory Service が落ちている・isac status・summary）で、Stop のフックが前の発言の印を照らさないように
 REPORT_SID=$(printf '%s\n' "$INPUT" | jq -r '.session_id // ""' 2>/dev/null || echo "")
 if PREV_TURN=$(isac_report_latest "${REPORT_SID}" 2>/dev/null) \
     && [ -n "$(isac_report_read "${PREV_TURN}" 2>/dev/null || true)" ]; then
@@ -117,8 +134,8 @@ if echo "$QUERY" | grep -qiE '^isac[[:space:]]+status'; then
         echo '```'
         echo ""
     fi
-    # 索引（index）では、isac status の発言に記憶の索引を出さない（報告も求めない）。出力をそのまま表示する指示と、
-    # 「報告を呼ぶまで返答しない」の鉄則がぶつからないように。記憶の話ではない CLI の発言なので、索引で失うものも無い
+    # index では、isac status の発言で案内を出さない（報告も求めない）。出力をそのまま表示する指示と、
+    # 「報告するまで返答しない」の鉄則がぶつからないように。記憶の話ではない CLI の発言なので、失うものも無い
     if [ "$CONTEXT_MODE" = "index" ]; then
         isac_log "on-prompt" "SKIP reason=isac_status mode=index"
         exit 0
@@ -126,7 +143,8 @@ if echo "$QUERY" | grep -qiE '^isac[[:space:]]+status'; then
 fi
 
 # Memory Serviceが起動していない場合はスキップ
-if ! isac_curl -s --connect-timeout 1 "$MEMORY_URL/health" > /dev/null 2>&1; then
+# （つながったまま応答しないときも、フックの 5 秒に収まるように打ち切る）
+if ! isac_curl -s --connect-timeout 1 --max-time 1.5 "$MEMORY_URL/health" > /dev/null 2>&1; then
     isac_log "on-prompt" "SKIP reason=memory_down"
     exit 0
 fi
@@ -180,7 +198,7 @@ EXCLUDE_IDS=$(isac_injected_ids "${SESSION_ID}" 2>/dev/null || echo "[]")
 if ! printf '%s\n' "${EXCLUDE_IDS}" | jq -e 'type == "array"' > /dev/null 2>&1; then EXCLUDE_IDS="[]"; fi
 # GET に戻すときに渡すカンマ区切りの形（空なら送らない。古いサーバーは知らない項目を無視する）
 EXCLUDE_IDS_CSV=$(printf '%s\n' "${EXCLUDE_IDS}" | jq -r 'join(",")' 2>/dev/null || echo "")
-# 索引のときだけ debug で、選んだ理由（点数・一致した語）も返してもらう（手元に控えて、後で記憶の使われ方の記録に付ける）
+# index では todo を取るためだけに呼ぶので、返った記憶をアクセスに数えさせない（record_access: false）
 CONTEXT_BODY=$(jq -n \
     --arg mode "$CONTEXT_MODE" \
     --arg query "$QUERY" \
@@ -192,21 +210,24 @@ CONTEXT_BODY=$(jq -n \
      + (if $session_id == "" then {} else {session_id: $session_id} end)
      + (if $owner == "" then {} else {owner: $owner} end)
      + (if ($exclude_ids | length) == 0 then {} else {exclude_ids: $exclude_ids} end)
-     + (if $mode == "index" then {debug: true} else {} end)' 2>/dev/null || echo "")
+     + (if $mode == "index" then {record_access: false} else {} end)' 2>/dev/null || echo "")
 
+# index で /context の応答が無くても、案内は出せる。フック全体が 5 秒に収まるように短く待ち、GET でも呼び直さない
+CONTEXT_WAIT=5
+if [ "$CONTEXT_MODE" = "index" ]; then CONTEXT_WAIT=3; fi
 CONTEXT=""
 if [ -n "$CONTEXT_BODY" ]; then
     if [ -n "$TEAM_ID" ]; then
-        CONTEXT=$(isac_curl -s -f --max-time 5 -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+        CONTEXT=$(isac_curl -s -f --max-time "$CONTEXT_WAIT" -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
             -H "Content-Type: application/json" -H "X-Team-Id: $TEAM_ID" \
             -d "$CONTEXT_BODY" 2>/dev/null || echo "")
     else
-        CONTEXT=$(isac_curl -s -f --max-time 5 -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
+        CONTEXT=$(isac_curl -s -f --max-time "$CONTEXT_WAIT" -X POST "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
             -H "Content-Type: application/json" \
             -d "$CONTEXT_BODY" 2>/dev/null || echo "")
     fi
 fi
-if [ -z "$CONTEXT" ]; then
+if [ -z "$CONTEXT" ] && [ "$CONTEXT_MODE" != "index" ]; then
     if [ -n "$TEAM_ID" ]; then
         CONTEXT=$(isac_curl -s --max-time 5 "$MEMORY_URL/context/$ENCODED_PROJECT_ID" \
             --get \
@@ -225,18 +246,6 @@ if [ -z "$CONTEXT" ]; then
     fi
 fi
 
-# レスポンスが空または無効な場合はスキップ
-if [ -z "$CONTEXT" ] || [ "$CONTEXT" = "null" ] || [ "$CONTEXT" = "{}" ]; then
-    isac_log "on-prompt" "SKIP reason=empty_response"
-    exit 0
-fi
-
-# JSONパースエラーチェック
-if ! echo "$CONTEXT" | jq empty 2>/dev/null; then
-    isac_log "on-prompt" "SKIP reason=json_error"
-    exit 0
-fi
-
 # 記憶 1 件の表示に使う jq の定義。mark: AI の要約・要確認の印。shown(n): 要約（無ければ本文の先頭 n 文字）。
 # 一部だけ見せた記憶（見せた文が本文の全部でない（前後の空白は見ない）・/context が本文を短くした。ID のあるもの）には ID を添える
 # （同じセッションでは二度と注入しないので、全文が要るときに読めるように）
@@ -246,123 +255,77 @@ def trim: gsub("^[[:space:]]+|[[:space:]]+$"; "");
 def partial(n): ((base(n) | trim) != ((.content // "") | trim) or .abridged != null) and (.id | type) == "string";
 def shown(n): base(n) + (if partial(n) then " (id: \(.id))" else "" end);'
 
-# 索引の注入（context_mode が index）。/context が選んだ記憶を「見出し＋ID」で見せ、どれを使ったかの報告を求める
-# （docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「1. 索引の注入」）。todo は索引に入れず、今の節で全文を見せる
+# 案内（context_mode が index）。発言の印と isac-memory-report find の呼び方だけを出し、記憶は Claude が場面で引く
+# （docs/superpowers/specs/2026-12-11-memory-scene-selection-design.md「4. フック」）。関係する自分の未完了の todo は全文で出す
 if [ "$CONTEXT_MODE" = "index" ]; then
-    # todo は全文を見せるので、今までどおり注入の覚え書きに足す。索引の記憶は、全文を読んだと報告されたとき（Stop のフック）に足す
-    TODO_IDS=$(printf '%s\n' "$CONTEXT" | jq -r '.my_todos[]? | .id // empty | strings' 2>/dev/null || true)
-    if [ -n "$TODO_IDS" ]; then
-        set -f  # ID に * などがあっても展開しない
-        # shellcheck disable=SC2086
-        isac_injected_add "${SESSION_ID}" ${TODO_IDS} 2>/dev/null || true
-        set +f
-    fi
+    if ! printf '%s\n' "$CONTEXT" | jq -e 'type == "object"' > /dev/null 2>&1; then CONTEXT="{}"; fi
 
-    # 索引に載せる記憶（今の層の順。報告で名指せる形の ID のものだけ、重複を除く）。見出しが無ければ、要約（無ければ本文）の
-    # 前後の空白と改行を除いた先頭 80 文字に（見出しなし）を添える。中の改行は空白にして 1 行に保つ
-    JQ_INDEX="${JQ_DEFS}"'
-def oneline: gsub("[\r\n]+"; " ") | trim;
-def title: if ((.headline // "") | type) == "string" and ((.headline // "") | oneline) != "" then (.headline | oneline)
-    else ((if ((.summary // "") | type) == "string" and ((.summary // "") | trim) != "" then .summary else (.content // "") end) | tostring | oneline | .[0:80]) + "（見出しなし）" end;
-[.global_knowledge[]?, .team_knowledge[]?, .project_decisions[]?, .project_recent[]?]
-| map(select((.id | type) == "string" and (.id | test("^[A-Za-z0-9_-]{1,128}$"))))
-| reduce .[] as $m ([]; if any(.[]; .id == $m.id) then . else . + [$m] end)'
-    # mark（要確認の理由）も改行を空白にして、索引の 1 件を 1 行に保つ（先頭の空白は残す）
-    INDEX_LINES=$(printf '%s\n' "$CONTEXT" | jq -r "${JQ_INDEX}"' | .[] | "- \(title) (id: \(.id))\(mark | gsub("[\r\n]+"; " "))"' 2>/dev/null || true)
-    INDEX_IDS=$(printf '%s\n' "$CONTEXT" | jq -r "${JQ_INDEX}"' | .[] | .id' 2>/dev/null || true)
-
-    # ターンの印を作り、見せた ID を手元に覚える。セッション ID が無い・危険なら、Stop のフックで照らせないので報告を求めない
+    # 印を作る。見せた ID は空のまま覚え、find の後に足す。セッション ID が無い・危険なら、Stop のフックで照らせないので何も求めない
     TURN=""
-    REPORT_OK="false"
-    # 記憶を読んだ接続先を turns/<印>.json に書く（isac_report_save_turn が使う）
-    # shellcheck disable=SC2034
-    ISAC_REPORT_MEMORY_URL="$MEMORY_URL"
-    if [ -n "$INDEX_IDS" ] && [[ "$SESSION_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
+    if [[ "$SESSION_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
         # 作った印がほかの発言の印とぶつかったら（save_turn が 1 を返す）、作り直す（3 回まで）
         for _ISAC_TRY in 1 2 3; do
             TURN=$(isac_report_new_turn 2>/dev/null || true)
             [[ "$TURN" =~ ^[0-9a-f]{8}$ ]] || { TURN=""; break; }
-            set -f
-            # shellcheck disable=SC2086
-            if isac_report_save_turn "${SESSION_ID}" "${TURN}" "${PROJECT_ID}" ${INDEX_IDS} 2>/dev/null; then
-                set +f
+            # 接続先（find が使い、報告をほかの接続先に送らないためにも使う）も turns/<印>.json に書く
+            if ISAC_REPORT_FIND=1 ISAC_REPORT_MEMORY_URL="$MEMORY_URL" \
+                isac_report_save_turn "${SESSION_ID}" "${TURN}" "${PROJECT_ID}" 2>/dev/null; then
                 break
             fi
-            set +f
             TURN=""
         done
-        # 書けたときだけ報告を求める（書けないまま求めると、コマンドが「知らない印」と断る）
-        if [ -n "$TURN" ] && [ "$(isac_report_latest "${SESSION_ID}" 2>/dev/null || true)" = "$TURN" ]; then
-            REPORT_OK="true"
-            if [ "${ISAC_SKIP_USAGE_SEND:-}" = "1" ]; then
-                # 送信を止めているプロジェクトの発言は、ほかのプロジェクトのセッションの送信役にも送らせない（状態の置き場は共通）
-                ( umask 077; : > "$(isac_report_dir)/turns/${TURN}.rejected" ) 2>/dev/null || true
-            else
-                # 索引に出た理由を控える。matched_terms が無ければ（GET に戻した・debug の無い古いサーバー）書かない。
-                # 100 文字を超える語は落とす（記録の API の上限）
-                REASONS=$(printf '%s\n' "$CONTEXT" | jq -c '
-[(["global_knowledge", "team_knowledge", "project_decisions", "project_recent"][]) as $l | .[$l][]? | . + {_layer: $l}]
-| map(select((.id | type) == "string" and (.id | test("^[A-Za-z0-9_-]{1,128}$")) and (.matched_terms | type) == "array"))
-| reduce .[] as $m ({}; if has($m.id) then . else . + {($m.id): {layer: $m._layer, score: $m.score, weight: $m.weight,
-    terms: [$m.matched_terms[] | strings | select(length <= 100)]}} end)
-| if . == {} then empty else . end' 2>/dev/null || true)
-                if [ -n "$REASONS" ]; then
-                    printf '%s\n' "$REASONS" | isac_report_save_reasons "$TURN" 2>/dev/null || true
-                fi
-            fi
+    fi
+    # 書けたときだけ求める（書けないまま求めると、コマンドが「知らない印」と断る）
+    if [ -n "$TURN" ] && [ "$(isac_report_latest "${SESSION_ID}" 2>/dev/null || true)" = "$TURN" ]; then
+        if [ "${ISAC_SKIP_USAGE_SEND:-}" = "1" ]; then
+            # 送信を止めているプロジェクトの発言は、ほかのプロジェクトのセッションの送信役にも送らせない（状態の置き場は共通）
+            ( umask 077; : > "$(isac_report_dir)/turns/${TURN}.rejected" ) 2>/dev/null || true
         fi
+        echo ""
+        echo "## 📇 記憶（この発言の印: ${TURN}）"
+        echo '```'
+        echo "場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない"
+        echo '```'
+        isac_report_find_usage "$TURN"
+    else
+        TURN=""
     fi
 
-    if [ -n "$INDEX_LINES" ]; then
-        echo ""
-        echo "## 📇 記憶の索引"
-        echo "$INDEX_LINES"
-        echo ""
-        if [ "$REPORT_OK" = "true" ]; then
-            echo '```'
-            echo "索引を確かめて isac-memory-report を呼ぶまで、返答も作業も始めない"
-            echo '```'
-            # 印を付けた URL で読むと、読んだことがサーバーに残る。送信を止めているときは付けない
-            if [ "${ISAC_SKIP_USAGE_SEND:-}" = "1" ]; then
-                echo "要る記憶は全文を読む: isac-curl \"${MEMORY_URL}/memory/{id}\""
-            else
-                echo "要る記憶は全文を読む: isac-curl \"${MEMORY_URL}/memory/{id}?turn=${TURN}\""
-            fi
-            echo "報告: isac-memory-report --turn ${TURN} use <ID>… skip <ID>… unread <ID>…"
-            echo "（use=読んで使った・skip=読んだが使わなかった・unread=見出しだけで外した。索引の ID はすべてどれかに入れる）"
-        else
-            echo "要る記憶は全文を読む: isac-curl \"${MEMORY_URL}/memory/{id}\""
-        fi
-    fi
-
-    # 自分の未完了のタスク（プロンプトに関係するもの）は、今までどおり全文で出す
+    # 自分の未完了のタスク（プロンプトに関係するもの）。全文を見せるので、注入の覚え書きに足す
     MY_TODOS=$(printf '%s\n' "$CONTEXT" | jq -r "${JQ_DEFS}"' .my_todos[]? | "- \(shown(100))\(mark)"' 2>/dev/null || true)
-    if [ -n "$MY_TODOS" ] && [ "$MY_TODOS" != "null" ]; then
+    if [ -n "$MY_TODOS" ]; then
+        TODO_IDS=$(printf '%s\n' "$CONTEXT" | jq -r '.my_todos[]? | .id // empty | strings' 2>/dev/null || true)
+        set -f  # ID に * などがあっても展開しない
+        # shellcheck disable=SC2086
+        isac_injected_add "${SESSION_ID}" ${TODO_IDS} 2>/dev/null || true
+        set +f
         echo ""
         echo "## ✅ 関連する自分の未完了タスク"
         echo "$MY_TODOS"
-        # 一部だけ見せた todo があり、索引の読み方を出していなければ、全文の読み方を添える
-        if [ -z "$INDEX_LINES" ] && printf '%s\n' "$CONTEXT" | jq -e "${JQ_DEFS}"' [.my_todos[]? | partial(100)] | any' > /dev/null 2>&1; then
+        # 一部だけ見せた todo があれば、全文の読み方を添える
+        if printf '%s\n' "$CONTEXT" | jq -e "${JQ_DEFS}"' [.my_todos[]? | partial(100)] | any' > /dev/null 2>&1; then
             echo ""
             echo "（(id: …) を添えた記憶は一部だけを見せている。全文が要るときは isac-curl \"${MEMORY_URL}/memory/{id}\" で読む）"
         fi
+        if printf '%s\n' "$CONTEXT" | jq -e '[.my_todos[]?] | any(.review_flag == "needs_review")' > /dev/null 2>&1; then
+            echo ""
+            isac_report_review_howto
+        fi
     fi
 
-    # 「要確認」の印が付いた記憶があれば、確認のしかたを添える（要約の注入と同じ）
-    if printf '%s\n' "$CONTEXT" | jq -e '[.global_knowledge[]?, .team_knowledge[]?, .project_decisions[]?, .project_recent[]?, .my_todos[]?] | any(.review_flag == "needs_review")' > /dev/null 2>&1; then
-        echo ""
-        echo "（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）"
-    fi
+    isac_log "on-prompt" "OK mode=index project=$PROJECT_ID turn=${TURN:-none} query_len=${#QUERY}"
+    exit 0
+fi
 
-    # トークン使用量とプロジェクト情報をログ（stderr。要約の注入と同じ）
-    TOKENS=$(printf '%s\n' "$CONTEXT" | jq -r '.total_tokens // 0' 2>/dev/null || echo "0")
-    if [ "$TOKENS" != "0" ] && [ "$TOKENS" != "null" ]; then
-        echo "" >&2
-        echo "[ISAC Memory: project=$PROJECT_ID ($PROJECT_SOURCE)${TEAM_ID:+, team=$TEAM_ID}, ${TOKENS} tokens, mode=index]" >&2
-    fi
+# レスポンスが空または無効な場合はスキップ
+if [ -z "$CONTEXT" ] || [ "$CONTEXT" = "null" ] || [ "$CONTEXT" = "{}" ]; then
+    isac_log "on-prompt" "SKIP reason=empty_response"
+    exit 0
+fi
 
-    INDEX_COUNT=$(printf '%s\n' "$INDEX_IDS" | grep -c . || true)
-    isac_log "on-prompt" "OK mode=index project=$PROJECT_ID index=${INDEX_COUNT:-0} report=${REPORT_OK} query_len=${#QUERY}"
+# JSONパースエラーチェック
+if ! echo "$CONTEXT" | jq empty 2>/dev/null; then
+    isac_log "on-prompt" "SKIP reason=json_error"
     exit 0
 fi
 
@@ -432,7 +395,7 @@ fi
 # 「要確認」の印が付いた記憶があれば、確認のしかたを添える（その話題で作業する人が、ついでに判断する）
 if echo "$CONTEXT" | jq -e '[.global_knowledge[]?, .team_knowledge[]?, .project_decisions[]?, .project_recent[]?, .my_todos[]?] | any(.review_flag == "needs_review")' > /dev/null 2>&1; then
     echo ""
-    echo "（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）"
+    isac_report_review_howto
 fi
 
 # トークン使用量とプロジェクト情報をログ（stderr）

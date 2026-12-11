@@ -4176,6 +4176,56 @@ class TestContextPost:
         assert (m["id"], m["score"], m["matched_terms"]) == (sec, 5.0, [])
 
 
+class TestFind:
+    """POST /context/{project_id}/find（場面で見出しを引く）の成功。Cloudflare 版（--worker-only）でも流れる"""
+
+    def test_find_returns_scene_matches_and_extra(self):
+        pid = f"find-{uuid.uuid4().hex[:8]}"
+
+        def save(content, **extra):
+            r = requests.post(f"{BASE_URL}/store", json=with_headline({"content": content, "type": "knowledge", "scope": "project", "scope_id": pid,
+                                                                       "category": "other", "tags": ["find"], **extra}))
+            assert r.status_code == 200, r.text
+            return r.json()["id"]
+
+        in_scene = save("テストの前に確かめる手順", scenes=["test"])
+        other = save("リリースの手順書の置き場所", scenes=["release"])
+        r = requests.post(f"{BASE_URL}/context/{pid}/find", json={"scenes": ["test"], "query": "リリースの手順書"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        # 別のテストが作った場面の無い global の記憶も、どの場面でも要るものとして入る
+        found = {m["id"]: m for m in body["scene"]}
+        assert in_scene in found and other not in found
+        assert found[in_scene]["headline"] and found[in_scene]["scenes"] == ["test"]
+        assert other in [m["id"] for m in body["extra"]]
+        assert "content" not in found[in_scene]
+
+
+class TestUsageScenes:
+    """記憶 × 場面の回数（POST /usage/report の matched と GET /usage/scenes）。D1 で SQL が動くことも確かめる"""
+
+    def _report(self, pid, turn, mids, status="reported", items=None):
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        body = {"turn": turn, "session_id": f"s-{pid}", "project_id": pid, "status": status, "shown_at": now,
+                "scenes": ["test"], "matched": [{"memory_id": m, "scenes": ["test", "extra"]} for m in mids], "items": items or []}
+        r = requests.post(f"{BASE_URL}/usage/report", json={"turns": [body]})
+        assert r.status_code == 200, r.text
+
+    def test_counts_by_scene_and_resend_is_idempotent(self):
+        pid = f"usage-{uuid.uuid4().hex[:8]}"
+        m1 = requests.post(f"{BASE_URL}/store", json=with_headline({"content": "場面の回数", "type": "knowledge", "scope": "project", "scope_id": pid,
+                                                                    "category": "other", "tags": ["usage"]})).json()["id"]
+        self._report(pid, "aa000001", [m1], items=[{"memory_id": m1, "outcome": "used"}])
+        self._report(pid, "aa000001", [m1], items=[{"memory_id": m1, "outcome": "used"}])  # 送り直しても増えない
+        self._report(pid, "aa000002", [m1])
+        self._report(pid, "aa000003", [m1], status="missing")  # 報告の無い発言は数えない
+        rows = requests.get(f"{BASE_URL}/usage/scenes", params={"project_id": pid}).json()["scenes"]
+        assert sorted((x["scene"], x["shown"], x["read"], x["used"]) for x in rows) == [("extra", 2, 1, 1), ("test", 2, 1, 1)]
+        assert {x["id"] for x in rows} == {m1}
+        day = requests.get(f"{BASE_URL}/usage/daily", params={"project_id": pid}).json()["days"][-1]
+        assert (day["shown"], day["used"], day["unread"], day["unknown"]) == (3, 1, 1, 1)
+
+
 class TestContextMyTodos:
     def _todo(self, pid, content, owner, status="pending"):
         return requests.post(f"{BASE_URL}/store", json=with_headline({"content": content, "type": "todo", "scope": "project", "scope_id": pid,

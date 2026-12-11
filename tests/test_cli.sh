@@ -658,9 +658,9 @@ LB_DIR=$(mktemp -d)
 printf 'my own isac\n' > "$LB_DIR/isac"
 UPDATE_OUT=$(ISAC_LOCAL_BIN_DIR="$LB_DIR" "$ISAC_CMD" update 2>&1)
 # isac update はフックを新しくするだけで、プロジェクトの settings（Stop のフック・isac-memory-report の許可）は変えない。
-# 記憶の索引を使うには、プロジェクトごとに isac init を流し直す（それまでは要約の注入のまま）と知らせる
-if printf '%s' "$UPDATE_OUT" | grep -qF "isac init" && printf '%s' "$UPDATE_OUT" | grep -qF "記憶の索引"; then
-    test_pass "isac update は、記憶の索引を使うにはプロジェクトごとに isac init を流し直すと知らせる"
+# 記憶を場面で引く形を使うには、プロジェクトごとに isac init を流し直す（それまでは要約の注入のまま）と知らせる
+if printf '%s' "$UPDATE_OUT" | grep -qF "isac init" && printf '%s' "$UPDATE_OUT" | grep -qF "記憶を場面で引く形"; then
+    test_pass "isac update は、記憶を場面で引く形を使うにはプロジェクトごとに isac init を流し直すと知らせる"
 else
     test_fail "isac update（isac init の案内）" "$UPDATE_OUT"
 fi
@@ -989,6 +989,22 @@ if [ "$(printf '%s\n' $SCENE_VALUES | wc -l | tr -d ' ')" = "7" ] && [ -z "$SCEN
     test_pass "場面を選ぶスキル・定義ファイルに 7 つの場面がすべて載っている"
 else
     test_fail "場面の一覧が欠けている（場面: ${SCENE_VALUES}）" "$SCENE_MISSING"
+fi
+# isac-memory-report find が受ける場面が、Memory Service の場面の一覧（MEMORY_SCENES）と同じ（並びも）
+MR_SCENES=$(sed -n 's/^SCENES="\(.*\)"$/\1/p' "$SCRIPT_DIR/bin/isac-memory-report")
+if [ -n "$SCENE_VALUES" ] && [ "$MR_SCENES" = "$SCENE_VALUES" ]; then
+    test_pass "isac-memory-report find の場面の一覧が MEMORY_SCENES と同じ"
+else
+    test_fail "isac-memory-report find の場面の一覧" "コマンド: ${MR_SCENES} / MEMORY_SCENES: ${SCENE_VALUES}"
+fi
+# フックが出す場面の一覧の写しも、MEMORY_SCENES と同じ（並びも）。on-prompt.sh は _memory_report.sh の一覧を出すだけで、写しを持たない
+MR_SCENES=$(sed -n 's/^    echo "（場面: \(.*\)。これから通りそうなもの.*$/\1/p' "$SCRIPT_DIR/.claude/hooks/_memory_report.sh" | sed 's/・/\n/g' | awk '{print $1}' | paste -sd ' ' -)
+SS_SCENES=$(sed -n '/^場面:$/,/^$/s/^- \([a-z]*\): .*/\1/p' "$SCRIPT_DIR/.claude/hooks/on-session-start.sh" | paste -sd ' ' -)
+if [ -n "$SCENE_VALUES" ] && [ "$MR_SCENES" = "$SCENE_VALUES" ] && [ "$SS_SCENES" = "$SCENE_VALUES" ] \
+    && grep -qE '^[[:space:]]+isac_report_find_usage "\$TURN"' "$SCRIPT_DIR/.claude/hooks/on-prompt.sh"; then
+    test_pass "フックが出す場面の一覧（_memory_report.sh・on-session-start.sh。on-prompt.sh は _memory_report.sh のもの）が MEMORY_SCENES と同じ"
+else
+    test_fail "フックが出す場面の一覧" "_memory_report.sh: ${MR_SCENES} / on-session-start.sh: ${SS_SCENES} / MEMORY_SCENES: ${SCENE_VALUES}"
 fi
 
 # PR レビューの「実施側の問題点の保存」の節（/isac-pr-review）

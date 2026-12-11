@@ -1522,10 +1522,10 @@ rm -rf "$RPT_HOME"
 echo ""
 
 # ========================================
-# 索引の注入（context_mode。既定は索引。docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「1. 索引の注入」）のテスト
+# 場面で引かせる案内（on-prompt.sh。context_mode の既定の index。docs/superpowers/specs/2026-12-11-memory-scene-selection-design.md「4. フック」）のテスト
 # ========================================
 echo "----------------------------------------"
-echo "索引の注入 テスト"
+echo "場面で引かせる案内（on-prompt.sh）テスト"
 echo "----------------------------------------"
 
 # ここからは既定（ISAC_CONTEXT_MODE なし）で流す。上の on-prompt・注入の覚え書きのテストは summary で流している。
@@ -1539,14 +1539,6 @@ idx_store() { curl -s -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: appl
 IDX_H1=$(jq -n --arg c "${IDX_TOKEN}は石畳で舗装する。本文だけの語クロガネモチ" '{headline:"ナナカマド坂の舗装方針。坂の工事の前に要る",content:$c,type:"decision",scope:"project",scope_id:"test-index",importance:0.9,category:"other",tags:["idx-test"]}' | idx_store)
 curl -s -X POST "$MEMORY_SERVICE_URL/memory/$IDX_H1/feedback" -H "Content-Type: application/json" -d '{"verdict":"stale","reason":"今は別の舗装"}' > /dev/null
 IDX_H2=$(jq -n --arg c "${IDX_TOKEN}の側溝を掃除した。本文だけの語シラカシ" '{headline:"ナナカマド坂の側溝の掃除の経緯。側溝を触るときに要る",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",source:"auto-summary",category:"other",tags:["idx-test"]}' | idx_store)
-# 見出しの無い記憶は /import で入れる（保存では見出しが必須）。前後に空白と改行があり、81 文字目以降に「末尾の語」がある
-IDX_NOH_BODY="${IDX_TOKEN}の古い記録$(printf 'う%.0s' $(seq 1 80))末尾の語"
-IDX_NOH_EXPECT=$(python3 -c 'import sys; print(sys.argv[1].strip()[:80])' "$IDX_NOH_BODY")
-curl -s -X POST "$MEMORY_SERVICE_URL/import" -H "Content-Type: application/json" -d "$(jq -n --arg c "  
-${IDX_NOH_BODY}
-" '{memories:[
-    {id:"idx-noh-1",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",importance:0.5},
-    {id:"idx-noh-2",content:"ナナカマド坂の要約つきの記録の本文。本文だけの語ヤマボウシ",summary:"  ナナカマド坂の要約  ",type:"knowledge",scope:"project",scope_id:"test-index",importance:0.5}]}')" > /dev/null
 IDX_TODO=$(jq -n --arg c "${IDX_TOKEN}のタスクを片付ける" '{content:$c,type:"todo",scope:"project",scope_id:"test-index",metadata:{owner:"hook-tester@example.com"}}' | idx_store)
 
 # 指定したセッション ID（空なら無し）でプロンプトを 1 回送る。$2 は追加の環境変数、$3 はプロンプト
@@ -1560,150 +1552,171 @@ idx_run() {
     # shellcheck disable=SC2086
     (cd "$TEST_DIR" && printf '%s' "$body" | env -u ISAC_CONTEXT_MODE -u ISAC_SKIP_USAGE_SEND ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" CLAUDE_PROJECT_DIR="$READY_PROJ" ${extra_env} bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 }
-# 出力の索引の ID を並びのままコンマでつなぐ
-idx_ids() { printf '%s\n' "$1" | sed -n '/^## 📇 記憶の索引$/,/^$/p' | grep -oE '\(id: [A-Za-z0-9_-]+\)' | sed 's/^(id: //; s/)$//' | paste -sd, -; }
-idx_line() { printf '%s\n' "$1" | grep -F "(id: $2)" | head -1; }
+# 出力にある印
+idx_turn() { printf '%s\n' "$1" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //'; }
+IDX_HEAD="## 📇 記憶（この発言の印: "
+IDX_RULE="場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない"
+yn() { if "$@" > /dev/null 2>&1; then echo yes; else echo no; fi; }
+# 案内が無く、最新の印も無いこと。$1: 出力、$2: セッション、$3: 説明
+idx_silent() {
+    assert_not_contains "$1" "📇" "$3（案内を出さない）"
+    assert_not_contains "$1" "isac-memory-report" "$3（コマンドに触れない）"
+    assert_file_not_exists "$IDX_RPT/sessions/$2" "$3（前の発言の印も消す）"
+}
 
-# テスト1: 既定は索引。見出し＋ID で出し、本文の語は出さない
+# テスト1: 既定は、言葉での索引を出さず、印・鉄則・find の呼び方だけを出す
 rm -rf "$IDX_HOME"
 OUTPUT=$(idx_run "idx-s1")
-assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: 既定（ISAC_CONTEXT_MODE なし）は索引の見出しを出す"
-assert_contains "$OUTPUT" "- ナナカマド坂の舗装方針。坂の工事の前に要る (id: ${IDX_H1})" "索引: 見出しと ID の行を出す"
-assert_contains "$OUTPUT" "(id: ${IDX_H2})" "索引: AI の要約の記憶も索引に出る"
-for W in クロガネモチ シラカシ ヤマボウシ 末尾の語; do
-    assert_not_contains "$OUTPUT" "$W" "索引: 本文の語（${W}）は出さない"
+IDX_TURN=$(idx_turn "$OUTPUT")
+assert_contains "$OUTPUT" "${IDX_HEAD}${IDX_TURN}）
+\`\`\`
+${IDX_RULE}
+\`\`\`
+isac-memory-report find --turn ${IDX_TURN} --scene <場面,…> '<これからする作業を 1〜2 行で>'
+（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）" "発言: 印・鉄則・find の呼び方・場面の一覧を出す"
+for W in "記憶の索引" 舗装方針 側溝 クロガネモチ シラカシ "$IDX_H1" "unread" "## 📋" "isac-curl"; do
+    assert_not_contains "$OUTPUT" "$W" "発言: 言葉で合った記憶の見出しも中身も出さない（${W}）"
 done
-assert_not_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: 要約の注入の節は出さない"
-IDX_SHOWN=$(idx_ids "$OUTPUT")
-for I in "$IDX_H1" "$IDX_H2" idx-noh-1 idx-noh-2; do
-    case ",${IDX_SHOWN}," in *",${I},"*) echo -e "${GREEN}✓ PASS${NC}: 索引: 一致した記憶（${I}）が索引の ID に入る"; PASSED=$((PASSED + 1)) ;; *) echo -e "${RED}✗ FAIL${NC}: 索引: 一致した記憶（${I}）が索引の ID に無い（${IDX_SHOWN}）"; FAILED=$((FAILED + 1)) ;; esac
-done
-
-# テスト2: 印が状態と一致し、turns/<印>.json の ids が索引の ID と同じ並び
-IDX_TURN=$(printf '%s\n' "$OUTPUT" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
-assert_not_empty "$IDX_TURN" "索引: 報告の呼び方に --turn <8 文字の印> がある"
-assert_equals "$IDX_TURN" "$(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "索引: 出力の印が sessions/<セッション> の最新の印と同じ"
-assert_equals "$IDX_SHOWN" "$(jq -r '.ids | join(",")' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "索引: turns/<印>.json の ids が索引の ID と同じ並び"
-assert_equals "test-index" "$(jq -r '.project_id' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "索引: turns/<印>.json にプロジェクト ID を書く"
-assert_contains "$OUTPUT" "/memory/{id}?turn=${IDX_TURN}\"" "索引: 全文の読み方の URL に ?turn=<印> が付く"
-assert_contains "$OUTPUT" "isac-memory-report --turn ${IDX_TURN} use" "索引: 報告の呼び方を出す"
-assert_contains "$OUTPUT" "isac-memory-report を呼ぶまで" "索引: 鉄則を出す"
-assert_not_contains "$(cat "$IDX_RPT/turns/${IDX_TURN}.json")" "${IDX_TOKEN}" "索引: 状態にプロンプトや本文を残さない"
-# テスト2b: 索引に出た理由（層・点数・重み・一致した語）を turns/<印>.reasons.json に控える
-IDX_REASONS="$IDX_RPT/turns/${IDX_TURN}.reasons.json"
-assert_equals "$(printf '%s\n' "$IDX_SHOWN" | tr ',' '\n' | sort | paste -sd, -)" "$(jq -r 'keys | join(",")' "$IDX_REASONS" 2>/dev/null | tr ',' '\n' | sort | paste -sd, -)" "理由: 索引の記憶だけを控える（todo は入らない）"
-assert_equals "project_decisions project_recent" "$(jq -r --arg a "$IDX_H1" --arg b "$IDX_H2" '"\(.[$a].layer) \(.[$b].layer)"' "$IDX_REASONS" 2>/dev/null)" "理由: 記憶の層を控える"
-assert_equals "true" "$(jq -r --arg a "$IDX_H1" '.[$a] | (.terms | index("ナナカマド") != null) and (.score | type) == "number" and .weight == 1' "$IDX_REASONS" 2>/dev/null)" "理由: 一致した語・点数・重みを控える"
-assert_equals "600" "$(stat -c %a "$IDX_REASONS" 2>/dev/null || stat -f %Lp "$IDX_REASONS" 2>/dev/null)" "理由: ファイルは本人だけが読める"
-assert_not_contains "$(cat "$IDX_REASONS" 2>/dev/null)" "クロガネモチ" "理由: 発言に無い本文の語は残さない"
-assert_equals "$MEMORY_SERVICE_URL" "$(jq -r '.memory_url' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "理由: 接続先を turns/<印>.json に書く"
-assert_file_not_exists "$IDX_RPT/turns/${IDX_TURN}.rejected" "理由: 送信を止めていなければ、送らない印を付けない"
-# 送信を止めている（ISAC_SKIP_USAGE_SEND=1）発言は、理由を控えず、ほかのプロジェクトのセッションの送信役にも送らせない
-IDX_NSOUT=$(idx_run "idx-nosend" "ISAC_SKIP_USAGE_SEND=1")
-assert_contains "$IDX_NSOUT" "/memory/{id}\"" "理由: ISAC_SKIP_USAGE_SEND=1 でも全文の読み方を出す"
-assert_not_contains "$IDX_NSOUT" "?turn=" "理由: ISAC_SKIP_USAGE_SEND=1 の発言では、読んだことも記録させない（URL に印を付けない）"
-IDX_NSTURN=$(printf '%s\n' "$IDX_NSOUT" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
-assert_file_exists "$IDX_RPT/turns/${IDX_NSTURN}.rejected" "理由: ISAC_SKIP_USAGE_SEND=1 の発言には、送らない印を付ける"
-assert_file_not_exists "$IDX_RPT/turns/${IDX_NSTURN}.reasons.json" "理由: ISAC_SKIP_USAGE_SEND=1 の発言では理由を控えない"
-# 100 文字を超える語は控えない
-IDX_L100=$(printf 'q%.0s' $(seq 1 100)); IDX_L101=$(printf 'z%.0s' $(seq 1 101))
-IDX_LONG=$(jq -n --arg c "長い語 ${IDX_L100} と ${IDX_L101}" '{headline:"長い語の記憶",content:$c,type:"knowledge",scope:"project",scope_id:"test-index",category:"other",tags:["idx-test"]}' | idx_store)
-IDX_LTURN=$(idx_run "idx-long" "" "${IDX_L100} ${IDX_L101}" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
-assert_equals "$IDX_L100" "$(jq -r --arg i "$IDX_LONG" '.[$i].terms | join(",")' "$IDX_RPT/turns/${IDX_LTURN}.reasons.json" 2>/dev/null)" "理由: 100 文字の語は控え、101 文字の語は控えない"
-# 書けない・形の違う入力でも止まらない
-idx_fn() { ISAC_GLOBAL_DIR="$IDX_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
-mkdir -p "$IDX_RPT/turns/eeee0001.reasons.json"
-assert_equals "0" "$(printf '{"a":{}}' | idx_fn isac_report_save_reasons eeee0001 > /dev/null 2>&1; echo $?)" "理由: 書けなくても 0"
-rmdir "$IDX_RPT/turns/eeee0001.reasons.json" 2>/dev/null
-for BAD in '[]' 'broken' ''; do
-    printf '%s' "$BAD" | idx_fn isac_report_save_reasons eeee0002
-    assert_file_not_exists "$IDX_RPT/turns/eeee0002.reasons.json" "理由: オブジェクトでない入力（${BAD:-空}）は書かない"
-done
-printf '{"a":{}}' | idx_fn isac_report_save_reasons ../x
-assert_file_not_exists "$IDX_RPT/x.reasons.json" "理由: 形の違う印では書かない"
-assert_empty "$(ls "$IDX_RPT/turns" | grep '\.tmp$')" "理由: 一時ファイルを残さない"
-
+assert_equals "$IDX_TURN" "$(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "発言: 出した印が最新の印と同じ"
+assert_equals "[[],{},false,\"idx-s1\",\"test-index\",\"$MEMORY_SERVICE_URL\"]" "$(jq -c '[.ids,.matched,has("scenes"),.session_id,.project_id,.memory_url]' "$IDX_RPT/turns/${IDX_TURN}.json" 2>/dev/null)" "発言: 印の記録は、見せた ID が空・matched が空で、セッション・プロジェクト・接続先を持つ"
+assert_file_not_exists "$IDX_RPT/turns/${IDX_TURN}.reasons.json" "発言: 索引に出た理由は控えない"
+assert_file_not_exists "$IDX_RPT/turns/${IDX_TURN}.rejected" "発言: 送信を止めていなければ、送らない印を付けない"
+assert_empty "$(grep -rl "$IDX_TOKEN" "$IDX_HOME" 2>/dev/null)" "発言: 発言も記憶の本文も手元に残さない"
+assert_file_not_exists "$IDX_HOME/state/memory-seen" "発言: 見出しを出していないので、見出しの覚え書きを作らない"
 OUTPUT2=$(idx_run "idx-s1")
-IDX_TURN2=$(printf '%s\n' "$OUTPUT2" | grep -oE -- '--turn [0-9a-f]{8}' | head -1 | sed 's/^--turn //')
-[ -n "$IDX_TURN2" ] && [ "$IDX_TURN2" != "$IDX_TURN" ] && { echo -e "${GREEN}✓ PASS${NC}: 索引: 発言ごとに新しい印を作る"; PASSED=$((PASSED + 1)); } || { echo -e "${RED}✗ FAIL${NC}: 索引: 印が新しくならない（${IDX_TURN} → ${IDX_TURN2}）"; FAILED=$((FAILED + 1)); }
-assert_equals "$IDX_TURN2" "$(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "索引: 最新の印は後の発言の印に替わる"
+IDX_TURN2=$(idx_turn "$OUTPUT2")
+assert_equals "8 yes $IDX_TURN2" "${#IDX_TURN2} $(yn [ "$IDX_TURN2" != "$IDX_TURN" ]) $(cat "$IDX_RPT/sessions/idx-s1" 2>/dev/null)" "発言: 発言ごとに新しい印を作り、最新の印が替わる"
 
-# テスト3: 見出しの無い記憶は、要約（無ければ本文）の先頭 80 文字と（見出しなし）
-assert_contains "$OUTPUT" "- ${IDX_NOH_EXPECT}（見出しなし） (id: idx-noh-1)" "索引: 見出しの無い記憶は本文の前後の空白・改行を除いた先頭 80 文字と（見出しなし）"
-assert_contains "$OUTPUT" "- ナナカマド坂の要約（見出しなし） (id: idx-noh-2)" "索引: 見出しの無い記憶に要約があれば要約を使う"
+# テスト2: 関係する自分の todo は全文で出し、その ID だけを注入の覚え書きに足す
+assert_contains "$OUTPUT" "## ✅ 関連する自分の未完了タスク
+- ${IDX_TOKEN}のタスクを片付ける" "発言: 関係する todo は今までどおり全文で出す"
+assert_equals "$IDX_TODO" "$(paste -sd, - < "$IDX_HOME/state/context-injected/idx-s1")" "発言: 注入の覚え書きに足すのは todo の ID だけ"
+assert_not_contains "$OUTPUT2" "のタスクを片付ける" "発言: 同じ会話で出した todo は、もう出さない"
+# 一部だけ見せた todo・要確認の todo には、読み方・確かめ方を添える
+IDX_TODO2=$(jq -n --arg c "エゾマツ林道の点検。$(printf '長%.0s' $(seq 1 120))" '{content:$c,type:"todo",scope:"project",scope_id:"test-index",metadata:{owner:"hook-tester@example.com"}}' | idx_store)
+OUTPUT=$(idx_run "idx-t2" "" "エゾマツ林道について")
+assert_contains "$OUTPUT" "(id: ${IDX_TODO2})" "発言: 長い todo には ID を添える"
+assert_contains "$OUTPUT" "isac-curl \"${MEMORY_SERVICE_URL}/memory/{id}\" で読む" "発言: 一部だけ見せた todo には、全文の読み方を添える"
+assert_not_contains "$OUTPUT" "要確認" "発言: 要確認の todo が無ければ、確かめ方を添えない"
+curl -s -X POST "$MEMORY_SERVICE_URL/memory/$IDX_TODO2/feedback" -H "Content-Type: application/json" -d '{"verdict":"stale","reason":"もう済んだ"}' > /dev/null
+OUTPUT=$(idx_run "idx-t3" "" "エゾマツ林道について")
+assert_contains "$OUTPUT" "⚠️要確認: 古い可能性: もう済んだ" "発言: 要確認の todo に印を付ける"
+assert_contains "$OUTPUT" "PATCH /memory/{id} で review_flag を null に" "発言: 要確認の todo には、確かめ方を添える"
+# 確かめ方の文は _memory_report.sh の 1 か所だけにある
+assert_equals "$HOOKS_DIR/_memory_report.sh" "$(grep -l 'PATCH /memory/{id} で review_flag を null に' "$HOOKS_DIR"/*.sh "$BIN_DIR/isac-memory-report" | paste -sd, -)" "発言: 要確認の確かめ方の文は _memory_report.sh の 1 か所にある"
 
-# テスト4: AI の要約・要確認の印
-assert_contains "$(idx_line "$OUTPUT" "$IDX_H2")" "（AI要約）" "索引: source=auto-summary の記憶に（AI要約）"
-assert_contains "$(idx_line "$OUTPUT" "$IDX_H1")" "⚠️要確認: 古い可能性: 今は別の舗装" "索引: 要確認の記憶に ⚠️要確認: <理由>"
-assert_not_contains "$(idx_line "$OUTPUT" "$IDX_H1")" "（AI要約）" "索引: 人の記憶には（AI要約）を付けない"
-
-# テスト5: todo は今の節で全文のまま出て、索引には入らない。todo の ID だけを注入の覚え書きに足す
-assert_contains "$OUTPUT" "## ✅ 関連する自分の未完了タスク" "索引: todo は今の節で出す"
-assert_contains "$OUTPUT" "${IDX_TOKEN}のタスクを片付ける" "索引: todo は全文のまま出す"
-case ",${IDX_SHOWN}," in *",${IDX_TODO},"*) echo -e "${RED}✗ FAIL${NC}: 索引: todo の ID が索引に入った"; FAILED=$((FAILED + 1)) ;; *) echo -e "${GREEN}✓ PASS${NC}: 索引: todo の ID は索引に入らない"; PASSED=$((PASSED + 1)) ;; esac
-assert_file_grep "$IDX_HOME/state/context-injected/idx-s1" "^${IDX_TODO}$" "索引: todo の ID は注入の覚え書きに足す"
-for I in "$IDX_H1" "$IDX_H2" idx-noh-1 idx-noh-2; do
-    assert_not_file_grep "$IDX_HOME/state/context-injected/idx-s1" "^${I}$" "索引: 索引の記憶（${I}）は注入した時点では覚え書きに足さない"
+# テスト3: /context は todo のためだけに 1 回呼ぶ（アクセスを記録させない・理由を求めない）。失敗しても案内は出す
+IDX_STUB="$TEST_DIR/idx-curl-stub"
+mkdir -p "$IDX_STUB"
+cat > "$IDX_STUB/curl" <<STUBEOF
+#!/bin/bash
+# /context への呼び出しを IDX_CURL_LOG に残し、IDX_CURL_MODE のとおりに答える。ほかは本物の curl
+case "\$*" in
+    */context/*)
+        printf '%s' "\$*" | tr '\n' ' ' >> "\$IDX_CURL_LOG"; echo >> "\$IDX_CURL_LOG"
+        case "\${IDX_CURL_MODE:-}" in
+            empty) echo '{}'; exit 0 ;;
+            none) exit 0 ;;
+            broken) echo 'x{'; exit 0 ;;
+            array) echo '[1]'; exit 0 ;;
+            fail) exit 22 ;;
+        esac ;;
+esac
+exec "$(command -v curl)" "\$@"
+STUBEOF
+chmod 755 "$IDX_STUB/curl"
+IDX_LOG="$TEST_DIR/idx-curl.log"
+idx_stub() { rm -f "$IDX_LOG"; idx_run "$1" "PATH=$IDX_STUB:$CMD_BIN:/usr/local/bin:/usr/bin:/bin IDX_CURL_LOG=$IDX_LOG IDX_CURL_MODE=$2"; }
+OUTPUT=$(idx_stub idx-ctx "")
+assert_contains "$OUTPUT" "のタスクを片付ける" "発言: /context から todo を取る"
+assert_equals "1 1 0" "$(grep -c . "$IDX_LOG") $(grep -c '"record_access": false' "$IDX_LOG") $(grep -c '"debug"' "$IDX_LOG")" "発言: /context は 1 回だけ、record_access を false にし、debug は付けずに呼ぶ"
+for M in empty none broken array fail; do
+    OUTPUT=$(idx_stub "idx-ctx-$M" "$M")
+    assert_contains "$OUTPUT" "$IDX_RULE" "発言: /context が ${M} でも案内を出す"
+    assert_equals "$(idx_turn "$OUTPUT") 1" "$(cat "$IDX_RPT/sessions/idx-ctx-$M" 2>/dev/null) $(grep -c . "$IDX_LOG")" "発言: /context が ${M} でも最新の印を覚え、呼び直さない"
 done
 
-# テスト6: 索引が 0 件なら索引も報告の呼び方も出さず、前の発言の印を消す
-mkdir -p "$IDX_RPT/sessions"
+# テスト4: 送信を止めている（ISAC_SKIP_USAGE_SEND=1）発言には、送らない印を付ける
+IDX_TURN=$(idx_turn "$(idx_run "idx-nosend" "ISAC_SKIP_USAGE_SEND=1")")
+assert_file_exists "$IDX_RPT/turns/${IDX_TURN}.rejected" "発言: ISAC_SKIP_USAGE_SEND=1 の発言には、送らない印を付ける"
+
+# テスト5: 何も求めない発言
 echo "deadbeef" > "$IDX_RPT/sessions/idx-s0"
-OUTPUT=$(idx_run "idx-s0" "" "まったく関係のない話 zqxv")
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: 何も一致しなければ索引の節を出さない"
-assert_not_contains "$OUTPUT" "isac-memory-report" "索引: 何も一致しなければ報告の呼び方を出さない"
-assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: 何も一致しなければ前の発言の印を消す"
-echo "project_id: test-index-todo-only" > "$TEST_DIR/.isac.yaml"
-jq -n '{content:"ヤチダモ並木の剪定を頼む",type:"todo",scope:"project",scope_id:"test-index-todo-only",metadata:{owner:"hook-tester@example.com"}}' | idx_store > /dev/null
+idx_silent "$(idx_run "idx-s0" "" "")" idx-s0 "発言: 空のプロンプトでは何も求めない"
 echo "deadbeef" > "$IDX_RPT/sessions/idx-s0"
-OUTPUT=$(idx_run "idx-s0" "" "ヤチダモ並木の件")
-assert_contains "$OUTPUT" "ヤチダモ並木の剪定を頼む" "索引: todo だけのときも todo は出る"
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: todo だけなら索引の節を出さない"
-assert_not_contains "$OUTPUT" "isac-memory-report" "索引: todo だけなら報告の呼び方を出さない"
-assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: todo だけなら前の発言の印を消す"
-echo "project_id: test-index" > "$TEST_DIR/.isac.yaml"
-# 空のプロンプト（注入しない発言）でも前の発言の印を消す
-echo "deadbeef" > "$IDX_RPT/sessions/idx-s0"
-idx_run "idx-s0" "" "" > /dev/null
-assert_file_not_exists "$IDX_RPT/sessions/idx-s0" "索引: 空のプロンプトでも前の発言の印を消す"
+idx_silent "$(idx_run "idx-s0" "MEMORY_SERVICE_URL=http://127.0.0.1:9")" idx-s0 "発言: Memory Service が落ちていれば何も求めない"
+assert_contains "$(idx_run "idx-s0" "" "まったく関係のない話 zqxv")" "$IDX_RULE" "発言: 合う記憶が無くても案内は出す"
+
+# テスト6: 背景の通知の発言では、何も出さず、前の発言の印にも報告にも触れない（作業中に来ても Stop で確かめられる）
+idx_fn() { ISAC_GLOBAL_DIR="$IDX_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
+nt_state() { find "$IDX_HOME/state" -type f -exec cksum {} + 2>/dev/null | sort; }
+rm -rf "$IDX_HOME"
+idx_run "nt-1" > /dev/null
+NT_TURN=$(idx_fn isac_report_latest nt-1)
+idx_fn isac_report_save_turn nt-2 c2a00002 test-index p1
+idx_fn isac_report_write c2a00002 reported "" "p1" ""
+for P in "<task-notification>
+<task-id>x</task-id>
+</task-notification>" "
+ 	<task-notification>済んだ" "Another Claude session sent a message: 済んだ" "
+
+  Another Claude session sent a message"; do
+    BEFORE=$(nt_state)
+    LABEL=$(printf '%s' "$P" | tr '\n\t' '  ' | cut -c1-30)
+    assert_empty "$(idx_run nt-1 "" "$P")$(idx_run nt-2 "" "$P")" "通知「${LABEL}」: 何も出さない"
+    assert_equals "$BEFORE" "$(nt_state)" "通知「${LABEL}」: 前の印・報告・最新の印が変わらない"
+done
+assert_not_empty "$NT_TURN" "通知: 前の発言の印がある"
+assert_equals "$NT_TURN" "$(idx_fn isac_report_latest nt-1)" "通知: 作業中の印が最新のまま残る"
+OUTPUT=$(printf '{"session_id":"nt-1"}\n' | ISAC_GLOBAL_DIR="$IDX_HOME" bash "$HOOKS_DIR/on-stop-memory-report.sh" 2>/dev/null)
+assert_contains "$OUTPUT" "find --turn ${NT_TURN}" "通知: 通知の後の Stop でも、作業中の印を確かめて止める"
+for P in "調べて: <task-notification> って何" "<task-notification" "<task-notifications>" "さっき Another Claude session sent a message と出た"; do
+    assert_contains "$(idx_run nt-3 "" "$P")" "$IDX_RULE" "通知でない発言「${P}」: いつもどおり案内を出す"
+done
+idx_run nt-2 "" "ふつうの発言" > /dev/null
+assert_file_exists "$IDX_RPT/turns/c2a00002.done" "通知: 次のふつうの発言で、報告のある前の印を確定する"
+# summary の形では、通知も今までどおり
+idx_fn isac_report_save_turn nt-4 c2a00004 test-index p1
+idx_fn isac_report_write c2a00004 reported "" "p1" ""
+assert_contains "$(idx_run nt-4 "ISAC_CONTEXT_MODE=summary" "<task-notification> ${IDX_TOKEN}について")" "## 📋 プロジェクト決定事項" "通知: summary の形では、今までどおり要約を出す"
+assert_file_exists "$IDX_RPT/turns/c2a00004.done" "通知: summary の形では、前の印を確定する"
 
 # テスト7: summary は今の出力のまま、状態を書かない。環境変数が設定に勝つ。知らない値は索引
 IDX_SUM_HOME="$TEST_DIR/idx-sum-isac"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" ISAC_CONTEXT_MODE=summary bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: ISAC_CONTEXT_MODE=summary は要約の注入"
 assert_contains "$OUTPUT" "クロガネモチ" "索引: summary は本文を出す"
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: summary は索引を出さない"
+assert_not_contains "$OUTPUT" "📇" "索引: summary は案内を出さない"
 assert_not_contains "$OUTPUT" "isac-memory-report" "索引: summary は報告を求めない"
 assert_file_not_exists "$IDX_SUM_HOME/state/memory-report/turns" "索引: summary は報告の状態を書かない"
 mkdir -p "$IDX_SUM_HOME"
 printf 'context_mode: "summary"   # 要約に戻す\n' > "$IDX_SUM_HOME/config.yaml"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum2"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: config.yaml の context_mode: summary（引用符・行末コメント付き）は要約の注入"
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: config.yaml の summary では索引を出さない"
+assert_not_contains "$OUTPUT" "📇" "索引: config.yaml の summary では案内を出さない"
 assert_file_not_exists "$IDX_SUM_HOME/state/memory-report/turns" "索引: config.yaml の summary では報告の状態を書かない"
 for M in index bogus Summary; do
     OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum3"}' | ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" ISAC_CONTEXT_MODE="$M" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
-    assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: ISAC_CONTEXT_MODE=${M} は config.yaml の summary に勝って索引"
+    assert_contains "$OUTPUT" "$IDX_HEAD" "索引: ISAC_CONTEXT_MODE=${M} は config.yaml の summary に勝つ"
 done
 printf 'context_mode: bogus\n' > "$IDX_SUM_HOME/config.yaml"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"idx-sum4"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$IDX_SUM_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
-assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引: config.yaml の知らない値は索引"
+assert_contains "$OUTPUT" "$IDX_HEAD" "索引: config.yaml の知らない値は index"
 
 # テスト8: 自動要約のワーカーの中では何も出さない
 OUTPUT=$(idx_run "idx-w" "ISAC_AUTO_SUMMARY_WORKER=1")
 assert_empty "$OUTPUT" "索引: ISAC_AUTO_SUMMARY_WORKER=1 では何も出さない"
 assert_file_not_exists "$IDX_RPT/sessions/idx-w" "索引: ワーカーの中では状態を書かない"
 
-# テスト9: セッション ID が無い・危険な入力では、索引は出すが報告の呼び方を出さず、状態も書かない
+# テスト9: セッション ID が無い・危険な入力では、todo は出すが何も求めず、状態も書かない
 for SID in "" "../x" "a b"; do
     rm -rf "$IDX_HOME"
     OUTPUT=$(idx_run "$SID")
     LABEL="${SID:-なし}"
-    assert_contains "$OUTPUT" "(id: ${IDX_H1})" "索引: セッション ID ${LABEL} でも索引は出す"
-    assert_not_contains "$OUTPUT" "isac-memory-report" "索引: セッション ID ${LABEL} では報告の呼び方を出さない"
-    assert_not_contains "$OUTPUT" "?turn=" "索引: セッション ID ${LABEL} では読み方に印を付けない"
-    assert_contains "$OUTPUT" "/memory/{id}\"" "索引: セッション ID ${LABEL} でも全文の読み方は出す"
-    assert_file_not_exists "$IDX_RPT" "索引: セッション ID ${LABEL} では報告の状態を書かない"
+    assert_contains "$OUTPUT" "のタスクを片付ける" "発言: セッション ID ${LABEL} でも todo は出す"
+    assert_not_contains "$OUTPUT" "isac-memory-report" "発言: セッション ID ${LABEL} では何も求めない"
+    assert_not_contains "$OUTPUT" "📇" "発言: セッション ID ${LABEL} では案内の見出しも出さない"
+    assert_file_not_exists "$IDX_RPT" "発言: セッション ID ${LABEL} では報告の状態を書かない"
 done
 
 # テスト10: _memory_report.sh が無い環境（isac update のあと isac init 前）では、用意したプロジェクトでも要約の注入にして止まらない
@@ -1712,17 +1725,27 @@ NORPT=$(mktemp -d)
 cp "$HOOKS_DIR/on-prompt.sh" "$HOOKS_DIR/_log.sh" "$HOOKS_DIR/_memory.sh" "$HOOKS_DIR/_injected.sh" "$HOOKS_DIR/resolve-project.sh" "$NORPT/"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"norpt"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$NORPT/on-prompt.sh" 2>/dev/null; echo "rc=$?")
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: _memory_report.sh が無ければ要約の注入にする"
-assert_not_contains "$OUTPUT" "記憶の索引" "索引: _memory_report.sh が無ければ索引を出さない"
+assert_not_contains "$OUTPUT" "📇" "索引: _memory_report.sh が無ければ案内を出さない"
 assert_not_contains "$OUTPUT" "isac-memory-report" "索引: _memory_report.sh が無ければ報告の呼び方を出さない（印を覚えられない）"
 assert_contains "$OUTPUT" "rc=0" "索引: _memory_report.sh が無くても 0 で終わる"
-rm -rf "$NORPT"
+# find の関数が無い古い _memory_report.sh しか無いときも同じ（find の使えない印を出さない）。会話の始めの決まりも出さない
+sed '/^isac_report_is_find()/,/^}/d; /^isac_report_review_howto()/,/^}/d; /^isac_report_find_usage()/,/^}/d; /^isac_seen_/,/^}/d' "$HOOKS_DIR/_memory_report.sh" > "$NORPT/_memory_report.sh"
+OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"oldrpt"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" CLAUDE_PROJECT_DIR="$READY_PROJ" bash "$NORPT/on-prompt.sh" 2>/dev/null; echo "rc=$?")
+assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: _memory_report.sh が古ければ要約の注入にする"
+assert_not_contains "$OUTPUT" "isac-memory-report" "索引: _memory_report.sh が古ければ何も求めない"
+assert_contains "$OUTPUT" "rc=0" "索引: _memory_report.sh が古くても（要確認の記憶が合っても）0 で終わる"
+cp "$HOOKS_DIR/on-session-start.sh" "$NORPT/"
+OUTPUT=$(cd "$TEST_DIR" && printf '{"session_id":"oldrpt","source":"startup"}' | env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$TEST_DIR/no-such-home" CLAUDE_PROJECT_DIR="$READY_PROJ" ISAC_SKIP_UPDATE_CHECK=1 bash "$NORPT/on-session-start.sh" 2>/dev/null; echo "rc=$?")
+assert_contains "$OUTPUT" "rc=0" "索引: _memory_report.sh が古くても会話の始めのフックは 0 で終わる"
+assert_not_contains "$OUTPUT" "isac-memory-report" "索引: _memory_report.sh が古ければ会話の始めの決まりを出さない"
+rm -rf "$NORPT" "$TEST_DIR/no-such-home"
 
 # テスト10b: isac status の発言には索引を出さず、報告も求めない（出力をそのまま表示する指示と鉄則がぶつからないように）
 rm -rf "$IDX_HOME"
 idx_run "idx-st" > /dev/null
 OUTPUT=$(idx_run "idx-st" "" "isac status ${IDX_TOKEN}")  # 一致する語を足しても索引を出さない
-assert_not_contains "$OUTPUT" "## 📇 記憶の索引" "索引: isac status の発言には索引を出さない"
-assert_not_contains "$OUTPUT" "isac-memory-report --turn" "索引: isac status の発言では報告を求めない"
+assert_not_contains "$OUTPUT" "📇" "索引: isac status の発言には案内を出さない"
+assert_not_contains "$OUTPUT" "isac-memory-report find --turn" "索引: isac status の発言では報告を求めない"
 assert_file_not_exists "$IDX_RPT/sessions/idx-st" "索引: isac status の発言では前の発言の印も消す（Stop が照らさない）"
 OUTPUT=$(idx_run "idx-st2" "ISAC_CONTEXT_MODE=summary" "isac status ${IDX_TOKEN}")
 assert_contains "$OUTPUT" "## 📋 プロジェクト決定事項" "索引: summary では isac status の発言にも今までどおり要約を出す"
@@ -1737,6 +1760,81 @@ else
     echo -e "${RED}✗ FAIL${NC}: 索引: on-prompt.sh が遅い（2 回で $((T1 - T0)) 秒）"; FAILED=$((FAILED + 1))
 fi
 
+# テスト11b: /context が遅くても、index では 5 秒以内に終わる（3 秒で打ち切り、案内は出す）。/context だけ 8 秒かかる偽の Memory Service に向ける
+SLOW_SRV="$TEST_DIR/slow-ctx"
+mkdir -p "$SLOW_SRV"
+cat > "$TEST_DIR/fake_slow_context.py" <<'PYEOF'
+"""偽の Memory Service。/context への POST だけ 8 秒待ってから空の応答を返し、ほかは空の JSON をすぐ返す"""
+import os, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+d = sys.argv[1]
+
+
+class H(BaseHTTPRequestHandler):
+    def reply(self):
+        data = b"{}"
+        try:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            pass
+
+    def do_GET(self):
+        self.reply()
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.startswith("/context"):
+            time.sleep(8)
+        self.reply()
+
+    def log_message(self, *a):
+        pass
+
+
+s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+s.daemon_threads = True
+with open(os.path.join(d, "port.tmp"), "w") as f:
+    f.write(str(s.server_port))
+os.rename(os.path.join(d, "port.tmp"), os.path.join(d, "port"))
+s.serve_forever()
+PYEOF
+python3 "$TEST_DIR/fake_slow_context.py" "$SLOW_SRV" > /dev/null 2>&1 &
+SLOW_PID=$!
+for _ in $(seq 1 50); do [ -s "$SLOW_SRV/port" ] && break; sleep 0.1; done
+T0=$(date +%s%N)
+OUTPUT=$(idx_run "idx-slow" "MEMORY_SERVICE_URL=http://127.0.0.1:$(cat "$SLOW_SRV/port" 2>/dev/null)")
+T1=$(date +%s%N)
+MS=$(( (T1 - T0) / 1000000 ))
+kill "$SLOW_PID" 2>/dev/null
+wait "$SLOW_PID" 2>/dev/null
+if [ "$MS" -lt 5000 ]; then
+    echo -e "${GREEN}✓ PASS${NC}: 索引: /context が遅くても on-prompt.sh は ${MS} ms で終わる（5 秒未満）"; PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: 索引: /context が遅いとき on-prompt.sh が遅い（${MS} ms）"; FAILED=$((FAILED + 1))
+fi
+assert_contains "$OUTPUT" "$IDX_HEAD" "索引: /context が遅くても案内（印）は出す"
+
+# テスト11c: 接続を受けたまま応答しない Memory Service でも、5 秒以内に終わる（索引・要約とも）
+SILENT_PORT="$TEST_DIR/silent-port"
+python3 -c 'import os, socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(16)
+open(sys.argv[1] + ".tmp", "w").write(str(s.getsockname()[1])); os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(120)' "$SILENT_PORT" > /dev/null 2>&1 &
+SILENT_PID=$!
+for _ in $(seq 1 50); do [ -s "$SILENT_PORT" ] && break; sleep 0.1; done
+for M in index summary; do
+    T0=$(date +%s%N)
+    OUTPUT=$(idx_run "idx-silent-$M" "MEMORY_SERVICE_URL=http://127.0.0.1:$(cat "$SILENT_PORT" 2>/dev/null) ISAC_CONTEXT_MODE=$M timeout 10"; echo "rc=$?")
+    MS=$(( ($(date +%s%N) - T0) / 1000000 ))
+    assert_equals "rc=0 fast" "$OUTPUT $([ "$MS" -lt 5000 ] && echo fast || echo "$MS ms")" "案内（$M）: Memory Service が応答しなくても、何も出さず 5 秒以内に終わる"
+done
+kill "$SILENT_PID" 2>/dev/null
+wait "$SILENT_PID" 2>/dev/null
+
 # テスト12: 索引は、プロジェクトが索引の用意をしているときだけ使う（Stop のフックの登録が .claude/settings.json か
 # settings.local.json に、isac-memory-report の許可がそのどちらかか本人の settings.json にある）。用意が無ければ summary と同じ
 # （isac update だけでフックが新しくなり、isac init を流し直していないプロジェクトで、毎回の許可の確認と報告の取りこぼしを防ぐ）
@@ -1745,9 +1843,9 @@ RDY_DIR="$TEST_DIR/rdy-proj"
 idx_mode_of() {
     local sid="rdy-$RANDOM$RANDOM" out
     out=$(idx_run "$sid" "CLAUDE_PROJECT_DIR=$RDY_DIR $*")
-    if printf '%s' "$out" | grep -qF "## 📇 記憶の索引" && printf '%s' "$out" | grep -qF "isac-memory-report --turn" && [ -f "$IDX_RPT/sessions/$sid" ]; then
+    if printf '%s' "$out" | grep -qF "$IDX_HEAD" && printf '%s' "$out" | grep -qF "isac-memory-report find --turn" && [ -f "$IDX_RPT/sessions/$sid" ]; then
         echo index
-    elif printf '%s' "$out" | grep -qF "## 📋 プロジェクト決定事項" && ! printf '%s' "$out" | grep -qF "記憶の索引" \
+    elif printf '%s' "$out" | grep -qF "## 📋 プロジェクト決定事項" && ! printf '%s' "$out" | grep -qF "📇" \
         && ! printf '%s' "$out" | grep -qF "isac-memory-report" && [ ! -e "$IDX_RPT/sessions/$sid" ]; then
         echo summary
     else
@@ -1798,7 +1896,7 @@ rm -rf "${CLAUDE_CONFIG_DIR:?}"
 # CLAUDE_PROJECT_DIR が無ければ、今のディレクトリのプロジェクトを見る
 make_project_settings "$TEST_DIR" "$BOTH_JSON"
 OUTPUT=$(cd "$TEST_DIR" && jq -n --arg p "${IDX_TOKEN}について" '{prompt:$p,session_id:"rdy-pwd"}' | env -u ISAC_CONTEXT_MODE -u CLAUDE_PROJECT_DIR ISAC_GLOBAL_DIR="$IDX_HOME" GIT_CONFIG_GLOBAL="$TEST_DIR/gitconfig" bash "$HOOKS_DIR/on-prompt.sh" 2>/dev/null)
-assert_contains "$OUTPUT" "## 📇 記憶の索引" "索引の用意: CLAUDE_PROJECT_DIR が無ければ今のディレクトリの settings を見る"
+assert_contains "$OUTPUT" "$IDX_HEAD" "索引の用意: CLAUDE_PROJECT_DIR が無ければ今のディレクトリの settings を見る"
 rm -f "$TEST_DIR/.claude/settings.json"
 rmdir "$TEST_DIR/.claude" 2>/dev/null || true
 # 用意が無くて summary にしたときは、理由をログに残す（ログは ISAC の開発のプロジェクトでだけ書かれる）
@@ -1875,14 +1973,15 @@ printf '%s\n' '{"session_id":"pv6","stop_hook_active":false}' | ISAC_GLOBAL_DIR=
 assert_file_exists "$IDX_RPT/turns/${PV_NEW}.blocked" "前の発言: 次の Stop は新しい印で止める"
 assert_file_not_exists "$IDX_RPT/turns/c1a00006.blocked" "前の発言: 次の Stop は前の印に触れない"
 
-# テスト14: 要確認の理由に改行があっても、索引の 1 件は 1 行に保つ
-IDX_NL=$(jq -n '{headline:"ヒメシャラ通りの街灯の方針。街灯を替えるときに要る",content:"ヒメシャラ通りの街灯は LED にする",type:"decision",scope:"project",scope_id:"test-index",importance:0.9,category:"other",tags:["idx-test"]}' | idx_store)
-curl -s -X POST "$MEMORY_SERVICE_URL/memory/$IDX_NL/feedback" -H "Content-Type: application/json" -d '{"verdict":"stale","reason":"一行目の理由\n二行目の理由"}' > /dev/null
-OUTPUT=$(idx_run "idx-nl" "" "ヒメシャラ通りについて")
-NL_LINE=$(idx_line "$OUTPUT" "$IDX_NL")
-assert_contains "$NL_LINE" "一行目の理由 二行目の理由" "索引: 要確認の理由の改行は空白にして、1 件を 1 行に保つ"
-assert_not_contains "$OUTPUT" "
-二行目の理由" "索引: 要確認の理由の改行で行が分かれない"
+# テスト14: 場面で引く印（見せた ID が空）でも、報告のある前の印を確定し、報告の無い前の印は確定しない
+ISAC_REPORT_FIND=1 pv_fn isac_report_save_turn pv7 c1a00007 test-index
+pv_fn isac_report_write c1a00007 reported "" "" ""
+pv_prompt pv7
+assert_file_exists "$IDX_RPT/turns/c1a00007.done" "前の発言: 見せた ID が空の印も、空の報告があれば確定する"
+PV8=$(idx_turn "$(idx_run pv8)")
+idx_run pv8 > /dev/null
+assert_file_exists "$IDX_RPT/turns/${PV8}.json" "前の発言: 報告の無い場面の印の記録は残る"
+assert_file_not_exists "$IDX_RPT/turns/${PV8}.done" "前の発言: 報告の無い場面の印は確定しない"
 
 # テスト15: 作った印がほかの発言の印とぶつかったら（turns/<印>.json がある）、作り直す（前の記録を上書きしない）
 OD_STUB="$TEST_DIR/od-stub"
@@ -1899,7 +1998,7 @@ rm -f "$IDX_RPT/sessions/other-s"
 OUTPUT=$(idx_run "idx-dup" "PATH=$OD_STUB:$CMD_BIN:/usr/local/bin:/usr/bin:/bin OD_COUNT=$TEST_DIR/od-count")
 assert_equals "zz1" "$(pv_fn isac_report_turn_ids aaaaaaaa | paste -sd, -)" "索引: ぶつかった印の記録は上書きしない"
 assert_equals "other-s" "$(jq -r '.session_id' "$IDX_RPT/turns/aaaaaaaa.json" 2>/dev/null)" "索引: ぶつかった印のセッションは書き換えない"
-assert_contains "$OUTPUT" "--turn bbbbbbbb" "索引: 印がぶつかったら作り直した印で報告を求める"
+assert_contains "$OUTPUT" "--turn bbbbbbbb" "索引: 印がぶつかったら作り直した印で案内を出す"
 assert_equals "bbbbbbbb" "$(cat "$IDX_RPT/sessions/idx-dup" 2>/dev/null)" "索引: 作り直した印が最新になる"
 
 echo "project_id: isac" > "$TEST_DIR/.isac.yaml"
@@ -1988,6 +2087,56 @@ sr_fn isac_report_save_turn sr2b b0000012 isac m1 > /dev/null
 sr_fn isac_report_write b0000012 reported "" "m1" "" > /dev/null
 sr_hook '{"session_id":"sr2b","stop_hook_active":false}' > /dev/null
 assert_equals "forced" "$(sr_status b0000012)" "Stop: .blocked があれば stop_hook_active が false でも forced"
+
+# 場面で引く印（on-prompt.sh が出す。見せた ID は空）: find を呼んでいない → 1 回だけ止め、find の呼び方を出す
+sr_find_turn() { ISAC_REPORT_FIND=1 sr_fn isac_report_save_turn "$1" "$2" isac; }
+sr_reason() { printf '%s\n' "$1" | grep -v '^rc=' | jq -r 'select(.decision == "block") | .reason' 2>/dev/null; }
+sr_has() { yn [ -e "$SR_DIR/turns/$1" ]; }
+sr_cmd() { ISAC_GLOBAL_DIR="$SR_HOME" bash "$BIN_DIR/isac-memory-report" "$@" 2>&1; echo "rc=$?"; }
+sr_find_turn srf1 b1000001
+OUTPUT=$(sr_hook '{"session_id":"srf1","stop_hook_active":false}')
+REASON=$(sr_reason "$OUTPUT")
+assert_contains "$REASON" "isac-memory-report find --turn b1000001 --scene" "Stop: find を呼ばずに終えると止め、find の呼び方を出す"
+for S in design build test review release investigate operate none; do
+    assert_contains "$REASON" "$S" "Stop: find の呼び方に場面 $S がある"
+done
+assert_equals "yes no b1000001" "$(sr_has b1000001.blocked) $(sr_has b1000001.done) $(sr_fn isac_report_latest srf1)" "Stop: 止めたときは .blocked を作り、まだ確定せず、最新の印を残す"
+OUTPUT=$(sr_hook '{"session_id":"srf1","stop_hook_active":true}')
+assert_equals "rc=0 missing" "$OUTPUT $(sr_status b1000001)" "Stop: 場面の印も 1 回しか止めず、次は missing で確定する"
+# find の後で報告が無い → 報告の呼び方を出す
+sr_find_turn srf2 b1000002
+printf '[{"id":"m1","scenes":["test"]},{"id":"m2","scenes":["extra"]}]' | sr_fn isac_report_add_found b1000002 test
+OUTPUT=$(sr_hook '{"session_id":"srf2","stop_hook_active":false}')
+REASON=$(sr_reason "$OUTPUT")
+assert_contains "$REASON" "isac-memory-report --turn b1000002 use <ID>… skip <ID>… unread rest" "Stop: find の後で報告が無ければ止め、unread rest の呼び方を出す"
+assert_not_contains "$REASON" "find --turn" "Stop: find の後なら、find の呼び方は出さない"
+# 止めた後に報告 → forced
+sr_fn isac_report_write b1000002 reported "m1" "" "m2"
+OUTPUT=$(sr_hook '{"session_id":"srf2","stop_hook_active":true}')
+assert_equals "rc=0 forced m1" "$OUTPUT $(sr_status b1000002) $(paste -sd, - < "$SR_INJ/srf2")" "Stop: 止めた後の報告は forced で確定し、use だけを覚え書きに足す"
+# 止めた後に find と報告 → forced
+sr_find_turn srf3 b1000003
+assert_contains "$(sr_hook '{"session_id":"srf3","stop_hook_active":false}')" "block" "Stop: find を呼んでいない印を止める"
+assert_contains "$(sr_cmd find --turn b1000003 --scene none)" "rc=0" "Stop: 止められた後でも find を呼べる"
+OUTPUT=$(sr_hook '{"session_id":"srf3","stop_hook_active":true}')
+assert_equals "rc=0 forced" "$OUTPUT $(sr_status b1000003)" "Stop: 止めた後に find と報告があれば forced"
+# 空の報告がある → 止めずに確定。find の失敗で外した印 → 止めない
+sr_find_turn srf4 b1000004
+sr_cmd find --turn b1000004 --scene none > /dev/null
+OUTPUT=$(sr_hook '{"session_id":"srf4","stop_hook_active":false}')
+assert_equals "rc=0 reported yes" "$OUTPUT $(sr_status b1000004) $(sr_has b1000004.done)" "Stop: none の印は止めず、reported で確定する"
+sr_find_turn srf5 b1000005
+sr_fn isac_report_exempt b1000005
+assert_equals "rc=0 no" "$(sr_hook '{"session_id":"srf5","stop_hook_active":false}') $(sr_has b1000005.blocked)" "Stop: 外した印では止めない"
+# 古い形の印で、見せた ID が空 → 今までどおり止めない
+sr_fn isac_report_save_turn srf6 b1000006 isac
+assert_equals "rc=0 no" "$(sr_hook '{"session_id":"srf6","stop_hook_active":false}') $(sr_has b1000006.blocked)" "Stop: 古い形の印で見せた ID が空なら止めない"
+# 古い形の印（isac update の前に索引を出した発言）は、新しいフックの下でも、止められた後に報告して確定できる
+sr_fn isac_report_save_turn srf7 b1000007 isac m1 m2
+assert_contains "$(sr_reason "$(sr_hook '{"session_id":"srf7","stop_hook_active":false}')")" "m1 m2" "Stop: 古い形の印では、索引の ID を出して止める"
+assert_contains "$(sr_cmd --turn b1000007 use m1 unread m2)" "ok" "Stop: 古い形の印は find なしで報告できる"
+OUTPUT=$(sr_hook '{"session_id":"srf7","stop_hook_active":true}')
+assert_equals "rc=0 forced yes" "$OUTPUT $(sr_status b1000007) $(sr_has b1000007.done)" "Stop: 古い形の印を確定できる"
 
 # 5 行目: 報告なし・.blocked あり → missing で確定（止めない）
 sr_fn isac_report_save_turn sr3 c0000003 isac m4 m5 > /dev/null
@@ -2181,8 +2330,8 @@ assert_equals "rc=0" "$(us_send)" "送信: 何も出さず 0 で終わる"
 assert_equals "aa000001|us-s|us-proj|reported" "$(us_last | jq -r '.turns[0] | [.turn,.session_id,.project_id,.status] | join("|")')" "送信: 印・セッション・プロジェクト・状態を送る"
 assert_equals "$(jq -r .created_at "$US_T/aa000001.json")" "$(us_last | jq -r '.turns[0].shown_at')" "送信: 見せた日時を送る"
 assert_equals "m1:used m2:skipped m3:unread" "$(us_last | jq -r '.turns[0].items | map("\(.memory_id):\(.outcome)") | join(" ")')" "送信: 記憶ごとの結果を送る"
-assert_equals '["project_decisions",1.5,2,["坂","舗装"]]' "$(us_last | jq -c '.turns[0].items[0] | [.layer,.score,.weight,.terms]')" "送信: 索引に出た理由を送る"
-assert_equals "false" "$(us_last | jq -r '.turns[0].items[1] | has("terms")')" "送信: 理由の無い記憶には付けない"
+assert_equals "false false false false" "$(us_last | jq -r '.turns[0].items[0] | "\(has("layer")) \(has("score")) \(has("weight")) \(has("terms"))"')" "送信: 古い理由の控え（reasons.json）があっても理由は送らない"
+assert_equals "false false" "$(us_last | jq -r '.turns[0] | "\(has("matched")) \(has("scenes"))"')" "送信: 古い形の印には matched・scenes を付けない"
 assert_equals "yes no no" "$(us_mark aa000001 sent) $(us_mark aa000001 reasons.json) $(us_mark aa000001 rejected)" "送信: 送った印を残し、理由の控えを消す"
 us_send > /dev/null
 assert_equals "1" "$(us_reqs)" "送信: 送った発言は二度送らない"
@@ -2271,6 +2420,82 @@ printf 'broken' > "$US_T/aa000015.reasons.json"
 us_send > /dev/null
 assert_equals "aa000015 aa000016" "$(us_last | jq -r '.turns | map(.turn) | sort | join(" ")')" "送信: 壊れた発言は飛ばし、理由の控えが壊れた発言は理由なしで送る"
 
+# 新しい形の印（find で場面を選んだ発言）。$1 印、$2 状態（reported・none＝確定しない）、$3 場面（コンマ区切り）、$4 合った記憶（[{"id","scenes"}]）
+us_find_turn() {
+    local t="$1" st="$2" sid="us-s"
+    ISAC_REPORT_FIND=1 us_fn isac_report_save_turn "$sid" "$t" us-proj
+    printf '%s' "$4" | us_fn isac_report_add_found "$t" "$3"
+    if [ "$st" = reported ]; then
+        us_fn isac_report_write "$t" reported m1 m2
+        us_fn isac_report_finalize "$sid" "$t"
+    fi
+}
+US_M3='[{"id":"m1","scenes":["design"]},{"id":"m2","scenes":["design","test"]},{"id":"m3","scenes":["extra"]}]'
+us_reset
+us_find_turn d1000001 reported design,test "$US_M3"
+us_send > /dev/null
+assert_equals "2 m1:used m2:skipped" "$(us_last | jq -r '.turns[0] | "\(.items | length) \(.items | map("\(.memory_id):\(.outcome)") | join(" "))"')" "送信（場面）: items は use・skip だけ（unread は入れない）"
+assert_equals '[{"memory_id":"m1","scenes":["design"]},{"memory_id":"m2","scenes":["design","test"]},{"memory_id":"m3","scenes":["extra"]}]' "$(us_last | jq -c '.turns[0].matched')" "送信（場面）: 合った記憶と場面を matched で送る"
+assert_equals '["design","test"]' "$(us_last | jq -c '.turns[0].scenes')" "送信（場面）: 選んだ場面を送る"
+assert_equals "false false" "$(us_last | jq -r '.turns[0].items[0] | "\(has("layer")) \(has("terms"))"')" "送信（場面）: 理由は付けない"
+assert_equals "yes" "$(us_mark d1000001 sent)" "送信（場面）: 送った印を残す"
+# 前の発言で出した記憶（この印の ids に無い）を use・skip にした報告も、items に入れて送る
+us_reset
+us_find_turn d1000011 none design '[{"id":"m1","scenes":["design"]}]'
+us_fn isac_report_write d1000011 reported m1,old1 old2 ""
+us_fn isac_report_finalize us-s d1000011
+us_send > /dev/null
+assert_equals '[["m1","used"],["old1","used"],["old2","skipped"]] ["m1"]' "$(us_last | jq -r '.turns[0] | "\(.items | map([.memory_id, .outcome]) | sort) \(.matched | map(.memory_id))"')" "送信（場面）: 前の発言で出した記憶の use・skip も items に入れ、matched には入れない"
+# この発言で合った記憶が 0 件でも、前の記憶の use は送る
+us_reset
+us_find_turn d1000012 none design '[]'
+us_fn isac_report_write d1000012 reported old1 "" ""
+us_fn isac_report_finalize us-s d1000012
+us_send > /dev/null
+assert_equals '[["old1","used"]] []' "$(us_last | jq -r '.turns[0] | "\(.items | map([.memory_id, .outcome])) \(.matched)"')" "送信（場面）: 合った記憶が 0 件でも、前の発言で出した記憶の use を送る"
+# 古い形の印では、ids に無い ID は送らない（今までどおり）
+us_reset
+us_turn d1000013 none
+us_fn isac_report_write d1000013 reported m1,old1 "" ""
+us_fn isac_report_finalize us-s d1000013
+us_send > /dev/null
+assert_equals "m1 m2 m3" "$(us_last | jq -r '.turns[0].items | map(.memory_id) | join(" ")')" "送信（場面）: 古い形の印の items は、見せた ID だけ"
+# none・find を呼ばずに missing: 空でも送る（missing の数を数えるため）
+us_reset
+us_find_turn d1000002 none "" "[]"
+us_fn isac_report_write d1000002 reported
+us_fn isac_report_finalize us-s d1000002
+ISAC_REPORT_FIND=1 us_fn isac_report_save_turn us-s d1000003 us-proj
+us_fn isac_report_write d1000003 missing
+us_fn isac_report_finalize us-s d1000003
+us_send > /dev/null
+assert_equals 'd1000002 [] [] []|d1000003 [] [] []' "$(us_last | jq -r '.turns | sort_by(.turn) | map("\(.turn) \(.items | tojson) \(.matched | tojson) \(.scenes | tojson)") | join("|")')" "送信（場面）: none と find なしの missing は items・matched・scenes を空で送る"
+assert_equals "missing" "$(us_last | jq -r '.turns | map(select(.turn == "d1000003")) | .[0].status')" "送信（場面）: find を呼ばない発言は missing のまま送る"
+# 検査から外した印（.rejected）は送らない
+us_reset
+us_find_turn d1000004 reported design "$US_M3"
+us_fn isac_report_exempt d1000004
+us_find_turn d1000005 reported design "$US_M3"
+us_send > /dev/null
+assert_equals "d1000005" "$(us_last | jq -r '.turns | map(.turn) | join(" ")')" "送信（場面）: 検査から外した印（.rejected）は送らない"
+# 件数の上限: matched は先頭の 500 件、items は 100 件
+us_reset
+BIG=$(jq -n -c '[range(0;501) | {id: ("mm" + (. + 1000 | tostring)), scenes: ["build"]}]')
+USE_IDS=$(jq -r -n '[range(0;150) | "mm" + (. + 1000 | tostring)] | join(",")')
+us_find_turn d1000006 none build "$BIG"
+us_fn isac_report_write d1000006 reported "$USE_IDS"
+us_fn isac_report_finalize us-s d1000006
+us_send > /dev/null
+assert_equals "500 mm1000 mm1499 100" "$(us_last | jq -r '.turns[0] | "\(.matched | length) \(.matched[0].memory_id) \(.matched[-1].memory_id) \(.items | length)"')" "送信（場面）: matched は先頭の 500 件、items は 100 件まで"
+# 20 件ずつ
+us_reset
+for I in $(seq 10 34); do
+    us_find_turn "c10000$I" reported design "$US_M3"
+    touch -d "$((40 - I)) minutes ago" "$US_T/c10000$I.json"
+done
+us_send > /dev/null
+assert_equals "20 c1000034 c1000015" "$(us_last | jq -r '"\(.turns | length) \(.turns[0].turn) \(.turns[19].turn)"')" "送信（場面）: 新しい形でも 1 回に 20 件まで、新しい順"
+
 # 20 件ずつ
 us_reset
 for I in $(seq 10 34); do
@@ -2281,13 +2506,6 @@ us_send > /dev/null
 assert_equals "20 bb000034 bb000015" "$(us_last | jq -r '"\(.turns | length) \(.turns[0].turn) \(.turns[19].turn)"')" "送信: 1 回に 20 件まで、新しい順"
 us_send > /dev/null
 assert_equals "5 2" "$(us_last | jq -r '.turns | length') $(us_reqs)" "送信: 残りは次に送る"
-
-# 大きい理由の控え（引数の長さの上限を超える）と、API の上限
-us_reset
-us_turn aa000017 reported
-python3 -c 'import json; print(json.dumps({"m1": {"layer": "x", "score": 1, "weight": 1, "terms": ["語%04d" % i + "あ" * 90 for i in range(3000)]}}))' > "$US_T/aa000017.reasons.json"
-us_send > /dev/null
-assert_equals "40 yes" "$(us_last | jq -r '.turns[0].items[0].terms | length') $(us_mark aa000017 sent)" "送信: 理由の控えが大きくても送る（語は 40 個まで）"
 
 # API キーを付ける・止める設定
 us_reset
@@ -2344,6 +2562,516 @@ assert_equals "yes 3 1" "$(us_mark aa00001d sent) $(curl -s "$MEMORY_SERVICE_URL
 kill "$US_PID" 2>/dev/null
 wait "$US_PID" 2>/dev/null
 rm -rf "$US_HOME" "$US_SRV"
+
+echo ""
+
+# ========================================
+# 場面で見出しを引く（isac-memory-report find と unread rest。docs/superpowers/specs/2026-12-11-memory-scene-selection-design.md「3. コマンド」）のテスト
+# 偽の Memory Service（受けた要求を 1 行 1 件で残し、決めた本文を返す）に向けて流す
+# ========================================
+echo "----------------------------------------"
+echo "場面で見出しを引く（isac-memory-report find）テスト"
+echo "----------------------------------------"
+
+FD_HOME="$TEST_DIR/find-home"
+FD_DIR="$FD_HOME/state/memory-report"
+FD_T="$FD_DIR/turns"
+FD_SRV="$TEST_DIR/find-srv"
+mkdir -p "$FD_SRV"
+cat > "$TEST_DIR/fake_find.py" <<'PY'
+"""偽の Memory Service。引数のディレクトリのファイルで応答を変える: code=状態コード（既定 200）、resp=応答の本文、delay=応答までの秒数。要求は reqs に 1 行 1 件で残す"""
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+d = sys.argv[1]
+
+
+def conf(name, default=""):
+    try:
+        with open(os.path.join(d, name), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        time.sleep(float(conf("delay", "0")))
+        with open(os.path.join(d, "reqs"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"path": self.path, "key": self.headers.get("X-API-Key"), "body": json.loads(body)}, ensure_ascii=False) + "\n")
+        data = conf("resp").encode()
+        self.send_response(int(conf("code", "200")))
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+with open(os.path.join(d, "port.tmp"), "w") as f:
+    f.write(str(s.server_port))
+os.rename(os.path.join(d, "port.tmp"), os.path.join(d, "port"))
+s.serve_forever()
+PY
+python3 "$TEST_DIR/fake_find.py" "$FD_SRV" > /dev/null 2>&1 &
+FD_PID=$!
+for _ in $(seq 1 50); do [ -s "$FD_SRV/port" ] && break; sleep 0.1; done
+FD_URL="http://127.0.0.1:$(cat "$FD_SRV/port" 2>/dev/null)"
+
+fd_fn() { ISAC_GLOBAL_DIR="$FD_HOME" bash -c 'source "'"$HOOKS_DIR"'/_memory_report.sh"; "$@"' _ "$@"; }
+# 新しい形の印（find で引く発言の印）を作る。$1 印、$2 セッション、$3 プロジェクト
+fd_turn() { ISAC_REPORT_FIND=1 ISAC_REPORT_MEMORY_URL="$FD_URL" fd_fn isac_report_save_turn "$2" "$1" "${3:-fd-proj}"; }
+# コマンドを流す。環境変数の接続先はつながらない所にして、印を作ったときの接続先を使うことを確かめる。標準エラーも出し、最後に rc=<終了コード>
+fd() { ISAC_GLOBAL_DIR="$FD_HOME" MEMORY_SERVICE_URL="http://127.0.0.1:1" bash "$BIN_DIR/isac-memory-report" "$@" 2>&1; echo "rc=$?"; }
+# 標準出力だけ
+fd_out() { ISAC_GLOBAL_DIR="$FD_HOME" MEMORY_SERVICE_URL="http://127.0.0.1:1" bash "$BIN_DIR/isac-memory-report" "$@" 2>/dev/null; echo "rc=$?"; }
+fd_reset() { rm -rf "$FD_HOME"; rm -f "$FD_SRV/reqs" "$FD_SRV/code" "$FD_SRV/resp"; }
+fd_resp() { printf '%s' "$1" > "$FD_SRV/resp"; }
+fd_reqs() { cat "$FD_SRV/reqs" 2>/dev/null | grep -c . || true; }
+fd_last() { tail -1 "$FD_SRV/reqs" 2>/dev/null; }
+fd_state() { jq -c "$2" "$FD_T/$1.json" 2>/dev/null; }
+fd_report() { jq -c '[.status,.use,.skip,.unread]' "$FD_T/$1.report.json" 2>/dev/null; }
+fd_has() { [ -e "$FD_T/$1" ] && echo yes || echo no; }
+fd_rc() { "$@" > /dev/null 2>&1; echo $?; }
+fd_stop() { printf '{"session_id":"%s"}\n' "$1" | ISAC_GLOBAL_DIR="$FD_HOME" bash "$HOOKS_DIR/on-stop-memory-report.sh" 2>/dev/null; echo "rc=$?"; }
+FD_FAILED="記憶を出せなかった。このまま進めてよい"
+FD_TWO='{"scene":[{"id":"m1","headline":"見出し1","review_flag":null,"scenes":["design"]},{"id":"m2","headline":"見出し2","review_flag":null,"scenes":["design"]}],"extra":[]}'
+FD_ONE='{"scene":[{"id":"m3","headline":"見出し3","review_flag":null,"scenes":["test"]}],"extra":[]}'
+FD_NONE='{"scene":[],"extra":[]}'
+
+# --- 状態の関数 ---
+fd_reset
+fd_turn fd000001 fd-s
+assert_equals '[[],{},false]' "$(fd_state fd000001 '[.ids, .matched, has("scenes")]')" "find の状態: 新しい形の印は ids が空・matched が {} で、scenes は無い"
+fd_fn isac_report_save_turn fd-old fd000002 fd-proj m1
+assert_equals 'false' "$(fd_state fd000002 'has("matched")')" "find の状態: ふつうの印に matched は無い"
+assert_equals "0 1 1" "$(fd_rc fd_fn isac_report_is_find fd000001) $(fd_rc fd_fn isac_report_is_find fd000002) $(fd_rc fd_fn isac_report_is_find fdffffff)" "find の状態: is_find は新しい形だけ 0"
+assert_equals "1 1" "$(fd_rc fd_fn isac_report_found fd000001) $(fd_rc fd_fn isac_report_found fd000002)" "find の状態: found は find の前は 1"
+printf '%s' '[{"id":"a1","scenes":["extra"]},{"id":"a/b","scenes":["test"]},{"id":"a2","scenes":["none"]}]' | fd_fn isac_report_add_found fd000001 design
+assert_equals '[["a1","a2"],{"a1":["extra"],"a2":["none"]},["design"]]' "$(fd_state fd000001 '[.ids, .matched, .scenes]')" "find の状態: add_found が ID・場面・選んだ場面を書き、形に合わない ID を捨てる"
+assert_equals "0" "$(fd_rc fd_fn isac_report_found fd000001)" "find の状態: add_found の後の found は 0"
+fd_fn isac_report_write fd000001 reported "" "" "a1,a2"
+printf '%s' '[{"id":"a3","scenes":["test"]},{"id":"a1","scenes":["test","review"]}]' | fd_fn isac_report_add_found fd000001 test,design
+assert_equals '[["a1","a2","a3"],{"a1":["test","review"],"a2":["none"],"a3":["test"]},["design","test"]]' "$(fd_state fd000001 '[.ids, .matched, .scenes]')" "find の状態: 2 回目は後ろに足し、場面を合わせ、ふつうの場面が付いたら extra を除く"
+assert_file_not_exists "$FD_T/fd000001.report.json" "find の状態: add_found は書いてあった報告を消す"
+printf '%s' '[{"id":"a1","scenes":["extra"]}]' | fd_fn isac_report_add_found fd000001 design
+assert_equals '["test","review"]' "$(fd_state fd000001 '.matched.a1')" "find の状態: ふつうの場面がある記憶に、後から extra は付かない"
+BEFORE=$(cat "$FD_T/fd000001.json")
+RC1=$(printf '%s' 'x{' | fd_rc fd_fn isac_report_add_found fd000001 design)
+RC2=$(printf '' | fd_rc fd_fn isac_report_add_found fd000001 design)
+RC3=$(printf '[]' | fd_rc fd_fn isac_report_add_found fdffffff design)
+RC4=$(printf '[]' | fd_rc fd_fn isac_report_add_found fd000002 design)
+assert_equals "1 1 1 1" "$RC1 $RC2 $RC3 $RC4" "find の状態: add_found は壊れた入力・空の入力・無い印・古い形の印で 1"
+assert_equals "$BEFORE" "$(cat "$FD_T/fd000001.json")" "find の状態: add_found が失敗したら、前の記録を残す"
+# 並列の find: 同じ印に同時に足しても、どの ID も消えず、JSON が壊れない
+FD_LOST=""
+for I in 1 2 3 4 5; do
+    fd_turn "fd00001$I" fd-par
+    FD_PIDS=""
+    for J in 1 2 3 4; do
+        jq -n -c --arg j "$J" '[range(30) | {id: "p\($j)-\(.)", scenes: ["design"]}]' | fd_fn isac_report_add_found "fd00001$I" design &
+        FD_PIDS="$FD_PIDS $!"
+    done
+    for J in $FD_PIDS; do wait "$J" || FD_LOST="$FD_LOST $I:rc"; done
+    J=$(fd_state "fd00001$I" '[(.ids | length), (.matched | length)]')
+    [ "$J" = "[120,120]" ] || FD_LOST="$FD_LOST $I:$J"
+done
+assert_equals "" "$FD_LOST" "find の状態: 並列に 4 つ足しても、すべての ID が残り、JSON が壊れない（5 回）"
+assert_equals "" "$(find "$FD_T" -name '*.lock' -o -name '*.tmp*')" "find の状態: 並列に足した後に、鍵も一時ファイルも残らない"
+# 鍵: ほかが持っていれば 2 秒ほど待って 1。30 秒以上前の鍵は奪う
+fd_turn fd000016 fd-par
+: > "$FD_T/fd000016.json.lock"
+BEFORE=$(cat "$FD_T/fd000016.json"); T0=$(date +%s%N)
+RC1=$(printf '[]' | fd_rc fd_fn isac_report_add_found fd000016 design)
+MS=$(( ($(date +%s%N) - T0) / 1000000 ))
+assert_equals "1 yes yes" "$RC1 $([ "$BEFORE" = "$(cat "$FD_T/fd000016.json")" ] && echo yes) $(fd_has fd000016.json.lock)" "find の状態: 鍵を取れなければ 1 で、何も変えず、ほかの鍵を消さない"
+assert_equals "ok" "$([ "$MS" -ge 1500 ] && [ "$MS" -lt 4000 ] && echo ok || echo "$MS ms")" "find の状態: 鍵を待つのは 2 秒ほど"
+touch -d '20 seconds ago' "$FD_T/fd000016.json.lock"
+assert_equals "1" "$(printf '[]' | fd_rc fd_fn isac_report_add_found fd000016 design)" "find の状態: 20 秒前の鍵は奪わない"
+touch -d '40 seconds ago' "$FD_T/fd000016.json.lock"
+assert_equals "0 no" "$(printf '[]' | fd_rc fd_fn isac_report_add_found fd000016 design) $(fd_has fd000016.json.lock)" "find の状態: 30 秒以上前の鍵は奪い、終わったら消す"
+# turn_ids: 空の配列なら 0、配列でない・壊れているなら 1
+fd_turn fd000003 fd-s
+printf '%s' '{"ids":"m1"}' > "$FD_T/fd000004.json"; printf '%s' 'x{' > "$FD_T/fd000005.json"; : > "$FD_T/fd000006.json"
+assert_equals "0 1 1 1" "$(fd_rc fd_fn isac_report_turn_ids fd000003) $(fd_rc fd_fn isac_report_turn_ids fd000004) $(fd_rc fd_fn isac_report_turn_ids fd000005) $(fd_rc fd_fn isac_report_turn_ids fd000006)" "find の状態: turn_ids は空の配列なら 0、配列でない・壊れている・空のファイルなら 1"
+assert_equals "" "$(fd_fn isac_report_turn_ids fd000003)" "find の状態: turn_ids は空の配列なら何も出さない"
+# finalize は、見せた ID が空の印も確定する
+fd_fn isac_report_write fd000003 reported "" "" ""
+fd_fn isac_report_finalize fd-s fd000003
+assert_equals "yes" "$(fd_has fd000003.done)" "find の状態: 見せた ID が空の印も確定する"
+fd_fn isac_report_finalize fd-s fd000004
+assert_equals "no" "$(fd_has fd000004.done)" "find の状態: ID を読めない印は確定しない"
+# exempt
+fd_turn fd000007 fd-s
+fd_fn isac_report_exempt fd000007
+assert_equals "yes yes 1" "$(fd_has fd000007.done) $(fd_has fd000007.rejected) $(fd_rc fd_fn isac_report_latest fd-s)" "find の状態: exempt は .done と .rejected を作り、最新の印を消す"
+fd_turn fd000008 fd-s; fd_turn fd000009 fd-s
+fd_fn isac_report_exempt fd000008
+assert_equals "fd000009" "$(fd_fn isac_report_latest fd-s)" "find の状態: exempt は、ほかの印が最新なら消さない"
+# seen
+fd_fn isac_seen_add seen-1 s1 'a/b' s2 s1
+fd_fn isac_seen_add '../x' s1
+assert_equals "s1,s2" "$(fd_fn isac_seen_ids seen-1 | jq -r 'sort | join(",")')" "find の状態: seen は形に合う ID だけを、重複なしで返す"
+assert_equals "[] []" "$(fd_fn isac_seen_ids seen-2) $(fd_fn isac_seen_ids '../x')" "find の状態: 無い・危険なセッションの seen は []"
+assert_equals "seen-1" "$(ls "$FD_HOME/state/memory-seen" 2>/dev/null)" "find の状態: 危険なセッション ID では seen を作らない"
+fd_fn isac_seen_add seen-3 s1; touch -d '8 days ago' "$FD_HOME/state/memory-seen/seen-3"
+fd_fn isac_seen_prune
+assert_equals "seen-1" "$(ls "$FD_HOME/state/memory-seen" 2>/dev/null)" "find の状態: seen_prune は 8 日前のものだけ消す"
+fd_fn isac_seen_reset seen-1
+assert_file_not_exists "$FD_HOME/state/memory-seen/seen-1" "find の状態: seen_reset はファイルを消す"
+# 見出しが何百件あっても、前に出した ID を取りこぼさない
+fd_fn isac_seen_add seen-4 $(seq -f 'id%g' 1 600)
+assert_equals "600" "$(fd_fn isac_seen_ids seen-4 | jq length)" "find の状態: seen は 600 件でも全部返す"
+
+# --- find: 出力・送る中身 ---
+fd_reset
+fd_resp '{"scene":[{"id":"m1","headline":"見出し1","review_flag":"needs_review","scenes":["test","release"]},{"id":"m2","headline":"見出し2\n続き","review_flag":null,"scenes":[]},{"id":"a;b","headline":"悪いID","review_flag":null,"scenes":["test"]}],"extra":[{"id":"m3","headline":"見出し3","review_flag":null,"scenes":["review"]}]}'
+fd_turn fd100001 fd-c1 a/b
+export ISAC_MEMORY_API_KEY=fd-key
+OUTPUT=$(fd_out find --turn fd100001 --scene design,test "検索を" "直す")
+unset ISAC_MEMORY_API_KEY
+assert_contains "$OUTPUT" "## 📇 記憶の見出し
+- 見出し1 (id: m1) ⚠️要確認
+- 見出し2 続き (id: m2)
+- 見出し3 (id: m3)
+
+今の作業のやり方や判断が変わりそうな記憶は全文を見る: isac-curl \"$FD_URL/memory/<ID>?turn=fd100001\"（複数なら URL を並べて 1 回で）
+どれを読んだかを報告する: isac-memory-report --turn fd100001 use <ID>… skip <ID>… unread rest
+（use=全文を読んで使う・skip=全文を読んだが使わない・unread rest=残りは見出しだけで外した）" "find: 見出しと ID・全文の読み方・報告のしかたを出す（extra は後。形に合わない ID は捨てる）"
+assert_contains "$OUTPUT" "PATCH /memory/{id} で review_flag を null に" "find: 要確認の記憶を出したら、確認のしかたを添える"
+assert_contains "$OUTPUT" "rc=0" "find: 0 で終わる"
+assert_not_contains "$OUTPUT" "前に出した" "find: 隠した見出しが無ければ、その行を出さない"
+assert_equals '["/context/a%2Fb/find","fd-key",["design","test"],"検索を 直す","fd-c1"]' "$(fd_last | jq -c '[.path,.key,.body.scenes,.body.query,.body.session_id]')" "find: プロジェクト・キー・場面・作業内容・セッションを送る"
+assert_equals '[["m1","m2","m3"],{"m1":["test"],"m2":["none"],"m3":["extra"]},["design","test"]]' "$(fd_state fd100001 '[.ids,.matched,.scenes]')" "find: 合った記憶と、選んだ場面のうち合ったものを覚える"
+assert_equals "" "$(grep -rlE '検索を|見出し1' "$FD_HOME" 2>/dev/null)" "find: 作業内容も見出しも手元に残さない"
+
+# 引数の順・区切り
+fd_resp "$FD_NONE"
+fd_turn fd100002 fd-c1
+fd find "作業" --scene 'test、build，test' --turn fd100002 > /dev/null
+assert_equals '[["test","build"],"作業"]' "$(fd_last | jq -c '[.body.scenes,.body.query]')" "find: 場面は読点でも区切れ、重複は 1 つにし、引数の順は問わない"
+fd_turn fd100003 fd-c1
+fd find --turn fd100003 --scene test -- --scene の名前を直す > /dev/null
+assert_equals '--scene の名前を直す' "$(fd_last | jq -r '.body.query')" "find: -- の後はすべて作業内容"
+
+# 同じ会話の 2 回目（別の印）
+fd_reset
+fd_resp "$FD_TWO"
+fd_turn fd200001 fd-c2
+fd find --turn fd200001 --scene design "作業" > /dev/null
+fd_resp '{"scene":[{"id":"m1","headline":"見出し1","review_flag":"needs_review","scenes":["design"]},{"id":"m3","headline":"見出し3","review_flag":null,"scenes":["design"]},{"id":"m2","headline":"見出し2","review_flag":null,"scenes":["design"]}],"extra":[]}'
+fd_turn fd200002 fd-c2
+OUTPUT=$(fd find --turn fd200002 --scene design "作業")
+assert_contains "$OUTPUT" "- 見出し3 (id: m3)
+（ほか 2 件は、この会話で前に出した）" "find: 同じ会話の 2 回目は、前に出した見出しを出さず、件数を書く"
+assert_not_contains "$OUTPUT" "見出し1" "find: 前に出した見出しは出ない"
+assert_not_contains "$OUTPUT" "review_flag" "find: 要確認の記憶を隠したときは、確認のしかたを出さない"
+fd --turn fd200002 unread rest > /dev/null
+assert_equals '["reported",[],[],["m1","m3","m2"]]' "$(fd_report fd200002)" "find: 隠した ID も unread rest に入る"
+fd_turn fd200003 fd-c2
+OUTPUT=$(fd find --turn fd200003 --scene design "作業")
+assert_contains "$OUTPUT" "（ほか 3 件は、この会話で前に出した）" "find: すべて前に出していれば、件数だけを出す"
+assert_contains "$OUTPUT" "unread rest" "find: すべて前に出していても、報告は求める"
+fd_turn fd200004 fd-other
+assert_contains "$(fd find --turn fd200004 --scene design "作業")" "- 見出し1 (id: m1)" "find: 別の会話では、また出す"
+fd_fn isac_seen_reset fd-c2
+fd_turn fd200005 fd-c2
+assert_contains "$(fd find --turn fd200005 --scene design "作業")" "- 見出し1 (id: m1)" "find: seen を消した後は、また出す"
+
+# 同じ印で 2 回
+fd_reset
+fd_resp "$FD_TWO"
+fd_turn fd300001 fd-c3
+fd find --turn fd300001 --scene design "作業" > /dev/null
+fd --turn fd300001 use m1 unread rest > /dev/null
+assert_equals '["reported",["m1"],[],["m2"]]' "$(fd_report fd300001)" "find: 1 回目の後の報告が書ける"
+fd_resp "$FD_ONE"
+fd find --turn fd300001 --scene test "テスト" > /dev/null
+assert_file_not_exists "$FD_T/fd300001.report.json" "find: 同じ印の 2 回目は、書いてあった報告を消す"
+OUTPUT=$(fd --turn fd300001 skip m3)
+assert_contains "$OUTPUT" "m1 m2" "find: 2 回目の後、1 回目だけに合った記憶も報告に要る"
+assert_contains "$OUTPUT" "rc=1" "find: 1 回目の記憶が漏れた報告は断る"
+fd --turn fd300001 use m1 skip m3 unread rest > /dev/null
+assert_equals '["reported",["m1"],["m3"],["m2"]]' "$(fd_report fd300001)" "find: 2 回分の記憶をまとめて報告できる"
+
+# 2 回目が失敗・none・0 件
+fd_reset
+fd_resp "$FD_TWO"
+fd_turn fd300002 fd-c4
+fd find --turn fd300002 --scene design "作業" > /dev/null
+BEFORE=$(cat "$FD_T/fd300002.json" 2>/dev/null)
+echo 500 > "$FD_SRV/code"
+OUTPUT=$(fd_out find --turn fd300002 --scene test "作業")
+assert_contains "$OUTPUT" "$FD_FAILED" "find: 2 回目が失敗しても、進めてよいと出す"
+assert_contains "$OUTPUT" "isac-memory-report --turn fd300002" "find: 2 回目が失敗したら、前の分の報告のしかたを出す"
+OUTPUT=$(fd find --turn fd300002 --scene none)
+assert_contains "$OUTPUT" "rc=0" "find: すでに ID のある印での none は 0 で終わる"
+assert_equals "$BEFORE|no|no" "$(cat "$FD_T/fd300002.json" 2>/dev/null)|$(fd_has fd300002.report.json)|$(fd_has fd300002.done)" "find: 2 回目の失敗・none では、記録も報告も変えず、印も外さない"
+assert_contains "$(fd_stop fd-c4)" '"decision":"block"' "find: 2 回目が失敗しても、1 回目の報告が無ければ Stop で止まる"
+rm -f "$FD_SRV/code"; fd_resp "$FD_NONE"
+fd find --turn fd300002 --scene test "作業" > /dev/null
+assert_file_not_exists "$FD_T/fd300002.report.json" "find: 2 回目が 0 件でも、1 回目の記憶があれば空の報告を書かない"
+assert_equals '["m1","m2"]' "$(fd_state fd300002 .ids)" "find: 2 回目が 0 件でも、1 回目の記憶は残る"
+
+# none・0 件
+fd_reset
+fd_resp "$FD_TWO"
+fd_turn fd400001 fd-c5
+OUTPUT=$(fd find --turn fd400001 --scene none)
+assert_contains "$OUTPUT" "rc=0" "find: --scene none は作業内容なしでよい"
+assert_equals "0" "$(fd_reqs)" "find: --scene none では問い合わせない"
+assert_equals '["reported",[],[],[]]|[]' "$(fd_report fd400001)|$(fd_state fd400001 .scenes)" "find: --scene none は空の報告を書き、find を済ませたことにする"
+assert_equals "rc=0" "$(fd_stop fd-c5)" "find: --scene none の後は Stop で止まらない"
+fd_resp "$FD_NONE"
+fd_turn fd400002 fd-c5
+OUTPUT=$(fd find --turn fd400002 --scene design "作業")
+assert_contains "$OUTPUT" "報告は要らない" "find: 0 件なら、報告は要らないと出す"
+assert_equals '["reported",[],[],[]]' "$(fd_report fd400002)" "find: 0 件なら空の報告を書く"
+echo 500 > "$FD_SRV/code"
+fd find --turn fd400002 --scene test "作業" > /dev/null
+rm -f "$FD_SRV/code"
+assert_equals '["reported",[],[],[]] no' "$(fd_report fd400002) $(fd_has fd400002.rejected)" "find: 0 件の後の 2 回目が失敗しても、1 回目の空の報告と記録は残る"
+assert_equals "rc=0" "$(fd_stop fd-c5)" "find: 0 件の後は Stop で止まらない"
+# none の後で、同じ印で場面を選んで引き直せる
+fd_turn fd400003 fd-c5
+fd find --turn fd400003 --scene none > /dev/null
+fd_resp "$FD_TWO"
+fd find --turn fd400003 --scene design "作業" > /dev/null
+assert_equals 'no ["m1","m2"]' "$(fd_has fd400003.report.json) $(fd_state fd400003 .ids)" "find: none の後に引き直すと、空の報告は消えて報告が要る"
+
+# 失敗。$1 名前、$2 印、$3 接続先（空なら偽のサーバー）、$4 状態コード（理由とログを確かめる。空なら理由を出さない）、$5 理由の行にある語
+fd_fail() {
+    local out w lack="" log="$FD_HOME/logs/hooks.log"
+    rm -f "$log"
+    if [ -n "${3:-}" ]; then
+        ISAC_REPORT_FIND=1 ISAC_REPORT_MEMORY_URL="$3" fd_fn isac_report_save_turn fd-fail "$2" fd-proj
+    else
+        fd_turn "$2" fd-fail
+    fi
+    [ "$1" = "状態を書けない" ] && : > "$FD_T/$2.json.lock"
+    out=$(export CLAUDE_PROJECT_DIR="$BIN_DIR/.."; fd_out find --turn "$2" --scene design "作業")
+    if [ -z "${4:-}" ]; then
+        assert_equals "$FD_FAILED
+rc=0" "$out" "find の失敗（$1）: 進めてよいとだけ出し、0 で終わる"
+    else
+        assert_equals "$FD_FAILED
+rc=0" "$(printf '%s\n' "$out" | sed 2d)" "find の失敗（$1）: 進めてよいと、理由 1 行を出し、0 で終わる"
+        for w in "理由: " $5 "利用者に一言伝える"; do
+            case "$(printf '%s\n' "$out" | sed -n 2p)" in *"$w"*) ;; *) lack="$lack $w" ;; esac
+        done
+        assert_equals "" "$lack" "find の失敗（$1）: 理由と直し方を出す"
+        assert_equals "[isac-memory-report] FIND_FAILED code=$4" "$(sed 's/^\[[^]]*\] //' "$log" 2>/dev/null)" "find の失敗（$1）: ログに状態コードだけを残す"
+    fi
+    assert_equals "yes yes rc=0" "$(fd_has "$2.done") $(fd_has "$2.rejected") $(fd_stop fd-fail)" "find の失敗（$1）: 検査から外れ、Stop で止まらない"
+    # もう一度 find や報告を呼ばれても、直させようとせず、進めてよいと出す
+    for out in "$(fd_out find --turn "$2" --scene design "作業")" "$(fd_out find --turn "$2" --scene none)" "$(fd_out --turn "$2" unread rest)" "$(fd_out --turn "$2" use m1)"; do
+        assert_equals "記憶を出せなかった印。報告は要らない。このまま進めてよい
+rc=0" "$out" "find の失敗（$1）: 外した印でまた呼ばれたら、進めてよいと出し、0 で終わる"
+    done
+    assert_equals "no" "$(fd_has "$2.report.json")" "find の失敗（$1）: 外した印には報告を書かない"
+}
+fd_reset
+fd_fail "つながらない" fd500001 "http://127.0.0.1:1" 000 "つながらない http://127.0.0.1:1"
+fd_resp '{"detail":"Not Found"}'
+echo 404 > "$FD_SRV/code"; fd_fail "404" fd500002 "" 404 "古い docker up --build"
+# ISAC のソースの場所が分かれば、そのまま流せるコマンドを出す
+fd_turn fd500021 fd-fail
+mkdir -p "$TEST_DIR/fd-src/memory-service"; : > "$TEST_DIR/fd-src/memory-service/docker-compose.yml"
+printf '%s\n' "$TEST_DIR/fd-src" > "$FD_HOME/.source_dir"
+assert_contains "$(fd_out find --turn fd500021 --scene design "作業")" "docker compose -f $TEST_DIR/fd-src/memory-service/docker-compose.yml up -d --build" "find の失敗（404）: ISAC のソースの場所を入れたコマンドを出す"
+rm -rf "$TEST_DIR/fd-src" "$FD_HOME/.source_dir"
+for c in 401 403; do echo $c > "$FD_SRV/code"; fd_fail "$c" "fd500$c" "" $c "API キー 権限"; done
+fd_resp "$FD_TWO"; echo 500 > "$FD_SRV/code"; fd_fail "500" fd500003 "" 500 "HTTP 500"
+echo 200 > "$FD_SRV/code"
+fd_resp '<html>'; fd_fail "JSON でない" fd500004
+fd_resp ''; fd_fail "本文が空" fd500005
+fd_resp '{"scene":"x"}'; fd_fail "形が違う" fd500006
+fd_resp "$FD_TWO"; fd_fail "状態を書けない" fd500007
+assert_equals "[]" "$(fd_fn isac_seen_ids fd-fail)" "find の失敗: 出さなかった見出しを seen に入れない"
+
+# 確定したほかの印は、今までどおり断る（報告があって送信を断られた印・送っていない印・古い形の印）
+fd_turn fd500011 fd-cx; fd_fn isac_report_write fd500011 reported "" "" ""; : > "$FD_T/fd500011.done"; : > "$FD_T/fd500011.rejected"
+fd_turn fd500012 fd-cx; : > "$FD_T/fd500012.done"
+fd_fn isac_report_save_turn fd-cx fd500013 fd-proj m1; : > "$FD_T/fd500013.done"; : > "$FD_T/fd500013.rejected"
+for t in fd500011 fd500012 fd500013; do
+    OUTPUT=$(fd --turn $t unread rest)
+    assert_contains "$OUTPUT" "もう確定しています" "find の失敗: 外した印でない、確定した印（$t）への報告は断る"
+    assert_contains "$OUTPUT" "rc=1" "find の失敗: 外した印でない、確定した印（$t）への報告は終了 1"
+    assert_contains "$(fd find --turn $t --scene test "作業")" "rc=1" "find の失敗: 外した印でない、確定した印（$t）での find は断る"
+done
+
+# 誤り（終了 1。直し方と場面の一覧を出す。何も送らない）
+fd_reset
+fd_resp "$FD_TWO"
+fd_turn fd600001 fd-c6
+fd_fn isac_report_save_turn fd-old fd600002 fd-proj m1 m2
+fd_turn fd600003 fd-c6; : > "$FD_T/fd600003.done"
+# $1 名前、$2 期待する語、$3 以降 引数
+fd_bad() {
+    local name="$1" want="$2" out s lack=""
+    shift 2
+    out=$(fd "$@")
+    assert_contains "$out" "rc=1" "find の誤り（$name）: 終了 1"
+    assert_contains "$out" "$want" "find の誤り（$name）: 何が誤りかを出す"
+    assert_contains "$out" "isac-memory-report find --turn" "find の誤り（$name）: 正しい呼び方を出す"
+    for s in design build test review release investigate operate none; do
+        case "$out" in *"$s"*) ;; *) lack="$lack $s" ;; esac
+    done
+    assert_equals "" "$lack" "find の誤り（$name）: 場面の一覧を出す"
+}
+fd_bad "知らない場面" "「deploy」" find --turn fd600001 --scene design,deploy "作業"
+fd_bad "日本語の場面" "「設計」" find --turn fd600001 --scene 設計 "作業"
+fd_bad "none とほかの場面" "ほかの場面と一緒に" find --turn fd600001 --scene none,test "作業"
+fd_bad "場面なし" "--scene がありません" find --turn fd600001 "作業"
+fd_bad "場面が空" "--scene がありません" find --turn fd600001 --scene "" "作業"
+fd_bad "場面が空白だけ" "--scene がありません" find --turn fd600001 --scene "  " "作業"
+fd_bad "場面がタブと改行だけ" "--scene がありません" find --turn fd600001 --scene $' \t\n\r ' "作業"
+fd_bad "作業内容なし" "作業内容がありません" find --turn fd600001 --scene design
+fd_bad "作業内容が空白だけ" "作業内容がありません" find --turn fd600001 --scene design "
+ "
+fd_bad "印なし" "--turn <印> がありません" find --scene design "作業"
+fd_bad "印の値なし" "--turn の後" find --scene design "作業" --turn
+fd_bad "形の悪い印" "16 進" find --turn ../x --scene design "作業"
+fd_bad "知らない印" "知らない印" find --turn fdffffff --scene design "作業"
+fd_bad "確定した印" "確定" find --turn fd600003 --scene design "作業"
+fd_bad "古い形の印" "索引" find --turn fd600002 --scene design "作業"
+fd_bad "古い形の印での none" "索引" find --turn fd600002 --scene none
+assert_contains "$(fd find --turn fd600001 --scene x "作業")" "isac-memory-report find --turn fd600001" "find の誤り: 分かっている印は、呼び方の例に入れる"
+assert_equals "0 []" "$(fd_reqs) $(fd_state fd600001 .ids)" "find の誤り: 何も送らず、状態も変えない"
+
+# 特殊文字・長い作業内容
+fd_reset
+fd_resp "$FD_NONE"
+FD_TEXT=$(cat <<'TXT'
+"引用" $HOME `ls` 100% \n %s 😀 '一重'
+2 行目 & <b> \
+TXT
+)
+fd_turn fd700001 fd-c7
+assert_contains "$(fd find --turn fd700001 --scene design "$FD_TEXT")" "rc=0" "find: 特殊文字の作業内容でも 0 で終わる"
+assert_equals "$FD_TEXT" "$(fd_last | jq -r '.body.query')" "find: 特殊文字の作業内容が、そのまま届く"
+FD_LONG=$(printf '長%.0s' $(seq 1 30000))
+fd_turn fd700002 fd-c7
+fd find --turn fd700002 --scene design "$FD_LONG" > /dev/null
+assert_equals "20000 長" "$(fd_last | jq -r '.body.query | "\(length) \(.[19999:])"')" "find: 3 万文字の作業内容は 2 万文字に切って送る"
+
+# 見出しが長いときは、合わせて 24,000 バイトまでを出し、残りは次の find で出す（Bash ツールは文字数でなくバイト数で出力を切る。
+# 日本語を含む 1 行が改行込みで 260 バイトなので、92 行で 23,920 バイト）
+jq -n -c '{scene: [range(100; 284) | {id: "many-\(.)-0123456789abcdef0123456789abcde", headline: ("長い見出し" * 14), review_flag: null, scenes: ["design"]}], extra: []}' > "$FD_SRV/resp"
+fd_turn fd700003 fd-many
+OUTPUT=$(fd find --turn fd700003 --scene design "作業")
+assert_equals "92 92 92 92" "$(printf '%s\n' "$OUTPUT" | grep -c '^- 長い見出し') $(fd_state fd700003 '.ids | length') $(fd_state fd700003 '.matched | length') $(fd_fn isac_seen_ids fd-many | jq length)" "find: 24,000 バイトまで出し、出した分だけを ids・matched・seen に入れる"
+assert_contains "$OUTPUT" "（長いので、あと 92 件は出していない。続きを見るなら、同じ印でもう一度 find を呼ぶ）" "find: 出していない件数と、続きの見方を出す"
+assert_equals "ok" "$([ "$(printf '%s\n' "$OUTPUT" | wc -c)" -lt 30000 ] && echo ok)" "find: 出力全体が、Bash ツールの切る 30,000 バイトに収まる"
+assert_not_contains "$OUTPUT" "前に出した" "find: 長くて出さなかった分を、前に出したとは書かない"
+assert_contains "$(printf '%s\n' "$OUTPUT" | tail -2)" "（use=全文を読んで使う" "find: 長くても、報告のしかたは最後に出る"
+OUTPUT=$(fd find --turn fd700003 --scene design "作業")
+assert_equals "92 184 1" "$(printf '%s\n' "$OUTPUT" | grep -c '^- 長い見出し') $(fd_state fd700003 '.ids | length') $(printf '%s\n' "$OUTPUT" | grep -c 'many-283-')" "find: もう一度呼ぶと、続きが出る"
+assert_contains "$OUTPUT" "（ほか 92 件は、この会話で前に出した）" "find: 続きでは、1 回目に出した分を件数だけで出す"
+assert_not_contains "$OUTPUT" "長いので" "find: 出し切れば、続きの案内は出さない"
+OUTPUT=$(fd --turn fd700003 unread $(seq -f 'many-%g-0123456789abcdef0123456789abcde' 192 283))
+assert_contains "$OUTPUT" "どの区分にも入っていません" "find: 続きを出した後は、1 回目の ID も報告に要る"
+assert_contains "$(fd --turn fd700003 use many-283-0123456789abcdef0123456789abcde unread rest)" "ok" "find: 184 件でも unread rest で報告できる"
+assert_equals "1 183" "$(jq -r '"\(.use|length) \(.unread|length)"' "$FD_T/fd700003.report.json" 2>/dev/null)" "find: 184 件の報告の数が合う"
+
+# 並列の find: 0 件で返ってくる間に、もう片方が見出しを出していたら、その報告を求める（空の報告で済んだことにしない）
+fd_resp "$FD_NONE"
+fd_turn fd700004 fd-par
+echo 1 > "$FD_SRV/delay"
+fd find --turn fd700004 --scene design "作業" > "$TEST_DIR/fd-par.out" &
+FD_PAR=$!
+sleep 0.4
+printf '%s' '[{"id":"m1","scenes":["test"]}]' | fd_fn isac_report_add_found fd700004 test
+wait "$FD_PAR"
+rm -f "$FD_SRV/delay"
+assert_file_not_exists "$FD_T/fd700004.report.json" "find: 並列の片方が 0 件でも、もう片方の見出しの報告を済んだことにしない"
+assert_not_contains "$(cat "$TEST_DIR/fd-par.out")" "報告は要らない" "find: 並列の片方が 0 件でも、報告は要らないと書かない"
+
+# 送信を止めている印
+fd_resp "$FD_TWO"
+fd_turn fd800001 fd-c8; : > "$FD_T/fd800001.rejected"
+OUTPUT=$(fd find --turn fd800001 --scene design "作業")
+assert_contains "$OUTPUT" "/memory/<ID>\"" "find: 送信を止めている印では URL に印を付けない"
+assert_not_contains "$OUTPUT" "?turn=" "find: 送信を止めている印では ?turn= が無い"
+
+# --- 報告 ---
+fd_reset
+fd_resp "$FD_TWO"
+fd_turn fd900001 fd-c9
+OUTPUT=$(fd --turn fd900001 unread rest)
+assert_contains "$OUTPUT" "rc=1" "報告: find を済ませていない印への unread rest は断る"
+assert_contains "$OUTPUT" "isac-memory-report find --turn fd900001 --scene" "報告: find を済ませていなければ、find の呼び方を出す"
+assert_contains "$(fd --turn fd900001)" "rc=1" "報告: find を済ませていない印への空の報告も断る"
+assert_file_not_exists "$FD_T/fd900001.report.json" "報告: find を済ませていない印には何も書かない"
+fd find --turn fd900001 --scene design "作業" > /dev/null
+assert_equals "ok
+rc=0" "$(fd --turn fd900001 use m1,m2 unread rest)" "報告: 残りが 0 でも unread rest は通る"
+assert_equals '["reported",["m1","m2"],[],[]]' "$(fd_report fd900001)" "報告: カンマ区切りの ID を分ける"
+# 前に出した ID
+fd_resp "$FD_ONE"
+fd_turn fd900002 fd-c9
+fd find --turn fd900002 --scene test "作業" > /dev/null
+assert_equals "ok
+rc=0" "$(fd --turn fd900002 use m1 skip m2 unread rest)" "報告: この会話で前に出した ID を use・skip に書ける"
+assert_equals '["reported",["m1"],["m2"],["m3"]]' "$(fd_report fd900002)" "報告: 前に出した ID も use・skip に入り、rest には入らない"
+OUTPUT=$(fd --turn fd900002 unread m1 m3)
+assert_contains "$OUTPUT" "「m1」" "報告: 前に出した ID を unread に書いたら、その ID を示す"
+assert_contains "$OUTPUT" "rc=1" "報告: 前に出した ID は unread に書けない"
+fd_turn fd900003 fd-c9-other
+fd find --turn fd900003 --scene test "作業" > /dev/null
+assert_contains "$(fd --turn fd900003 use m1 unread rest)" "rc=1" "報告: 別の会話で出した ID は書けない"
+# 0 件の印での unread rest
+fd_resp "$FD_NONE"
+fd_turn fd900004 fd-c9
+fd find --turn fd900004 --scene test "作業" > /dev/null
+assert_contains "$(fd --turn fd900004 unread rest)" "rc=0" "報告: 0 件の印でも unread rest は通る"
+# 古い形の印
+fd_fn isac_report_save_turn fd-old fd900005 fd-proj m1 m2 m3 m4
+assert_equals "ok
+rc=0" "$(fd --turn fd900005 use m1, m2 skip m3、 unread rest)" "報告: 古い形の印でも unread rest とカンマ区切りが使える"
+assert_equals '["reported",["m1","m2"],["m3"],["m4"]]' "$(fd_report fd900005)" "報告: 「a, b」「c、」の区切りの記号は ID に入らない"
+fd --turn fd900005 use m1 skip m2，m3、m4 > /dev/null
+assert_equals '["reported",["m1"],["m2","m3","m4"],[]]' "$(fd_report fd900005)" "報告: 読点・全角のカンマでも区切れる"
+fd --turn fd900005 unread m1 rest use m2 > /dev/null
+assert_equals '["reported",["m2"],[],["m1","m3","m4"]]' "$(fd_report fd900005)" "報告: rest は ID と並べても、ほかの区分より前に書いてもよい"
+rm -f "$FD_T/fd900005.report.json"
+for c in use skip; do
+    OUTPUT=$(fd --turn fd900005 $c rest)
+    assert_contains "$OUTPUT" "unread の後" "報告: $c rest は誤り（直し方を出す）"
+    assert_contains "$OUTPUT" "rc=1" "報告: $c rest は終了 1"
+done
+assert_contains "$(fd --turn fd900005 use m1,rest unread m2 m3 m4)" "rc=1" "報告: use a,rest の rest も ID として扱わない"
+assert_file_not_exists "$FD_T/fd900005.report.json" "報告: 誤りでは何も書かない"
+fd_fn isac_seen_add fd-old m9
+assert_contains "$(fd --turn fd900005 use m9 unread rest)" "rc=1" "報告: 古い形の印では、前に出した ID は今までどおり書けない"
+printf '%s' '{"turn":"fd900006","session_id":"fd-old","ids":["rest"]}' > "$FD_T/fd900006.json"
+assert_contains "$(fd --turn fd900006 use rest)" "rc=1" "報告: rest という ID があっても、use rest は誤り"
+
+# 古い _memory_report.sh（find の関数が無い）でも、今までの報告は動く
+FD_OLD="$TEST_DIR/find-old-home"
+mkdir -p "$FD_OLD/hooks"
+sed '/^isac_report_is_find()/,/^}/d; /^isac_report_found()/,/^}/d; /^isac_report_add_found()/,/^}/d; /^isac_report_exempt()/,/^}/d; /^isac_seen_/,/^}/d' "$HOOKS_DIR/_memory_report.sh" > "$FD_OLD/hooks/_memory_report.sh"
+ISAC_GLOBAL_DIR="$FD_OLD" bash -c 'source "$1"; isac_report_save_turn s abcd0001 p m1 m2' _ "$FD_OLD/hooks/_memory_report.sh"
+assert_equals "ok" "$(ISAC_GLOBAL_DIR="$FD_OLD" bash "$BIN_DIR/isac-memory-report" --turn abcd0001 use m1 unread rest 2>&1)" "報告: 古い _memory_report.sh でも、今までの報告は動く"
+OUTPUT=$(ISAC_GLOBAL_DIR="$FD_OLD" bash "$BIN_DIR/isac-memory-report" find --turn abcd0001 --scene test "作業" 2>&1; echo "rc=$?")
+assert_contains "$OUTPUT" "ISAC のフックが古い。\`isac update\` を流してください" "find: 古い _memory_report.sh では、isac update を案内する"
+assert_not_contains "$OUTPUT" "索引" "find: 古い _memory_report.sh では、索引での報告を案内しない"
+assert_contains "$OUTPUT" "rc=1" "find: 古い _memory_report.sh では終了 1"
+# find の呼び方（isac_report_find_usage）だけが無い _memory_report.sh でも、呼び方の誤りで command not found にならず、呼び方を出す
+sed '/^isac_report_find_usage()/,/^}/d' "$HOOKS_DIR/_memory_report.sh" > "$FD_OLD/hooks/_memory_report.sh"
+rm -f "$FD_OLD/state/memory-report/turns/abcd0001".*
+ISAC_REPORT_FIND=1 ISAC_GLOBAL_DIR="$FD_OLD" bash -c 'source "$1"; isac_report_save_turn s abcd0001 p' _ "$FD_OLD/hooks/_memory_report.sh"
+OUTPUT=$(ISAC_GLOBAL_DIR="$FD_OLD" bash "$BIN_DIR/isac-memory-report" find --turn abcd0001 2>&1)
+assert_not_contains "$OUTPUT" "command not found" "find: 呼び方の関数が無い古い _memory_report.sh でも command not found を出さない"
+assert_contains "$OUTPUT" "isac-memory-report find --turn abcd0001 --scene" "find: 呼び方の関数が無い古い _memory_report.sh でも、find の呼び方を出す"
+assert_contains "$OUTPUT" "場面: design build test review release investigate operate。" "find: 呼び方の関数が無い古い _memory_report.sh でも、7 つの場面を案内に出す"
+
+kill "$FD_PID" 2>/dev/null
+wait "$FD_PID" 2>/dev/null
+rm -rf "$FD_HOME" "$FD_SRV" "$FD_OLD"
 
 echo ""
 
@@ -2586,18 +3314,30 @@ echo "project_id: " > "$TEST_DIR/.isac.yaml"
 OUTPUT=$(cd "$TEST_DIR" && bash "$HOOKS_DIR/on-session-start.sh" 2>/dev/null)
 assert_contains "$OUTPUT" "Project" "空のproject_idで警告が表示される"
 
-# テスト12b: 記憶の索引の決まり。context_mode が index（既定）のときだけ出し、summary・Memory Service につながらないときは出さない
-RULES_HEAD="## 📇 ISAC: 記憶の索引と報告の決まり"
+# テスト12b: 記憶の報告の決まり。context_mode が index（既定）のときだけ出し、summary・Memory Service につながらないときは出さない
+RULES_HEAD="## 📇 ISAC: 記憶の報告の決まり"
 RULES_HOME="$TEST_DIR/rules-home"
 mkdir -p "$RULES_HOME"
 echo "project_id: test-rules" > "$TEST_DIR/.isac.yaml"
 # 索引の用意をしたプロジェクト（READY_PROJ）で流す。用意の無いプロジェクトは、後で CLAUDE_PROJECT_DIR を上書きして確かめる
 rules_run() { (cd "$TEST_DIR" && env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$RULES_HOME" CLAUDE_PROJECT_DIR="$READY_PROJ" "$@" bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>/dev/null); }
 OUTPUT=$(rules_run)
-assert_contains "$OUTPUT" "$RULES_HEAD" "決まり: 既定（index）では索引の決まりを出す"
+assert_contains "$OUTPUT" "$RULES_HEAD" "決まり: 既定（index）では記憶の報告の決まりを出す"
 assert_contains "$OUTPUT" "isac-memory-report" "決まり: 報告のコマンドの名前がある"
 assert_contains "$OUTPUT" "言い訳" "決まり: 言い訳と現実の表がある"
 assert_contains "$OUTPUT" "赤信号" "決まり: 赤信号がある"
+assert_contains "$OUTPUT" "\`\`\`
+場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない
+\`\`\`" "決まり: 鉄則がある"
+assert_contains "$OUTPUT" "isac-memory-report find --turn <印> --scene <場面,…> '<作業>'" "決まり: find の呼び方がある"
+assert_contains "$OUTPUT" "isac-memory-report --turn <印> で報告する" "決まり: 報告のしかたがある"
+for S in design build test review release investigate operate; do
+    assert_contains "$OUTPUT" "
+- ${S}: " "決まり: 場面 ${S} の説明がある"
+done
+assert_not_contains "$OUTPUT" "記憶の索引" "決まり: 言葉での索引には触れない"
+RULES_LEN=$(printf '%s' "$OUTPUT" | jq -Rs 'length')
+[ "$RULES_LEN" -le 10000 ] && sr_ok "決まり: 会話の始めの出力が 10,000 文字以内（${RULES_LEN} 文字）" || sr_ng "決まり: 会話の始めの出力が 10,000 文字を超えた（${RULES_LEN} 文字）"
 assert_contains "$OUTPUT" "ISAC: Memory connected" "決まり: 今までの 1 行のサマリーも出る"
 OUTPUT=$(rules_run ISAC_CONTEXT_MODE=summary)
 assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: ISAC_CONTEXT_MODE=summary では出さない"
@@ -2623,6 +3363,17 @@ OUTPUT=$(rules_run MEMORY_SERVICE_URL=http://127.0.0.1:9)
 assert_not_contains "$OUTPUT" "$RULES_HEAD" "決まり: Memory Service につながらないときは出さない（索引が出ないので）"
 OUTPUT=$(cd "$TEST_DIR" && env -u ISAC_CONTEXT_MODE ISAC_GLOBAL_DIR="$RULES_HOME" ISAC_AUTO_SUMMARY_WORKER=1 bash "$HOOKS_DIR/on-session-start.sh" < /dev/null 2>/dev/null)
 assert_empty "$OUTPUT" "決まり: 自動要約のワーカーの中では何も出さない"
+
+# テスト12c: 見出しの覚え書き（memory-seen）を、compact・clear・startup で消し（同じ見出しがまた出る）、resume では残す。古いものは消す
+SEEN_DIR="$RULES_HOME/state/memory-seen"
+seen_start() { (cd "$TEST_DIR" && printf '%s' "$1" | env ISAC_GLOBAL_DIR="$RULES_HOME" bash "$HOOKS_DIR/on-session-start.sh" > /dev/null 2>&1; echo $?); }
+for SRC in compact clear startup resume; do
+    rm -rf "$SEEN_DIR"; mkdir -p "$SEEN_DIR"
+    echo m1 > "$SEEN_DIR/seen-a"; echo m1 > "$SEEN_DIR/seen-b"; echo m1 > "$SEEN_DIR/seen-old"; touch -d '8 days ago' "$SEEN_DIR/seen-old"
+    RC=$(seen_start "{\"session_id\":\"seen-a\",\"source\":\"${SRC}\"}")
+    WANT="seen-b"; [ "$SRC" = resume ] && WANT="seen-a,seen-b"
+    assert_equals "0 $WANT" "$RC $(ls "$SEEN_DIR" | paste -sd, -)" "見出しの覚え書き: ${SRC} の後に残るのは ${WANT}（8 日前のものは消す）"
+done
 
 # テスト13: settings.jsonにSessionStartフックが定義されている
 SETTINGS_FILE="$SCRIPT_DIR/.claude/settings.json"

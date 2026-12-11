@@ -300,6 +300,7 @@ def test_usage_records_are_not_exported(E, tmp_path):
     conn.execute("INSERT INTO usage_turns (user_id, session_id, turn, project_id, status, shown_at, received_at) VALUES ('u', 's', 'aaaa0001', 'p', 'reported', 'x', 'x')")
     conn.execute("INSERT INTO usage_items (user_id, session_id, turn, memory_id) VALUES ('u', 's', 'aaaa0001', 'a')")
     conn.execute("INSERT INTO usage_reads (turn, user_id, memory_id, read_at) VALUES ('aaaa0001', 'u', 'a', 'x')")
+    conn.execute("INSERT INTO usage_scene_counts (project_id, memory_id, scene, day, shown, read, used) VALUES ('p', 'a', 'design', '2026-12-11', 1, 1, 1)")
     conn.commit()
     out = tmp_path / "out.sql"
     assert E.main([str(src), str(out)]) == 0

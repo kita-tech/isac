@@ -313,3 +313,154 @@ test("集計の応答に、利用者・セッション・一致した語が出�
     for (const secret of ["anonymous", "session-secret", "ナイショの語"]) assert.ok(!text.includes(secret), `${path} ${secret}`);
   }
 });
+
+// ---- 記憶×場面の回数（usage_scene_counts。設計: 2026-12-11-memory-scene-selection-design.md §5） ----
+
+const sceneRows = (db: SqliteDb) =>
+  db.all<any>("SELECT memory_id, scene, day, shown, read, used FROM usage_scene_counts ORDER BY memory_id, scene, day");
+const rowsOf = async (db: SqliteDb) => (await sceneRows(db)).map((r) => [r.memory_id, r.scene, r.shown, r.read, r.used]);
+/** 合った記憶（matched）つきの発言 */
+const sceneTurn = (over: Record<string, unknown> = {}) => turnOf({
+  scenes: ["design", "test"],
+  matched: [{ memory_id: "m1", scenes: ["design", "test"] }, { memory_id: "m2", scenes: ["extra"] }, { memory_id: "m3", scenes: ["none"] }],
+  items: itemsOf({ m1: "used", m2: "skipped" }),
+  ...over,
+});
+
+test("場面ごとの回数: 合った場面ごとに、見せた・読んだ・使った を数える", async () => {
+  const db = newDb();
+  const r = await report(client(db), sceneTurn());
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(await rowsOf(db), [["m1", "design", 1, 1, 1], ["m1", "test", 1, 1, 1], ["m2", "extra", 1, 1, 0], ["m3", "none", 1, 0, 0]]);
+  assert.equal((await sceneRows(db))[0].day, jstDate(0));
+  const [t] = await db.all<any>("SELECT shown, scenes FROM usage_turns");
+  assert.deepEqual([t.shown, JSON.parse(t.scenes)], [3, ["design", "test"]]);
+});
+
+test("場面ごとの回数: 同じ発言を送り直しても増えない（別の要求・同じ要求の中・中身を変えても）。別の発言は足される", async () => {
+  const db = newDb();
+  const call = client(db);
+  await report(call, sceneTurn());
+  await report(call, sceneTurn());
+  await report(call, sceneTurn({ matched: [{ memory_id: "m1", scenes: ["build"] }], items: itemsOf({ m1: "used" }) }));
+  await report(call, sceneTurn({ turn: "bbbb0001" }), sceneTurn({ turn: "bbbb0001", matched: [{ memory_id: "m9", scenes: ["build"] }], items: itemsOf({}) }));
+  assert.deepEqual(await rowsOf(db), [["m1", "design", 2, 2, 2], ["m1", "test", 2, 2, 2], ["m2", "extra", 2, 2, 0], ["m3", "none", 2, 0, 0]]);
+  await report(call, sceneTurn({ turn: "cccc0001" }));
+  assert.deepEqual((await rowsOf(db))[0], ["m1", "design", 3, 3, 3]);
+});
+
+test("場面ごとの回数: 報告の無い発言（missing・interrupted）は数えない。forced は数える", async () => {
+  const db = newDb();
+  const call = client(db);
+  await report(call, sceneTurn({ turn: "aaaa0001", status: "missing" }), sceneTurn({ turn: "aaaa0002", status: "interrupted" }));
+  assert.deepEqual(await rowsOf(db), []);
+  assert.deepEqual((await db.all<any>("SELECT status, shown FROM usage_turns ORDER BY turn")).map((t) => [t.status, t.shown]), [["missing", 3], ["interrupted", 3]]);
+  await report(call, sceneTurn({ turn: "aaaa0003", status: "forced" }));
+  assert.equal((await rowsOf(db)).length, 4);
+});
+
+test("場面ごとの回数: 日は日本時間（UTC 15:00 は翌日）", async () => {
+  const db = newDb();
+  const base = jstDate(2); // 日本時間の 2 日前
+  const prev = new Date(Date.parse(`${base}T00:00:00Z`) - DAY).toISOString().slice(0, 10);
+  const one = [{ memory_id: "m1", scenes: ["design"] }];
+  await report(client(db), sceneTurn({ turn: "aaaa0001", shown_at: `${prev}T14:59:59Z`, matched: one }),
+    sceneTurn({ turn: "aaaa0002", shown_at: `${prev}T15:00:00Z`, matched: one }));
+  assert.deepEqual((await sceneRows(db)).map((r) => [r.day, r.shown]), [[prev, 1], [base, 1]]);
+});
+
+test("場面ごとの回数: 同じ記憶が matched に 2 回あっても 1 回。知らない場面は落とす", async () => {
+  const db = newDb();
+  const matched = [{ memory_id: "m1", scenes: ["design", "bogus", "design"] }, { memory_id: "m1", scenes: ["design", "build"] }, { memory_id: "m2", scenes: ["bogus"] }];
+  const r = await report(client(db), sceneTurn({ matched, scenes: ["design", "bogus"], items: itemsOf({}) }));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(await rowsOf(db), [["m1", "build", 1, 0, 0], ["m1", "design", 1, 0, 0]]);
+  assert.deepEqual((await db.all<any>("SELECT shown, scenes FROM usage_turns")).map((t) => [t.shown, JSON.parse(t.scenes)]), [[2, ["design"]]]);
+});
+
+test("場面ごとの回数: items が空でも matched があれば受ける。matched が無ければ 422。matched は 500 件まで", async () => {
+  const db = newDb();
+  const call = client(db);
+  assert.equal((await report(call, sceneTurn({ items: [] }))).status, 200);
+  assert.equal((await report(call, sceneTurn({ turn: "aaaa0002", matched: [], items: [] }))).status, 200);
+  assert.equal((await report(call, turnOf({ turn: "aaaa0003", items: [] }))).status, 422);
+  assert.equal((await report(call, turnOf({ turn: "aaaa0003", items: [], matched: null }))).status, 422);
+  const many = (n: number) => Array.from({ length: n }, (_, i) => ({ memory_id: `x${i}`, scenes: ["none"] }));
+  assert.equal((await report(call, sceneTurn({ turn: "aaaa0004", matched: many(501), items: [] }))).status, 422);
+  assert.equal((await report(call, sceneTurn({ turn: "aaaa0005", matched: many(500), items: [] }))).status, 200);
+  for (const bad of [{ scenes: "design" }, { scenes: Array(10).fill("design") }, { matched: [{ memory_id: "", scenes: [] }] }, { matched: [{ memory_id: "m", scenes: Array(10).fill("design") }] }]) {
+    assert.equal((await report(call, sceneTurn({ turn: "aaaa0006", ...bad }))).status, 422, JSON.stringify(bad));
+  }
+});
+
+test("場面ごとの回数: matched の外を使った報告は、見せた件数に足す（見せた ≧ 読んだ）", async () => {
+  const db = newDb();
+  await report(client(db), sceneTurn({ matched: [{ memory_id: "m1", scenes: ["design"] }], items: itemsOf({ m1: "used", m9: "used" }) }));
+  assert.deepEqual((await db.all<any>("SELECT shown FROM usage_turns")).map((t) => t.shown), [2]);
+  assert.deepEqual(await rowsOf(db), [["m1", "design", 1, 1, 1]]);
+});
+
+test("場面ごとの回数: matched も scenes も無い報告は今までどおり（shown・scenes は NULL、行は増えない）", async () => {
+  const db = newDb();
+  await report(client(db), turnOf());
+  assert.deepEqual(await rowsOf(db), []);
+  assert.deepEqual((await db.all<any>("SELECT shown, scenes FROM usage_turns")).map((t) => [t.shown, t.scenes]), [[null, null]]);
+});
+
+test("場面ごとの回数: 90 日を過ぎた行だけ消える", async () => {
+  const db = newDb();
+  const call = client(db);
+  const ins = (day: string) => db.run("INSERT INTO usage_scene_counts (project_id, memory_id, scene, day, shown, read, used) VALUES ('p', 'old', 'design', ?, 1, 0, 0)", [day]);
+  await ins(jstDate(91));
+  await ins(jstDate(89));
+  await report(call, turnOf());
+  assert.deepEqual((await db.all<any>("SELECT day FROM usage_scene_counts")).map((r) => r.day), [jstDate(89)]);
+});
+
+test("日ごと: shown のある発言は、見せた＝shown、読まなかった＝shown−使った−読んで使わなかった。報告の無い発言は分からない", async () => {
+  const call = client(newDb());
+  const ten = Array.from({ length: 10 }, (_, i) => ({ memory_id: `x${i}`, scenes: ["extra"] }));
+  const five = Array.from({ length: 5 }, (_, i) => ({ memory_id: `y${i}`, scenes: ["extra"] }));
+  await report(call,
+    turnOf({ turn: "aaaa0001", matched: ten, items: itemsOf({ x0: "used", x1: "used", x2: "skipped" }) }),
+    turnOf({ turn: "aaaa0002", status: "missing", matched: five, items: [] }),
+    // shown の無い古い形の発言と、同じ日に混ざっても足し算が合う
+    turnOf({ turn: "aaaa0003", items: itemsOf({ m1: "used", m2: "unread", m3: null }) }));
+  const day = await today(call);
+  assert.deepEqual([day.shown, day.read, day.used, day.skipped, day.unread, day.unknown], [18, 4, 3, 1, 8, 6]);
+  assert.equal(day.shown, day.used + day.skipped + day.unread + day.unknown);
+  assert.deepEqual(day.turns, { reported: 2, forced: 0, missing: 1, interrupted: 0 });
+});
+
+test("日ごと: read_outside は shown の無い発言だけで数える", async () => {
+  const call = client(newDb());
+  const zz = await store(call, "索引の外の記憶");
+  await call("GET", `/memory/${zz}?turn=aaaa0001`);
+  await call("GET", `/memory/${zz}?turn=aaaa0002`);
+  await report(call, sceneTurn({ turn: "aaaa0001", items: [] }), turnOf({ turn: "aaaa0002" }));
+  assert.equal((await today(call)).read_outside, 1);
+});
+
+test("場面別: 期間・プロジェクトで絞り、見せた回数の多い順。廃止・消えた記憶は出ない", async () => {
+  const db = newDb();
+  const call = client(db);
+  const [a, b, dep] = [await store(call, "a"), await store(call, "b"), await store(call, "dep")];
+  await call("PATCH", `/memory/${dep}/deprecate`, { deprecated: true });
+  const m = (id: string, ...scenes: string[]) => ({ memory_id: id, scenes });
+  await report(call,
+    sceneTurn({ turn: "aaaa0001", matched: [m(a, "design", "test"), m(b, "test"), m(dep, "test"), m("gone", "test")], items: itemsOf({ [a]: "used" }) }),
+    sceneTurn({ turn: "aaaa0002", matched: [m(b, "test")], items: [] }),
+    sceneTurn({ turn: "aaaa0003", project_id: "q", matched: [m(a, "design")], items: [] }));
+  await db.run("UPDATE usage_scene_counts SET day = ? WHERE memory_id = ? AND scene = 'design' AND project_id = 'p'", [jstDate(40), a]);
+  const r = await call("GET", "/usage/scenes?project_id=p");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.project_id, "p");
+  assert.deepEqual(r.body.scenes.map((x: any) => [x.id, x.scene, x.shown, x.read, x.used]), [[b, "test", 2, 0, 0], [a, "test", 1, 1, 1]]);
+  assert.equal(r.body.scenes[0].headline, "bの見出し");
+  const wide = await call("GET", "/usage/scenes?project_id=p&days=90");
+  assert.deepEqual(wide.body.scenes.map((x: any) => x.scene).sort(), ["design", "test", "test"]);
+  const text = JSON.stringify(r.body);
+  for (const secret of ["anonymous", "s1"]) assert.ok(!text.includes(`"${secret}"`), secret);
+  for (const days of ["0", "91", "x"]) assert.equal((await call("GET", `/usage/scenes?project_id=p&days=${days}`)).status, 422);
+  assert.equal((await call("GET", "/usage/scenes")).status, 422);
+});

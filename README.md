@@ -91,7 +91,7 @@ claude
 | コマンド | 説明 | 使うタイミング |
 |---------|------|---------------|
 | `isac install` | ~/.isac/ にhooksとskillsをインストール | 初回のみ |
-| `isac update` | ISACを更新した後、グローバル設定を最新化。`~/.local/bin` に `isac`・`isac-curl`・`isac-memory-url`・`isac-memory-report` へのリンクも置く（Claude Code の Bash ツールは `~/.zshrc` の PATH を読まないため。既存の実ファイルは上書きしない）。プロジェクトの settings は変えないので、記憶の索引（見出し＋ID の注入と報告）を使うには、各プロジェクトで `isac init` を流し直す（それまでは要約の注入のまま） | ISACをgit pullした後 |
+| `isac update` | ISACを更新した後、グローバル設定を最新化。`~/.local/bin` に `isac`・`isac-curl`・`isac-memory-url`・`isac-memory-report` へのリンクも置く（Claude Code の Bash ツールは `~/.zshrc` の PATH を読まないため。既存の実ファイルは上書きしない）。プロジェクトの settings は変えないので、記憶を場面で引く形（場面を選んで見出しを出し、読んだ記憶を報告する）を使うには、各プロジェクトで `isac init` を流し直す（それまでは要約の注入のまま）。手元の Docker 版を使っているときは、Memory Service も作り直す（`memory-service/` で `docker compose up -d --build`。古いままだと、場面で記憶を引けない） | ISACをgit pullした後 |
 | `isac init` | プロジェクト初期化。既存プロジェクトで再実行すると、足りないリンクの追加と、許可設定・フック登録のマージだけを行う（非破壊） | 新しいプロジェクトを始めるとき／ISAC に新しいスキル等が増えたとき |
 | `isac init --yes` | 確認なしで初期化（CI/CD向け） | 自動化スクリプトで使う |
 | `isac init --force` | `settings.json` を作り直して再初期化（既存は `settings.json.isac-bak` に退避）。別の場所を指すリンクも張り替える | 設定をリセットしたいとき |
@@ -177,7 +177,7 @@ $ isac init
 │  ┌───────────────────────────────────────────────┐  │
 │  │ Hooks（~/.isac/hooks/ または .claude/hooks/）   │  │
 │  │  - on-session-start.sh: 起動時ステータス表示   │  │
-│  │  - on-prompt.sh: 関連記憶を自動表示            │  │
+│  │  - on-prompt.sh: 記憶を場面で引く案内（要約も） │  │
 │  │  - on-auto-summary.sh: 自動要約のきっかけ      │  │
 │  │  - memory-backup.py: 記憶のバックアップ        │  │
 │  │  - post-edit.sh: 編集の記録を保存（※）         │  │
@@ -208,8 +208,9 @@ $ isac init
 
 > ※ post-edit.sh は自動要約が無効のときだけ編集の記録（「X を編集」）を保存する。この記録はプロンプトに注入する記憶には入れない（検索では引ける）。
 
-> on-prompt.sh が注入するのは、プロンプトに一致した記憶だけ（一致が無い層は空。一致の弱い記憶はしきい値で落とす）。同じセッションで一度注入した記憶は、
-> 次のプロンプトからは入れない（`/clear` や圧縮の後は数え直す）。仕組みは [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) の「データフロー」。
+> 既定（`isac init` で用意したプロジェクト）では、on-prompt.sh は発言の印と `isac-memory-report find` の呼び方だけを出し、Claude が作業の場面を選んで、場面に合う記憶の見出しと ID を引く
+> （要る記憶は全文を読み、使ったかを報告する。同じ会話で出した見出しは、次の `find` では出さない）。用意が無いプロジェクトと `context_mode: summary` では、
+> プロンプトに一致した記憶だけを要約で注入する（一致が無い層は空。一致の弱い記憶はしきい値で落とす。同じセッションで一度注入した記憶は、次のプロンプトからは入れない）。仕組みは [docs/MEMORY_SERVICE.md](docs/MEMORY_SERVICE.md) の「データフロー」。
 
 > **Agents / Workflows**: 上記の Skills に加え、`~/.isac/agents/`（サブエージェント定義: memory-classifier ほか）と
 > `~/.isac/workflows/`（マルチエージェントWorkflow: `isac-pr-review-issues`）が配布されます。Workflow は `/isac-pr-review` の手順の途中で呼ばれる部品で、直接は呼びません。
@@ -366,16 +367,16 @@ isac/
 │   ├── isac                    # メインCLI
 │   ├── isac-curl               # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける。スキル・サブエージェントのコード例はすべてこれを使う）
 │   ├── isac-memory-url         # Memory Service の URL を出す（環境変数 → config.yaml → 既定の順。スキル・サブエージェントはこれで URL を取る）
-│   └── isac-memory-report      # 索引で見せた記憶のうち、使った・使わなかった・読まなかったものを Claude が報告するコマンド（手元に残し、フックが Memory Service に送る）
+│   └── isac-memory-report      # 記憶を場面で引く（find）・見せた記憶のうち、使った・使わなかった・読まなかったものを Claude が報告するコマンド（手元に残し、フックが Memory Service に送る）
 ├── .claude/
 │   ├── settings.json           # Hooks設定（MCPサーバーは~/.claude.jsonで管理）
 │   ├── hooks/
 │   │   ├── _log.sh             # 共有ログ関数
 │   │   ├── _memory.sh          # Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）
 │   │   ├── _injected.sh        # 注入した記憶の ID をセッションごとに覚える共通関数（~/.isac/state/context-injected/）
-│   │   ├── on-session-start.sh # セッション開始時の軽量ステータス表示（compact/clear/startup で注入の覚え書きを数え直す。索引のときは記憶の報告の決まりも出す）
+│   │   ├── on-session-start.sh # セッション開始時の軽量ステータス表示（compact/clear/startup で注入の覚え書きを数え直す。場面で引く形のときは記憶の報告の決まりも出す）
 │   │   ├── _memory_report.sh   # 記憶の報告の状態を手元に覚える共通関数（~/.isac/state/memory-report/）
-│   │   ├── on-prompt.sh        # 記憶検索（クエリに一致した記憶を、既定は見出し＋ID の索引で注入。索引は isac init で用意したプロジェクトでだけで、ほかは要約で注入。同じセッションで注入済みの記憶は exclude_ids で外す）
+│   │   ├── on-prompt.sh        # 記憶の案内（既定は発言の印と find の呼び方だけを出し、記憶は Claude が場面で引く。isac init で用意したプロジェクトでだけで、ほかは一致した記憶を要約で注入。同じセッションで注入済みの記憶は exclude_ids で外す）
 │   │   ├── on-stop-memory-report.sh # Stop で記憶の報告を確かめ、無ければ 1 回だけ書き足させる
 │   │   ├── memory-report-send.sh # 記憶の報告を Memory Service に送る（裏で動く）
 │   │   ├── on-auto-summary.sh  # 自動要約のきっかけ（ワーカーを裏で起動）
@@ -439,6 +440,8 @@ isac/
 ├── backups/                    # 記憶のデータベースのバックアップ（isac backup）
 ├── state/auto-summary/         # 自動要約の処理位置（セッションごと）
 ├── state/context-injected/     # セッションごとに注入した記憶の ID（同じ記憶を繰り返し注入しないため。7 日を超えたものは消す）
+├── state/memory-seen/          # セッションごとに見出しを出した記憶の ID（find が同じ見出しを繰り返さないため。7 日を超えたものは消す）
+├── state/memory-report/        # 記憶の報告の状態（発言ごとの印・選んだ場面・報告。送った後も約 8 日残る）
 ├── eval/                       # 注入の評価のケース・判定・結果（実データなので本人だけが読める）
 └── logs/                       # auto-summary.log・memory-backup.log など
 ```

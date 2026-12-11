@@ -42,6 +42,13 @@ interface Layer {
   statement: Statement;
 }
 
+/**
+ * 編集の自動記録（post-edit の「X を編集」）を外す条件（" AND NOT (...)"）。中身が薄く、注入の枠を占めていたため（検索では引ける）。
+ * source が付く前の記録は metadata.action = 'edit' で見分ける。/context と /context/{project_id}/find が共有する
+ */
+export const EDIT_LOG_SQL =
+  " AND NOT (COALESCE(source, '') = 'hook:post-edit' OR (type = 'work' AND COALESCE(json_extract(metadata, '$.action'), '') = 'edit'))";
+
 /** 短くする候補を先に読んでおく件数（順位の上から） */
 const PREFETCH_ABRIDGE = 20;
 
@@ -136,10 +143,8 @@ async function buildContext(c: Ctx, req: ContextRequest, user: Awaited<ReturnTyp
     name: "project_decisions", kind: "context:project_decisions", detail: projectId, budget: budget(0.3),
     statement: layerStatement((p) => `scope = 'project' AND scope_id = ${p.add(projectId)} AND type = 'decision' AND ${settled(p)}`, byImportance),
   });
-  // 編集の自動記録（post-edit の「X を編集」）は注入しない。中身が薄く、注入の枠を占めていたため（検索では引ける）。
-  // source が付く前の記録は metadata.action = 'edit' で見分ける。include_edit_logs=true で含める
-  const editLogs = req.include_edit_logs ? "" :
-    " AND NOT (COALESCE(source, '') = 'hook:post-edit' OR (type = 'work' AND COALESCE(json_extract(metadata, '$.action'), '') = 'edit'))";
+  // 編集の自動記録は注入しない（EDIT_LOG_SQL）。include_edit_logs=true で含める
+  const editLogs = req.include_edit_logs ? "" : EDIT_LOG_SQL;
   layers.push({
     name: "project_recent", kind: "context:project_recent", detail: projectId, budget: budget(req.owner ? 0.3 : 0.4),
     statement: layerStatement((p) =>

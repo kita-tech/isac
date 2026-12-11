@@ -7,6 +7,7 @@ import { candidatePressure, uptimeSeconds } from "./core/state";
 import { cleanupExpired, createTeam, createUser, exportMemories, getAuditLogs, importMemories, listTeams, listUsers, regenerateApiKey, updateUser, deleteUser } from "./routes/admin";
 import { auditAutoChange, auditStats, autoChanges, autoChangesSample, autoChangesSummary } from "./routes/auto_changes";
 import { getContext, postContext } from "./routes/context";
+import { postFind } from "./routes/find";
 import { addProjectMember, getMyTodos, getStats, listCategories, listProjectMembers, listProjects, listTags, removeProjectMember, suggestProject } from "./routes/projects";
 import { batchOperations } from "./routes/batch";
 import { importAsNew } from "./routes/import_new";
@@ -16,7 +17,7 @@ import { getMemory } from "./routes/memory";
 import { deleteMemory, deprecateMemory, getMemoryRevisions, memoryFeedback, updateMemory } from "./routes/update";
 import { searchMemories } from "./routes/search";
 import { storeMemory } from "./routes/store";
-import { getUsageDaily, getUsageMemories, postUsageReport } from "./routes/usage";
+import { getUsageDaily, getUsageMemories, getUsageScenes, postUsageReport } from "./routes/usage";
 
 export const VERSION = "3.0.0";
 
@@ -62,9 +63,11 @@ export function createApp(): Hono<AppEnv> {
   app.get("/memories", listMemories);
   app.get("/context/:project_id", getContext);
   app.post("/context/:project_id", postContext);
+  app.post("/context/:project_id/find", postFind);
   app.post("/usage/report", postUsageReport);
   app.get("/usage/daily", getUsageDaily);
   app.get("/usage/memories", getUsageMemories);
+  app.get("/usage/scenes", getUsageScenes);
   app.get("/auto-changes/summary", autoChangesSummary);
   app.get("/auto-changes", autoChanges);
   app.get("/auto-changes/sample", autoChangesSample);

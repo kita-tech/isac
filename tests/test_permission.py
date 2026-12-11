@@ -565,7 +565,7 @@ class TestUsage:
         assert r.status_code == 200, r.text
         return r.json()["id"]
 
-    @pytest.mark.parametrize("path", ["/usage/daily", "/usage/memories"])
+    @pytest.mark.parametrize("path", ["/usage/daily", "/usage/memories", "/usage/scenes"])
     def test_summary_needs_project_access(self, path, user_a_client, user_b_client, anonymous_client, project_with_user_a):
         """集計はプロジェクトを読める人だけ"""
         params = {"project_id": project_with_user_a}
@@ -582,6 +582,15 @@ class TestUsage:
         listed = user_a_client.get("/usage/memories", params={"project_id": project_with_user_a}).json()["memories"]
         assert [m["id"] for m in listed] == [mine]
 
+    def test_scenes_hide_unreadable_memories(self, admin_client, user_a_client, project_with_user_a):
+        """場面ごとの集計は、読めない記憶を出さず、利用者・セッションも出さない"""
+        mine, others = self._memory(admin_client, project_with_user_a), self._memory(admin_client, f"{project_with_user_a}-other")
+        turn = self._turn(project_with_user_a, items=[], matched=[{"memory_id": mine, "scenes": ["test"]}, {"memory_id": others, "scenes": ["test"]}])
+        assert self._results(user_a_client, turn) == ["accepted"]
+        body = user_a_client.get("/usage/scenes", params={"project_id": project_with_user_a}).json()
+        assert [(x["id"], x["scene"], x["shown"]) for x in body["scenes"]] == [(mine, "test", 1)]
+        assert "s-" not in str(body), "セッションの ID が出ている"
+
     def test_user_comes_from_the_key(self, admin_client, user_a_client, test_users, project_with_user_a):
         """送った user_id は使わない（本人の読み取りと突き合う）"""
         mid = self._memory(admin_client, project_with_user_a)
@@ -590,3 +599,22 @@ class TestUsage:
         assert self._results(user_a_client, turn) == ["accepted"]
         day = user_a_client.get("/usage/daily", params={"project_id": project_with_user_a}).json()["days"][-1]
         assert (day["shown"], day["read"], day["used"]) == (1, 1, 0)
+
+
+class TestFind:
+    """POST /context/{project_id}/find（場面で見出しを引く）の権限"""
+
+    def _body(self) -> dict:
+        return {"scenes": ["test"], "query": "権限の確認"}
+
+    def test_needs_project_access(self, admin_client, user_a_client, user_b_client, anonymous_client, project_with_user_a):
+        """入れないプロジェクトは 403、キーなしは 401。入れる人は読める"""
+        path = f"/context/{project_with_user_a}/find"
+        saved = admin_client.post("/store", json=with_headline({"content": "権限の確認の記憶", "type": "knowledge", "scope": "project", "scope_id": project_with_user_a,
+                                                                "category": "other", "tags": ["find"], "scenes": ["test"]}))
+        assert saved.status_code == 200, saved.text
+        found = user_a_client.post(path, json=self._body())
+        assert found.status_code == 200, found.text
+        assert saved.json()["id"] in {m["id"] for m in found.json()["scene"]}
+        assert user_b_client.post(path, json=self._body()).status_code == 403
+        assert anonymous_client.post(path, json=self._body()).status_code == 401

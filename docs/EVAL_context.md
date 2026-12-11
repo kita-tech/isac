@@ -99,18 +99,19 @@ python3 scripts/eval-context.py --save --compare  # 結果を ~/.isac/eval/resul
 
 `--report` の再現率・注入率は、出てほしい記憶（`relevant`）が 1 件以上あるケースだけで出す。ほかの指標はエラーでないケース全部で出す。
 
-## 索引の注入のあとも使える（2026-12-09）
+## 場面で引く注入のあとも使える（2026-12-09、2026-12-11 に更新）
 
-フックは既定で、`/context` が選んだ記憶を「見出し＋ID の索引」で見せる（`context_mode: index`。索引の用意をしたプロジェクトだけで、ほかは要約。CLAUDE.md「技術的決定事項」）。
-`eval-context.py` が測るのは `/context` の**選び方**（どの記憶が選ばれるか）で、見せ方ではないので、索引になった後も同じケースでそのまま使える。
-変わるのは次の 2 点。
+フックは既定で、発言の印と `isac-memory-report find` の呼び方だけを出し、Claude が場面を選んで記憶の見出しを引く（`context_mode: index`。用意をしたプロジェクトだけで、ほかは `/context` の要約。
+CLAUDE.md「技術的決定事項」）。`eval-context.py` が測るのは `/context` の**選び方**（言葉の一致で、どの記憶が選ばれるか）で、`context_mode: summary` の注入そのもの。
+`POST /context/{project_id}/find` の `extra`（場面の外から言葉で選ぶ分）は、点数・しきい値が `/context` と同じなので、その選び方の目安にもなる。
+ただし**場面で記憶を選ぶ部分（Claude が場面を選ぶ・場面の付いた記憶が合う）は、この評価では測れない**（`/context` を呼ばないため）。変わるのは次の 2 点。
 
-- `--sequence`（フックの繰り返しの抑止と同じ形）は、前に注入した記憶をすべて `exclude_ids` に入れる。索引の注入では、フックが `exclude_ids` に入れるのは
-  全文を読んだ記憶（報告の `use`・`skip`）と todo だけで、見出しだけで外した記憶は次の発言でまた索引に出る。そのため `--sequence` の繰り返しの数は、
-  索引では実際より少なく出る（`context_mode: summary` とは同じ）
-- 記憶が実際に使われたか（見せた → 読んだ → 使った）は、この評価では測れない。作り置きのケースでは推移を見られなかったため、
-  普段のセッションで Claude が報告したものを Memory Service に集めて数える（`isac-memory-report`・`GET /usage/daily`・`GET /usage/memories`。設計は
-  [2026-12-09-memory-usage-tracking-design.md](superpowers/specs/2026-12-09-memory-usage-tracking-design.md)）。仕組みの版を比べるときは、今までどおりこの評価を使う（データを固定して比べる）
+- `--sequence`（フックの繰り返しの抑止と同じ形）は、前に注入した記憶をすべて `exclude_ids` に入れる。`summary` のフックと同じ。場面で引く形では、繰り返しを抑えるのは `find` が覚える
+  「見出しを出した記憶」（`~/.isac/state/memory-seen/`）で、`exclude_ids` に入るのは全文を読んだ記憶（報告の `use`・`skip`）と todo だけなので、`--sequence` は実際の動きを表さない
+- 記憶が実際に使われたか（見せた → 読んだ → 使った）と、どの場面でどの記憶が合ったかは、この評価では測れない。作り置きのケースでは推移を見られなかったため、
+  普段のセッションで Claude が報告したものを Memory Service に集めて数える（`isac-memory-report`・`GET /usage/daily`・`GET /usage/memories`・`GET /usage/scenes`。設計は
+  [2026-12-11-memory-scene-selection-design.md](superpowers/specs/2026-12-11-memory-scene-selection-design.md)・[2026-12-09-memory-usage-tracking-design.md](superpowers/specs/2026-12-09-memory-usage-tracking-design.md)）。
+  `use` は「使うつもりで読んだ」で、役立ったとは限らない。`/context` の仕組みの版を比べるときは、今までどおりこの評価を使う（データを固定して比べる）
 
 ## 最初の測定（2026-12-01）
 
