@@ -2579,8 +2579,8 @@ FD_T="$FD_DIR/turns"
 FD_SRV="$TEST_DIR/find-srv"
 mkdir -p "$FD_SRV"
 cat > "$TEST_DIR/fake_find.py" <<'PY'
-"""偽の Memory Service。引数のディレクトリのファイルで応答を変える: code=状態コード（既定 200）、resp=応答の本文。要求は reqs に 1 行 1 件で残す"""
-import json, os, sys
+"""偽の Memory Service。引数のディレクトリのファイルで応答を変える: code=状態コード（既定 200）、resp=応答の本文、delay=応答までの秒数。要求は reqs に 1 行 1 件で残す"""
+import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 d = sys.argv[1]
@@ -2597,6 +2597,7 @@ def conf(name, default=""):
 class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        time.sleep(float(conf("delay", "0")))
         with open(os.path.join(d, "reqs"), "a", encoding="utf-8") as f:
             f.write(json.dumps({"path": self.path, "key": self.headers.get("X-API-Key"), "body": json.loads(body)}, ensure_ascii=False) + "\n")
         data = conf("resp").encode()
@@ -2957,22 +2958,37 @@ fd_turn fd700002 fd-c7
 fd find --turn fd700002 --scene design "$FD_LONG" > /dev/null
 assert_equals "20000 長" "$(fd_last | jq -r '.body.query | "\(length) \(.[19999:])"')" "find: 3 万文字の作業内容は 2 万文字に切って送る"
 
-# 見出しが長いときは、合わせて 24,000 文字までを出し、残りは次の find で出す（1 行を改行込みで 120 文字にし、ちょうど 200 行で 24,000 文字）
-jq -n -c '{scene: [range(100; 500) | {id: "many-\(.)-0123456789abcdef0123456789abcde", headline: ("長い見出し" * 14), review_flag: null, scenes: ["design"]}], extra: []}' > "$FD_SRV/resp"
+# 見出しが長いときは、合わせて 24,000 バイトまでを出し、残りは次の find で出す（Bash ツールは文字数でなくバイト数で出力を切る。
+# 日本語を含む 1 行が改行込みで 260 バイトなので、92 行で 23,920 バイト）
+jq -n -c '{scene: [range(100; 284) | {id: "many-\(.)-0123456789abcdef0123456789abcde", headline: ("長い見出し" * 14), review_flag: null, scenes: ["design"]}], extra: []}' > "$FD_SRV/resp"
 fd_turn fd700003 fd-many
 OUTPUT=$(fd find --turn fd700003 --scene design "作業")
-assert_equals "200 200 200 200" "$(printf '%s\n' "$OUTPUT" | grep -c '^- 長い見出し') $(fd_state fd700003 '.ids | length') $(fd_state fd700003 '.matched | length') $(fd_fn isac_seen_ids fd-many | jq length)" "find: 24,000 文字まで出し、出した分だけを ids・matched・seen に入れる"
-assert_contains "$OUTPUT" "（長いので、あと 200 件は出していない。続きを見るなら、同じ印でもう一度 find を呼ぶ）" "find: 出していない件数と、続きの見方を出す"
+assert_equals "92 92 92 92" "$(printf '%s\n' "$OUTPUT" | grep -c '^- 長い見出し') $(fd_state fd700003 '.ids | length') $(fd_state fd700003 '.matched | length') $(fd_fn isac_seen_ids fd-many | jq length)" "find: 24,000 バイトまで出し、出した分だけを ids・matched・seen に入れる"
+assert_contains "$OUTPUT" "（長いので、あと 92 件は出していない。続きを見るなら、同じ印でもう一度 find を呼ぶ）" "find: 出していない件数と、続きの見方を出す"
+assert_equals "ok" "$([ "$(printf '%s\n' "$OUTPUT" | wc -c)" -lt 30000 ] && echo ok)" "find: 出力全体が、Bash ツールの切る 30,000 バイトに収まる"
 assert_not_contains "$OUTPUT" "前に出した" "find: 長くて出さなかった分を、前に出したとは書かない"
 assert_contains "$(printf '%s\n' "$OUTPUT" | tail -2)" "（use=全文を読んで使う" "find: 長くても、報告のしかたは最後に出る"
 OUTPUT=$(fd find --turn fd700003 --scene design "作業")
-assert_equals "200 400 1" "$(printf '%s\n' "$OUTPUT" | grep -c '^- 長い見出し') $(fd_state fd700003 '.ids | length') $(printf '%s\n' "$OUTPUT" | grep -c 'many-499-')" "find: もう一度呼ぶと、続きが出る"
-assert_contains "$OUTPUT" "（ほか 200 件は、この会話で前に出した）" "find: 続きでは、1 回目に出した分を件数だけで出す"
+assert_equals "92 184 1" "$(printf '%s\n' "$OUTPUT" | grep -c '^- 長い見出し') $(fd_state fd700003 '.ids | length') $(printf '%s\n' "$OUTPUT" | grep -c 'many-283-')" "find: もう一度呼ぶと、続きが出る"
+assert_contains "$OUTPUT" "（ほか 92 件は、この会話で前に出した）" "find: 続きでは、1 回目に出した分を件数だけで出す"
 assert_not_contains "$OUTPUT" "長いので" "find: 出し切れば、続きの案内は出さない"
-OUTPUT=$(fd --turn fd700003 unread $(seq -f 'many-%g-0123456789abcdef0123456789abcde' 300 499))
+OUTPUT=$(fd --turn fd700003 unread $(seq -f 'many-%g-0123456789abcdef0123456789abcde' 192 283))
 assert_contains "$OUTPUT" "どの区分にも入っていません" "find: 続きを出した後は、1 回目の ID も報告に要る"
-assert_contains "$(fd --turn fd700003 use many-499-0123456789abcdef0123456789abcde unread rest)" "ok" "find: 400 件でも unread rest で報告できる"
-assert_equals "1 399" "$(jq -r '"\(.use|length) \(.unread|length)"' "$FD_T/fd700003.report.json" 2>/dev/null)" "find: 400 件の報告の数が合う"
+assert_contains "$(fd --turn fd700003 use many-283-0123456789abcdef0123456789abcde unread rest)" "ok" "find: 184 件でも unread rest で報告できる"
+assert_equals "1 183" "$(jq -r '"\(.use|length) \(.unread|length)"' "$FD_T/fd700003.report.json" 2>/dev/null)" "find: 184 件の報告の数が合う"
+
+# 並列の find: 0 件で返ってくる間に、もう片方が見出しを出していたら、その報告を求める（空の報告で済んだことにしない）
+fd_resp "$FD_NONE"
+fd_turn fd700004 fd-par
+echo 1 > "$FD_SRV/delay"
+fd find --turn fd700004 --scene design "作業" > "$TEST_DIR/fd-par.out" &
+FD_PAR=$!
+sleep 0.4
+printf '%s' '[{"id":"m1","scenes":["test"]}]' | fd_fn isac_report_add_found fd700004 test
+wait "$FD_PAR"
+rm -f "$FD_SRV/delay"
+assert_file_not_exists "$FD_T/fd700004.report.json" "find: 並列の片方が 0 件でも、もう片方の見出しの報告を済んだことにしない"
+assert_not_contains "$(cat "$TEST_DIR/fd-par.out")" "報告は要らない" "find: 並列の片方が 0 件でも、報告は要らないと書かない"
 
 # 送信を止めている印
 fd_resp "$FD_TWO"

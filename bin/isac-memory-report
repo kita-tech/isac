@@ -18,7 +18,7 @@ ID_RE='^[A-Za-z0-9_-]{1,128}$'
 TURN_RE='^[0-9a-f]{8}$'
 # 場面の一覧。Memory Service の MEMORY_SCENES（memory-service/src/core/constants.ts）と同じ並び（tests/test_cli.sh が一致を確かめる）
 SCENES="design build test review release investigate operate"
-# find が 1 回に出す見出しの行の合計（文字数）。Bash ツールが出力を切る長さ（約 30,000 文字）に、後ろの案内も入れて収める
+# find が 1 回に出す見出しの行の合計（バイト数）。Bash ツールが出力を切る長さ（約 30,000 バイト。文字数ではない）に、後ろの案内も入れて収める
 MAX_HEADLINES=24000
 
 # _memory_report.sh を探す（~/.isac/hooks → このコマンドのリンク元のソース）
@@ -235,10 +235,12 @@ run_find() {
         | reduce .[] as $m ([]; if any(.[]; .id == $m.id) then . else . + [$m] end)' 2>/dev/null) || find_failed "${turn}"
     [ -n "${items}" ] || find_failed "${turn}"
 
+    # 待っている間に、並んで動く別の find が見出しを出していることがある（その報告は求める）
+    TURN_IDS=$(isac_report_turn_ids "${turn}")
     if [ "${items}" = "[]" ] && [ -z "${TURN_IDS}" ]; then
         finish_empty "${turn}" "${scenes}" "関係する記憶なし"
     fi
-    # まだこの会話で出していないものを、見出しの行の合計が MAX_HEADLINES 文字になるまで出す（行の単位で止める）。
+    # まだこの会話で出していないものを、見出しの行の合計が MAX_HEADLINES バイトになるまで出す（行の単位で止める）。
     # 長くて出さないもの（rest）は、印にも、前に出した ID にも入れない（次の find で出る）
     out=$(printf '%s\n' "${items}" | jq -c --slurpfile seen <(isac_seen_ids "${sid}") --argjson max "${MAX_HEADLINES}" '
         def is_new: .id as $id | $seen[0] | index($id) == null;
@@ -246,8 +248,8 @@ run_find() {
             + (if .review_flag == "needs_review" then " ⚠️要確認" else "" end))})
         | reduce .[] as $m ({add: [], show: [], hidden: 0, rest: 0, len: 0};
             if ($m | is_new | not) then .add += [$m] | .hidden += 1
-            elif .rest == 0 and .len + ($m.line | length) + 1 <= $max then
-                .add += [$m] | .show += [$m] | .len += ($m.line | length) + 1
+            elif .rest == 0 and .len + ($m.line | utf8bytelength) + 1 <= $max then
+                .add += [$m] | .show += [$m] | .len += ($m.line | utf8bytelength) + 1
             else .rest += 1 end)' 2>/dev/null)
     lines=$(printf '%s\n' "${out}" | jq -c '.show' 2>/dev/null)
     hidden=$(printf '%s\n' "${out}" | jq -r '.hidden' 2>/dev/null)
