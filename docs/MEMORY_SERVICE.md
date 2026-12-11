@@ -88,7 +88,7 @@ Memory Serviceは、ISACシステムの中核を担う**長期記憶管理サー
 │  │                   Claude Code CLI                        │      │
 │  │  ┌─────────────────────────────────────────────────┐    │      │
 │  │  │ Hooks                                            │    │      │
-│  │  │  • on-prompt.sh   → コンテキスト取得（注入済みを除く）│    │      │
+│  │  │  • on-prompt.sh   → 発言の印を出す（要約の注入では取得）│    │      │
 │  │  │  • on-auto-summary.sh → 自動要約（裏で要約・保存）│    │      │
 │  │  │  • post-edit.sh   → 作業履歴保存                │    │      │
 │  │  │  • memory-report-send.sh → 記憶の使われ方を送る │    │      │
@@ -192,37 +192,45 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
        ├──→ resolve-project.sh でプロジェクトID取得
        │
        ▼
-3. Memory Service の /context API をコール（POST。プロンプト全文・セッションID・git の user.email と、
-       │   このセッションで注入済みの記憶の ID（exclude_ids）を渡す）
+3. 注入の形（context_mode）で分かれる
        │
-       │   どの層も、クエリに一致した記憶だけを取る（一致が無い層は空。弱い一致はしきい値で落とす）
-       ├──→ Global Knowledge を取得（15%）
-       ├──→ Team Knowledge を取得（15%）
-       ├──→ Project Decisions を取得（30%）
-       ├──→ Recent Work を取得（30%。owner を渡さないときは 40%）
-       └──→ 自分の未完了の todo のうち関係するものを取得（10%）
+       ├─ index（既定。プロジェクトが索引の用意をしているとき）:
+       │    on-prompt.sh は発言の印と find の呼び方だけを出す（記憶は出さない）。
+       │    Claude が作業を 1〜2 行にまとめ、通りそうな場面を選んで isac-memory-report find を呼ぶ
+       │    → POST /context/{project_id}/find が、場面に合う記憶の見出しと ID を返す
+       │    → Claude が要る記憶の全文を GET /memory/{id}?turn=<印> で読み、isac-memory-report で use・skip・unread を報告する
        │
-       ▼
-4. トークン予算内で記憶を選択（exclude_ids の記憶は外し、空いた予算は次の記憶に回す。
-       │   入りきらない記憶は、書き手の要約に置き換えるか先頭から切り詰める）
-       ▼
-5. コンテキストとしてClaude Code CLIに注入し、注入した記憶の ID を手元のファイルに足す
-       │
-       ▼
-6. AIが過去の文脈を理解した上で回答
-       │
-       ▼
-7. ファイル編集があれば post-edit.sh が発火
-       │
-       ▼
-8. Memory Service の /store API で作業履歴を保存
+       └─ summary（設定した・索引の用意が無いとき）:
+            Memory Service の /context API をコール（POST。プロンプト全文・セッションID・git の user.email と、
+            このセッションで注入済みの記憶の ID（exclude_ids）を渡す）
+            │   どの層も、クエリに一致した記憶だけを取る（一致が無い層は空。弱い一致はしきい値で落とす）
+            ├──→ Global Knowledge を取得（15%）
+            ├──→ Team Knowledge を取得（15%）
+            ├──→ Project Decisions を取得（30%）
+            ├──→ Recent Work を取得（30%。owner を渡さないときは 40%）
+            └──→ 自分の未完了の todo のうち関係するものを取得（10%）
+            │
+            トークン予算内で記憶を選択（exclude_ids の記憶は外し、空いた予算は次の記憶に回す。
+            入りきらない記憶は、書き手の要約に置き換えるか先頭から切り詰める）。
+            コンテキストとして Claude Code CLI に注入し、注入した記憶の ID を手元のファイルに足す
        │
        ▼
-9. 記憶を索引で見せた発言では、返答の後に memory-report-send.sh が裏で、記憶の使われ方を /usage/report に送る
-   （「記憶の使われ方の記録と集計」）
+4. AIが過去の文脈を理解した上で回答
+       │
+       ▼
+5. ファイル編集があれば post-edit.sh が発火
+       │
+       ▼
+6. Memory Service の /store API で作業履歴を保存
+       │
+       ▼
+7. 場面で引いた発言（index）では、返答の後に memory-report-send.sh が裏で、選んだ場面と合った記憶・読んだ記憶を /usage/report に送る
+   （「記憶の使われ方の記録と集計」）。summary の発言は送らない
 ```
 
-**同じセッションで注入した記憶は、繰り返さない**: `on-prompt.sh` は、注入した記憶の ID（5 つの層の `id`）を、
+index では、自分の未完了の todo のうち関係するものだけは、`on-prompt.sh` が `/context` から取って全文で出す（`record_access: false`）。
+
+**同じセッションで注入した記憶は、繰り返さない**（summary と、index の todo）: `on-prompt.sh` は、注入した記憶の ID（5 つの層の `id`）を、
 セッションごとの手元のファイル `~/.isac/state/context-injected/<session_id>`（1 行に 1 つ。`.claude/hooks/_injected.sh`）に足し、
 次のプロンプトでは、その ID を `/context` の `exclude_ids` に渡す（新しい 500 件まで。Memory Service にはプロンプトごとに書かない）。
 
@@ -234,6 +242,8 @@ Claude Code は Plugin システムで MCP サーバーをバンドル配布で�
 - 覚え書きの数え直し: `on-session-start.sh`（SessionStart）が、入力の `source` が `compact`（圧縮の後）・`clear`・`startup` のときに、そのセッションのファイルを消す。
   `resume`（会話を開き直したとき。前の注入は会話に残っている）と、`source` の無い入力では消さない。また、セッション開始のたびに、
   最後に書き換えてから 7 日を超えたファイル（`find -mtime +7`。日数は切り捨てて数えるので、実際には 8 日以上たったもの）を消す
+- index では、`isac-memory-report find` が、見出しを出した記憶の ID をセッションごとの手元のファイル `~/.isac/state/memory-seen/<session_id>` に足し、同じ会話の次の `find` では見出しを出さない（「ほか N 件は、この会話で前に出した」と件数だけ出す）。
+  全文を読んだ記憶（報告の `use`・`skip`）は、報告が確定したときに `context-injected` にも足す。`on-session-start.sh` が、`context-injected` と同じ条件（`compact`・`clear`・`startup`）で消し、7 日を超えたものも消す
 - 設計は [superpowers/specs/2026-12-05-context-precision-design.md](superpowers/specs/2026-12-05-context-precision-design.md)
 
 ---
@@ -569,7 +579,7 @@ NUL 以外の制御文字が列に入っていても戻せる）。URL の中の
 
 記憶 1 件ごとの 1 行の見出し（2026-12-07。設計は [superpowers/specs/2026-12-07-memory-headline-design.md](superpowers/specs/2026-12-07-memory-headline-design.md)）。
 「何についての記憶か」と「どんなときに要るか」を書き、**答え（事実・数字・手順・結論）は書かない**（答えが見出しにあると、Claude が本文を開かずに済ませてしまう）。
-`on-prompt.sh` の注入を「見出し＋ID の索引」にするために使う（2026-12-09 から既定）。
+Claude が `isac-memory-report find` で場面から引いた記憶を、見出しと ID だけで見せるために使う（2026-12-09 に索引の注入の見出しとして既定になり、2026-12-11 から `find` が見出しを返す。`summary` の注入は見出しを使わない）。
 
 - × 答えを書いてしまう例: 「記憶の本文は 10,000 文字までに決めた」
 - ○ 何についてかを書く例: 「記憶の本文の長さの上限を決めた経緯。上限を変えるときや長い記憶を保存するときに要る」
@@ -1381,7 +1391,7 @@ POST は同じ項目を JSON の本文で受け取る（`query` は20,000文字�
   候補の中に無い ID（存在しない記憶・ほかのスコープやプロジェクトの記憶・権限が無くて読めない記憶）は黙って無視する（200。エラーにも、存在の手がかりにもならない）。上限は **500 件まで・1 つ 128 文字まで**で、超えると 422
   （件数は `type: too_long`・`loc: ["body", "exclude_ids"]`、長さは `type: string_too_long`・`loc: ["body", "exclude_ids", <位置>]`。
   文字列でない要素は `string_type`、配列でない値は `list_type`。GET は `loc` の先頭が `query`）。ID は SQL に入れず、アプリの中で外す
-  （D1 のバインドの数の上限に当たらない）。同じセッションで注入済みの記憶を繰り返さないために、`on-prompt.sh` が使う（注入した ID を手元のファイルに覚えて、次のプロンプトで渡す。「[データフロー](#データフロー)」）
+  （D1 のバインドの数の上限に当たらない）。同じセッションで注入済みの記憶を繰り返さないために、`on-prompt.sh` が使う（注入した ID を手元のファイルに覚えて、次のプロンプトで渡す。index では todo の取得にだけ使う。「[データフロー](#データフロー)」）
 - `record_access` (オプション): 既定 `true`。`false` なら、選ばれた記憶の `access_count` と `last_accessed_at` を増やさない
   （注入の評価のための呼び出しが、使われた回数を動かさないため。「要確認」の印付けは今までどおり行う）
 
@@ -1798,15 +1808,15 @@ git のメールアドレスは PC やリポジトリごとに変わりうるの
 #### 記憶の使われ方の記録と集計（usage）
 
 注入した記憶が、実際に読まれ、使われたかを記録する（2026-12-10。設計は [superpowers/specs/2026-12-10-memory-usage-stage2-design.md](superpowers/specs/2026-12-10-memory-usage-stage2-design.md)。実装は `memory-service/src/routes/usage.ts`）。
-記憶を索引で見せた発言（`on-prompt.sh`。「[データフロー](#データフロー)」）ごとに、フック（`.claude/hooks/memory-report-send.sh`）が返答の後に裏で送る。要約で見せた発言（`context_mode: summary`）は記録しない。
+Claude が場面で記憶の見出しを引いた発言（`isac-memory-report find`。「[データフロー](#データフロー)」）ごとに、フック（`.claude/hooks/memory-report-send.sh`）が返答の後に裏で送る。要約で見せた発言（`context_mode: summary`）は記録しない。
 
-- **残すもの**: 発言の印・セッション・プロジェクト・利用者・日時、記憶の ID、結果（使った・読んで使わなかった・読まなかった）、索引に出た理由（層・点数・重みと、
-  プロンプトと記憶の両方に出てきた語）。**プロンプト・返答・記憶の本文は残さない。** 一致した語は、記憶を消した・書き換えた後も残るが、応答には出さない
+- **残すもの**: 発言の印・セッション・プロジェクト・利用者・日時、選んだ場面、見せた記憶の ID とどの場面で合ったか、結果（使った・読んで使わなかった・読まなかった）。**プロンプト・返答・記憶の本文・作業内容は残さない。**
+  以前の版（言葉で索引を作っていた頃）が送った、索引に出た理由（層・点数・重み・一致した語。`items` の `layer`・`score`・`weight`・`terms`）は、今も受けて残すが、今のフックは送らず、どの集計にも出さない
 - **90 日で消す**: `POST /usage/report` のついでに、90 日より古い行を表ごとに 200 行まで消す。記憶そのものには触れない。記憶を消しても、その記憶の使われ方の行は残る（90 日で消える）
 - **送るのを止める**: 環境変数 `ISAC_SKIP_USAGE_SEND=1`（フックが送らず、索引の URL にも `?turn=` を付けないので、読んだことも残らない。その設定で出した発言は、ほかのプロジェクトのセッションからも送られない）。送信や記録に失敗しても、作業・記憶の読み取りは止まらない。送れなかった発言は、
   手元（`~/.isac/state/memory-report/`。約 8 日で消える）に残り、次の返答の後かセッションの始めに送り直す
 - **`use` の意味は「使うつもりで読んだ」**: Claude の申告で、実際に役立ったとは限らない（試験では、申告 59 件のうち役立ったのは 20 件）。集計の「使った」は割り引いて読み、記憶の重みづけに使うときも割り引く
-- 索引の注入を使うプロジェクトのデータだけがたまる。別のプロジェクトでためるには、`isac update` の後、そのプロジェクトで `isac init` を流し直す
+- 場面で引く注入（index）を使うプロジェクトのデータだけがたまる。別のプロジェクトでためるには、`isac update` の後、そのプロジェクトで `isac init` を流し直す
 
 **`POST /usage/report`**
 
@@ -1818,7 +1828,7 @@ git のメールアドレスは PC やリポジトリごとに変わりうるの
 
 - `turns` は 1〜20 件、`items` は 1〜100 件、`terms` は 40 個・各 100 文字まで、全体で 1,000,000 バイトまで。形が合わなければ全体を 422 で断る
 - `turn` は 8 文字の小文字の 16 進。`status` は `reported`（報告あり）・`forced`（Stop のフックに止められて報告）・`missing`（報告なし）・`interrupted`（中断。返答が終わらなかった）。
-  `outcome` は `used`・`skipped`・`unread`・`null`（報告が無く、分からない）。`layer`・`score`・`weight`・`terms` は省略できる
+  `outcome` は `used`・`skipped`・`unread`・`null`（報告が無く、分からない）。`layer`・`score`・`weight`・`terms` は省略できる（古い版のフックが送った分。今のフックは送らない）
 - `scenes`・`matched`（どちらも省略できる）: 場面で記憶を選んだ発言が送る。`scenes` は選んだ場面（9 個まで）、`matched` は場面に合った記憶（500 件まで）と、その記憶が合った場面。
   場面の値は `design`・`build`・`test`・`review`・`release`・`investigate`・`operate` と、言葉で選んだ記憶の `extra`・場面の無い記憶の `none`（計 9 個）。知らない値は落とす（断らない）。
   同じ記憶が `matched` に 2 つあれば 1 つにまとめる。`matched` があるときは `items` は use・skip の分だけでよく、空でもよい（空の配列でも `matched` を送れば受ける。`matched` が無くて `items` が空なら 422）
@@ -1841,8 +1851,9 @@ git のメールアドレスは PC やリポジトリごとに変わりうるの
 
 - 数え方は「発言×記憶」（同じ記憶を 2 つの発言で見せたら 2）。`shown` ＝ `used` ＋ `skipped` ＋ `unread` ＋ `unknown`。`turns` は発言の数
 - `usage_turns.shown` のある発言（`matched` を送った発言）は、見せた＝`shown`。報告のある発言では「`shown` − 使った − 読んで使わなかった」が `unread`、報告の無い発言では同じ数が `unknown`。`shown` の無い古い発言は、記憶の行（`items`）から数える
-- `read`: 全文の読み取りの記録があるものと、読んだと報告したもの（`used`・`skipped`）。`shown` ≧ `read` ≧ `used` がいつも成り立つ
-- `read_outside`: その発言で読んだが、索引に無かった記憶の数。読み取りの記録は、印と利用者の両方が合う発言があるときだけ数える。`shown` の無い発言だけで数える（`matched` を送った発言は、見せた記憶の一覧を `items` に持たないため）
+- `read`: 全文の読み取りの記録があるものと、読んだと報告したもの（`used`・`skipped`）。`shown` ≧ `read` ≧ `used` がいつも成り立つ。
+  `read` には全文の読み取りの記録（`usage_reads`）の分も入るので、報告で `unread` に入れた記憶を実際には読んでいたときは、同じ記憶が `read` と `unread`（＝`shown` − `used` − `skipped`）の両方に数えられ、`read` と `unread` は重なりうる（足して `shown` にはならない）
+- `read_outside`: その発言で読んだが、見せた記憶（`find` が出した見出し）に無かった記憶の数。読み取りの記録は、印と利用者の両方が合う発言があるときだけ数える。`shown` の無い発言だけで数える（`matched` を送った発言は、見せた記憶の一覧を `items` に持たないため）
 
 **`GET /usage/memories?project_id=<ID>&days=30&limit=50`**: 記憶ごとの合計。「見せたのに使わなかった回数」（`skipped` ＋ `unread`）の多い順、同じなら `used` の少ない順。`limit` は 1〜200。
 消えた・廃止済み・期限切れ・呼んだ人が読めない記憶は出さない（日ごとの合計には数える）。
@@ -2178,7 +2189,7 @@ docker logs isac-memory
 **確認ポイント**:
 - `min_score`・`min_ratio`・`min_weight` を指定していないか（弱い一致は入らなくなる。`min_weight` は省略しても既定の 1 が当たり、重みの合計が 1 未満（部品の語 1 つだけの一致）の記憶は入らない。`0` を送れば入る。落ちた記憶は応答に出ないので、値を確かめるときは、しきい値を `0` にして `debug=true` で呼び、`score`・`weight` を見る）
 - クエリに一致する記憶が無ければ、空が正しい動き（`/context` は、一致が無い層を埋め合わせずに空にする。返った記憶があれば、その `matched_terms` で一致した語を見られる。全部の層が空なら、`/search` で語が当たる記憶があるかを確かめる）
-- `exclude_ids` で外していないか（同じセッションで注入済みの記憶は、`on-prompt.sh` が外す。もう一度出したいときは、新しいセッションにする・`/clear` する（圧縮の後も数え直す）か、`~/.isac/state/context-injected/<session_id>` を消す）
+- `exclude_ids` で外していないか（同じセッションで注入済みの記憶は、`on-prompt.sh` が外す。もう一度出したいときは、新しいセッションにする・`/clear` する（圧縮の後も数え直す）か、`~/.isac/state/context-injected/<session_id>` を消す。`find` が見出しを出さないのは、`~/.isac/state/memory-seen/<session_id>` に覚えているため）
 - `query` パラメータは必須
 - プロジェクトIDが正しいか確認: `isac status`
 - 記憶が存在するか確認: `curl "http://localhost:8100/search?query=*&scope_id=my-project"`

@@ -104,11 +104,12 @@ bash tests/test_web.sh
 | sensitive-filter.sh | APIキー検出、パスワード検出、AWS認証情報、DB URL、安全なテキスト |
 | on-prompt.sh | コンテキスト出力、警告表示 |
 | 注入の覚え書き（`_injected.sh`） | 同じセッションで同じ記憶を繰り返さない、危険・壊れた・読めない状態ファイル、古いサーバー、POST が失敗して GET に戻るときの `exclude_ids`、一部だけ見せた記憶（本文が長い・要約・`abridged`）への ID と全文の読み方の添え書き、compact/clear/startup での数え直し（resume は残す）、最後の書き換えから 7 日を超えたファイル（`find -mtime +7`）の掃除、stdin の扱い |
-| 索引の注入（`on-prompt.sh`・`context_mode`） | 既定は見出し＋ID の索引（本文の語を出さない）、印が状態の最新と一致、見出しの無い記憶の代わりの文、AI の要約・要確認の印、todo は全文のまま索引に入れず覚え書きにだけ足す、索引が 0 件なら索引も報告の呼び方も出さず最新の印を消す、`summary`・環境変数が設定に勝つ・知らない値は索引、自動要約のワーカーの中では出さない、セッション ID が無い・危険なら報告を求めない、`_memory_report.sh` が無ければ要約の注入で止まらない、`isac status` の発言には出さない、時間、索引の用意（Stop のフックの登録と許可の置き場所の組み合わせ・壊れた settings・`ISAC_CONTEXT_MODE=index` でも用意が無ければ要約・`isac-memory-report` が呼べない（PATH にも `~/.local/bin` にも無い・実行できない）なら要約・プロジェクトが HOME でもフックを数える・`CLAUDE_PROJECT_DIR` が無ければ今のディレクトリ・理由のログ）、前の発言が確定していなければ、報告があるときだけ始めに確定する（reported・forced・報告が無ければ確定せず最新の印から外すだけ・外した印にも後から報告を書ける・確定済みは書き換えない・summary の発言でも）、要確認の理由の改行で索引の行が分かれない、作った印がほかの発言の印とぶつかったら作り直す、索引に出た理由の控え（層・点数・一致した語。索引の記憶だけ・100 文字を超える語は落とす・書けなくても止まらない） |
-| 記憶の報告の状態（`_memory_report.sh`） | 危険なセッション ID・印・記憶の ID の拒否、状態の書き込みと読み取り、同じ印の記録は上書きせず 1 を返す、最新の印を消す、印の発行、古い状態の掃除 |
-| Stop の報告の確認（`on-stop-memory-report.sh`） | reported・forced・missing の判定、報告が無ければ 1 回だけ止める（止めたかは自分の `.blocked` だけで決める。`stop_hook_active` が true でも自分がまだ止めていなければ止める。一度止めた印は `stop_hook_active` が false でも 2 回止めない）、`unread` を注入の覚え書きに足さない、確定した後の Stop は何もしない、ワーカーの中・空の入力・危険なセッション ID では何もせず 0 |
-| 報告の送信（`memory-report-send.sh`） | 偽の Memory Service に向けて、送る中身（状態・結果・索引に出た理由）、二度送らない、確定していない発言は送らず 24 時間たてば `interrupted`、失敗（500・404・401・つながらない・壊れた応答）は残して送り直す、断られた発言は送り直さない、422 は 1 件ずつ、接続先の違う発言・壊れた発言は飛ばす、20 件ずつ、ワーカーの中・`ISAC_SKIP_USAGE_SEND=1` では送らない、応答が遅くても Stop のフックが待たない、セッションの始めの拾い直し、送信役が `~/.isac/hooks` にだけある・どこにも無いとき。最後に本物のテスト用の Memory Service に送って集計に出ることを見る |
-| 記憶の索引の決まり（`on-session-start.sh`） | `context_mode` が索引で、プロジェクトが索引の用意をしているときだけ出す（`summary`・用意の無いプロジェクト・Memory Service につながらないときは出さない） |
+| 場面で引かせる案内（`on-prompt.sh`・`context_mode`） | 既定は言葉での索引を出さず、発言の印・鉄則・`find` の呼び方・場面の一覧だけを出す、印が状態の最新と一致、関係する自分の todo は全文で出し、その ID だけを注入の覚え書きに足す（一部だけ見せた・要確認の todo には読み方・確かめ方を添える）、`/context` は todo のためだけに 1 回呼ぶ（アクセスを記録させない・失敗しても案内は出す・遅くても 5 秒以内）、背景の通知の発言では何も出さず前の発言の印にも触れない（`summary` では今までどおり）、`summary`・環境変数が設定に勝つ・知らない値は `index`、自動要約のワーカーの中では出さない、セッション ID が無い・危険なら何も求めない、`_memory_report.sh` が無い・`find` の関数が無い古いものなら要約の注入で止まらない、`isac status` の発言には出さない、時間、用意（Stop のフックの登録と許可の置き場所の組み合わせ・壊れた settings・`ISAC_CONTEXT_MODE=index` でも用意が無ければ要約・`isac-memory-report` が呼べない（PATH にも `~/.local/bin` にも無い・実行できない）なら要約・プロジェクトが HOME でもフックを数える・`CLAUDE_PROJECT_DIR` が無ければ今のディレクトリ・理由のログ）、前の発言が確定していなければ、報告があるときだけ始めに確定する（reported・forced・報告が無ければ確定せず最新の印から外すだけ・外した印にも後から報告を書ける・確定済みは書き換えない・場面で引く印も・`summary` の発言でも）、作った印がほかの発言の印とぶつかったら作り直す、送信を止めている発言に送らない印を付ける |
+| 記憶の報告の状態（`_memory_report.sh`） | 危険なセッション ID・印・記憶の ID の拒否、状態の書き込みと読み取り、同じ印の記録は上書きせず 1 を返す、最新の印を消す、印の発行、古い状態の掃除、場面で引く印（見せた ID が空）の扱い（`is_find`・`found`・`add_found`・`exempt`・`turn_ids`・確定）、見出しを出した記憶の覚え書き（`seen`。何百件あっても取りこぼさない） |
+| Stop の報告の確認（`on-stop-memory-report.sh`） | reported・forced・missing の判定、報告が無ければ 1 回だけ止める（`find` を呼んでいなければ `find` の、呼んでいれば報告の呼び方を出す。止めたかは自分の `.blocked` だけで決める。`stop_hook_active` が true でも自分がまだ止めていなければ止める。一度止めた印は `stop_hook_active` が false でも 2 回止めない）、空の報告・`find` で記憶を出せずに外した印は止めない、古い形の印（索引の ID を持つ）は今までどおり、`unread` を注入の覚え書きに足さない、確定した後の Stop は何もしない、ワーカーの中・空の入力・危険なセッション ID では何もせず 0 |
+| 報告の送信（`memory-report-send.sh`） | 偽の Memory Service に向けて、送る中身（状態・結果・選んだ場面と合った記憶。古い形の印は見せた ID すべて）、`none`・`find` を呼ばずに `missing` の発言も送る、二度送らない、確定していない発言は送らず 24 時間たてば `interrupted`、失敗（500・404・401・つながらない・壊れた応答）は残して送り直す、断られた発言は送り直さない、検査から外した印は送らない、422 は 1 件ずつ、接続先の違う発言・壊れた発言は飛ばす、20 件ずつ、`matched` は 500 件・`items` は 100 件まで、ワーカーの中・`ISAC_SKIP_USAGE_SEND=1` では送らない、応答が遅くても Stop のフックが待たない、セッションの始めの拾い直し、送信役が `~/.isac/hooks` にだけある・どこにも無いとき。最後に本物のテスト用の Memory Service に送って集計に出ることを見る |
+| 記憶の報告の決まり（`on-session-start.sh`） | `context_mode` が `index` で、プロジェクトが用意をしているときだけ出す（場面の一覧つき。`summary`・用意の無いプロジェクト・`find` の関数が無い古い `_memory_report.sh`・Memory Service につながらないときは出さない）。見出しを出した記憶の覚え書き（`memory-seen`）を compact・clear・startup で消し、resume では残し、古いものは消す |
+| 場面で記憶を引く（`isac-memory-report find`・`unread rest`） | 偽の Memory Service に向けて、出力（見出しと ID・要確認の印・前に出した分の件数）、送る中身（場面・作業内容・セッション）、引数の順・区切り、同じ会話の 2 回目と同じ印の 2 回目、`none`・0 件・失敗（作業を止めず、印を検査から外す）、確定した印は断る、誤り（終了 1・直し方と場面の一覧・何も送らない）、特殊文字・長い作業内容・見出しが多いとき、送信を止めている印、前に出した ID は `use`・`skip` にだけ書ける、`unread rest`、古い形の印・古い `_memory_report.sh`（呼び方の関数が無くても、7 つの場面を出す） |
 | post-edit.sh | メモリ記録、機密ファイルスキップ、エラーハンドリング |
 | isac CLI | help, version, status, projects, init |
 
@@ -140,7 +141,7 @@ bash tests/test_web.sh
 | エクスポート/インポート | データのバックアップと復元 |
 | 統計情報 | プロジェクト統計の取得 |
 
-`isac-memory-report`（`bin/`）は `test_cli.sh` が確かめる（検査を通った報告を `reported` で書く、区分の語は何度でも・どの順でも書ける、2 回目の成功で上書き、同じ ID は 1 回とみなす、誤りは断って終了コード 1 にし、その印と全 ID を `unread` に入れた呼び方の例を出す、確定した印は断る、書けなければ前の報告を残して終了 1）。`isac update` が `isac init` の流し直しを知らせることも `test_cli.sh` が確かめる。
+`isac-memory-report`（`bin/`）の `find` と報告は `test_hooks.sh` が確かめる（上の表）。`test_cli.sh` は、`find` が受ける場面の一覧が Memory Service の `MEMORY_SCENES` と同じ並びであること、報告の基本の動き（検査を通った報告を `reported` で書く、区分の語は何度でも・どの順でも書ける、2 回目の成功で上書き、同じ ID は 1 回とみなす、誤りは断って終了コード 1 にし、その印と全 ID を `unread` に入れた呼び方の例を出す、確定した印は断る、書けなければ前の報告を残して終了 1）を確かめる。`isac update` が `isac init` の流し直しを知らせることも `test_cli.sh` が確かめる。
 
 ### Todoテスト (`test_todo.sh`)
 
@@ -203,7 +204,8 @@ bash tests/test_web.sh
 | `write.test.ts` | 書き込みの操作。同時の PATCH・`/batch` と `/store` の競合で版と履歴が欠けない、`/batch` は失敗したら何も書かない、同じ `/batch` の中で前の操作の結果を後の操作が使う、他人の記憶への操作の拒否、本文・タグを変えたときの検索用の列 |
 | `review.test.ts` | テストケースのレビュー（設計書 §21）で足したもの。監査ログの絞り込み、`/import` のタグの文字列と辞書でない本文、`/batch` の自動の変更の一覧と回数制限、メンバーの重複、マイグレーションの失敗の取り消し、時刻の繰り上がりと週の形式、真偽値・小数の変換 |
 | `gaps.test.ts` | テストの残りの穴（設計書 §21.2 の 10〜13）。`/context` が候補を読んだ直後に記憶が消されたときの 4 つの道（DB の差し込み口を包んで、その瞬間に消す。応答が、初めから無いときと同じになる）。記憶が数千件あっても、DB に送る文の数と本文まで読む行の数が増えないこと（候補の上限も）。Cloudflare の差し込み口（`db/d1.ts`）を D1 と同じ形の偽物で（真偽値の変換、`undefined` を断る、空の batch、失敗の種類、取り消し）。Cloudflare 版の入口（`entry-worker.ts`。認証の強制、`ALLOW_NO_AUTH`、呼び出し元の IP、回数制限を数えない）。Docker 版の入口（`entry-node.ts`）を別のプロセスで起動して、マイグレーション・`REBUILD_DERIVED_COLUMNS`・止める合図（SIGTERM・SIGINT）で DB を閉じて 0 で終わること・受け付けられないリクエストで落ちないこと |
-| `usage.test.ts` | 記憶の使われ方の記録（`POST /usage/report`・`GET /memory/{id}?turn=`）と集計（`GET /usage/daily`・`/usage/memories`） |
+| `usage.test.ts` | 記憶の使われ方の記録（`POST /usage/report`・`GET /memory/{id}?turn=`）と集計（`GET /usage/daily`・`/usage/memories`・`/usage/scenes`。場面ごとの回数 `usage_scene_counts`・`scenes`・`matched`） |
+| `find.test.ts` | `POST /context/{project_id}/find`（場面で見出しを引く）。場面に合う記憶と場面の無い記憶の全件、場面の外から言葉で選ぶ `extra`、権限・暫定・todo・編集の自動記録の扱い、`access_count` を増やさない、見出しの無い記憶の代わりの文、範囲の外・知らない場面は 422 |
 | `todo_owner.test.ts` | 「自分の todo」の持ち主の決め方（個人の API キー・キーなし・共有の管理者キー） |
 | `admin.test.ts` | 管理と取り込み。API キーは DB にハッシュだけを置く・再発行で古いキーが使えなくなる、外部キーを確かめない、形の合わない取り込みを飛ばす・取り込んだ記憶が検索に当たる、自動の変更の無作為の抜き取りと監査、期限切れの掃除 |
 
@@ -357,6 +359,7 @@ Memory Service 用（`ADMIN_API_KEY`）と管理画面用（`SESSION_SECRET`・`
 `scripts/trial-memory-report.py`（評価のケースを使い捨ての worktree で `claude -p` に流し、報告の状態を数える試作）を確かめる（`--api-only` でも一緒に流れる）。
 `claude` は流さず、ケースの選び方・状態の集計・結果の出力の部分だけを見る。強制の文を決めた結果は
 [設計書](../docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md)の末尾にある。
+注意: 2026-12-11 に注入を場面で引く形に変えたので、試作そのものは今の形では動かない（索引を出す形が前提）。テストは、道具の部分が壊れていないかだけを見る。
 
 ### Workflowテスト (`test_workflows.sh` → `workflow_*.test.mjs`)
 

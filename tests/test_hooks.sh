@@ -2948,6 +2948,7 @@ sed -i '/^isac_report_find_usage()/,/^}/d' "$FD_OLD/hooks/_memory_report.sh"
 OUTPUT=$(ISAC_GLOBAL_DIR="$FD_OLD" bash "$BIN_DIR/isac-memory-report" find --turn abcd0001 2>&1)
 assert_not_contains "$OUTPUT" "command not found" "find: 呼び方の関数が無い古い _memory_report.sh でも command not found を出さない"
 assert_contains "$OUTPUT" "isac-memory-report find --turn abcd0001 --scene" "find: 呼び方の関数が無い古い _memory_report.sh でも、find の呼び方を出す"
+assert_contains "$OUTPUT" "場面: design build test review release investigate operate。" "find: 呼び方の関数が無い古い _memory_report.sh でも、7 つの場面を案内に出す"
 
 kill "$FD_PID" 2>/dev/null
 wait "$FD_PID" 2>/dev/null

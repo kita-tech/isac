@@ -6,6 +6,11 @@
 claude -p で流し、フックが手元に書いた報告の状態（reported・forced・missing）を数える。
 設計は docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md「書き方の確かめ方」。
 
+注意: 今の形（2026-12-11 から、Claude が場面を選んで isac-memory-report find で見出しを引く）では動かない。
+この試作は、フックが言葉で作った索引（見出しと ID）を出すことと、索引の ID が印の状態（turns/<印>.json の ids）に入っていることに頼っている。
+今は、フックが出すのは印と find の呼び方だけで、見せた ID は find の後に足される。強制の文を確かめ直すときは、この試作を直すか、場面の形用に作り直す
+（設計は docs/superpowers/specs/2026-12-11-memory-scene-selection-design.md）。履歴として残すだけで、tests/test_trial_memory_report.py は読み込みの部分だけを見る。
+
 このファイルを読み込んでも副作用は無い（trial-memory-index.py を読み込むだけ）。
 
 使い方（練習用の Memory Service を先に起動しておく: isac web dev --from-prod。本番には向けない）:

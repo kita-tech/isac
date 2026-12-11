@@ -658,9 +658,9 @@ LB_DIR=$(mktemp -d)
 printf 'my own isac\n' > "$LB_DIR/isac"
 UPDATE_OUT=$(ISAC_LOCAL_BIN_DIR="$LB_DIR" "$ISAC_CMD" update 2>&1)
 # isac update はフックを新しくするだけで、プロジェクトの settings（Stop のフック・isac-memory-report の許可）は変えない。
-# 記憶の索引を使うには、プロジェクトごとに isac init を流し直す（それまでは要約の注入のまま）と知らせる
-if printf '%s' "$UPDATE_OUT" | grep -qF "isac init" && printf '%s' "$UPDATE_OUT" | grep -qF "記憶の索引"; then
-    test_pass "isac update は、記憶の索引を使うにはプロジェクトごとに isac init を流し直すと知らせる"
+# 記憶を場面で引く形を使うには、プロジェクトごとに isac init を流し直す（それまでは要約の注入のまま）と知らせる
+if printf '%s' "$UPDATE_OUT" | grep -qF "isac init" && printf '%s' "$UPDATE_OUT" | grep -qF "記憶を場面で引く形"; then
+    test_pass "isac update は、記憶を場面で引く形を使うにはプロジェクトごとに isac init を流し直すと知らせる"
 else
     test_fail "isac update（isac init の案内）" "$UPDATE_OUT"
 fi
