@@ -232,6 +232,25 @@ test('一覧に場面が出て、場面で絞れる。カテゴリとタグは�
   await context.close();
 });
 
+test('一覧の内容の 1 行目は見出し（無ければ本文だけ）、詳細は見出しが本文の上', async ({ browser }) => {
+  const headline = '見出しの並びの見本 <b>&"。見出しを確かめるときに要る';
+  const id = await storeMemory('p-headline', '見出しのある記憶の本文', { headline });
+  await storeMemory('p-headline', '見出しの無いやること', { type: 'todo', headline: undefined });
+
+  const { context, page } = await loggedInPage(browser, KEYS.boss, '/?project=p-headline');
+  await waitForList(page);
+  // innerText は見えている行ごとに分かれる。リンクのどちらの行からも詳細に行ける
+  const link = (text: string) => rowWith(page, text).getByRole('link');
+  expect((await link('見出しのある記憶の本文').innerText()).split('\n')).toEqual([headline, '見出しのある記憶の本文']);
+  expect((await link('見出しの無いやること').innerText()).split('\n')).toEqual(['見出しの無いやること']);
+  await link('見出しのある記憶の本文').click();
+  await page.waitForURL((u) => u.pathname === `/memories/${id}`);
+  await expect(page.getByTestId('memory-headline')).toHaveText(headline);
+  const top = async (testId: string) => (await page.getByTestId(testId).boundingBox())!.y;
+  expect(await top('memory-headline')).toBeLessThan(await top('memory-content'));
+  await context.close();
+});
+
 test('boss が記憶を廃止すると alice の一覧から消え、『廃止済みを含む』で出る', async ({ browser }) => {
   const content = '廃止のテスト用の記憶（p1）';
   const id = await storeMemory('p1', content);

@@ -229,8 +229,11 @@ function MemoryListView() {
                       {m.scope_id && <span className="text-muted-foreground block text-xs">{m.scope_id}</span>}
                     </TableCell>
                     <TableCell className="min-w-64 whitespace-normal">
-                      <a href={`/memories/${encodeURIComponent(m.id)}`} className="hover:underline">
-                        {preview(m)}
+                      <a href={`/memories/${encodeURIComponent(m.id)}`} className="group block">
+                        {m.headline && <span className="block font-medium group-hover:underline">{m.headline}</span>}
+                        <span className={m.headline ? 'text-muted-foreground block text-xs' : 'block group-hover:underline'}>
+                          {preview(m)}
+                        </span>
                       </a>
                       <div className="mt-1 flex gap-1 empty:hidden">
                         {m.deprecated && <Badge variant="destructive">廃止</Badge>}

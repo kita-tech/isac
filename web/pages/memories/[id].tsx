@@ -1,4 +1,4 @@
-// 記憶の詳細: 本文・要約・分類・メタデータ・出どころ・上書き前の版。管理者の操作は MemoryAdminActions（管理者のときだけ）。
+// 記憶の詳細: 見出し・本文・要約・分類・メタデータ・出どころ・上書き前の版。管理者の操作は MemoryAdminActions（管理者のときだけ）。
 import * as React from 'react';
 import { useParams } from '@void/react';
 import { AppShell, useSession } from '@/components/app-shell';
@@ -94,13 +94,13 @@ function MemoryDetail({ id }: { id: string }) {
               <AlertDescription>要確認: {memory.review_reason || '（理由なし）'}</AlertDescription>
             </Alert>
           )}
+          <Section title="見出し">
+            <p className="text-sm" data-testid="memory-headline">{memory.headline || '—'}</p>
+          </Section>
           <Section title="本文">
             <pre className="bg-muted/50 rounded-md p-3 text-sm break-words whitespace-pre-wrap" data-testid="memory-content">
               {memory.content}
             </pre>
-          </Section>
-          <Section title="見出し">
-            <p className="text-sm" data-testid="memory-headline">{memory.headline || '—'}</p>
           </Section>
           <Section title="要約">
             <p className="text-sm whitespace-pre-wrap">{memory.summary || '—'}</p>
