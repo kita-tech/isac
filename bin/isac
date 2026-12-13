@@ -1456,7 +1456,9 @@ cmd_memory() {
     if ! command -v node >/dev/null 2>&1; then
         memory_config_error "node が見つかりません。Node 24 以上を入れてください"
     fi
-    version="$(node -p 'process.versions.node' 2>/dev/null || true)"
+    # node --version は "v26.14.0" の形（Node 本体を初期化しないので、node -p より速い）。先頭の v を外して読む
+    version="$(node --version 2>/dev/null || true)"
+    version="${version#v}"
     major="${version%%.*}"
     if ! [[ "${major}" =~ ^[0-9]+$ ]] || [ "${major}" -lt 24 ]; then
         memory_config_error "Node 24 以上が必要です"

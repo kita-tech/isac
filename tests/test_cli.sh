@@ -3234,17 +3234,32 @@ if [ "$MEM_CODE" -eq 2 ] && printf '%s\n' "$MEM_OUT" | jq -e '.v == 1 and .ok ==
 else
     test_fail "23.3 node なし" "code=$MEM_CODE out=$MEM_OUT"
 fi
-# Node 23 を名乗る node
-MEM_OLDNODE="$MEM_TMP/oldnode-bin"
-mkdir -p "$MEM_OLDNODE"
-printf '#!/bin/bash\necho 23.11.0\n' > "$MEM_OLDNODE/node"
-chmod +x "$MEM_OLDNODE/node"
-run_memory "$MEM_PROJ_DIR" '{"v":1,"op":"read","input":{"id":"x"}}' PATH="$MEM_OLDNODE:$PATH"
-if [ "$MEM_CODE" -eq 2 ] && printf '%s\n' "$MEM_OUT" | jq -e '.error.code == "CONFIG"' > /dev/null 2>&1; then
-    test_pass "23.3 Node 23 → CONFIG・終了 2"
-else
-    test_fail "23.3 Node 23" "code=$MEM_CODE out=$MEM_OUT"
-fi
+# 版を名乗る node（--version にだけ答え、それ以外は本物の node に渡す）。bin/isac は node --version の先頭の v を外して読む
+MEM_REAL_NODE=$(command -v node || true)
+fake_node() {  # fake_node <dir> <--version の出力>
+    mkdir -p "$1"
+    printf '#!/bin/bash\nif [ "$1" = "--version" ]; then echo %s; exit 0; fi\nexec %q "$@"\n' "$2" "$MEM_REAL_NODE" > "$1/node"
+    chmod +x "$1/node"
+}
+for _ver in v23.11.0 23.11.0 v22.0.0 v9.0.0 vx.y.z; do
+    fake_node "$MEM_TMP/node-$_ver" "$_ver"
+    run_memory "$MEM_PROJ_DIR" '{"v":1,"op":"read","input":{"id":"x"}}' PATH="$MEM_TMP/node-$_ver:$PATH"
+    if [ "$MEM_CODE" -eq 2 ] && printf '%s\n' "$MEM_OUT" | jq -e '.error.code == "CONFIG"' > /dev/null 2>&1; then
+        test_pass "23.3 node --version が $_ver → CONFIG・終了 2"
+    else
+        test_fail "23.3 Node $_ver" "code=$MEM_CODE out=$MEM_OUT"
+    fi
+done
+# 24・26 は通る（版の判定では止まらず、本物の node で read まで進む。x は無いので NOT_FOUND・終了 3）
+for _ver in v24.0.0 v24.24.0 v26.14.0; do
+    fake_node "$MEM_TMP/node-$_ver" "$_ver"
+    run_memory "$MEM_PROJ_DIR" '{"v":1,"op":"read","input":{"id":"x"}}' PATH="$MEM_TMP/node-$_ver:$PATH"
+    if [ "$MEM_CODE" -eq 3 ] && printf '%s\n' "$MEM_OUT" | jq -e '.error.code == "NOT_FOUND"' > /dev/null 2>&1; then
+        test_pass "23.3 node --version が $_ver → 版の判定を通る（read まで進む）"
+    else
+        test_fail "23.3 Node $_ver" "code=$MEM_CODE out=$MEM_OUT"
+    fi
+done
 # packages/dist を一時的に退避する
 if [ -d "$MEM_DIST" ] && mv "$MEM_DIST" "$MEM_DIST_BAK"; then
     run_memory "$MEM_PROJ_DIR" '{"v":1,"op":"read","input":{"id":"x"}}'
