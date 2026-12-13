@@ -64,6 +64,20 @@ test("templates/agents の .txt と下の階層の .md", () => {
   }
 });
 
+test("init/src の .md と templates/agents の .ts は対象外", () => {
+  const d = tree();
+  try {
+    const base = computeBuildHash(d);
+    writeFileSync(join(d, "packages/init/src/n.md"), "z");
+    writeFileSync(join(d, "templates/agents/n.ts"), "z");
+    assert.equal(computeBuildHash(d), base);
+    writeFileSync(join(d, "packages/init/src/n.md"), "zz");
+    assert.equal(computeBuildHash(d), base);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test("対象が欠けていれば null", () => {
   const d = tree();
   try {

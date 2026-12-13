@@ -6,6 +6,12 @@
 isac memory --json --agent codex
 ```
 
+`echo` は使わず、`printf` で渡す。
+
+```sh
+printf '%s\n' '{{FIND_EXAMPLE}}' | isac memory --json --agent codex
+```
+
 ### 接続について
 
 - ISAC は Codex の設定（`~/.codex/config.toml`）を自動では変えない。

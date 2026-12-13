@@ -28,8 +28,10 @@ test("sep を変えるとハッシュが変わる", () => {
 
 test("場面と分類の一覧がすべて入る", () => {
   const b = renderBlock("codex", "created");
-  for (const s of MEMORY_SCENES) assert.ok(b.includes(s), `場面 ${s}`);
-  for (const c of MEMORY_CATEGORIES) assert.ok(b.includes(c), `分類 ${c}`);
+  const lines = b.split("\n");
+  const list = (a: readonly string[]) => a.map((x) => `\`${x}\``).join("・");
+  assert.ok(lines.includes(`場面は次から選ぶ（複数可）: ${list(MEMORY_SCENES)}`), "場面の行");
+  assert.ok(lines.includes(`- \`category\` は主題に合うものを次から 1 つ選ぶ: ${list(MEMORY_CATEGORIES)}`), "分類の行");
   assert.ok(!b.includes("{{"), "差し込み漏れ");
 });
 
@@ -45,9 +47,17 @@ test("operations.json の要求がそのまま入る", () => {
 test("呼び方が入り、前提にしない物が入らない", () => {
   const b = renderBlock("codex", "created");
   assert.ok(b.includes("isac memory --json --agent codex"));
-  for (const bad of ["isac-memory-report", "--turn", "/isac-", "http://", "https://", "/home/", "昇格", "escalat"]) {
+  for (const bad of ["isac-memory-report", "--turn", "/isac-", "http://", "https://", "/home/", "昇格"]) {
     assert.ok(!b.includes(bad), `含まれてはいけない: ${bad}`);
   }
+  assert.ok(!/escalat/i.test(b), "escalat（大文字小文字を問わない）");
+});
+
+test("標準入力で渡す具体例（echo は使わない）", () => {
+  const b = renderBlock("codex", "created");
+  assert.ok(b.includes("printf '%s\\n' '"));
+  assert.ok(/\| isac memory --json --agent codex/.test(b));
+  assert.ok(!/echo [^\n]*\| *isac/.test(b));
 });
 
 test("固定の 3 つの規則の文", () => {
