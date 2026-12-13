@@ -179,6 +179,22 @@
         "recorded"
       ],
       "additionalProperties": false
+    },
+    "none": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "$ref": "#/$defs/turn"
+        },
+        "recorded": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "turn",
+        "recorded"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -268,6 +284,30 @@
         },
         "data": {
           "$ref": "#/$defs/report"
+        }
+      },
+      "required": [
+        "v",
+        "ok",
+        "op",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ok": {
+          "const": true
+        },
+        "op": {
+          "const": "none"
+        },
+        "data": {
+          "$ref": "#/$defs/none"
         }
       },
       "required": [

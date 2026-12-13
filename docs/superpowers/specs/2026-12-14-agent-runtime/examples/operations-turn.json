@@ -1,0 +1,150 @@
+[
+  {
+    "name": "none-before-find",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "none",
+      "input": {
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "none",
+      "data": {
+        "turn": "abcd1234",
+        "recorded": true
+      }
+    }
+  },
+  {
+    "name": "none-after-find",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "none",
+      "input": {
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "none",
+      "data": {
+        "turn": "abcd1234",
+        "recorded": false
+      }
+    }
+  },
+  {
+    "name": "none-closed",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "none",
+      "input": {
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 5,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "CONFLICT",
+        "message": "この印は確定済みです",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "none-no-session",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "none",
+      "input": {
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "UNSUPPORTED",
+        "message": "none は --session を付けたときだけ使えます",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "none-bad-turn",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "none",
+      "input": {
+        "turn": "ABCD1234"
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "turn は 8 桁の小文字 16 進にしてください",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "none-no-input",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "none",
+      "turn": "abcd1234"
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "turn は input の中に書いてください",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "none-extra-key",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "none",
+      "input": {
+        "turn": "abcd1234",
+        "scenes": [
+          "design"
+        ]
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "none に使えない項目があります",
+        "retryable": false
+      }
+    }
+  }
+]

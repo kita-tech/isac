@@ -1,6 +1,6 @@
 # IF-01　記憶操作 v1 と Memory Service の対応
 
-[目次](../README.md) · Phase 1 で `find/read/save`、Phase 3 でターン付き操作と `report` を追加する。v1 は端末側の契約。HTTP 側は [app.ts](../../../../../memory-service/src/app.ts) の既存経路を使う。
+[目次](../README.md) · Phase 1 で `find/read/save`、Phase 3 でターン付き操作と `report`・`none` を追加する。v1 は端末側の契約。HTTP 側は [app.ts](../../../../../memory-service/src/app.ts) の既存経路を使う。
 
 ## 呼び出し
 
@@ -41,18 +41,20 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 | `read` | `GET /memory/{id}`。ターン付きだけ `?turn=xxxxxxxx` を付ける | [memory.ts](../../../../../memory-service/src/routes/memory.ts) は読み取りでアクセス数を増やす。サービスは存在しない記憶と読めない記憶をどちらも 404 で返すので、404 は `NOT_FOUND`。`DENIED` は下記のクライアント側のスコープ判定で外したとき（管理者キーなどでサービスが返した範囲外の記憶）に出す。ID 一致を確認し、`id,type,content,headline,revision,review_flag,deprecated` を返す。廃止・要確認は明示する |
 | `save` | `POST /store` に `type,content,headline,category,tags,scenes` と固定の `scope:"project", scope_id:解決したID, source:"agent:<agent>"` を送る。監査ログ用に `X-ISAC-Actor: agent:<agent>` も付ける（サービスの `actorOf` が `^[a-z0-9:_-]{1,64}$` だけを採る）。出自は [IF-03](summary.md) 参照 | [store.ts](../../../../../memory-service/src/routes/store.ts) の `id,created,revision,warnings` を返す。新規のみ。`key, supersedes, provisional, metadata` の呼び出し元からの指定は不可。`metadata` は Runtime が `{"isac_origin":{"v":1,"agent":"<agent>","method":"explicit"}}` だけを生成して送る（2026-12-14 確定。`source`・`X-ISAC-Actor` と併用）。`created:false` は契約違反として要調査 |
 | `report` | `turn,use,skip,unread` を端末の未確定ターンへ記録。操作時に HTTP 送信しない | `{turn,recorded:true}` を返す。確定後に [IF-02](events.md) が `POST /usage/report` へ変換する |
+| `none` | `{"v":1,"op":"none","input":{"turn":"abcd1234"}}`。この発言では記憶を引かないと明示する（旧 `isac-memory-report find --scene none` の置き換え）。端末の状態だけを変え、HTTP には送らない | まだ候補を見せていない未確定の印なら空の報告を記録して `{turn,recorded:true}`。候補を見せた後なら状態を変えずに `{turn,recorded:false}`（報告は別に要る）。確定済みの印は `CONFLICT`。[IF-02](events.md) の「`find` が空」と同じ扱い |
 
 `read` では他プロジェクトの本文をホストに返さない。project は `scope_id` 一致、team は現在の `/me.team_id` 一致（`GET /me` は team の記憶を読んだときだけ呼ぶ）、global はサービスで読み取り可能なもの。暫定は同じセッションのものだけ。想定外のスコープは拒否。直接 GET はクライアントで除外してもサービス側のアクセス数が増え得る。MCP での ID 制約は [Phase 4](../04-mcp.md) を参照。
 
 ### 入力の境界
 
 - [constants.ts](../../../../../memory-service/src/core/constants.ts)・[validate.ts](../../../../../memory-service/src/core/validate.ts) に合わせる。文字数は Unicode コードポイント、メタデータは JSON 化した UTF-8 バイトで測る。
-- `find` は `MEMORY_SCENES`（`design, build, test, review, release, investigate, operate`）のうち重複なく 1 つ以上。`query` 1〜20,000 文字、`extra` 0〜50、既定 10。`none` は旧コマンドのローカル処理であり API に送らない。
+- `find` は `MEMORY_SCENES`（`design, build, test, review, release, investigate, operate`）のうち重複なく 1 つ以上。`query` 1〜20,000 文字、`extra` 0〜50、既定 10。場面を選ばない発言は `find` に `none` を混ぜず、別の操作 `none`（上の表）を使う。`none` は API に送らない。
 - `save` は利用者が保存を意図した `knowledge/work` のみ。本文 1〜10,000 文字、見出しは前後空白除去後 1〜80 文字で改行不可。`scenes` は空配列も許し、サーバーの警告を返す。`decision` は既存の人による `/isac-decide` に限定。
 - `save` の `category` と `tags` は必須（2026-12-14 確定。CLAUDE.md の「保存には category と tags を必ず付ける」に合わせる）。分類は呼び出し元の AI が決め、Runtime は検証だけをする。Runtime に分類の推定（本文の語から選ぶなど）を入れない。`category` は `MEMORY_CATEGORIES` の 1 つ。`tags` は 1〜10 個で、各タグは前後の空白（サービスの `pyStrip` と同じ文字の集合）を除いて 1〜50 文字、検索用に正規化（NFKC・小文字）した後も 50 文字以下（サービスの `tagsTooLong`）。空白除去後に空になるタグと、空白除去後に重なるタグは送信前に拒否する（サービスは黙って落とし、全部落ちると本文から自動で拾うため）。送るのは空白を除いた値。
 - 場面・分類・各種上限の正は [constants.ts](../../../../../memory-service/src/core/constants.ts)。クライアント側の定義と [要求の JSON Schema](request.schema.json) が constants.ts と食い違ったら落ちるテストを置く。
 - 新しい経路は検索語、保存本文・見出しを [sensitive-filter.sh](../../../../../.claude/hooks/sensitive-filter.sh) と同等に処理。フィルターの失敗（非 0 終了・時間切れ）・不正 JSON・`filtered` が文字列でない・`masking_error` が無いか真偽値でない・`masking_error:true`・空でない入力が空（空白だけを含む）に変換された、のどれも `FILTER_FAILED` で送信前に失敗（2026-12-14 確定。マスクできたか分からない値を送らない）。変換後にも長さを検査し、超えたら `INVALID_INPUT`。将来の新経路のために既存 Hook の振る舞いは変えない。
 - `turn` は端末で発行した 8 桁の小文字 16 進。数値の推測だけで操作を許可せず、呼び出し元のセッション・プロジェクト・接続先と照合。単発 CLI では省略する。Phase 3 以降も対応するセッションなしの指定は拒否する。
+- `report`・`none` はターン付きの操作で、Phase 3 で `isac memory --json --session <参照>` から使えるようにする。Phase 3 では、`--session` の無い呼び出しは入力の正しさに関わらず `UNSUPPORTED`（終了 2）。Phase 1 の実装（PR #197）は `report` を `UNSUPPORTED`、`none` を知らない操作として `INVALID_INPUT`（どちらも終了 2・送信なし）で断る。この違いは Phase 3 で `UNSUPPORTED` にそろえる。ターン付きの操作の例は [operations-turn.json](../examples/operations-turn.json) に置く（[operations.json](../examples/operations.json) は単発の操作の例で、Phase 1 の契約テストが全件を読む）。
 
 ## 失敗の契約
 

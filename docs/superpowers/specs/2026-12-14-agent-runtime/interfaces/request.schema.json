@@ -190,6 +190,18 @@
         "unread"
       ],
       "additionalProperties": false
+    },
+    "none": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "$ref": "#/$defs/turn"
+        }
+      },
+      "required": [
+        "turn"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -264,6 +276,26 @@
         },
         "input": {
           "$ref": "#/$defs/report"
+        }
+      },
+      "required": [
+        "v",
+        "op",
+        "input"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "op": {
+          "const": "none"
+        },
+        "input": {
+          "$ref": "#/$defs/none"
         }
       },
       "required": [
