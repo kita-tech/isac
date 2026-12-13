@@ -3139,6 +3139,215 @@ rm -rf "$WEBDEV_TMP"
 echo ""
 
 # ========================================
+# テスト23: isac memory --json（Phase 1 の単発 CLI）
+# ========================================
+# 設計: docs/superpowers/specs/2026-12-14-agent-runtime/01-client-cli.md（受け入れ試験）
+echo -e "${BLUE}テスト23: isac memory --json${NC}"
+echo "----------------------------------------"
+
+MEM_TMP=$(mktemp -d)
+MEM_DIST="$SCRIPT_DIR/packages/dist"
+MEM_DIST_BAK="$SCRIPT_DIR/packages/.dist-moved-by-test-cli"
+# 23.3 で packages/dist を退避する。落ちても途中で止められても、必ず元に戻す
+restore_memory_dist() {
+    if [ -d "$MEM_DIST_BAK" ] && [ ! -e "$MEM_DIST" ]; then
+        mv "$MEM_DIST_BAK" "$MEM_DIST"
+    fi
+}
+trap 'restore_memory_dist; cleanup_test_home' EXIT
+trap 'restore_memory_dist; cleanup_test_home; exit 130' INT TERM
+# 前の実行が退避したまま止まっていたら戻す
+restore_memory_dist
+
+# $1: 実行するディレクトリ、$2: 要求の JSON。残りは環境（env の形）。MEM_OUT・MEM_CODE に結果を入れる
+run_memory() {
+    local dir="$1" req="$2"
+    shift 2
+    MEM_CODE=0
+    MEM_OUT=$(cd "$dir" && printf '%s\n' "$req" | env "$@" "$ISAC_CMD" memory --json 2>"$MEM_TMP/stderr") || MEM_CODE=$?
+}
+
+# 23.1 Node 24 以上があり、packages の npm ci → build → test が通る（Node が無い・古いときは FAIL。SKIP にしない）
+MEM_NODE_OK=false
+MEM_NODE_VER=$(node -p 'process.versions.node' 2>/dev/null || true)
+MEM_NODE_MAJOR="${MEM_NODE_VER%%.*}"
+if [[ "$MEM_NODE_MAJOR" =~ ^[0-9]+$ ]] && [ "$MEM_NODE_MAJOR" -ge 24 ]; then
+    MEM_NODE_OK=true
+    test_pass "23.1 Node 24 以上がある（$MEM_NODE_VER）"
+else
+    test_fail "23.1 Node 24 以上が要る" "node=${MEM_NODE_VER:-（見つからない）}"
+fi
+if [ "$MEM_NODE_OK" = true ] && (cd "$SCRIPT_DIR/packages" && npm ci && npm run build && npm test) > "$MEM_TMP/npm.log" 2>&1; then
+    test_pass "23.1 packages で npm ci && npm run build && npm test が通る"
+else
+    test_fail "23.1 packages のビルドとテスト" "$(tail -30 "$MEM_TMP/npm.log" 2>/dev/null)"
+fi
+
+# 23.2 テスト用の Memory Service に一時プロジェクトで save → 同じ場面で find → read（ID・本文・revision が一致）
+MEM_PROJECT="p01-test-$(date +%s)-$$-${RANDOM}"
+MEM_PROJ_DIR="$MEM_TMP/project"
+mkdir -p "$MEM_PROJ_DIR/sub dir"
+printf 'project_id: %s\n' "$MEM_PROJECT" > "$MEM_PROJ_DIR/.isac.yaml"
+MEM_CONTENT="isac memory の往復試験の本文 ${MEM_PROJECT}"
+MEM_SAVE_REQ=$(jq -cn --arg c "$MEM_CONTENT" '{v:1, op:"save", input:{type:"knowledge", content:$c,
+    headline:"isac memory の往復試験。CLI のテストで使う", category:"test", tags:["agent-runtime"], scenes:["test"]}}')
+run_memory "$MEM_PROJ_DIR" "$MEM_SAVE_REQ"
+MEM_ID=$(printf '%s\n' "$MEM_OUT" | jq -r 'select(.ok == true and .op == "save") | .data.id' 2>/dev/null)
+MEM_REV=$(printf '%s\n' "$MEM_OUT" | jq -r '.data.revision // empty' 2>/dev/null)
+if [ "$MEM_CODE" -eq 0 ] && [ -n "$MEM_ID" ] && [ -n "$MEM_REV" ]; then
+    test_pass "23.2 save が新しい記憶の ID を返す"
+else
+    test_fail "23.2 save" "code=$MEM_CODE out=$MEM_OUT err=$(cat "$MEM_TMP/stderr")"
+fi
+# find はサブディレクトリから（親の .isac.yaml のプロジェクトで引く）
+run_memory "$MEM_PROJ_DIR/sub dir" '{"v":1,"op":"find","input":{"scenes":["test"],"query":"isac memory の往復試験"}}'
+if [ "$MEM_CODE" -eq 0 ] && [ -n "$MEM_ID" ] \
+    && printf '%s\n' "$MEM_OUT" | jq -e --arg id "$MEM_ID" '.ok == true and ([.data.scene[].id] | index($id) != null)' > /dev/null 2>&1; then
+    test_pass "23.2 同じ場面の find に、保存した記憶の ID が出る"
+else
+    test_fail "23.2 find" "code=$MEM_CODE id=$MEM_ID out=$MEM_OUT"
+fi
+run_memory "$MEM_PROJ_DIR" "$(jq -cn --arg id "$MEM_ID" '{v:1, op:"read", input:{id:$id}}')"
+if [ "$MEM_CODE" -eq 0 ] && [ -n "$MEM_ID" ] \
+    && printf '%s\n' "$MEM_OUT" | jq -e --arg id "$MEM_ID" --arg c "$MEM_CONTENT" --argjson r "${MEM_REV:-0}" \
+        '.ok == true and .data.id == $id and .data.content == $c and .data.revision == $r' > /dev/null 2>&1; then
+    test_pass "23.2 read の ID・本文・revision が保存したものと一致する"
+else
+    test_fail "23.2 read" "code=$MEM_CODE out=$MEM_OUT"
+fi
+# 標準エラーは 1 行で、本文・検索語を出さない
+if [ "$(wc -l < "$MEM_TMP/stderr")" -eq 1 ] && ! grep -q "往復試験" "$MEM_TMP/stderr"; then
+    test_pass "23.2 標準エラーは 1 行で、本文を出さない"
+else
+    test_fail "23.2 標準エラー" "$(cat "$MEM_TMP/stderr")"
+fi
+
+# 23.3 Node が無い・古い・生成物が無い → 標準出力の JSON の code が CONFIG、終了 2
+MEM_NONODE="$MEM_TMP/nonode-bin"
+mkdir -p "$MEM_NONODE"
+for _tool in bash readlink dirname; do ln -s "$(command -v "$_tool")" "$MEM_NONODE/$_tool"; done
+MEM_CODE=0
+MEM_OUT=$(cd "$MEM_PROJ_DIR" && printf '%s\n' '{"v":1,"op":"read","input":{"id":"x"}}' \
+    | PATH="$MEM_NONODE" "$(command -v bash)" "$ISAC_CMD" memory --json 2>/dev/null) || MEM_CODE=$?
+if [ "$MEM_CODE" -eq 2 ] && printf '%s\n' "$MEM_OUT" | jq -e '.v == 1 and .ok == false and .error.code == "CONFIG"' > /dev/null 2>&1; then
+    test_pass "23.3 PATH に node が無い → CONFIG・終了 2"
+else
+    test_fail "23.3 node なし" "code=$MEM_CODE out=$MEM_OUT"
+fi
+# Node 23 を名乗る node
+MEM_OLDNODE="$MEM_TMP/oldnode-bin"
+mkdir -p "$MEM_OLDNODE"
+printf '#!/bin/bash\necho 23.11.0\n' > "$MEM_OLDNODE/node"
+chmod +x "$MEM_OLDNODE/node"
+run_memory "$MEM_PROJ_DIR" '{"v":1,"op":"read","input":{"id":"x"}}' PATH="$MEM_OLDNODE:$PATH"
+if [ "$MEM_CODE" -eq 2 ] && printf '%s\n' "$MEM_OUT" | jq -e '.error.code == "CONFIG"' > /dev/null 2>&1; then
+    test_pass "23.3 Node 23 → CONFIG・終了 2"
+else
+    test_fail "23.3 Node 23" "code=$MEM_CODE out=$MEM_OUT"
+fi
+# packages/dist を一時的に退避する
+if [ -d "$MEM_DIST" ] && mv "$MEM_DIST" "$MEM_DIST_BAK"; then
+    run_memory "$MEM_PROJ_DIR" '{"v":1,"op":"read","input":{"id":"x"}}'
+    restore_memory_dist
+    if [ "$MEM_CODE" -eq 2 ] && printf '%s\n' "$MEM_OUT" | jq -e '.error.code == "CONFIG"' > /dev/null 2>&1; then
+        test_pass "23.3 packages/dist が無い → CONFIG・終了 2"
+    else
+        test_fail "23.3 生成物なし" "code=$MEM_CODE out=$MEM_OUT"
+    fi
+else
+    test_fail "23.3 生成物なし" "packages/dist が無いか、退避できない"
+fi
+if [ -f "$MEM_DIST/cli.mjs" ] && [ ! -e "$MEM_DIST_BAK" ]; then
+    test_pass "23.3 退避した packages/dist は元に戻っている"
+else
+    test_fail "23.3 packages/dist の復元" "dist=$(ls "$MEM_DIST" 2>&1) bak=$(ls "$MEM_DIST_BAK" 2>&1)"
+fi
+
+# 23.4 PATH に置いたシンボリックリンク経由で、別のディレクトリから呼んでも動く
+MEM_LINKBIN="$MEM_TMP/link-bin"
+mkdir -p "$MEM_LINKBIN"
+ln -s "$ISAC_CMD" "$MEM_LINKBIN/isac"
+MEM_CODE=0
+MEM_OUT=$(cd "$MEM_PROJ_DIR/sub dir" && printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["test"],"query":"isac memory の往復試験"}}' \
+    | PATH="$MEM_LINKBIN:$PATH" isac memory --json 2>/dev/null) || MEM_CODE=$?
+if [ "$MEM_CODE" -eq 0 ] && [ -n "$MEM_ID" ] \
+    && printf '%s\n' "$MEM_OUT" | jq -e --arg id "$MEM_ID" '.ok == true and ([.data.scene[].id] | index($id) != null)' > /dev/null 2>&1; then
+    test_pass "23.4 PATH のシンボリックリンク経由・別のディレクトリから find できる"
+else
+    test_fail "23.4 リンク経由" "code=$MEM_CODE out=$MEM_OUT"
+fi
+
+# 23.5 config.yaml の接続先（引用符・行末コメント・末尾の //・CRLF）を、isac-memory-url と同じに読む。
+# isac-memory-url の出力の URL でスタブを立て、isac memory の要求がそこに届くことで比べる
+python3 -c '
+import http.server, json, sys
+log = sys.argv[2]
+# self.path は先頭の // を 1 つにまとめる（Python 3.12 以降）ので、要求行のままのパスを記録する
+def raw_path(h):
+    return h.requestline.split(" ")[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(n)
+        with open(log, "a") as f:
+            f.write("POST " + raw_path(self) + "\n")
+        ok = self.path.endswith("/find")
+        body = json.dumps({"scene": [], "extra": []} if ok else {}).encode()
+        self.send_response(200 if ok else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        with open(log, "a") as f:
+            f.write("GET " + raw_path(self) + "\n")
+        self.send_response(404)
+        self.end_headers()
+    def log_message(self, *a):
+        pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(srv.server_port))
+srv.serve_forever()
+' "$MEM_TMP/stub-port" "$MEM_TMP/stub.log" &
+MEM_STUB_PID=$!
+for _ in $(seq 1 50); do [ -s "$MEM_TMP/stub-port" ] && break; sleep 0.1; done
+MEM_STUB_URL="http://127.0.0.1:$(cat "$MEM_TMP/stub-port" 2>/dev/null)"
+MEM_GLOBAL="$MEM_TMP/isac-global"
+mkdir -p "$MEM_GLOBAL"
+MEM_FIND_PATH="POST /context/${MEM_PROJECT}/find"
+for _variant in \
+    "memory_service_url: \"${MEM_STUB_URL}//\"   # テスト用のスタブ" \
+    "memory_service_url: '${MEM_STUB_URL}/'"$'\r' \
+    "memory_service_url: ${MEM_STUB_URL}///  # 末尾の / が 3 つ"; do
+    printf '%s\n' "$_variant" > "$MEM_GLOBAL/config.yaml"
+    : > "$MEM_TMP/stub.log"
+    MEM_URL_OUT=$(env -u MEMORY_SERVICE_URL ISAC_GLOBAL_DIR="$MEM_GLOBAL" "$SCRIPT_DIR/bin/isac-memory-url")
+    run_memory "$MEM_PROJ_DIR" '{"v":1,"op":"find","input":{"scenes":["test"],"query":"接続先の照合"}}' \
+        -u MEMORY_SERVICE_URL ISAC_GLOBAL_DIR="$MEM_GLOBAL"
+    if [ "$MEM_URL_OUT" = "$MEM_STUB_URL" ] && [ "$MEM_CODE" -eq 0 ] \
+        && [ "$(cat "$MEM_TMP/stub.log")" = "$MEM_FIND_PATH" ]; then
+        test_pass "23.5 isac-memory-url と isac memory が同じ接続先を読む（$(printf '%s' "$_variant" | tr -d '\r')）"
+    else
+        test_fail "23.5 接続先の照合（$(printf '%s' "$_variant" | tr -d '\r')）" \
+            "isac-memory-url=$MEM_URL_OUT stub=$MEM_STUB_URL code=$MEM_CODE out=$MEM_OUT log=$(cat "$MEM_TMP/stub.log")"
+    fi
+done
+kill "$MEM_STUB_PID" 2>/dev/null; wait "$MEM_STUB_PID" 2>/dev/null
+
+# 23.6 isac help に memory が出る
+if "$ISAC_CMD" help 2>&1 | grep -qE '^[[:space:]]+memory[[:space:]]'; then
+    test_pass "23.6 isac help に memory が出る"
+else
+    test_fail "23.6 isac help" "$("$ISAC_CMD" help 2>&1)"
+fi
+
+restore_memory_dist
+trap cleanup_test_home EXIT
+trap - INT TERM
+rm -rf "$MEM_TMP"
+echo ""
+
+# ========================================
 # テスト21: 実 HOME の隔離確認
 # ========================================
 echo -e "${BLUE}テスト21: 実 HOME の隔離確認${NC}"
