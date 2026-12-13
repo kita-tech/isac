@@ -120,7 +120,7 @@
 ### Task 3: `isac init` の経路を分ける
 
 **Files:**
-- Modify: `packages/runtime/src/config.ts`（`localProjectId` を export）・`packages/init/src/main.ts`（`project-id` の下位コマンド）
+- Modify: `packages/runtime/src/config.ts`（`parseProjectId` を export）・`packages/init/src/main.ts`（`project-id` の下位コマンド）
 - Modify: `bin/isac`（`cmd_init` の引数の解析、Node の確認を `require_node_runtime` に切り出して `cmd_memory` と共有、`setup_claude_directory` と設定のマージに dry-run の表示、`isac help` の init の行）
 - Test: `packages/test/config.test.ts`（足す）・`tests/test_cli.sh`（テスト 24）
 
