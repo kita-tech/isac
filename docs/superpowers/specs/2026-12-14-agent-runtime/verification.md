@@ -23,7 +23,7 @@ def validator(name):
     return Validator(schema)
 
 request, response = validator("request"), validator("response")
-cases = load("examples/operations.json")
+cases = load("examples/operations.json") + load("examples/operations-turn.json")
 assert cases and len({c["name"] for c in cases}) == len(cases)
 for c in cases:
     assert request.is_valid(c["request"]) == c["schemaValid"], c["name"]
@@ -40,12 +40,16 @@ PY
 
 これは例の整合性の検査。機能が実装されたら、同じ要求を実際の CLI に渡して確かめる。`find-one / find-empty / read-review` は対応するスタブ応答、`read-denied` は別プロジェクトの記憶を返す 200（クライアント側のスコープ判定で `DENIED`）、`read-not-found` は 404、`find-timeout` は期限超過、`save-lost-response` は保存後の切断。`report-local / report-overlap` は m1 を提示した未確定ターン、`report-closed` は確定後のターンで実施する。
 
+[ターン付きの操作の例](examples/operations-turn.json) は Phase 3 の `none` の例で、上の検査に含める。[operations.json](examples/operations.json) とファイルを分けるのは、Phase 1 の契約テスト（PR #197 の `packages/test/contract.test.ts`）が operations.json の全件（20 件）を単発の操作として読むため。`none-before-find` は候補を見せていない未確定ターン、`none-after-find` は m1 を提示した未確定ターン、`none-closed` は確定後のターン、`none-no-session` は `--session` の無い呼び出しで実施する。
+
 ## イベント列の読み方
 
 [turns.json](examples/turns.json) は Phase 3 でテストランナーに読み込ませるシナリオ。IF-02 のイベントそのものとは用途が異なる。各ケースで状態と時計を初期化し、agent は claude-code、sessionId は s1、projectId は demo、index 準備済みとする。全機能を有効とし `capabilities` があればその項目だけ変更する。
 
 - `event` は合成入力。`user_message` の turn は乱数の固定値を表し、後の省略時は最新の印を使う。`origin:notification` は作業中の背景通知で、印を発行しない。`turn_ended` は Stop、2 回目以降は再入として扱う。
 - `op:find` は design を選択したときのスタブ結果。`scene` は design に一致、`extra` は場面外。`op:report` は IF-01 の報告入力に変換する。
+- `op:none` は IF-01 の `none`（`{"v":1,"op":"none","input":{"turn":…}}`）に変換する。
+- `rollback:"legacy"` は、以後の新しいセッションを legacy にする切り戻し（v1 の状態と送信待ちはそのまま残る）。`drain:"legacy"` は、legacy の SessionStart が記録の版の v1 の送信処理を起動したことを表す（[Hook の移行設計](03-hook-typescript.md) §5）。`queue` は試験の終わりに残った v1 の送信待ちと未確定ターンの数。`status:"open"` は、まだ確定していない（24 時間を超えていないので drain が触らない）ことを表す。
 - `advanceHours` は試験時計を進める。`flush` は期限切れの確認と送信、`send` は送信結果を表す。明記のない送信は受理。`timeout-after-accept` は受理後に応答が失われたケース。
 - `expect.blocks` は停止理由の順序。`status` は指定された印（省略なら最初の印）の最終報告状態、null は免除。`received` はサーバーが保存した一意の発言数。追加の期待値は記載した項目だけ比較する。
 
