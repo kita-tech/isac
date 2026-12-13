@@ -189,6 +189,21 @@ test("nearest .isac.yaml that is a dangling link or a directory -> CONFIG; does 
   assert.equal(resolveConfig(env(), "/w/a/b", mkfs(near, ["/w/.isac.yaml"])).projectId, "child");
 });
 
+test("config.yaml that is a dangling link or a directory -> CONFIG only when a value has to come from it", () => {
+  const odd = mkfs(proj("project_id: demo"), [CFG]);
+  // 環境変数と .isac.yaml で決まれば見ない → 成功
+  const c = resolveConfig(env({ MEMORY_SERVICE_URL: "http://e", ISAC_MEMORY_API_KEY: "k" }), "/w", odd);
+  assert.equal(c.baseUrl, "http://e");
+  assert.equal(c.projectId, "demo");
+  // URL・鍵・default_project のどれかが要れば CONFIG
+  assert.equal(code(() => resolveConfig(env({ ISAC_MEMORY_API_KEY: "k" }), "/w", odd)), "CONFIG");
+  assert.equal(code(() => resolveConfig(env({ MEMORY_SERVICE_URL: "http://e" }), "/w", odd)), "CONFIG");
+  const noLocal = mkfs({}, [CFG]);
+  assert.equal(code(() => resolveConfig(env({ MEMORY_SERVICE_URL: "http://e", ISAC_MEMORY_API_KEY: "k" }), "/w", noLocal)), "CONFIG");
+  // 無いだけなら今までどおり値なし（既定の URL）
+  assert.equal(resolveConfig(env({ ISAC_MEMORY_API_KEY: "k" }), "/w", mkfs(proj("project_id: demo"))).baseUrl, "http://localhost:8100");
+});
+
 test("unreadable config.yaml -> CONFIG only when a value has to come from it", () => {
   const unreadable = mkfs({ [CFG]: null, ...proj("project_id: demo") });
   // 環境変数に URL・鍵があり、.isac.yaml に project_id があれば config.yaml は読まない → 成功

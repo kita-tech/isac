@@ -437,6 +437,34 @@ test("一番近い .isac.yaml がリンク切れ・ディレクトリなら、�
   }
 });
 
+test("config.yaml がリンク切れ・ディレクトリのとき: 環境変数と .isac.yaml で決まれば見ずに成功、URL が要れば CONFIG・送信 0 回", async () => {
+  const s = await stub(findOneStub);
+  try {
+    const cases: [string, (p: string) => void][] = [
+      ["dangling", (p) => symlinkSync(join(p, "..", "no-such-config.yaml"), p)],
+      ["directory", (p) => mkdirSync(p)],
+    ];
+    for (const [name, make] of cases) {
+      const ws = workspace();
+      const cfgPath = join(ws.globalDir, "config.yaml");
+      rmSync(cfgPath);
+      make(cfgPath);
+      // URL が要る（環境変数に無い）→ CONFIG。送らない
+      const before = s.reqs.length;
+      const bad = await run({ ...ws, cwd: ws.proj, stdin: JSON.stringify(FIND_ONE) });
+      expectError(bad, "CONFIG", 2);
+      assert.equal(s.reqs.length, before, name);
+      // 環境変数に URL と鍵があり、.isac.yaml で決まる → 見ないので成功
+      const r = await runRaw(process.execPath, [CLI, "--json"], ws.proj,
+        { ...baseEnv(ws.home, ws.globalDir, s.url), ISAC_MEMORY_API_KEY: "k-env" }, JSON.stringify(FIND_ONE));
+      assert.equal(r.code, 0, `${name}: ${r.stdout}${r.stderr}`);
+    }
+    assert.equal(s.reqs.length, 2);
+  } finally {
+    await s.close();
+  }
+});
+
 test("config.yaml が読めない（chmod 000）とき: 環境変数と .isac.yaml で決まれば読まずに成功、URL が要れば CONFIG", {
   skip: IS_ROOT ? "root では chmod 000 でも読めるので確かめられない" : false,
 }, async () => {

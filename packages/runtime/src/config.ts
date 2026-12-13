@@ -89,11 +89,16 @@ export function resolveConfig(
   const globalDir = env.ISAC_GLOBAL_DIR || (env.HOME ? join(env.HOME, ".isac") : "");
   if (!globalDir) fail("HOME か ISAC_GLOBAL_DIR が必要です");
   const cfgPath = join(globalDir, "config.yaml");
-  // config.yaml は、環境変数や .isac.yaml で決まらない値を探すときにだけ読む。値が要るのに、あって読めなければ CONFIG
+  // config.yaml は、環境変数や .isac.yaml で決まらない値を探すときにだけ読む。値が要るのに、あって使えなければ CONFIG
   let cfgCache: string | null | undefined;
   const cfg = (): string | null => {
     if (cfgCache === undefined) {
-      cfgCache = fs.isFile(cfgPath) ? (fs.readFile(cfgPath) ?? fail("config.yaml を読めません")) : null;
+      // .isac.yaml と同じく、「無い」ときだけ値なし。リンク切れ・ディレクトリ・読めないファイルは CONFIG
+      cfgCache = !fs.exists(cfgPath)
+        ? null
+        : !fs.isFile(cfgPath)
+          ? fail("config.yaml が通常のファイルではありません（リンク切れ・ディレクトリなど）")
+          : (fs.readFile(cfgPath) ?? fail("config.yaml を読めません"));
     }
     return cfgCache;
   };
