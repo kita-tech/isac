@@ -1,0 +1,113 @@
+# IF-02　Adapter、イベント、ターンの管理
+
+[目次](../README.md) · [Phase 3](../03-runtime.md) · [IF-01](operations.md) · [試験用のイベント列](../examples/turns.json)
+
+## ホストの機能と入力
+
+Adapter の登録時に使える機能を宣言する。未確認の項目は false。ホストが実際に提供できる情報だけを渡し、利用者の発言で機能をオンにできないようにする。
+
+```ts
+type Capabilities = {
+  sessionStart: boolean
+  userMessage: boolean
+  toolEvents: boolean
+  transcript: boolean
+  turnEnd: boolean
+  blockCompletion: boolean
+  contextInjection: boolean
+}
+
+type EventBody =
+  | { kind: "session_started", reason: "startup" | "clear" | "compact" | "resume" }
+  | { kind: "user_message", text: string, origin: "human" | "notification" }
+  | { kind: "file_changed", tool: "Edit" | "Write", path: string }
+  | { kind: "turn_ended", stopHookActive: boolean }
+  | { kind: "context_compacting" }
+  | { kind: "session_ended" }
+
+type EventV1 = {
+  v: 1
+  agent: string
+  sessionId: string
+  projectId: string
+  occurredAt: string
+  eventId?: string
+  transcriptRef?: string
+  body: EventBody
+}
+
+type Effect = {
+  output?: string
+  block?: { turn: string, reason: "find" | "report" }
+  enqueue: ("usage" | "summary" | "backup")[]
+}
+```
+
+- 内部入口は `handle(context, event) → Promise<Effect>`。CLI の公開操作からは呼べない。`occurredAt` は UTC の ISO 8601。`sessionId` はホストの識別子、`projectId` は解決済み。`transcriptRef` は検証済みの会話ログ参照で、要約ワーカーだけに渡す。ログ本文やプロンプトを永続イベント列にしない。
+- ホストが安定した `eventId` を提供できればセッション内で同一イベントの副作用を再実行しない。ID がなければ本文のハッシュで異なる発言を統合しない。Stop の再入は下表で制限する。未知の版・種別・不正な ID は記憶処理をスキップしてホストを続行する。
+- `output` がなければ案内なし。`block` を返せるのは対応するホストだけ。Claude Adapter は `{"decision":"block","reason":"…"}` に変換し具体的なコマンドを載せる。`enqueue` はアダプターがバックグラウンド起動し、標準入出力を切り離す。Hook 全体は 5 秒以内、ホストの上限が短ければそちらを優先する。
+
+| 対応段階 | 要件 | 動作 |
+|---|---|---|
+| 単発 | CLI または MCP のみ | 明示した find/read/save。自動報告・要約なし |
+| 自動案内 | 有効な sessionId、userMessage、contextInjection | summary で要約を提示。自動報告の前提がなければ印を作らない |
+| ターン付き | 自動案内に加え turnEnd、印の受け渡し、報告コマンド | index で案内。blockCompletion が false なら不足時も止めない |
+| 追加機能 | toolEvents または transcript | 編集記録と要約を個別に許可。両方なくても記憶操作は可能 |
+
+### イベント変換の例
+
+Claude の UserPromptSubmit で通常の発言が届いた例。エージェント名は Adapter が、プロジェクト ID は設定解決処理が入れる。
+
+```json
+{"v":1,"agent":"claude-code","sessionId":"s1","projectId":"demo","occurredAt":"2026-12-14T00:00:00Z","body":{"kind":"user_message","text":"設定の優先順を見直したい","origin":"human"}}
+```
+
+この発言の印を `abcd1234` とする。find 済み、未報告、停止可能なホストで初めて Stop が届いたとき、報告処理が返す内容は次の形になる。
+
+```json
+{"block":{"turn":"abcd1234","reason":"report"},"enqueue":[]}
+```
+
+## 状態の所有者
+
+`$ISAC_GLOBAL_DIR/state/runtime/v1/` 配下に新しい状態を置く。旧 `memory-report/`・`memory-seen/`・`context-injected/` は旧処理だけが更新する。接続先・認証主体・project・agent・sessionId のタプルを JSON 配列として SHA-256 にかけた値を端末のセッション参照に使う。認証時は `/me` で本人を確認し、送信時にも照合する。本人不明なら保留。認証なしはその接続先専用の匿名区分。生の API キーは保存しない。
+
+- HTTP の `session_id` は既存 Claude では元の ID を維持し、他ホストは `agent-` と上記ハッシュを連結する（最大 128 文字）。検索・報告・暫定要約は必ず同じ値。セッション参照や印を認可に使わない。
+- セッションごとに `latest, seen, injected, turns` を保存。turn は小文字 16 進 8 桁をランダム生成し、使用中の印と衝突したら取り直す。各 turn が持つのは作成日時、選択場面、候補 ID と一致場面、検索実施の有無、報告、停止済みフラグ、確定状態、送信状態。検索語と本文を残さない。
+- 新経路での Claude の案内にはセッション参照と印を渡す。専用の `isac memory --json --session <参照> --agent claude-code` がセッションを解決し、IF-01 の `input.turn` と照合する。`--session` は Phase 3 の追加。旧 `isac-memory-report --turn` は旧状態だけを読む。両方を同じ発言に案内しない。
+- 所有者だけが読めるディレクトリ・ファイルにする。セッション単位で排他し、同じディレクトリの一時ファイルから置換。通信中はロックを放し、戻ったら確定状態を読み直して差分だけをマージする。タイムアウト・破損・書き込み失敗時は止めない。状態を永続化できなければ報告を強制しない。
+
+## 遷移表
+
+| きっかけ | 更新と出力 |
+|---|---|
+| `session_started` | startup / compact / clear では見出しの既出集合 `seen` と注入済み `injected` をリセット。resume は保持。未送信の確定報告は残す。要約は起動しない |
+| `user_message` | index の背景通知は latest に触れる前に終了する。人の発言で直前に報告があれば確定。未報告なら開いたまま latest だけ外す。空の発言・index の `isac status`・到達不能時には新しい印を作らない。summary は `/context` を提示。index は新しい印と検索方法、関連する本人の todo を案内 |
+| `find` 成功 | `scene` → `extra` の順で重複を除く。既出の見出しは非表示だが一致情報には加える。未表示分は見出し行ごとに UTF-8 合計 24,000 バイトまで。あふれた ID は次回へ残す。再検索で一致情報を更新したら古い報告を無効にする。通信失敗時も既に提示した ID の報告は残す |
+| `find` が空 | まだ候補がなければ空報告を記録。候補があれば維持。旧 `--scene none` 相当はローカルの専用処理で同じ動作。通信障害は空と区別し、未提示なら検査・送信を免除 |
+| `report` | 検索後かつ未確定の印にのみ記録。確定前は再提出可。新しい発言が来ていても元の印で受ける |
+| `turn_ended`、報告あり | 一度停止済みなら forced、それ以外は reported。確定して latest がこの印なら外し、送信を予約 |
+| 同、報告なし | 対応ホストで未停止なら停止済みを永続化して一度だけ block。検索前は find、検索後は report を案内。再入または停止非対応なら missing で確定。確定済み・免除・印なしは何もしない |
+| 前の発言が未確定のまま 24 時間超 | 次の送信処理でロック下に再確認。報告があれば通常の確定、なければ interrupted。後から届いた報告で確定状態を上書きしない |
+| `file_changed` | 編集の適用が確認されたファイルだけ、既存の除外・マスクを通して work に記録 |
+| `turn_ended / context_compacting / session_ended` | [IF-03](summary.md) の条件で要約予約。`stopHookActive` は要約の抑制に利用。報告で既に止めたかは印の状態から判断する |
+
+検索のない発言を明示する場合は Phase 3 の Adapter 専用 `isac memory none --session <参照> --turn <印>` を使う。HTTP や公開 MCP には追加しない。案内には呼び方を明記する。
+
+### 利用報告の規則
+
+- 見出しを見せた ID は `seen`、本文を注入した ID と確定した use/skip は `injected` に保持。現行の `exclude_ids` は最大 500 件。両集合を混同しない。
+- この印の候補を use / skip / unread のどれか 1 つで覆う。`unread:"rest"` は残り全部。過去の発言で提示済みの ID は use / skip にも使える。未知 ID、区分の重複、未分類は状態を変えず拒否する。
+- `matched` は選択場面との積集合。場面のない項目は `["none"]`、場面外の候補は `["extra"]`。同じ ID を再検索したら和集合を取り、通常の場面に一致したら extra を除く。
+
+## HTTP への変換
+
+[現行送信処理](../../../../../.claude/hooks/memory-report-send.sh) と [受信処理](../../../../../memory-service/src/routes/usage.ts) に対応。次はターン確定後の `POST /usage/report` の例。
+
+```json
+{"turns":[{"turn":"abcd1234","session_id":"s1","project_id":"demo","shown_at":"2026-12-14T00:00:00Z","status":"reported","scenes":["design"],"matched":[{"memory_id":"m1","scenes":["design"]},{"memory_id":"m2","scenes":["extra"]}],"items":[{"memory_id":"m1","outcome":"used"}]}]}
+```
+
+- 送信時刻と区別し `shown_at` には案内時刻を使う。試験の日時は試験時計に置換する。新形式の `items` は use → used、skip → skipped の順に先頭 100 件。未読は matched に残す。`matched` は先頭 500 件。省略件数を診断に残す。両方空でも `matched:[]` を明示する。1 要求は最大 20 発言、サーバーの変換後上限 1,000,000 バイトに注意する。
+- 同じ接続先・認証主体だけをまとめる。送信禁止設定 `ISAC_SKIP_USAGE_SEND=1` は発言作成時点でも記録し、他プロジェクトの送信処理からも外す。HTTP 200 でも `results` を session_id と turn で照合し、accepted は送付済み、rejected は再送対象外、欠落は保留。422 は 1 発言ずつ切り分け、単独でも 422 のものだけを除外する。
+- 障害時は同じ確定内容のまま次回に再送する。利用者・session_id・turn が同じなら最初の受理が残るので、同じ印の分割送信や修正再送はしない。宛先・本人の不一致では送信を保留し、旧版相当の保管期間（最終更新から 8 日以上）で破棄件数を記録して掃除する。

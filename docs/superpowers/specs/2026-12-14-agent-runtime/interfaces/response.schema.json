@@ -1,0 +1,334 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+    },
+    "turn": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$"
+    },
+    "scene": {
+      "enum": [
+        "design",
+        "build",
+        "test",
+        "review",
+        "release",
+        "investigate",
+        "operate"
+      ]
+    },
+    "hit": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "headline": {
+          "type": "string",
+          "minLength": 1
+        },
+        "review_flag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scenes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/scene"
+          },
+          "minItems": 0,
+          "maxItems": 7,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "headline",
+        "review_flag",
+        "scenes"
+      ],
+      "additionalProperties": false
+    },
+    "find": {
+      "type": "object",
+      "properties": {
+        "scene": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hit"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "extra": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hit"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scene",
+        "extra",
+        "truncated"
+      ],
+      "additionalProperties": false
+    },
+    "read": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "enum": [
+            "work",
+            "knowledge",
+            "decision",
+            "todo"
+          ]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1
+        },
+        "headline": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "review_flag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deprecated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "content",
+        "headline",
+        "revision",
+        "review_flag",
+        "deprecated"
+      ],
+      "additionalProperties": false
+    },
+    "save": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "created": {
+          "const": true
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0,
+          "uniqueItems": false
+        }
+      },
+      "required": [
+        "id",
+        "created",
+        "revision",
+        "warnings"
+      ],
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "$ref": "#/$defs/turn"
+        },
+        "recorded": {
+          "const": true
+        }
+      },
+      "required": [
+        "turn",
+        "recorded"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ok": {
+          "const": true
+        },
+        "op": {
+          "const": "find"
+        },
+        "data": {
+          "$ref": "#/$defs/find"
+        }
+      },
+      "required": [
+        "v",
+        "ok",
+        "op",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ok": {
+          "const": true
+        },
+        "op": {
+          "const": "read"
+        },
+        "data": {
+          "$ref": "#/$defs/read"
+        }
+      },
+      "required": [
+        "v",
+        "ok",
+        "op",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ok": {
+          "const": true
+        },
+        "op": {
+          "const": "save"
+        },
+        "data": {
+          "$ref": "#/$defs/save"
+        }
+      },
+      "required": [
+        "v",
+        "ok",
+        "op",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ok": {
+          "const": true
+        },
+        "op": {
+          "const": "report"
+        },
+        "data": {
+          "$ref": "#/$defs/report"
+        }
+      },
+      "required": [
+        "v",
+        "ok",
+        "op",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "INVALID_INPUT",
+                "CONFIG",
+                "UNSUPPORTED",
+                "AUTH",
+                "DENIED",
+                "NOT_FOUND",
+                "UNAVAILABLE",
+                "RATE_LIMITED",
+                "CONFLICT",
+                "FILTER_FAILED",
+                "INVALID_RESPONSE",
+                "WRITE_UNKNOWN",
+                "INTERNAL"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "retryable"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "ok",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

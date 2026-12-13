@@ -1,0 +1,69 @@
+# IF-01　記憶操作 v1 と Memory Service の対応
+
+[目次](../README.md) · Phase 1 で `find/read/save`、Phase 3 でターン付き操作と `report` を追加する。v1 は端末側の契約。HTTP 側は [app.ts](../../../../../memory-service/src/app.ts) の既存経路を使う。
+
+## 呼び出し
+
+`isac memory --json [--agent cli|claude-code|codex]` の標準入力に UTF-8 の [要求](request.schema.json) を 1 件だけ渡す。既定は `cli`。改行を含む本文は JSON エンコードする。標準出力は [応答](response.schema.json) 1 件と改行だけ。ログは標準エラーに出し、値の代わりに操作名・エラーコード・所要時間を使う。起動前の依存不足も Bash 側で同じエラー形式にする。
+
+```bash
+printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶の取得を共通化する"}}' |
+  isac memory --json --agent codex
+```
+
+```json
+{"v":1,"ok":true,"op":"find","data":{"scene":[{"id":"m1","headline":"接続先は端末の設定から決める","review_flag":null,"scenes":["design"]}],"extra":[],"truncated":false}}
+```
+
+内部の `execute(context, request) → Promise<Response>` は標準入出力を扱わない。context には信頼する起動元が解決したプロジェクト、接続設定、実行元、書き込み可否、期限と任意のセッション参照を渡す。MCP も同じ関数を呼ぶ。`--agent` は記録用で、権限の根拠にはしない。
+
+- v1 の入力は未知のキー・型違い・未知の版を拒否。空白だけの文字列、サイズ、操作の解禁時期、状態との整合は Schema の後に検査する。v1 の追加操作は既存の受け手に送らない。必須項目や意味の変更は v2 にする。
+- 正常応答の `op` は要求と一致させる。HTTP 成功でも必須項目がなければ異常。HTTP 側の追加項目は無視し、公開する項目だけを投影する。例は [operations.json](../examples/operations.json) にある。
+- 単発操作は最大 10 秒を提案。Hook からの呼び出しは [IF-02](events.md) の短い期限が優先。残り時間を子処理にも渡す。エラー時の暗黙の別接続先への再送は禁止。
+
+## 接続と対象の解決
+
+| 項目 | 優先順と規則 |
+|---|---|
+| 設定ディレクトリ | `ISAC_GLOBAL_DIR` → `$HOME/.isac`。以下のユーザー設定はその直下の `config.yaml` |
+| URL | `MEMORY_SERVICE_URL` → `memory_service_url` → `http://localhost:8100`。[isac-memory-url](../../../../../bin/isac-memory-url) と照合。末尾の / を除き、各パス変数を個別にエンコード |
+| 鍵 | `ISAC_MEMORY_API_KEY` → `memory_api_key`。あれば `X-API-Key`。なければヘッダーなし。認証エラーでも鍵を取り外して再試行しない |
+| プロジェクト | 新 CLI は最寄りの親を含む `.isac.yaml` の `project_id` → `default_project`。保存にはローカル定義を必須とする。明示設定の破損・空欄・未解決は `CONFIG`。既存 Claude 経路は [resolve-project.sh](../../../../../.claude/hooks/resolve-project.sh) のローカル → `CLAUDE_PROJECT` → グローバル → 既定の動作を維持 |
+| 検証 | 新 CLI は [bin/isac](../../../../../bin/isac) の `validate_project_id` に合わせ、1〜64 文字、空白・制御文字・スラッシュ類や先頭末尾のドットとハイフンを拒否。リポジトリのファイルから接続先・鍵・実行コマンドを採用しない |
+
+認可の最終判定はサービスに任せる。`GET /me` で得た `user_id` と `team_id` は状態の分離・表示範囲の確認に使える。代理で他者の ID を指定させない。認証なしの試験は専用の接続先を使う。鍵・本文・検索語・会話を診断ログや例外に含めない。
+
+## 操作ごとの変換
+
+| 操作 | 入力から HTTP への変換 | 結果と注意点 |
+|---|---|---|
+| `find` | `POST /context/{project_id}/find` に `scenes, query, extra`。ターン付きなら照合済みの `session_id` を追加 | [find.ts](../../../../../memory-service/src/routes/find.ts) の `scene` → `extra` の順。ID が重複したら先頭を優先。単発の返却は合計 100 件を提案。重複除去後の extra 全件の枠を先に確保し、残りは scene の先頭から採る。省略時は `truncated:true` を返し、呼び手には場面を絞るよう案内する。ターン付きは IF-02 の表示予算を適用。アクセス数は増やさない |
+| `read` | `GET /memory/{id}`。ターン付きだけ `?turn=xxxxxxxx` を付ける | [memory.ts](../../../../../memory-service/src/routes/memory.ts) は読み取りでアクセス数を増やす。ID 一致を確認し、`id,type,content,headline,revision,review_flag,deprecated` を返す。廃止・要確認は明示する |
+| `save` | `POST /store` に `type,content,headline,scenes` と固定の `scope:"project", scope_id:解決したID, source:"agent:<agent>"` を送る。出自は [IF-03](summary.md) 参照 | [store.ts](../../../../../memory-service/src/routes/store.ts) の `id,created,revision,warnings` を返す。新規のみ。`key, supersedes, provisional, metadata` の直接指定は不可。`created:false` は契約違反として要調査 |
+| `report` | `turn,use,skip,unread` を端末の未確定ターンへ記録。操作時に HTTP 送信しない | `{turn,recorded:true}` を返す。確定後に [IF-02](events.md) が `POST /usage/report` へ変換する |
+
+`read` では他プロジェクトの本文をホストに返さない。project は `scope_id` 一致、team は現在の `/me.team_id` 一致、global はサービスで読み取り可能なもの。暫定は同じセッションのものだけ。想定外のスコープは拒否。直接 GET はクライアントで除外してもサービス側のアクセス数が増え得る。MCP での ID 制約は [Phase 4](../04-mcp.md) を参照。
+
+### 入力の境界
+
+- [constants.ts](../../../../../memory-service/src/core/constants.ts)・[validate.ts](../../../../../memory-service/src/core/validate.ts) に合わせる。文字数は Unicode コードポイント、メタデータは JSON 化した UTF-8 バイトで測る。
+- `find` は `design, build, test, review, release, investigate, operate` のうち重複なく 1 つ以上。`query` 1〜20,000 文字、`extra` 0〜50、既定 10。`none` は旧コマンドのローカル処理であり API に送らない。
+- `save` は利用者が保存を意図した `knowledge/work` のみ。本文 1〜10,000 文字、見出しは前後空白除去後 1〜80 文字で改行不可。`scenes` は空配列も許し、サーバーの警告を返す。`decision` は既存の人による `/isac-decide` に限定。
+- 新しい経路は検索語、保存本文・見出しを [sensitive-filter.sh](../../../../../.claude/hooks/sensitive-filter.sh) と同等に処理。フィルターの失敗・不正 JSON・`masking_error:true` は送信前に失敗。変換後にも長さを検査。将来の新経路のために既存 Hook の振る舞いは変えない。
+- `turn` は端末で発行した 8 桁の小文字 16 進。数値の推測だけで操作を許可せず、呼び出し元のセッション・プロジェクト・接続先と照合。単発 CLI では省略する。Phase 3 以降も対応するセッションなしの指定は拒否する。
+
+## 失敗の契約
+
+```json
+{"v":1,"ok":false,"error":{"code":"DENIED","message":"この操作は許可されていません","retryable":false}}
+```
+
+| CLI 終了 | code | 条件と扱い |
+|---|---|---|
+| 0 | 成功 | 該当 0 件も正常 |
+| 2 | `INVALID_INPUT / CONFIG / UNSUPPORTED` | 形式・422 / 設定不備 / 未提供機能。入力や環境の修正が必要 |
+| 3 | `AUTH / DENIED / NOT_FOUND` | 401 / 403 または範囲外 / 404。本文を含めない |
+| 4 | `UNAVAILABLE / RATE_LIMITED` | 読み取りの通信障害・5xx / 429。`retryable:true`。自動再試行はしない |
+| 5 | `CONFLICT / FILTER_FAILED / INVALID_RESPONSE / WRITE_UNKNOWN / INTERNAL` | 409・状態競合 / マスク不能 / 不正応答 / 保存結果不明 / その他の失敗 |
+
+上記以外の 400 系は `INVALID_INPUT`。終了 4 以外は `retryable:false`。特に `save` の送信後にタイムアウト・5xx・応答破損なら `WRITE_UNKNOWN` を優先し、検索で保存の有無を確認するまで再送しない。`key` は同じ有効記憶を改訂する仕組みで、再送を無害にする保証はない。旧 Hook の終了コードや `isac-memory-report` の表示は Adapter が維持する。

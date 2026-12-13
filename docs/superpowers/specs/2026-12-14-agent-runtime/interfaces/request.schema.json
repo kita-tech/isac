@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+    },
+    "turn": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$"
+    },
+    "scene": {
+      "enum": [
+        "design",
+        "build",
+        "test",
+        "review",
+        "release",
+        "investigate",
+        "operate"
+      ]
+    },
+    "find": {
+      "type": "object",
+      "properties": {
+        "scenes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/scene"
+          },
+          "minItems": 1,
+          "maxItems": 7,
+          "uniqueItems": true
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "extra": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50,
+          "default": 10
+        },
+        "turn": {
+          "$ref": "#/$defs/turn"
+        }
+      },
+      "required": [
+        "scenes",
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "read": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "turn": {
+          "$ref": "#/$defs/turn"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "save": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "knowledge",
+            "work"
+          ]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        },
+        "headline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]+$"
+        },
+        "scenes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/scene"
+          },
+          "minItems": 0,
+          "maxItems": 7,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "type",
+        "content",
+        "headline",
+        "scenes"
+      ],
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "turn": {
+          "$ref": "#/$defs/turn"
+        },
+        "use": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "skip": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "unread": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 0,
+              "uniqueItems": true
+            },
+            {
+              "const": "rest"
+            }
+          ]
+        }
+      },
+      "required": [
+        "turn",
+        "use",
+        "skip",
+        "unread"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "op": {
+          "const": "find"
+        },
+        "input": {
+          "$ref": "#/$defs/find"
+        }
+      },
+      "required": [
+        "v",
+        "op",
+        "input"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "op": {
+          "const": "read"
+        },
+        "input": {
+          "$ref": "#/$defs/read"
+        }
+      },
+      "required": [
+        "v",
+        "op",
+        "input"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "op": {
+          "const": "save"
+        },
+        "input": {
+          "$ref": "#/$defs/save"
+        }
+      },
+      "required": [
+        "v",
+        "op",
+        "input"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "op": {
+          "const": "report"
+        },
+        "input": {
+          "$ref": "#/$defs/report"
+        }
+      },
+      "required": [
+        "v",
+        "op",
+        "input"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}

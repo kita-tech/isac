@@ -1,0 +1,342 @@
+[
+  {
+    "name": "find-one",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "find",
+      "data": {
+        "scene": [
+          {
+            "id": "m1",
+            "headline": "接続先は端末の設定から決める",
+            "review_flag": null,
+            "scenes": [
+              "design"
+            ]
+          }
+        ],
+        "extra": [],
+        "truncated": false
+      }
+    }
+  },
+  {
+    "name": "find-empty",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "extra": 0
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "find",
+      "data": {
+        "scene": [],
+        "extra": [],
+        "truncated": false
+      }
+    }
+  },
+  {
+    "name": "read-review",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "read",
+      "input": {
+        "id": "m1"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "read",
+      "data": {
+        "id": "m1",
+        "type": "knowledge",
+        "content": "接続先には利用者の設定を使う。",
+        "headline": "接続先は端末の設定から決める",
+        "revision": 2,
+        "review_flag": "needs_review",
+        "deprecated": false
+      }
+    }
+  },
+  {
+    "name": "save-new",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "save",
+      "data": {
+        "id": "m2",
+        "created": true,
+        "revision": 1,
+        "warnings": []
+      }
+    }
+  },
+  {
+    "name": "report-local",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "report",
+      "input": {
+        "turn": "abcd1234",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "report",
+      "data": {
+        "turn": "abcd1234",
+        "recorded": true
+      }
+    }
+  },
+  {
+    "name": "find-empty-scenes",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [],
+        "query": "記憶の取得を共通化する"
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "場面を指定してください",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "save-decision",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "decision",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "保存できない種類です",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "save-scope",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "scenes": [
+          "test"
+        ],
+        "scope": "global"
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "共有範囲は指定できません",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "read-denied",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "read",
+      "input": {
+        "id": "m1"
+      }
+    },
+    "exit": 3,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "DENIED",
+        "message": "この操作は許可されていません",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "find-timeout",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する"
+      }
+    },
+    "exit": 4,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "UNAVAILABLE",
+        "message": "検索が時間内に完了しませんでした",
+        "retryable": true
+      }
+    }
+  },
+  {
+    "name": "save-lost-response",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 5,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "WRITE_UNKNOWN",
+        "message": "保存結果を確認してください",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "report-overlap",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "report",
+      "input": {
+        "turn": "abcd1234",
+        "use": [
+          "m1"
+        ],
+        "skip": [
+          "m1"
+        ],
+        "unread": "rest"
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "同じ記憶が複数の区分にあります",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "report-closed",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "report",
+      "input": {
+        "turn": "abcd1234",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest"
+      }
+    },
+    "exit": 5,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "CONFLICT",
+        "message": "この印は確定済みです",
+        "retryable": false
+      }
+    }
+  }
+]
