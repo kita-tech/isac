@@ -11,8 +11,12 @@ export type ResolvedConfig = {
   globalDir: string;
 };
 
-/** isFile: 普通のファイルとしてあるか（bash の `[ -f ]` と同じく、リンクは先をたどる）。readFile: 読めなければ null。 */
-export type ConfigFs = { isFile(p: string): boolean; readFile(p: string): string | null };
+/**
+ * exists: その名前で何かがあるか（リンクは先をたどらない。リンク切れ・ディレクトリも true。
+ *   「無い」（ENOENT・ENOTDIR）と確かめられたときだけ false）。
+ * isFile: 普通のファイルとしてあるか（リンクは先をたどる）。readFile: 読めなければ null。
+ */
+export type ConfigFs = { exists(p: string): boolean; isFile(p: string): boolean; readFile(p: string): string | null };
 
 // bash の [[:space:]]（CR を含む）
 const SP = "[ \\t\\r\\n\\v\\f]";
@@ -44,8 +48,10 @@ export function validateProjectId(id: string): boolean {
   return true;
 }
 
-/** 送る前に確かめる接続先の形: 解釈でき、http: か https: で、利用者名・パスワードを含まない。 */
+/** 送る前に確かめる接続先の形: 解釈でき、http: か https: で、利用者名・パスワード・クエリ（?）・フラグメント（#）を含まない。 */
 function isUsableUrl(url: string): boolean {
+  // 末尾にパスを足して呼ぶので、? や # があると意図した API の経路にならない（空の ? や # も断る）
+  if (url.includes("?") || url.includes("#")) return false;
   let u: URL;
   try {
     u = new URL(url);
@@ -59,9 +65,14 @@ function findIsacYaml(cwd: string, fs: ConfigFs): string | null {
   const root = parse(cwd).root;
   let dir = cwd;
   while (dir !== root) {
-    // resolve-project.sh と同じく、一番近いファイルで止まる。あるのに読めなければ上へ探しに行かずに CONFIG
+    // 一番近い .isac.yaml で止まる。上の階層へ進むのは「無い」ときだけ。
+    // リンク切れ・同じ名前のディレクトリ・読めないファイルは CONFIG（親のプロジェクトに保存しないため。
+    // resolve-project.sh の [ -f ] は、リンク切れとディレクトリを「無い」として上へ進むが、ここでは止める）
     const p = join(dir, ".isac.yaml");
-    if (fs.isFile(p)) return fs.readFile(p) ?? fail(".isac.yaml を読めません");
+    if (fs.exists(p)) {
+      if (!fs.isFile(p)) fail(".isac.yaml が通常のファイルではありません（リンク切れ・ディレクトリなど）");
+      return fs.readFile(p) ?? fail(".isac.yaml を読めません");
+    }
     const up = dirname(dir);
     if (up === dir) break;
     dir = up;
@@ -92,7 +103,7 @@ export function resolveConfig(
   url = url || "http://localhost:8100";
   while (url.endsWith("/")) url = url.slice(0, -1);
   url = url || "http://localhost:8100";
-  if (!isUsableUrl(url)) fail("接続先の URL が不正です。http:// か https:// で始め、利用者名・パスワードを含めないでください");
+  if (!isUsableUrl(url)) fail("接続先の URL が不正です。http:// か https:// で始め、利用者名・パスワード・クエリ（?）・フラグメント（#）を含めないでください");
 
   let key = env.ISAC_MEMORY_API_KEY || "";
   if (!key) key = noQuotes(lineValue(cfg(), "memory_api_key", true) ?? "");

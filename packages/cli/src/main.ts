@@ -1,6 +1,6 @@
 // isac memory --json の入口。標準入力の要求 1 件を execute に渡し、応答 1 件と改行を標準出力に書く。
 // 標準エラーには `isac memory <op|-> <ok|CODE> <ms>ms` の 1 行だけ（鍵・本文・検索語を出さない）。
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Readable } from "node:stream";
@@ -90,6 +90,16 @@ function realIsacDir(): string {
 }
 
 const fsReader = {
+  exists(p: string): boolean {
+    try {
+      lstatSync(p);
+      return true;
+    } catch (e) {
+      const c = (e as { code?: unknown }).code;
+      // 無いと確かめられたときだけ false。権限などで確かめられないときは「ある」として止める
+      return !(c === "ENOENT" || c === "ENOTDIR");
+    }
+  },
   isFile(p: string): boolean {
     try {
       return statSync(p).isFile();

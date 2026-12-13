@@ -3,9 +3,13 @@ import assert from "node:assert/strict";
 import { resolveConfig, validateProjectId } from "../runtime/src/config";
 import { IsacError } from "../client/src/errors";
 
-/** 値が null のファイルは「あるが読めない」。 */
-function mkfs(files: Record<string, string | null>) {
-  return { isFile: (p: string) => p in files, readFile: (p: string) => (p in files ? files[p] : null) };
+/** 値が null のファイルは「あるが読めない」。odd は「何かあるが普通のファイルではない」（リンク切れ・ディレクトリ）。 */
+function mkfs(files: Record<string, string | null>, odd: string[] = []) {
+  return {
+    exists: (p: string) => p in files || odd.includes(p),
+    isFile: (p: string) => p in files,
+    readFile: (p: string) => (p in files ? files[p] : null),
+  };
 }
 const HOME = "/home/u";
 const CFG = "/home/u/.isac/config.yaml";
@@ -114,6 +118,11 @@ test("URL: no scheme / credentials / unparsable / non-http scheme -> CONFIG with
     "not a url",
     "ftp://host",
     "file:///etc/passwd",
+    "http://host:8100/?x=1",
+    "http://host:8100?",
+    "http://host:8100#frag",
+    "http://host:8100/#",
+    "https://host/base?k=v#f",
   ]) {
     assert.throws(
       () => resolveConfig(env({ MEMORY_SERVICE_URL: url }), "/w", fs),
@@ -131,6 +140,9 @@ test("URL: no scheme / credentials / unparsable / non-http scheme -> CONFIG with
   // config.yaml からの値も同じ検査
   const f2 = mkfs({ [CFG]: "memory_service_url: http://k:s@cfg\n", ...proj("project_id: demo") });
   assert.equal(code(() => resolveConfig(env(), "/w", f2)), "CONFIG");
+  // config.yaml のクエリ・フラグメントも同じ検査
+  const f3 = mkfs({ [CFG]: "memory_service_url: http://cfg/?x=1\n", ...proj("project_id: demo") });
+  assert.equal(code(() => resolveConfig(env(), "/w", f3)), "CONFIG");
   // 受理する形
   assert.equal(resolveConfig(env({ MEMORY_SERVICE_URL: "https://h.example/base/" }), "/w", fs).baseUrl, "https://h.example/base");
   assert.equal(resolveConfig(env({ MEMORY_SERVICE_URL: "HTTP://H:8100" }), "/w", fs).baseUrl, "HTTP://H:8100");
@@ -160,6 +172,21 @@ test("unreadable nearest .isac.yaml -> CONFIG; does not fall back to the parent'
   const ok = mkfs({ "/w/a/.isac.yaml": "team_id: t\n", "/w/.isac.yaml": "project_id: parent\n", [CFG]: "default_project: g\n" });
   assert.equal(resolveConfig(env(), "/w/a/b", ok).projectId, "g");
   assert.equal(resolveConfig(env(), "/w/a/b", ok).projectSource, "global");
+});
+
+test("nearest .isac.yaml that is a dangling link or a directory -> CONFIG; does not fall back to the parent", () => {
+  const files = { "/w/.isac.yaml": "project_id: parent\n", [CFG]: "default_project: g\n" };
+  assert.throws(() => resolveConfig(env(), "/w/a/b", mkfs(files, ["/w/a/.isac.yaml"])), (e: unknown) => {
+    assert.ok(e instanceof IsacError);
+    assert.equal(e.code, "CONFIG");
+    assert.ok(!e.message.includes("parent"));
+    return true;
+  });
+  // 何も無ければ（odd にも無ければ）今までどおり上の階層の .isac.yaml を使う
+  assert.equal(resolveConfig(env(), "/w/a/b", mkfs(files)).projectId, "parent");
+  // 異常は一番近い階層だけで判定する（上の階層の異常は、近い .isac.yaml があれば見ない）
+  const near = { "/w/a/.isac.yaml": "project_id: child\n", [CFG]: "default_project: g\n" };
+  assert.equal(resolveConfig(env(), "/w/a/b", mkfs(near, ["/w/.isac.yaml"])).projectId, "child");
 });
 
 test("unreadable config.yaml -> CONFIG only when a value has to come from it", () => {

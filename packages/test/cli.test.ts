@@ -296,12 +296,17 @@ test("(e2) 生成物が古いときは、入力が不正でも INVALID_INPUT で
   expectError(await run({ ...ws, cwd: ws.proj, stdin: JSON.stringify({ v: 2, op: "find", input: {} }) }), "INVALID_INPUT", 2);
 });
 
-test("接続先の URL が不正（スキーム無し・利用者名とパスワード入り）は CONFIG で終了 2、送信 0 回、URL を出さない", async () => {
+test("接続先の URL が不正（スキーム無し・利用者名とパスワード入り・クエリ・フラグメント）は CONFIG で終了 2、送信 0 回、URL を出さない", async () => {
   const s = await stub(findOneStub);
   try {
     const ws = workspace();
     const port = new URL(s.url).port;
-    for (const url of [`127.0.0.1:${port}`, `http://u:p@127.0.0.1:${port}/`]) {
+    for (const url of [
+      `127.0.0.1:${port}`,
+      `http://u:p@127.0.0.1:${port}/`,
+      `http://127.0.0.1:${port}/?x=1`,
+      `http://127.0.0.1:${port}#f`,
+    ]) {
       for (const stdin of [FIND_ONE, SAVE_NEW]) {
         const r = await run({ ...ws, url, cwd: ws.proj, stdin: JSON.stringify(stdin) });
         const res = expectError(r, "CONFIG", 2);
@@ -397,6 +402,37 @@ test("一番近い .isac.yaml が読めない（chmod 000）と、親の project
     assert.equal(s.reqs.length, 0);
   } finally {
     chmodSync(yaml, 0o644);
+    await s.close();
+  }
+});
+
+test("一番近い .isac.yaml がリンク切れ・ディレクトリなら、親の project_id を使わずに CONFIG・終了 2、送信 0 回。普通のファイルへのリンクは使う", async () => {
+  const s = await stub(findOneStub);
+  try {
+    const cases: [string, (p: string) => void][] = [
+      ["dangling", (p) => symlinkSync(join(p, "..", "no-such-file.yaml"), p)],
+      ["directory", (p) => mkdirSync(p)],
+    ];
+    for (const [name, make] of cases) {
+      const ws = workspace("parentproj");
+      make(join(ws.proj, "sub", ".isac.yaml"));
+      for (const stdin of [FIND_ONE, SAVE_NEW]) {
+        const r = await run({ ...ws, url: s.url, cwd: ws.sub, stdin: JSON.stringify(stdin) });
+        expectError(r, "CONFIG", 2);
+        assert.ok(!r.stdout.includes("parentproj"), `${name}: ${r.stdout}`);
+      }
+    }
+    assert.equal(s.reqs.length, 0);
+    // 普通のファイルへのリンクは、リンクの先の project_id を使う
+    const ws = workspace("parentproj");
+    const target = join(ws.proj, "real.yaml");
+    writeFileSync(target, "project_id: linked\n");
+    symlinkSync(target, join(ws.proj, "sub", ".isac.yaml"));
+    const r = await run({ ...ws, url: s.url, cwd: ws.sub, stdin: JSON.stringify(FIND_ONE) });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(s.reqs.length, 1);
+    assert.equal(s.reqs[0].url, "/context/linked/find");
+  } finally {
     await s.close();
   }
 });
