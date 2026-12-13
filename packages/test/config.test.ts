@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { resolveConfig, validateProjectId } from "../runtime/src/config";
 import { IsacError } from "../client/src/errors";
 
-function mkfs(files: Record<string, string>) {
-  return { readFile: (p: string) => (p in files ? files[p] : null) };
+/** 値が null のファイルは「あるが読めない」。 */
+function mkfs(files: Record<string, string | null>) {
+  return { isFile: (p: string) => p in files, readFile: (p: string) => (p in files ? files[p] : null) };
 }
 const HOME = "/home/u";
 const CFG = "/home/u/.isac/config.yaml";
@@ -145,4 +146,22 @@ test("validateProjectId boundaries", () => {
     ["a b", false], ["a\tb", false], ["a\x01b", false], ["a\\b", false], ["a/b", false],
     [".a", false], ["a.", false], ["-a", false], ["a-", false], ["a.b-c", true], ["日本", true],
   ] as [string, boolean][]) assert.equal(validateProjectId(id), v, JSON.stringify(id));
+});
+
+test("unreadable nearest .isac.yaml -> CONFIG; does not fall back to the parent's project_id", () => {
+  const fs = mkfs({ "/w/a/.isac.yaml": null, "/w/.isac.yaml": "project_id: parent\n", [CFG]: "default_project: g\n" });
+  assert.throws(() => resolveConfig(env(), "/w/a/b", fs), (e: unknown) => {
+    assert.ok(e instanceof IsacError);
+    assert.equal(e.code, "CONFIG");
+    assert.ok(!e.message.includes("parent"));
+    return true;
+  });
+  // 読めれば一番近いものを使い、親は見ない
+  const ok = mkfs({ "/w/a/.isac.yaml": "team_id: t\n", "/w/.isac.yaml": "project_id: parent\n", [CFG]: "default_project: g\n" });
+  assert.equal(resolveConfig(env(), "/w/a/b", ok).projectId, "g");
+  assert.equal(resolveConfig(env(), "/w/a/b", ok).projectSource, "global");
+});
+
+test("unreadable config.yaml -> CONFIG (does not fall back to the default URL)", () => {
+  assert.equal(code(() => resolveConfig(env(), "/w", mkfs({ [CFG]: null, ...proj("project_id: demo") }))), "CONFIG");
 });

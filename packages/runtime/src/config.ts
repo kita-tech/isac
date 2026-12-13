@@ -11,7 +11,8 @@ export type ResolvedConfig = {
   globalDir: string;
 };
 
-export type ConfigFs = { readFile(p: string): string | null };
+/** isFile: 普通のファイルとしてあるか（bash の `[ -f ]` と同じく、リンクは先をたどる）。readFile: 読めなければ null。 */
+export type ConfigFs = { isFile(p: string): boolean; readFile(p: string): string | null };
 
 // bash の [[:space:]]（CR を含む）
 const SP = "[ \\t\\r\\n\\v\\f]";
@@ -58,8 +59,9 @@ function findIsacYaml(cwd: string, fs: ConfigFs): string | null {
   const root = parse(cwd).root;
   let dir = cwd;
   while (dir !== root) {
-    const text = fs.readFile(join(dir, ".isac.yaml"));
-    if (text !== null) return text;
+    // resolve-project.sh と同じく、一番近いファイルで止まる。あるのに読めなければ上へ探しに行かずに CONFIG
+    const p = join(dir, ".isac.yaml");
+    if (fs.isFile(p)) return fs.readFile(p) ?? fail(".isac.yaml を読めません");
     const up = dirname(dir);
     if (up === dir) break;
     dir = up;
@@ -75,7 +77,8 @@ export function resolveConfig(
 ): ResolvedConfig {
   const globalDir = env.ISAC_GLOBAL_DIR || (env.HOME ? join(env.HOME, ".isac") : "");
   if (!globalDir) fail("HOME か ISAC_GLOBAL_DIR が必要です");
-  const cfg = fs.readFile(join(globalDir, "config.yaml"));
+  const cfgPath = join(globalDir, "config.yaml");
+  const cfg = fs.isFile(cfgPath) ? (fs.readFile(cfgPath) ?? fail("config.yaml を読めません")) : null;
 
   let url = env.MEMORY_SERVICE_URL || "";
   if (!url) url = noQuotes(lineValue(cfg, "memory_service_url", true) ?? "");

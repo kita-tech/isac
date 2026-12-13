@@ -378,6 +378,29 @@ test("設定の不備（project_id が無い）は CONFIG", async () => {
   }
 });
 
+const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
+test("一番近い .isac.yaml が読めない（chmod 000）と、親の project_id を使わずに CONFIG・終了 2、送信 0 回", {
+  skip: IS_ROOT ? "root では chmod 000 でも読めるので確かめられない" : false,
+}, async () => {
+  const s = await stub(findOneStub);
+  const ws = workspace("parentproj");
+  const child = join(ws.proj, "sub");
+  const yaml = join(child, ".isac.yaml");
+  writeFileSync(yaml, "project_id: childproj\n");
+  chmodSync(yaml, 0o000);
+  try {
+    for (const stdin of [FIND_ONE, SAVE_NEW]) {
+      const r = await run({ ...ws, url: s.url, cwd: ws.sub, stdin: JSON.stringify(stdin) });
+      const res = expectError(r, "CONFIG", 2);
+      assert.ok(!r.stdout.includes("parentproj") && !r.stdout.includes("childproj"), r.stdout);
+    }
+    assert.equal(s.reqs.length, 0);
+  } finally {
+    chmodSync(yaml, 0o644);
+    await s.close();
+  }
+});
+
 // ---- bin/isac memory（Bash の分岐） ----
 
 /** node を含まない PATH 用に、bin/isac が使うコマンドだけを置いたディレクトリ。 */
