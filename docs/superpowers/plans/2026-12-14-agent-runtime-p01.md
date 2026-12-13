@@ -17,7 +17,7 @@
 - コマンドから `npm` を自動実行しない。生成物にソースとロックファイルのハッシュを持たせ、不一致なら再ビルドの手順を `CONFIG` で案内する。
 - 標準出力は v1 の応答 1 件と改行だけ。ログは標準エラーに、操作名・エラーコード・所要時間だけ（鍵・本文・検索語を出さない）。
 - 単発操作の期限は 10 秒。エラー時に別の接続先へ送り直さない。自動再試行しない。
-- `save` は `type`（knowledge/work）・`content`・`headline`・`category`・`tags`・`scenes` が必須。分類は呼び出し元が決め、Runtime は検証だけ（分類の推定を書かない）。送る値は `scope:"project"`・`scope_id`＝解決した ID・`source:"agent:<agent>"`、ヘッダー `X-ISAC-Actor: agent:<agent>`。`key/supersedes/provisional/metadata` は送らない。
+- `save` は `type`（knowledge/work）・`content`・`headline`・`category`・`tags`・`scenes` が必須。分類は呼び出し元が決め、Runtime は検証だけ（分類の推定を書かない）。送る値は `scope:"project"`・`scope_id`＝解決した ID・`source:"agent:<agent>"`、ヘッダー `X-ISAC-Actor: agent:<agent>`。`key/supersedes/provisional` は送らず、呼び出し元の `metadata` も受け付けない。`metadata` は Runtime が `{"isac_origin":{"v":1,"agent":<agent>,"method":"explicit"}}` だけを生成して送る（IF-03）。`explicit` は明示的な保存操作の意味で、人による内容の承認を意味しない。
 - `report` とターン付き（`turn` を含む）の要求は `UNSUPPORTED`（終了 2）。偽の印や Claude のセッションを作らない。
 - 終了値: 0 成功／2 `INVALID_INPUT・CONFIG・UNSUPPORTED`／3 `AUTH・DENIED・NOT_FOUND`／4 `UNAVAILABLE・RATE_LIMITED`（`retryable:true`）／5 `CONFLICT・FILTER_FAILED・INVALID_RESPONSE・WRITE_UNKNOWN・INTERNAL`。
 - テストは一時 HOME と `tests/_isolate.sh`、接続先は `ISAC_TEST_URL` かスタブ。本人の設定・普段使いの記憶に触れない。
@@ -25,7 +25,7 @@
 
 ## Review Focus
 
-1. 標準入力が空・JSON が 2 件・先頭に BOM・1 MiB を超える → 応答 1 件で `INVALID_INPUT`（終了 2）、送信 0 回（Task 7 の `stdin-edge` テスト）。
+1. 標準入力が空・JSON が 2 件・1 MiB を超える → 応答 1 件で `INVALID_INPUT`（終了 2）、送信 0 回。先頭の BOM 1 つは除いて受理する（Task 7 の `stdin-edge` テスト）。
 2. サーバーやプロキシが 200 で HTML・JSON の欠けた応答を返す → read/find は `INVALID_RESPONSE`、save は `WRITE_UNKNOWN`。例外のスタックを出さない（Task 2 の `invalid-body` テスト）。
 3. `jq` が無いなどでマスクが動かない → `FILTER_FAILED` で送信 0 回。マスクしない本文を送らない（Task 5 の `filter-missing-jq` テスト）。
 4. `.isac.yaml` の `project_id` に引用符・CRLF・行末コメントがある → `resolve-project.sh` と同じ値を読み、検証に落ちれば `CONFIG`（Task 4 の `yaml-variants` テスト）。
@@ -137,10 +137,10 @@
 - Test: `packages/test/filter.test.ts`（偽のフィルターのスクリプトを `dist-test/` の下に書いて使う）
 
 **Interfaces:**
-- Produces: `maskText(text: string, opts: { filterPath: string; timeoutMs: number }): Promise<string>`。`bash <filterPath>` を `spawn` し、標準入力に `text` を渡して `{"filtered": string, "masking_error": boolean}` を読む。非 0 終了・JSON でない・`filtered` が文字列でない・`masking_error:true`・時間切れ → `IsacError("FILTER_FAILED")`。
+- Produces: `maskText(text: string, opts: { filterPath: string; timeoutMs: number }): Promise<string>`。`bash <filterPath>` を `spawn` し、標準入力に `text` を渡して `{"filtered": string, "masking_error": boolean}` を読む。非 0 終了・時間切れ・JSON でない・`filtered` が文字列でない・`masking_error` が無いか真偽値でない・`masking_error:true`・空白以外を含む入力が空か空白だけに変換された → `IsacError("FILTER_FAILED")`（IF-01）。
 - `filterPath` は呼び手が ISAC のソース（`packages/dist/cli.mjs` の実体から 2 つ上）を起点に `.claude/hooks/sensitive-filter.sh` の絶対パスで渡す（Task 7）。カレントディレクトリを使わない。
 
-- [ ] **Step 1: 失敗するテストを書く** — 本物の `sensitive-filter.sh` で `password=secret123` が隠れる、偽のフィルターで非 0 終了・`not json`・`masking_error:true` → `FILTER_FAILED`、`filter-missing-jq`: `PATH` から `jq` を外した環境で本物を呼ぶ → `FILTER_FAILED`（マスク前の文字列を返さない）。
+- [ ] **Step 1: 失敗するテストを書く** — 本物の `sensitive-filter.sh` で `password=secret123` が隠れる、偽のフィルターで非 0 終了・`not json`・`masking_error:true`・`masking_error` の欠落（`{"filtered":"x"}`）・`masking_error:"false"`（文字列）・`filtered:null`・`filtered:""`（入力は `abc`）・`filtered:"  "` → すべて `FILTER_FAILED`、時間切れ（`sleep 5` する偽物を `timeoutMs:200` で）→ `FILTER_FAILED`、`filter-missing-jq`: `PATH` から `jq` を外した環境で本物を呼ぶ → `FILTER_FAILED`（マスク前の文字列を返さない）。
 - [ ] **Step 2:** FAIL。 **Step 3:** 実装。 **Step 4:** PASS。 **Step 5:** コミット。
 
 ### Task 6: execute（find・read・save）
@@ -156,9 +156,9 @@
 操作ごと:
 - **find**: `query` をマスク → 長さを再検査 → `client.find`。404 → `UNSUPPORTED`。返った `scene` → `extra` の順に並べて ID が重なれば先に出た方を残す（IF-01）。合計 `LIMITS.findTotal`（100）を超えたら、`extra` を全件残し、残りの枠を `scene` の先頭から採り、`truncated:true`。
 - **read**: `client.read` → 返った `id` が要求と違えば `INVALID_RESPONSE`。スコープ: `project` は `scope_id === ctx.projectId`、`team` は `client.me()` の `team_id` と一致（team のときだけ `/me` を呼ぶ）、`global` は可、`provisional:true` と他のスコープは `DENIED`。外したときは本文を含めない。返す項目は `id,type,content,headline,revision,review_flag,deprecated`。
-- **save**: `ctx.projectSource !== "local"` か `!ctx.writable` → `CONFIG`。`content`・`headline` をマスクして長さを再検査（見出しはマスクで改行が入らないことも）→ `client.store({ type, content, headline, category, tags, scenes, scope:"project", scope_id: ctx.projectId, source: "agent:"+ctx.agent })`。`created !== true` → `INVALID_RESPONSE`。返すのは `id,created,revision,warnings`。
+- **save**: `ctx.projectSource !== "local"` か `!ctx.writable` → `CONFIG`。`content`・`headline` をマスクして長さを再検査（見出しはマスクで改行が入らないことも）→ `client.store({ type, content, headline, category, tags, scenes, scope:"project", scope_id: ctx.projectId, source: "agent:"+ctx.agent, metadata: { isac_origin: { v: 1, agent: ctx.agent, method: "explicit" } } })`。`created !== true` → `INVALID_RESPONSE`。返すのは `id,created,revision,warnings`。
 
-- [ ] **Step 1: 失敗するテストを書く** — `contract.test.ts`: `operations.json` の `schemaValid:true` で op が find/read/save の各ケースを、`verification.md` の対応どおりのスタブ（`read-denied` は別プロジェクトの記憶を 200、`read-not-found` は 404、`find-timeout` は期限切れ、`save-lost-response` は受け付けた後に切断）で `execute` に通し、`response` の `ok`・`op`・`data`（成功時）・`error.code`・`error.retryable` が例と一致すること、`response.schema.json` の形であること。`execute.test.ts`: 101 件で `truncated:true`・extra 全件、team の記憶で `/me` が 1 回・project では 0 回、provisional → `DENIED`、`global` のプロジェクトで save → `CONFIG` かつ送信 0 回、送った `/store` の本文に `key/supersedes/provisional/metadata` が無く `source:"agent:codex"`、どのケースでも `/usage/report` への要求が 0 回、マスクで見出しが 81 字になる → `INVALID_INPUT` で送信 0 回。
+- [ ] **Step 1: 失敗するテストを書く** — `contract.test.ts`: `operations.json` の**全件**を `validateRequest` → `execute` の順に通す（`validateRequest` が投げた `IsacError` は `{v:1,ok:false,error}` に変換して比べる）。`schemaValid:false` と、Schema では有効でも Runtime が拒否する `save-dup-tag-after-trim`・`save-tag-normalized-too-long` は、例の `error.code` で失敗し、スタブへの要求が 0 回。`report-local`・`report-overlap`・`report-closed` は Phase 1 では例の応答ではなく `UNSUPPORTED`（終了 2）・要求 0 回（Phase 3 で例どおりに切り替える）。そのほかの find/read/save の各ケースを、`verification.md` の対応どおりのスタブ（`read-denied` は別プロジェクトの記憶を 200、`read-not-found` は 404、`find-timeout` は期限切れ、`save-lost-response` は受け付けた後に切断）で `execute` に通し、`response` の `ok`・`op`・`data`（成功時）・`error.code`・`error.retryable` が例と一致すること、`response.schema.json` の形であること。`execute.test.ts`: 101 件で `truncated:true`・extra 全件、team の記憶で `/me` が 1 回・project では 0 回、provisional → `DENIED`、`global` のプロジェクトで save → `CONFIG` かつ送信 0 回、送った `/store` の本文に `key/supersedes/provisional` が無く、`source:"agent:codex"`・ヘッダー `X-ISAC-Actor: agent:codex`・`metadata` がちょうど `{isac_origin:{v:1,agent:"codex",method:"explicit"}}`（`deepStrictEqual`）、入力に `metadata` を足した save → `INVALID_INPUT`、どのケースでも `/usage/report` への要求が 0 回、マスクで見出しが 81 字になる → `INVALID_INPUT` で送信 0 回。
 - [ ] **Step 2:** FAIL。 **Step 3:** 実装。 **Step 4:** PASS。 **Step 5:** コミット。
 
 ### Task 7: CLI と `bin/isac memory`
@@ -174,9 +174,9 @@
 - `build.mjs`: esbuild で `dist/cli.mjs` を作り、`packages/{client,runtime,cli}/src/**`・`package-lock.json`・取り込む `memory-service/src/core/{constants,py,text_match}.ts` をパスの順に並べた SHA-256 を `define` で `__ISAC_BUILD_HASH__` に埋める。起動時に同じ計算をし、違えば `CONFIG`（メッセージ: `cd <ISAC>/packages && npm ci && npm run build`）。
 - `cmd_memory`（`bin/isac`）: `command -v node` が無い・major < 24・`${ISAC_SOURCE_DIR}/packages/dist/cli.mjs` が無い → 標準出力に `{"v":1,"ok":false,"error":{"code":"CONFIG","message":…,"retryable":false}}` を 1 行出して終了 2。あれば `exec node "${ISAC_SOURCE_DIR}/packages/dist/cli.mjs" "$@"`。
 
-`runCli` の流れ: 引数は `--json`（必須）と `--agent cli|claude-code|codex`（既定 `cli`）だけ。違えば `INVALID_INPUT`。標準入力を `LIMITS.stdinBytes` まで読み（超えたら読むのをやめて `INVALID_INPUT`）、先頭の BOM を除き、`JSON.parse` は 1 件だけ（2 件目や空は `INVALID_INPUT`）→ `validateRequest` → `resolveConfig` → `createClient({ deadline: now()+10000, actor: "agent:"+agent })` → `execute`。標準出力には `JSON.stringify(response)+"\n"` だけを書く。標準エラーには `isac memory <op> <code|ok> <ms>ms` の 1 行。
+`runCli` の流れ（標準入力の先頭の BOM 1 つは除いて受理）: 引数は `--json`（必須）と `--agent cli|claude-code|codex`（既定 `cli`）だけ。違えば `INVALID_INPUT`。標準入力を `LIMITS.stdinBytes` まで読み（超えたら読むのをやめて `INVALID_INPUT`）、先頭の BOM を除き、`JSON.parse` は 1 件だけ（2 件目や空は `INVALID_INPUT`）→ `validateRequest` → `resolveConfig` → `createClient({ deadline: now()+10000, actor: "agent:"+agent })` → `execute`。標準出力には `JSON.stringify(response)+"\n"` だけを書く。標準エラーには `isac memory <op> <code|ok> <ms>ms` の 1 行。
 
-- [ ] **Step 1: 失敗するテストを書く** — スタブサーバーに要求を記録させ、(a) 環境変数と `config.yaml` に別々のスタブの URL、サブディレクトリから実行 → 環境変数側にだけ要求があり、パスが `demo%2B%25E3` で 1 回だけエンコード、(b) `save-new` → `find` → `read` で ID・本文・revision が一致し、`/usage/report` は 0 回、(c) `stdin-edge`: 空・`{}{}`・BOM 付き（通る）・1 MiB + 1 バイト、(d) `--agent gemini` → `INVALID_INPUT`、(e) ビルドの後に `packages/runtime/src/limits.ts` の末尾に空行を足すと `CONFIG`（テストの後で戻す）、(f) 標準出力が 1 行の JSON だけ、(g) 403 の find → 終了 3、期限切れ → 終了 4。
+- [ ] **Step 1: 失敗するテストを書く** — スタブサーバーに要求を記録させ、(a) 環境変数と `config.yaml` に別々のスタブの URL、サブディレクトリから実行 → 環境変数側にだけ要求があり、パスが `demo%2B%25E3` で 1 回だけエンコード、(b) `save-new` → `find` → `read` で ID・本文・revision が一致し、`/usage/report` は 0 回、(c) `stdin-edge`: 空・`{}{}`・1 MiB + 1 バイト → `INVALID_INPUT`、先頭に BOM の付いた `find-one` → 成功、BOM が 2 つ → `INVALID_INPUT`、(d) `--agent gemini` → `INVALID_INPUT`、(e) ビルドの後に `packages/runtime/src/limits.ts` の末尾に空行を足すと `CONFIG`（テストの後で戻す）、(f) 標準出力が 1 行の JSON だけ、(g) 403 の find → 終了 3、期限切れ → 終了 4。
 - [ ] **Step 2:** `npm run build && npm test` → FAIL。
 - [ ] **Step 3:** `main.ts`・`build.mjs`・`bin/isac` を実装。
 - [ ] **Step 4:** `npm run build && npm test` → PASS。`bash -n bin/isac`。

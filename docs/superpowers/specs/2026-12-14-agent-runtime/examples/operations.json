@@ -227,6 +227,44 @@
     }
   },
   {
+    "name": "save-metadata",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "agent-runtime"
+        ],
+        "scenes": [
+          "test"
+        ],
+        "metadata": {
+          "isac_origin": {
+            "v": 1,
+            "agent": "codex",
+            "method": "explicit"
+          }
+        }
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "metadata は指定できません",
+        "retryable": false
+      }
+    },
+    "note": "metadata.isac_origin は Runtime が生成する。呼び出し元からの metadata は、isac_origin の形でも拒否する"
+  },
+  {
     "name": "save-no-tags",
     "schemaValid": false,
     "request": {

@@ -19,11 +19,12 @@
 
 | 経路 | source | agent / method | 扱い |
 |---|---|---|---|
-| 単発 CLI | `agent:cli`、`agent:claude-code`、`agent:codex` | 起動元 / `explicit` | 保存操作の出所。内容の決定者・真偽を表さない |
+| 単発 CLI | `agent:cli`、`agent:claude-code`、`agent:codex` | 起動元 / `explicit` | 保存操作の出所。内容の決定者・真偽を表さない。`metadata.isac_origin` は Runtime が生成し、呼び出し元からの `metadata` は受け付けない |
 | MCP | `agent:mcp` | `mcp` / `explicit` | ホストの自己申告を本人確認に使わない |
 | 自動要約 | `auto-summary` を維持 | 会話のホスト / `auto-summary` | 要約に使ったモデルと会話したホストを区別 |
 | 既存 Hook・過去の記録 | 変更しない | 不明は不明 | 推測で埋めない |
 
+- `method:"explicit"` は「呼び出し元が保存の操作を明示的に行った」ことだけを表す（2026-12-14 確定）。人がその内容を確かめた・承認したことは意味しない。決定（`decision`）や人の承認として扱わない。
 - `created_by` は API が認証した主体。`X-ISAC-Actor` は監査上の補足で、自動要約では従来どおり `auto-summary`。利用者 ID や決定の承認をモデルに生成させない。人が決めたことを表す操作は既存の明示フローに限る。
 - `metadata` 全体は UTF-8 JSON で 2,048 バイトまで。既存データの一括移行は不要。既存の key を更新すると metadata が置換されるため、追記だけを目的に過去の記憶を上書きしない。
 - [is_ai_written](../../../../../.claude/hooks/auto-summary-worker.py) は `auto-summary` と `hook:` で始まるものを自動整理の対象とする。`agent:` は自動置換の対象に加えない。モデルが自己申告した属性で分類を広げない。
