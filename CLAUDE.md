@@ -223,6 +223,11 @@ export ISAC_NO_CACHE=1
 - 本文・タグを書く所は、検索用の列（`derivedColumns`）も必ず一緒に書く
 - スキーマの変更は、`memory-service/migrations/` に新しい番号のファイルを足す（当てた後のファイルは書き換えない）
 
+### TypeScript（`packages/`）
+
+- `strict` で型検査を通す。`cd packages && npm ci && npm run build && npm test` で、ビルド（`dist/cli.mjs`）・型検査（`tsc --noEmit`）・テスト（`node --test`）をまとめて流す（Node 24 以上）
+- 依存とロックファイルは `packages/` の中で閉じる（`memory-service/` のファイルは import して取り込むだけ）
+
 ### Bash
 
 - `set -e` でエラー時に停止
@@ -594,6 +599,9 @@ bash tests/run_all_tests.sh --unit-only
 
 # Cloudflare 版（Cloudflare のローカル実行環境 workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要。アカウントは不要）
 bash tests/run_all_tests.sh --worker-only
+
+# CLI のテストのみ（tests/test_cli.sh。packages/ の npm ci・build・test と isac memory の確認を含むので Node 24 以上が要る。無い・古いときは SKIP ではなく失敗）
+bash tests/run_all_tests.sh --cli-only
 
 # Workflow スクリプトのスタブ実走テストのみ（node 必要・LLM も Docker も不要）
 bash tests/run_all_tests.sh --workflows-only
