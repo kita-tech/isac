@@ -32,6 +32,22 @@ Codex の実行環境によって、Memory Service に届くかが違う（Astra
 | Astra の対話セッション | HTTP 200・healthy |
 | `codex sandbox` の既定 | 名前解決に失敗（curl の終了 6） |
 | `codex sandbox -c sandbox_workspace_write.network_access=true` | 同じく終了 6（✅ 2026-12-14 Claude が確認。従来の設定の指定だけでは `codex sandbox` で通らない） |
+| `codex sandbox -P <名前付きの権限プロファイル>`（下の設定） | 手元の HTTP のスタブ（127.0.0.1）・テスト用の Docker 版（127.0.0.1）・接続先が https の Memory Service の `/health` が、すべて HTTP 200（✅ 2026-12-14） |
+| 権限プロファイルで `network` の節が無い | 終了 7（接続できない。✅ 同日） |
+
+**確かめた設定**（✅ Codex CLI 0.177.4、Linux。使い捨ての `CODEX_HOME`（`/tmp` の外。`/tmp` の下だと `codex sandbox` が補助の実行ファイルを作れず失敗する）の `config.toml` に書き、`codex sandbox -P isac -- curl -s -o /dev/null -w '%{http_code}' <URL>/health` で確かめた。読み取りだけの GET）:
+
+```toml
+[permissions.isac]
+[permissions.isac.filesystem]
+":root" = "read"
+[permissions.isac.network]
+enabled = true
+```
+
+- この 4 項目だけで、上の 3 つの接続先が 200 になった。`mode = "full"`・`allow_local_binding = true`・`[permissions.isac.network.domains]` の許可は、127.0.0.1 では足さなくても 200 だった（足しても 200）。接続先が https の Memory Service も、ドメインの許可なしで 200 だった。
+- ⚠️ 未検証: 書き込み（`POST /store` など）、`filesystem` を `:root = "read"` より絞った設定、ドメインを絞ったときの動き、通常の `codex`（`codex sandbox` 以外）で `default_permissions` を使う場合、Codex の別の版・macOS・Windows。
+- 従来の設定（`-c sandbox_workspace_write.network_access=true`）は上の表のとおり通らなかった。同じ版で、既定の `codex sandbox` は、127.0.0.1 でも終了 7 だった（名前解決の終了 6 は、ホスト名を指したときの結果）。
 
 - `isac init` は `~/.codex/config.toml` を書き換えない。ホストの権限の管理は、各ホストと利用者に委ねる。
 - `isac init --agent codex` は、接続に要る設定のしかたを案内する。従来の sandbox の設定と、新しい権限のプロファイル（`--permission-profile`）の違いを踏まえ、実機で HTTP 200 を確かめた方法だけを書く（確かめられなかった方法は名前を挙げず、Codex の文書を見るよう案内する）。
