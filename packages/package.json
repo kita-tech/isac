@@ -8,7 +8,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "npm run -s build && npm run -s typecheck && esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --out-extension:.js=.mjs --log-level=warning && node --test --test-reporter=tap \"dist-test/*.test.mjs\""
+    "test": "npm run -s build && npm run -s typecheck && esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=dist-test --loader:.md=text --out-extension:.js=.mjs --log-level=warning && node --test --test-reporter=tap \"dist-test/*.test.mjs\""
   },
   "devDependencies": {
     "@types/node": "^24",

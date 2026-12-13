@@ -1,0 +1,75 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { computeBuildHash, buildHashFiles } from "../cli/src/buildhash";
+
+const OPS = "docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json";
+const FILES = [
+  "packages/package-lock.json",
+  "packages/package.json",
+  "packages/scripts/build.mjs",
+  "packages/tsconfig.json",
+  "memory-service/src/core/constants.ts",
+  "memory-service/src/core/py.ts",
+  "memory-service/src/core/text_match.ts",
+  OPS,
+  "packages/client/src/a.ts",
+  "packages/runtime/src/a.ts",
+  "packages/cli/src/a.ts",
+  "packages/init/src/x.ts",
+  "templates/agents/memory-common.md",
+];
+
+function tree(): string {
+  const d = mkdtempSync(join(tmpdir(), "isac-bh-"));
+  for (const f of FILES) {
+    mkdirSync(join(d, f, ".."), { recursive: true });
+    writeFileSync(join(d, f), "x");
+  }
+  return d;
+}
+
+test("対象のファイルを 1 バイト変えるとハッシュが変わる", () => {
+  const d = tree();
+  try {
+    const base = computeBuildHash(d);
+    assert.ok(base);
+    for (const f of ["templates/agents/memory-common.md", "packages/init/src/x.ts", OPS]) {
+      appendFileSync(join(d, f), "y");
+      const h = computeBuildHash(d);
+      assert.ok(h && h !== base, f);
+      writeFileSync(join(d, f), "x");
+      assert.equal(computeBuildHash(d), base, `${f} を戻すと元の値`);
+    }
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("templates/agents の .txt と下の階層の .md", () => {
+  const d = tree();
+  try {
+    const base = computeBuildHash(d);
+    writeFileSync(join(d, "templates/agents/note.txt"), "z");
+    assert.equal(computeBuildHash(d), base);
+    assert.ok(!buildHashFiles(d).includes("templates/agents/note.txt"));
+    mkdirSync(join(d, "templates/agents/sub"));
+    writeFileSync(join(d, "templates/agents/sub/n.md"), "z");
+    assert.ok(buildHashFiles(d).includes("templates/agents/sub/n.md"));
+    assert.notEqual(computeBuildHash(d), base);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("対象が欠けていれば null", () => {
+  const d = tree();
+  try {
+    rmSync(join(d, OPS));
+    assert.equal(computeBuildHash(d), null);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});

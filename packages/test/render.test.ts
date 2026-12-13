@@ -1,0 +1,73 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { MEMORY_SCENES, MEMORY_CATEGORIES } from "../../memory-service/src/core/constants";
+import { renderBlock, blockBodyHash, MARK_START, MARK_END, type Sep } from "../init/src/render";
+
+const OPS = new URL("../../docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json", import.meta.url);
+const ops: Array<{ name: string; request: unknown }> = JSON.parse(readFileSync(fileURLToPath(OPS), "utf8"));
+const SEPS: Sep[] = ["created", "empty", "eol", "noeol"];
+
+test("両端の印・ハッシュの行・sep", () => {
+  for (const sep of SEPS) {
+    const lines = renderBlock("codex", sep).split("\n");
+    assert.equal(lines[0], MARK_START);
+    assert.equal(lines[lines.length - 1], MARK_END);
+    const m = /^<!-- isac:memory:hash sha256:([0-9a-f]{64}) sep:(\w+) -->$/.exec(lines[1]);
+    assert.ok(m, `ハッシュの行の形: ${lines[1]}`);
+    assert.equal(m[2], sep);
+    assert.equal(m[1], blockBodyHash(lines.slice(2, -1), sep));
+  }
+});
+
+test("sep を変えるとハッシュが変わる", () => {
+  assert.notEqual(blockBodyHash(["a"], "eol"), blockBodyHash(["a"], "noeol"));
+  assert.notEqual(blockBodyHash(["a"], "eol"), blockBodyHash(["b"], "eol"));
+});
+
+test("場面と分類の一覧がすべて入る", () => {
+  const b = renderBlock("codex", "created");
+  for (const s of MEMORY_SCENES) assert.ok(b.includes(s), `場面 ${s}`);
+  for (const c of MEMORY_CATEGORIES) assert.ok(b.includes(c), `分類 ${c}`);
+  assert.ok(!b.includes("{{"), "差し込み漏れ");
+});
+
+test("operations.json の要求がそのまま入る", () => {
+  const b = renderBlock("codex", "created");
+  for (const name of ["save-new", "find-one", "read-review"]) {
+    const c = ops.find((x) => x.name === name);
+    assert.ok(c, name);
+    assert.ok(b.includes(JSON.stringify(c.request)), name);
+  }
+});
+
+test("呼び方が入り、前提にしない物が入らない", () => {
+  const b = renderBlock("codex", "created");
+  assert.ok(b.includes("isac memory --json --agent codex"));
+  for (const bad of ["isac-memory-report", "--turn", "/isac-", "http://", "https://", "/home/", "昇格", "escalat"]) {
+    assert.ok(!b.includes(bad), `含まれてはいけない: ${bad}`);
+  }
+});
+
+test("固定の 3 つの規則の文", () => {
+  const b = renderBlock("codex", "created");
+  assert.ok(b.includes("接続できなければ、記憶を使わずに作業を続ける。"));
+  assert.ok(b.includes("保存できなかったら、利用者に伝える。"));
+  assert.ok(b.includes("`WRITE_UNKNOWN` は保存されたかを確かめるまで送り直さない。"));
+});
+
+test("接続の案内は確かめた内容だけ", () => {
+  const b = renderBlock("codex", "created");
+  assert.ok(b.includes("自動では変えない"));
+  assert.ok(b.includes('":root" = "read"'));
+  assert.ok(b.includes("enabled = true"));
+  assert.ok(b.includes("codex sandbox -P"));
+  assert.ok(b.includes("0.177.4"));
+});
+
+test("同じ入力は同じ文字列・改行は \\n だけ", () => {
+  assert.equal(renderBlock("codex", "eol"), renderBlock("codex", "eol"));
+  assert.ok(!renderBlock("codex", "eol").includes("\r"));
+  assert.ok(!renderBlock("codex", "eol").endsWith("\n"));
+});
