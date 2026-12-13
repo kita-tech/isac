@@ -38,7 +38,7 @@ print(len(cases), "cases passed")
 PY
 ```
 
-これは例の整合性の検査。機能が実装されたら、同じ要求を実際の CLI に渡して確かめる。`find-one / find-empty / read-review` は対応するスタブ応答、`read-denied` は 403、`find-timeout` は期限超過、`save-lost-response` は保存後の切断。`report-local / report-overlap` は m1 を提示した未確定ターン、`report-closed` は確定後のターンで実施する。
+これは例の整合性の検査。機能が実装されたら、同じ要求を実際の CLI に渡して確かめる。`find-one / find-empty / read-review` は対応するスタブ応答、`read-denied` は別プロジェクトの記憶を返す 200（クライアント側のスコープ判定で `DENIED`）、`read-not-found` は 404、`find-timeout` は期限超過、`save-lost-response` は保存後の切断。`report-local / report-overlap` は m1 を提示した未確定ターン、`report-closed` は確定後のターンで実施する。
 
 ## イベント列の読み方
 

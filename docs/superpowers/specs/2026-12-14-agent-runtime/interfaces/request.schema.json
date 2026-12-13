@@ -20,6 +20,31 @@
         "operate"
       ]
     },
+    "category": {
+      "enum": [
+        "backend",
+        "frontend",
+        "infra",
+        "security",
+        "database",
+        "api",
+        "ui",
+        "test",
+        "docs",
+        "architecture",
+        "github",
+        "tooling",
+        "process",
+        "operations",
+        "other"
+      ]
+    },
+    "tag": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50,
+      "pattern": "\\S"
+    },
     "find": {
       "type": "object",
       "properties": {
@@ -96,12 +121,26 @@
           "minItems": 0,
           "maxItems": 7,
           "uniqueItems": true
+        },
+        "category": {
+          "$ref": "#/$defs/category"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tag"
+          },
+          "minItems": 1,
+          "maxItems": 10,
+          "uniqueItems": true
         }
       },
       "required": [
         "type",
         "content",
         "headline",
+        "category",
+        "tags",
         "scenes"
       ],
       "additionalProperties": false

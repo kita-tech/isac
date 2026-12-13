@@ -12,7 +12,7 @@
 |---|---|---|
 | `memory_find` | 常時 | `scenes, query, extra?` → find。返した ID を接続中だけ記録 |
 | `memory_read` | 常時 | `id` → read。直前までの find でこの接続に返した ID だけを許可 |
-| `memory_store` | 起動時 `--allow-store` を選び、ホスト側で個々の保存を利用者が確認できる場合のみ | `type, content, headline, scenes` → save。明示した project 内への新規追加だけ |
+| `memory_store` | 起動時 `--allow-store` を選び、ホスト側で個々の保存を利用者が確認できる場合のみ | `type, content, headline, category, tags, scenes` → save（`category`・`tags` は必須。ホストの AI が選ぶ）。明示した project 内への新規追加だけ |
 
 - `memory_report` はセッションとターンを確実に関連付けられるホストへの後続課題。更新・廃止・管理系のツールもこの段階では登録しない。ホストが CLI を併用しても同じ保存処理を二重に呼ばない。
 - Adapter の識別子は `mcp`。実際にどのモデルが使ったかは不明とし、引数で名前を指定させない。クライアントの入力から URL、鍵、project、任意のセッションを受けない。接続終了時に ID を破棄する。
