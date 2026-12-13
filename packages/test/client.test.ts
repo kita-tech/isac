@@ -1,0 +1,179 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createClient, type StoreBody } from "../client/src/client";
+import { IsacError, exitCodeOf } from "../client/src/errors";
+
+type Call = { url: string; init: RequestInit };
+function mk(
+  handler: (url: string, init: RequestInit) => Response | Promise<Response>,
+  o: { apiKey?: string | null; deadline?: number } = {},
+) {
+  const calls: Call[] = [];
+  const fetchFn = (async (url: any, init: any) => {
+    calls.push({ url: String(url), init });
+    return handler(String(url), init);
+  }) as typeof fetch;
+  const client = createClient({
+    baseUrl: "http://x.test",
+    apiKey: o.apiKey ?? null,
+    fetch: fetchFn,
+    deadline: o.deadline ?? Date.now() + 10000,
+    now: Date.now,
+    actor: "agent:codex",
+  });
+  return { client, calls };
+}
+const json = (b: unknown, status = 200) =>
+  new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+const hit = { id: "a", headline: "h", review_flag: null, scenes: ["build"], extra_field: 1 };
+const storeBody: StoreBody = {
+  type: "knowledge", content: "c", headline: "h", category: "other", tags: ["t"], scenes: ["build"],
+  scope: "project", scope_id: "p", source: "agent:codex",
+  metadata: { isac_origin: { v: 1, agent: "codex", method: "explicit" } },
+};
+async function code(p: Promise<unknown>): Promise<string> {
+  try { await p; } catch (e) { assert.ok(e instanceof IsacError, String(e)); return (e as IsacError).code; }
+  return "OK";
+}
+function netErr(c: string) {
+  return Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("x"), { code: c }) });
+}
+
+test("URL はパスごとに 1 回だけエンコードされる", async () => {
+  const { client, calls } = mk(() => json({ scene: [], extra: [] }));
+  await client.find("demo+あ", { scenes: ["build"], query: "q", extra: 1 });
+  assert.equal(calls[0].url, "http://x.test/context/demo%2B%E3%81%82/find");
+  const m = mk(() => json({ scene: [], extra: [] }));
+  await m.client.find("demo+%E3", { scenes: [], query: "q", extra: 0 });
+  assert.equal(m.calls[0].url, "http://x.test/context/demo%2B%25E3/find");
+  assert.equal(m.calls[0].init.method, "POST");
+});
+
+test("鍵なしならヘッダー無し、鍵ありなら X-API-Key", async () => {
+  const a = mk(() => json({ user_id: "u", team_id: null }));
+  await a.client.me();
+  assert.equal(new Headers(a.calls[0].init.headers).has("x-api-key"), false);
+  const b = mk(() => json({ user_id: "u", team_id: null }), { apiKey: "k1" });
+  await b.client.me();
+  assert.equal(new Headers(b.calls[0].init.headers).get("x-api-key"), "k1");
+  assert.equal(new Headers(b.calls[0].init.headers).has("x-isac-actor"), false);
+});
+
+test("store は X-ISAC-Actor を付け、POST /store に JSON を送る", async () => {
+  const { client, calls } = mk(() => json({ id: "i", created: true, revision: 1, warnings: [], z: 1 }));
+  const r = await client.store(storeBody);
+  assert.deepEqual(r, { id: "i", created: true, revision: 1, warnings: [] });
+  assert.equal(calls[0].url, "http://x.test/store");
+  assert.equal(new Headers(calls[0].init.headers).get("x-isac-actor"), "agent:codex");
+  assert.deepEqual(JSON.parse(calls[0].init.body as string), storeBody);
+});
+
+test("read は GET /memory/{id}（turn なし）", async () => {
+  const { client, calls } = mk(() => json({}));
+  await code(client.read("a/b"));
+  assert.equal(calls[0].url, "http://x.test/memory/a%2Fb");
+  assert.equal(calls[0].init.method, "GET");
+});
+
+test("HTTP ステータスの変換（読み取り）", async () => {
+  const table: Array<[number, string]> = [
+    [401, "AUTH"], [403, "DENIED"], [404, "NOT_FOUND"], [409, "CONFLICT"], [429, "RATE_LIMITED"],
+    [422, "INVALID_INPUT"], [400, "INVALID_INPUT"], [413, "INVALID_INPUT"], [500, "UNAVAILABLE"], [503, "UNAVAILABLE"],
+  ];
+  for (const [s, c] of table) {
+    const { client } = mk(() => json({ detail: "secret-body" }, s));
+    assert.equal(await code(client.read("a")), c, String(s));
+  }
+});
+
+test("HTTP ステータスの変換（書き込み）", async () => {
+  const table: Array<[number, string]> = [
+    [401, "AUTH"], [403, "DENIED"], [404, "NOT_FOUND"], [409, "CONFLICT"], [429, "RATE_LIMITED"],
+    [422, "INVALID_INPUT"], [500, "WRITE_UNKNOWN"], [502, "WRITE_UNKNOWN"],
+  ];
+  for (const [s, c] of table) {
+    const { client } = mk(() => json({ detail: "x" }, s));
+    assert.equal(await code(client.store(storeBody)), c, String(s));
+  }
+});
+
+test("接続前の失敗は read/store ともに UNAVAILABLE、その他の通信失敗は read=UNAVAILABLE/store=WRITE_UNKNOWN", async () => {
+  for (const c of ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]) {
+    const { client } = mk(() => { throw netErr(c); });
+    assert.equal(await code(client.me()), "UNAVAILABLE", c);
+    assert.equal(await code(client.store(storeBody)), "UNAVAILABLE", c);
+  }
+  const direct = mk(() => { throw Object.assign(new Error("e"), { code: "ECONNREFUSED" }); });
+  assert.equal(await code(direct.client.store(storeBody)), "UNAVAILABLE");
+  const other = mk(() => { throw netErr("ECONNRESET"); });
+  assert.equal(await code(other.client.me()), "UNAVAILABLE");
+  assert.equal(await code(other.client.store(storeBody)), "WRITE_UNKNOWN");
+});
+
+test("invalid-body: 200 で HTML・欠けた JSON", async () => {
+  const html = () => new Response("<html>oops</html>", { status: 200 });
+  assert.equal(await code(mk(html).client.read("a")), "INVALID_RESPONSE");
+  assert.equal(await code(mk(html).client.find("p", { scenes: [], query: "q", extra: 0 })), "INVALID_RESPONSE");
+  assert.equal(await code(mk(html).client.me()), "INVALID_RESPONSE");
+  assert.equal(await code(mk(html).client.store(storeBody)), "WRITE_UNKNOWN");
+  assert.equal(await code(mk(() => json({ id: "i", created: true, revision: 0, warnings: [] })).client.store(storeBody)), "WRITE_UNKNOWN");
+  assert.equal(await code(mk(() => json({ id: "i", created: true, revision: 1.5, warnings: [] })).client.store(storeBody)), "WRITE_UNKNOWN");
+  assert.equal(await code(mk(() => json({ created: true, revision: 1, warnings: [] })).client.store(storeBody)), "WRITE_UNKNOWN");
+  assert.equal(await code(mk(() => json({ scene: [] })).client.find("p", { scenes: [], query: "q", extra: 0 })), "INVALID_RESPONSE");
+  assert.equal(await code(mk(() => json({ scene: [{ id: 1 }], extra: [] })).client.find("p", { scenes: [], query: "q", extra: 0 })), "INVALID_RESPONSE");
+  assert.equal(await code(mk(() => json({ id: "a" })).client.read("a")), "INVALID_RESPONSE");
+  assert.equal(await code(mk(() => json({ user_id: 3 })).client.me()), "INVALID_RESPONSE");
+  assert.equal(await code(mk(() => json(null)).client.read("a")), "INVALID_RESPONSE");
+});
+
+test("期限切れ: fetch に AbortSignal が渡り、読み取り=UNAVAILABLE・書き込み=WRITE_UNKNOWN", async () => {
+  const hang = (_u: string, init: RequestInit) =>
+    new Promise<Response>((_res, rej) => {
+      init.signal!.addEventListener("abort", () => rej(init.signal!.reason));
+    });
+  const r = mk(hang, { deadline: Date.now() + 30 });
+  assert.equal(await code(r.client.me()), "UNAVAILABLE");
+  assert.ok(r.calls[0].init.signal instanceof AbortSignal);
+  const w = mk(hang, { deadline: Date.now() + 30 });
+  assert.equal(await code(w.client.store(storeBody)), "WRITE_UNKNOWN");
+});
+
+test("期限が過ぎていれば fetch を呼ばない（読み取り・書き込みとも UNAVAILABLE）", async () => {
+  const a = mk(() => json({}), { deadline: Date.now() - 1 });
+  assert.equal(await code(a.client.me()), "UNAVAILABLE");
+  assert.equal(await code(a.client.store(storeBody)), "UNAVAILABLE");
+  assert.equal(a.calls.length, 0);
+});
+
+test("余分な項目は結果に残らない", async () => {
+  const row = {
+    id: "a", scope: "project", scope_id: "p", type: "knowledge", content: "c", headline: "h", revision: 2,
+    review_flag: null, deprecated: false, provisional: false, owner: "x", metadata: {}, tags: ["t"],
+  };
+  const f = await mk(() => json({ scene: [hit], extra: [hit], other: 1 })).client.find("p", { scenes: [], query: "q", extra: 0 });
+  assert.deepEqual(f, { scene: [{ id: "a", headline: "h", review_flag: null, scenes: ["build"] }], extra: [{ id: "a", headline: "h", review_flag: null, scenes: ["build"] }] });
+  const r = await mk(() => json(row)).client.read("a");
+  assert.deepEqual(Object.keys(r).sort(), ["content", "deprecated", "headline", "id", "provisional", "review_flag", "revision", "scope", "scope_id", "type"]);
+  const m = await mk(() => json({ user_id: "u", team_id: "t", more: 1 })).client.me();
+  assert.deepEqual(m, { user_id: "u", team_id: "t" });
+});
+
+test("エラーメッセージに本文・鍵・クエリを含めない", async () => {
+  const { client } = mk(() => json({ detail: "SECRET-BODY" }, 500), { apiKey: "KEY123" });
+  try { await client.find("p", { scenes: [], query: "SEARCHWORD", extra: 0 }); assert.fail(); } catch (e) {
+    const m = (e as Error).message;
+    assert.ok(!m.includes("SECRET-BODY") && !m.includes("KEY123") && !m.includes("SEARCHWORD"));
+  }
+});
+
+test("IsacError.retryable と exitCodeOf", () => {
+  assert.equal(new IsacError("UNAVAILABLE", "x").retryable, true);
+  assert.equal(new IsacError("RATE_LIMITED", "x").retryable, true);
+  assert.equal(new IsacError("WRITE_UNKNOWN", "x").retryable, false);
+  assert.equal(new IsacError("AUTH", "x").retryable, false);
+  const m: Record<string, number> = {
+    INVALID_INPUT: 2, CONFIG: 2, UNSUPPORTED: 2, AUTH: 3, DENIED: 3, NOT_FOUND: 3,
+    UNAVAILABLE: 4, RATE_LIMITED: 4, CONFLICT: 5, FILTER_FAILED: 5, INVALID_RESPONSE: 5, WRITE_UNKNOWN: 5, INTERNAL: 5,
+  };
+  for (const [c, n] of Object.entries(m)) assert.equal(exitCodeOf(c as any), n, c);
+});
