@@ -1,5 +1,6 @@
 // 生成物のハッシュ。scripts/build.mjs（ビルド時に埋める）と CLI（起動時に確かめる）が同じこの関数を使う。
 // 対象: packages/{client,runtime,cli}/src の *.ts すべて・packages/package-lock.json・
+// packages/package.json・packages/tsconfig.json・packages/scripts/build.mjs・
 // 取り込む memory-service/src/core/{constants,py,text_match}.ts。
 // ISAC のソースからの相対パス（/ 区切り）の順に並べ、各ファイルの「パス + NUL + 中身」を SHA-256 に流す。
 import { createHash } from "node:crypto";
@@ -9,6 +10,9 @@ import { join } from "node:path";
 const SRC_DIRS = ["packages/client/src", "packages/runtime/src", "packages/cli/src"];
 const FIXED = [
   "packages/package-lock.json",
+  "packages/package.json",
+  "packages/scripts/build.mjs",
+  "packages/tsconfig.json",
   "memory-service/src/core/constants.ts",
   "memory-service/src/core/py.ts",
   "memory-service/src/core/text_match.ts",

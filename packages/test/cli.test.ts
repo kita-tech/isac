@@ -11,7 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import { checkResponse } from "./schema-check";
-import { computeBuildHash } from "../cli/src/buildhash";
+import { buildHashFiles, computeBuildHash } from "../cli/src/buildhash";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ISAC = resolve(PKG, "..");
@@ -275,10 +275,56 @@ test("(e) ビルドの後にソースが変わると CONFIG で再ビルドを�
   }
 });
 
+test("(e2) 生成物が古いときは、入力が不正でも INVALID_INPUT ではなく CONFIG で再ビルドを案内する（入力の検査より先に確かめる）", async () => {
+  const s = await stub(findOneStub);
+  const target = join(PKG, "runtime", "src", "limits.ts");
+  const orig = readFileSync(target);
+  try {
+    const ws = workspace();
+    appendFileSync(target, "\n");
+    // v が 2・知らない op: 生成物が新しければ INVALID_INPUT になる要求
+    const r = await run({ ...ws, url: s.url, cwd: ws.proj, stdin: JSON.stringify({ v: 2, op: "find", input: {} }) });
+    const res = expectError(r, "CONFIG", 2);
+    assert.ok(res.error.message.includes("npm run build"), res.error.message);
+    assert.equal(s.reqs.length, 0);
+  } finally {
+    writeFileSync(target, orig);
+    await s.close();
+  }
+  // 戻した後は同じ要求が INVALID_INPUT（生成物は新しい）
+  const ws = workspace();
+  expectError(await run({ ...ws, cwd: ws.proj, stdin: JSON.stringify({ v: 2, op: "find", input: {} }) }), "INVALID_INPUT", 2);
+});
+
+test("接続先の URL が不正（スキーム無し・利用者名とパスワード入り）は CONFIG で終了 2、送信 0 回、URL を出さない", async () => {
+  const s = await stub(findOneStub);
+  try {
+    const ws = workspace();
+    const port = new URL(s.url).port;
+    for (const url of [`127.0.0.1:${port}`, `http://u:p@127.0.0.1:${port}/`]) {
+      for (const stdin of [FIND_ONE, SAVE_NEW]) {
+        const r = await run({ ...ws, url, cwd: ws.proj, stdin: JSON.stringify(stdin) });
+        const res = expectError(r, "CONFIG", 2);
+        assert.equal(res.error.retryable, false);
+        assert.ok(!r.stdout.includes("127.0.0.1") && !r.stderr.includes("127.0.0.1"), r.stdout);
+        assert.ok(!r.stdout.includes("u:p"), r.stdout);
+      }
+    }
+    assert.equal(s.reqs.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
 test("computeBuildHash: 対象のファイルが欠けていれば null、そろっていれば 64 桁の 16 進", () => {
   assert.equal(computeBuildHash(mkdtempSync(join(TMP, "empty-"))), null);
   const h = computeBuildHash(ISAC);
   assert.match(h ?? "", /^[0-9a-f]{64}$/);
+  const files = buildHashFiles(ISAC);
+  for (const f of ["packages/package-lock.json", "packages/package.json", "packages/scripts/build.mjs", "packages/tsconfig.json", "packages/cli/src/main.ts"]) {
+    assert.ok(files.includes(f), f);
+  }
+  assert.deepEqual([...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), files, "パスの順に並ぶ");
 });
 
 test("(g) 403 の find は終了 3（DENIED）、期限切れは終了 4（UNAVAILABLE・retryable）", async () => {

@@ -88,12 +88,51 @@ test("default_project: global; .isac.yaml without project_id falls to it", () =>
 
 test("no project anywhere -> CONFIG; messages carry no values", () => {
   assert.equal(code(() => resolveConfig(env(), "/w", mkfs({}))), "CONFIG");
-  try {
-    resolveConfig(env({ MEMORY_SERVICE_URL: "http://secret" }), "/w", mkfs(proj("project_id: a/b")));
-  } catch (e) {
-    assert.ok(!(e as Error).message.includes("a/b"));
-    assert.ok(!(e as Error).message.includes("secret"));
+  assert.throws(
+    () => resolveConfig(env({ MEMORY_SERVICE_URL: "http://secret" }), "/w", mkfs(proj("project_id: a/b"))),
+    (e: unknown) => {
+      assert.ok(e instanceof IsacError);
+      assert.equal(e.code, "CONFIG");
+      assert.ok(!e.message.includes("a/b"));
+      assert.ok(!e.message.includes("secret"));
+      return true;
+    },
+  );
+});
+
+test("URL: no scheme / credentials / unparsable / non-http scheme -> CONFIG without the URL in the message", () => {
+  const fs = mkfs(proj("project_id: demo"));
+  for (const url of [
+    "localhost:8100",
+    "127.0.0.1:8100",
+    "http://u:p@host:8100/",
+    "https://user@host",
+    "http://:pw@host",
+    "http://exa mple",
+    "http://[::1",
+    "not a url",
+    "ftp://host",
+    "file:///etc/passwd",
+  ]) {
+    assert.throws(
+      () => resolveConfig(env({ MEMORY_SERVICE_URL: url }), "/w", fs),
+      (e: unknown) => {
+        assert.ok(e instanceof IsacError, url);
+        assert.equal(e.code, "CONFIG", url);
+        for (const part of ["localhost", "127.0.0.1", "host", "u:p", "user", "pw", "exa", "passwd"]) {
+          assert.ok(!e.message.includes(part), `${url}: ${e.message}`);
+        }
+        return true;
+      },
+      url,
+    );
   }
+  // config.yaml からの値も同じ検査
+  const f2 = mkfs({ [CFG]: "memory_service_url: http://k:s@cfg\n", ...proj("project_id: demo") });
+  assert.equal(code(() => resolveConfig(env(), "/w", f2)), "CONFIG");
+  // 受理する形
+  assert.equal(resolveConfig(env({ MEMORY_SERVICE_URL: "https://h.example/base/" }), "/w", fs).baseUrl, "https://h.example/base");
+  assert.equal(resolveConfig(env({ MEMORY_SERVICE_URL: "HTTP://H:8100" }), "/w", fs).baseUrl, "HTTP://H:8100");
 });
 
 test("no HOME and no ISAC_GLOBAL_DIR -> CONFIG", () => {

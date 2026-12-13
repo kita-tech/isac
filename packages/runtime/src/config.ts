@@ -43,6 +43,17 @@ export function validateProjectId(id: string): boolean {
   return true;
 }
 
+/** 送る前に確かめる接続先の形: 解釈でき、http: か https: で、利用者名・パスワードを含まない。 */
+function isUsableUrl(url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return (u.protocol === "http:" || u.protocol === "https:") && u.username === "" && u.password === "";
+}
+
 function findIsacYaml(cwd: string, fs: ConfigFs): string | null {
   const root = parse(cwd).root;
   let dir = cwd;
@@ -71,6 +82,7 @@ export function resolveConfig(
   url = url || "http://localhost:8100";
   while (url.endsWith("/")) url = url.slice(0, -1);
   url = url || "http://localhost:8100";
+  if (!isUsableUrl(url)) fail("接続先の URL が不正です。http:// か https:// で始め、利用者名・パスワードを含めないでください");
 
   let key = env.ISAC_MEMORY_API_KEY || "";
   if (!key) key = noQuotes(lineValue(cfg, "memory_api_key", true) ?? "");

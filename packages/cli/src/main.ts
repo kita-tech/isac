@@ -115,14 +115,16 @@ export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
     }
     const rawOp = (raw as { op?: unknown } | null)?.op;
     if (typeof rawOp === "string" && OPS.includes(rawOp)) op = rawOp;
-    const request = validateRequest(raw);
 
+    // 入力の検査より先に生成物を確かめる（古い生成物の古い規則で INVALID_INPUT を返さず、再ビルドを案内するため）
     const isacDir = io.isacDir ?? realIsacDir();
     const expected = io.buildHash !== undefined ? io.buildHash : typeof __ISAC_BUILD_HASH__ === "string" ? __ISAC_BUILD_HASH__ : null;
     const actual = computeBuildHash(isacDir);
     if (!expected || actual !== expected) {
       throw new IsacError("CONFIG", `isac memory の生成物がソースと合いません。再ビルドしてください: cd ${isacDir}/packages && npm ci && npm run build`);
     }
+
+    const request = validateRequest(raw);
 
     const cfg = resolveConfig(io.env, io.cwd, fsReader);
     const now = Date.now;
