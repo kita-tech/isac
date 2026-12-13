@@ -81,14 +81,28 @@ test("empty / whitespace input does not crash", async () => {
   assert.equal(await maskText("  ", o(p)), "");
 });
 
-test("filter-missing-jq -> FILTER_FAILED", async () => {
-  const bin = join(dir, "nojq-bin");
+function minimalPath(name: string, tools: string[]): string {
+  const bin = join(dir, name);
   execFileSync("mkdir", ["-p", bin]);
-  for (const t of ["bash", "cat", "perl", "env", "sh"]) {
+  for (const t of tools) {
     const w = execFileSync("bash", ["-c", `command -v ${t}`]).toString().trim();
     symlinkSync(w, join(bin, t));
   }
-  const env = { PATH: bin, HOME: dir };
-  const probe = await code(maskText("password=secret123", { ...o(REAL, 20000), env }));
-  assert.equal(probe, "FILTER_FAILED");
+  return bin;
+}
+const BASE_TOOLS = ["bash", "cat", "perl", "env", "sh"];
+
+test("filter-missing-jq: control (with jq) succeeds, without jq -> FILTER_FAILED", async () => {
+  const withJq = minimalPath("with-jq", [...BASE_TOOLS, "jq"]);
+  const noJq = minimalPath("no-jq", BASE_TOOLS);
+  const ok = await maskText("password=secret123", {
+    ...o(REAL, 20000),
+    env: { PATH: withJq, HOME: dir },
+  });
+  assert.ok(!ok.includes("secret123"));
+  assert.ok(ok.includes("[MASKED:password]"));
+  assert.equal(
+    await code(maskText("password=secret123", { ...o(REAL, 20000), env: { PATH: noJq, HOME: dir } })),
+    "FILTER_FAILED",
+  );
 });
