@@ -162,6 +162,21 @@ test("unreadable nearest .isac.yaml -> CONFIG; does not fall back to the parent'
   assert.equal(resolveConfig(env(), "/w/a/b", ok).projectSource, "global");
 });
 
-test("unreadable config.yaml -> CONFIG (does not fall back to the default URL)", () => {
-  assert.equal(code(() => resolveConfig(env(), "/w", mkfs({ [CFG]: null, ...proj("project_id: demo") }))), "CONFIG");
+test("unreadable config.yaml -> CONFIG only when a value has to come from it", () => {
+  const unreadable = mkfs({ [CFG]: null, ...proj("project_id: demo") });
+  // 環境変数に URL・鍵があり、.isac.yaml に project_id があれば config.yaml は読まない → 成功
+  const c = resolveConfig(env({ MEMORY_SERVICE_URL: "http://e", ISAC_MEMORY_API_KEY: "k" }), "/w", unreadable);
+  assert.equal(c.baseUrl, "http://e");
+  assert.equal(c.apiKey, "k");
+  assert.equal(c.projectId, "demo");
+  // URL が環境変数に無い → config.yaml が要る → CONFIG
+  assert.equal(code(() => resolveConfig(env({ ISAC_MEMORY_API_KEY: "k" }), "/w", unreadable)), "CONFIG");
+  assert.equal(code(() => resolveConfig(env(), "/w", unreadable)), "CONFIG");
+  // 鍵が環境変数に無い → config.yaml が要る → CONFIG
+  assert.equal(code(() => resolveConfig(env({ MEMORY_SERVICE_URL: "http://e" }), "/w", unreadable)), "CONFIG");
+  // .isac.yaml に project_id が無い → default_project が要る → CONFIG
+  const noLocal = mkfs({ [CFG]: null, "/w/.isac.yaml": "team_id: t\n" });
+  assert.equal(code(() => resolveConfig(env({ MEMORY_SERVICE_URL: "http://e", ISAC_MEMORY_API_KEY: "k" }), "/w", noLocal)), "CONFIG");
+  // config.yaml が無い（ファイルが無い）のは読めないのとは違い、既定のまま
+  assert.equal(resolveConfig(env({ ISAC_MEMORY_API_KEY: "k" }), "/w", mkfs(proj("project_id: demo"))).baseUrl, "http://localhost:8100");
 });

@@ -78,17 +78,24 @@ export function resolveConfig(
   const globalDir = env.ISAC_GLOBAL_DIR || (env.HOME ? join(env.HOME, ".isac") : "");
   if (!globalDir) fail("HOME か ISAC_GLOBAL_DIR が必要です");
   const cfgPath = join(globalDir, "config.yaml");
-  const cfg = fs.isFile(cfgPath) ? (fs.readFile(cfgPath) ?? fail("config.yaml を読めません")) : null;
+  // config.yaml は、環境変数や .isac.yaml で決まらない値を探すときにだけ読む。値が要るのに、あって読めなければ CONFIG
+  let cfgCache: string | null | undefined;
+  const cfg = (): string | null => {
+    if (cfgCache === undefined) {
+      cfgCache = fs.isFile(cfgPath) ? (fs.readFile(cfgPath) ?? fail("config.yaml を読めません")) : null;
+    }
+    return cfgCache;
+  };
 
   let url = env.MEMORY_SERVICE_URL || "";
-  if (!url) url = noQuotes(lineValue(cfg, "memory_service_url", true) ?? "");
+  if (!url) url = noQuotes(lineValue(cfg(), "memory_service_url", true) ?? "");
   url = url || "http://localhost:8100";
   while (url.endsWith("/")) url = url.slice(0, -1);
   url = url || "http://localhost:8100";
   if (!isUsableUrl(url)) fail("接続先の URL が不正です。http:// か https:// で始め、利用者名・パスワードを含めないでください");
 
   let key = env.ISAC_MEMORY_API_KEY || "";
-  if (!key) key = noQuotes(lineValue(cfg, "memory_api_key", true) ?? "");
+  if (!key) key = noQuotes(lineValue(cfg(), "memory_api_key", true) ?? "");
 
   let projectId: string;
   let projectSource: "local" | "global";
@@ -98,7 +105,7 @@ export function resolveConfig(
     projectId = noQuotes(local);
     projectSource = "local";
   } else {
-    const def = lineValue(cfg, "default_project", true);
+    const def = lineValue(cfg(), "default_project", true);
     if (def === null) return fail("プロジェクトを決められません。.isac.yaml の project_id か default_project を設定してください");
     projectId = def.replace(/"/g, "");
     projectSource = "global";

@@ -401,6 +401,28 @@ test("一番近い .isac.yaml が読めない（chmod 000）と、親の project
   }
 });
 
+test("config.yaml が読めない（chmod 000）とき: 環境変数と .isac.yaml で決まれば読まずに成功、URL が要れば CONFIG", {
+  skip: IS_ROOT ? "root では chmod 000 でも読めるので確かめられない" : false,
+}, async () => {
+  const s = await stub(findOneStub);
+  const ws = workspace();
+  const cfgPath = join(ws.globalDir, "config.yaml");
+  chmodSync(cfgPath, 0o000);
+  try {
+    const env = { ...baseEnv(ws.home, ws.globalDir, s.url), ISAC_MEMORY_API_KEY: "k-env" };
+    const ok = await runRaw(process.execPath, [CLI, "--json"], ws.proj, env, JSON.stringify(FIND_ONE));
+    assert.equal(parseOut(ok).ok, true, ok.stdout);
+    assert.equal(s.reqs.length, 1);
+    assert.equal(s.reqs[0].headers["x-api-key"], "k-env");
+    const noUrl = { ...baseEnv(ws.home, ws.globalDir), ISAC_MEMORY_API_KEY: "k-env" };
+    expectError(await runRaw(process.execPath, [CLI, "--json"], ws.proj, noUrl, JSON.stringify(FIND_ONE)), "CONFIG", 2);
+    assert.equal(s.reqs.length, 1);
+  } finally {
+    chmodSync(cfgPath, 0o644);
+    await s.close();
+  }
+});
+
 // ---- bin/isac memory（Bash の分岐） ----
 
 /** node を含まない PATH 用に、bin/isac が使うコマンドだけを置いたディレクトリ。 */
