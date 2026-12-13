@@ -2,7 +2,7 @@
 
 [目次](../README.md) · [Phase 3](../03-runtime.md) · [IF-01](operations.md) · [試験用のイベント列](../examples/turns.json)
 
-Claude での処理の配置と、同じイベントに複数の登録がある場合の役割分担は [Hook の移行設計](../03-hook-typescript.md) に従う。以下の Effect はイベント全体の結果を表す。移行中に入口が複数あっても、各副作用を実行する担当は一つに限る。
+Claude での処理の配置と、同じイベントに複数の登録がある場合の役割分担は [Hook の移行設計](../03-hook-typescript.md) に従う。Claude のフックの入口 `isac hook claude <event>` はホスト専用で、公開操作ではない（許可の一覧・AI への案内に載せない）。以下の Effect はイベント全体の結果を表す。移行中に入口が複数あっても、各副作用を実行する担当は一つに限る。
 
 ## ホストの機能と入力
 
@@ -94,7 +94,7 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 | `file_changed` | 編集の適用が確認されたファイルだけ、既存の除外・マスクを通して work に記録 |
 | `turn_ended / context_compacting / session_ended` | [IF-03](summary.md) の条件で要約予約。`stopHookActive` は要約の抑制に利用。報告で既に止めたかは印の状態から判断する |
 
-検索のない発言を明示する場合は Phase 3 の Adapter 専用 `isac memory none --session <参照> --turn <印>` を使う。HTTP や公開 MCP には追加しない。案内には呼び方を明記する。
+検索のない発言を明示する場合は、Phase 3 で足すターン付きの操作 `{"v":1,"op":"none","turn":"<印>"}` を `isac memory --json --session <参照>` に渡す（IF-01 と同じく、操作は標準入力の JSON で指定し、位置引数の操作名は使わない。`--session` の無い単発の呼び出しでは `none` を断る）。ローカルの状態だけを変え、HTTP や公開 MCP には追加しない。案内には呼び方を明記する。
 
 ### 利用報告の規則
 
