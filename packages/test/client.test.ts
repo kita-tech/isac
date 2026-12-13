@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { createClient, type StoreBody } from "../client/src/client";
 import { IsacError, exitCodeOf } from "../client/src/errors";
@@ -119,6 +120,8 @@ test("invalid-body: 200 で HTML・欠けた JSON", async () => {
   assert.equal(await code(mk(() => json({ id: "i", created: true, revision: 0, warnings: [] })).client.store(storeBody)), "WRITE_UNKNOWN");
   assert.equal(await code(mk(() => json({ id: "i", created: true, revision: 1.5, warnings: [] })).client.store(storeBody)), "WRITE_UNKNOWN");
   assert.equal(await code(mk(() => json({ created: true, revision: 1, warnings: [] })).client.store(storeBody)), "WRITE_UNKNOWN");
+  assert.equal(await code(mk(() => json({ id: "i", created: true, revision: 1 })).client.store(storeBody)), "WRITE_UNKNOWN");
+  assert.equal(await code(mk(() => json({ id: "i", created: true, revision: 1, warnings: [1] })).client.store(storeBody)), "WRITE_UNKNOWN");
   assert.equal(await code(mk(() => json({ scene: [] })).client.find("p", { scenes: [], query: "q", extra: 0 })), "INVALID_RESPONSE");
   assert.equal(await code(mk(() => json({ scene: [{ id: 1 }], extra: [] })).client.find("p", { scenes: [], query: "q", extra: 0 })), "INVALID_RESPONSE");
   assert.equal(await code(mk(() => json({ id: "a" })).client.read("a")), "INVALID_RESPONSE");
@@ -176,4 +179,21 @@ test("IsacError.retryable と exitCodeOf", () => {
     UNAVAILABLE: 4, RATE_LIMITED: 4, CONFLICT: 5, FILTER_FAILED: 5, INVALID_RESPONSE: 5, WRITE_UNKNOWN: 5, INTERNAL: 5,
   };
   for (const [c, n] of Object.entries(m)) assert.equal(exitCodeOf(c as any), n, c);
+});
+
+test("本物のサーバーが 302 を返したら read=INVALID_RESPONSE・store=WRITE_UNKNOWN（鍵は転送されない）", async () => {
+  let hits = 0;
+  const srv = createServer((_req, res) => { hits++; res.writeHead(302, { location: "http://127.0.0.1:1/x" }); res.end(); });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const client = createClient({
+      baseUrl: `http://127.0.0.1:${port}`, apiKey: "k", fetch, deadline: Date.now() + 5000, now: Date.now, actor: "agent:codex",
+    });
+    assert.equal(await code(client.read("a")), "INVALID_RESPONSE");
+    assert.equal(await code(client.store(storeBody)), "WRITE_UNKNOWN");
+    assert.equal(hits, 2);
+  } finally {
+    srv.close();
+  }
 });

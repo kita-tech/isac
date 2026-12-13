@@ -89,6 +89,8 @@ export function createClient(opts: ClientOptions): Client {
       text = res.status >= 200 && res.status < 300 ? await res.text() : "";
     } catch (err) {
       if (notSent(err)) throw new IsacError("UNAVAILABLE", "memory service unreachable");
+      // redirect:"error" の fetch は 3xx を返さず TypeError（cause.message が "unexpected redirect"）を投げる。
+      if ((err as { cause?: { message?: unknown } } | null)?.cause?.message === "unexpected redirect") throw badBody();
       const timeout = (err as { name?: string } | null)?.name === "TimeoutError" || (err as { name?: string } | null)?.name === "AbortError";
       throw new IsacError(write ? "WRITE_UNKNOWN" : "UNAVAILABLE", timeout ? "deadline exceeded" : "request failed");
     }
@@ -155,9 +157,8 @@ export function createClient(opts: ClientOptions): Client {
       call(true, "POST", "/store", body, (j): StoreResult | null => {
         if (!isRec(j) || !isStr(j.id) || typeof j.created !== "boolean") return null;
         if (!Number.isInteger(j.revision) || (j.revision as number) < 1) return null;
-        const w = j.warnings === undefined ? [] : j.warnings;
-        if (!isStrArr(w)) return null;
-        return { id: j.id, created: j.created, revision: j.revision as number, warnings: w };
+        if (!isStrArr(j.warnings)) return null;
+        return { id: j.id, created: j.created, revision: j.revision as number, warnings: j.warnings };
       }),
     me: () =>
       call(false, "GET", "/me", undefined, (j) => {
