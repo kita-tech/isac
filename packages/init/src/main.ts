@@ -1,0 +1,258 @@
+// isac init の Node 側の入口（packages/dist/init.mjs）。
+//   node packages/dist/init.mjs agents-md --root <dir> [--dry-run] [--remove]
+// 触るのは <root>/AGENTS.md だけ（子のディレクトリの AGENTS.md は見ない）。
+// 標準出力の 1 行目は `<create|append|update|unchanged|removed|absent> <path>`。unchanged・absent 以外は続けて差分を出す。
+// 断るときは標準エラーに `<理由> <path>` と説明を出して終了 1。引数の誤り・生成物とソースの不一致は終了 2。
+import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { computeBuildHash } from "../../cli/src/buildhash";
+import { planAgentsMd, removeBlock } from "./agentsmd";
+import { renderBlock } from "./render";
+
+declare const __ISAC_BUILD_HASH__: string | undefined;
+
+export type InitIo = {
+  stdout(s: string): void;
+  stderr(s: string): void;
+  /** ISAC のソースのディレクトリ。省略時は dist/init.mjs の実パスの 2 つ上。 */
+  isacDir?: string;
+  /** 生成物に埋めたハッシュ。省略時は __ISAC_BUILD_HASH__。 */
+  buildHash?: string | null;
+};
+
+const processIo: InitIo = {
+  stdout: (s) => process.stdout.write(s),
+  stderr: (s) => process.stderr.write(s),
+};
+
+class UsageError extends Error {}
+
+const REASON_TEXT: Record<string, string> = {
+  "partial-marker": "ISAC の区画の開始か終わりの印の片方だけがあります。印を直してから流し直してください",
+  "multiple-blocks": "ISAC の区画が 2 つ以上あります。1 つにしてから流し直してください",
+  "hand-edited": "ISAC の区画が手で変えられています（ハッシュが合いません）。区画を消すか元に戻してから流し直してください",
+  symlink: "AGENTS.md がシンボリックリンクです。リンク先は変えません",
+  "read-failed": "AGENTS.md を読めません（通常のファイルでない・権限が無い・UTF-8 でない）",
+  "write-failed": "AGENTS.md を書けませんでした（元のファイルは変えていません）",
+};
+
+function refuse(io: InitIo, reason: string, path: string): number {
+  io.stderr(`${reason} ${path}\n${REASON_TEXT[reason] ?? ""}\n`);
+  return 1;
+}
+
+type AgentsMdArgs = { root: string; dryRun: boolean; remove: boolean };
+
+function parseAgentsMdArgs(argv: string[]): AgentsMdArgs {
+  let root: string | null = null;
+  let dryRun = false;
+  let remove = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--root") {
+      if (root !== null) throw new UsageError("--root が重なっています");
+      if (i + 1 >= argv.length || argv[i + 1] === "") throw new UsageError("--root の値がありません");
+      root = argv[++i];
+    } else if (a === "--dry-run") {
+      dryRun = true;
+    } else if (a === "--remove") {
+      remove = true;
+    } else {
+      throw new UsageError(`知らない引数です: ${a}`);
+    }
+  }
+  if (root === null) throw new UsageError("--root が必要です");
+  return { root, dryRun, remove };
+}
+
+/** 行に分けて、行末の \r を除く（差分の表示用）。最後の行に改行が無ければ noeol を立てる。 */
+function displayLines(s: string | null): { lines: string[]; raw: string[]; noeol: boolean } {
+  if (s === null || s === "") return { lines: [], raw: [], noeol: false };
+  const raw = s.split(/(?<=\n)/);
+  const noeol = !s.endsWith("\n");
+  return { lines: raw.map((l) => l.replace(/\r?\n$/, "")), raw, noeol };
+}
+
+/**
+ * 簡単な統一形式の差分。前後の同じ行（改行の形まで同じ）を除き、変わった所を 1 つの塊で出す。
+ * 前後 3 行を文脈として付ける。
+ */
+export function unifiedDiff(path: string, before: string | null, after: string | null): string {
+  const a = displayLines(before);
+  const b = displayLines(after);
+  let pre = 0;
+  while (pre < a.raw.length && pre < b.raw.length && a.raw[pre] === b.raw[pre]) pre++;
+  let suf = 0;
+  while (
+    suf < a.raw.length - pre && suf < b.raw.length - pre &&
+    a.raw[a.raw.length - 1 - suf] === b.raw[b.raw.length - 1 - suf]
+  ) suf++;
+  const ctx = 3;
+  const from = Math.max(0, pre - ctx);
+  const aTo = Math.min(a.raw.length, a.raw.length - suf + ctx);
+  const bTo = Math.min(b.raw.length, b.raw.length - suf + ctx);
+  const out: string[] = [
+    `--- ${before === null ? "/dev/null" : `a/${path}`}`,
+    `+++ ${after === null ? "/dev/null" : `b/${path}`}`,
+  ];
+  const range = (start: number, n: number) => `${n === 0 ? start : start + 1},${n}`;
+  out.push(`@@ -${range(from, aTo - from)} +${range(from, bTo - from)} @@`);
+  const noeolMark = "\\ No newline at end of file";
+  for (let i = from; i < pre; i++) out.push(` ${a.lines[i]}`);
+  for (let i = pre; i < a.raw.length - suf; i++) {
+    out.push(`-${a.lines[i]}`);
+    if (a.noeol && i === a.raw.length - 1) out.push(noeolMark);
+  }
+  for (let i = pre; i < b.raw.length - suf; i++) {
+    out.push(`+${b.lines[i]}`);
+    if (b.noeol && i === b.raw.length - 1) out.push(noeolMark);
+  }
+  for (let i = a.raw.length - suf; i < aTo; i++) {
+    out.push(` ${a.lines[i]}`);
+    if (a.noeol && i === a.raw.length - 1) out.push(noeolMark);
+  }
+  return out.join("\n") + "\n";
+}
+
+type Existing = { kind: "missing" } | { kind: "file"; text: string; mode: number } | { kind: "refuse"; reason: string };
+
+/** <root>/AGENTS.md を読む。シンボリックリンクは追わない。UTF-8 として正しくなければ読めない扱い（書き戻すとバイト列が変わるため）。 */
+function readExisting(path: string): Existing {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (e) {
+    if ((e as { code?: unknown }).code === "ENOENT") return { kind: "missing" };
+    return { kind: "refuse", reason: "read-failed" };
+  }
+  if (st.isSymbolicLink()) return { kind: "refuse", reason: "symlink" };
+  if (!st.isFile()) return { kind: "refuse", reason: "read-failed" };
+  try {
+    const buf = readFileSync(path);
+    // BOM は残す（ignoreBOM: true で文字列の先頭に U+FEFF のまま入る）
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
+    return { kind: "file", text, mode: st.mode & 0o7777 };
+  } catch {
+    return { kind: "refuse", reason: "read-failed" };
+  }
+}
+
+/**
+ * 同じディレクトリの一時ファイル（AGENTS.md.isac-tmp-<pid>）に書いて rename で置き換える。
+ * 失敗したら一時ファイルを消して false。rename はテストで失敗を差し込むための引数。
+ */
+export function writeAtomic(
+  path: string, text: string, mode: number | null, rename: (from: string, to: string) => void = renameSync,
+): boolean {
+  const tmp = join(dirname(path), `AGENTS.md.isac-tmp-${process.pid}`);
+  let created = false;
+  try {
+    writeFileSync(tmp, text, { flag: "wx" });
+    created = true;
+    if (mode !== null) chmodSync(tmp, mode);
+    rename(tmp, path);
+    return true;
+  } catch {
+    if (created) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // 消せなくても元のファイルは変わっていない
+      }
+    }
+    return false;
+  }
+}
+
+function agentsMd(args: AgentsMdArgs, io: InitIo): number {
+  const root = resolve(args.root);
+  try {
+    if (!statSync(root).isDirectory()) throw new Error();
+  } catch {
+    throw new UsageError(`--root がディレクトリではありません: ${root}`);
+  }
+  const path = join(root, "AGENTS.md");
+  const ex = readExisting(path);
+  if (ex.kind === "refuse") return refuse(io, ex.reason, path);
+  const before = ex.kind === "file" ? ex.text : null;
+
+  let action: string;
+  let next: string | null;
+  if (args.remove) {
+    if (before === null) {
+      io.stdout(`absent ${path}\n`);
+      return 0;
+    }
+    const r = removeBlock(before);
+    if (r.action === "refuse") return refuse(io, r.reason, path);
+    if (r.action === "absent") {
+      io.stdout(`absent ${path}\n`);
+      return 0;
+    }
+    action = "removed";
+    next = r.next;
+  } else {
+    const p = planAgentsMd(before, (sep) => renderBlock("codex", sep));
+    if (p.action === "refuse") return refuse(io, p.reason, path);
+    if (p.action === "unchanged") {
+      io.stdout(`unchanged ${path}\n`);
+      return 0;
+    }
+    action = p.action;
+    next = p.next;
+  }
+
+  if (!args.dryRun) {
+    if (next === null) {
+      try {
+        unlinkSync(path);
+      } catch {
+        return refuse(io, "write-failed", path);
+      }
+    } else if (!writeAtomic(path, next, ex.kind === "file" ? ex.mode : null)) {
+      return refuse(io, "write-failed", path);
+    }
+  }
+  io.stdout(`${action} ${path}\n` + unifiedDiff("AGENTS.md", before, next));
+  return 0;
+}
+
+function realIsacDir(): string {
+  const self = realpathSync(fileURLToPath(import.meta.url));
+  return resolve(dirname(self), "..", "..");
+}
+
+/** 入口。終了値を返す（例外は投げない）。 */
+export async function run(
+  argv: string[],
+  env: Record<string, string | undefined>,
+  io: InitIo = processIo,
+): Promise<number> {
+  void env; // 今は使わない（project-id などの後の副コマンドのため）
+  try {
+    // 何かを読む・書く前に生成物を確かめる（古い生成物の古い区画を書かないため）
+    const isacDir = io.isacDir ?? realIsacDir();
+    const expected = io.buildHash !== undefined ? io.buildHash : typeof __ISAC_BUILD_HASH__ === "string" ? __ISAC_BUILD_HASH__ : null;
+    if (!expected || computeBuildHash(isacDir) !== expected) {
+      io.stderr(`isac init の生成物がソースと合いません。再ビルドしてください: cd ${isacDir}/packages && npm ci && npm run build\n`);
+      return 2;
+    }
+    const [cmd, ...rest] = argv;
+    if (cmd === "agents-md") return agentsMd(parseAgentsMdArgs(rest), io);
+    throw new UsageError("使い方: init.mjs agents-md --root <dir> [--dry-run] [--remove]");
+  } catch (e) {
+    if (e instanceof UsageError) {
+      io.stderr(`${e.message}\n`);
+      return 2;
+    }
+    io.stderr("内部エラーが発生しました\n");
+    return 1;
+  }
+}
+
+// 実プロセスに結ぶ。__ISAC_BUILD_HASH__ は build.mjs の生成物にだけ埋まるので、
+// テストで main.ts を取り込んだとき（埋まっていない）は走らない。
+if (typeof __ISAC_BUILD_HASH__ === "string") {
+  process.exitCode = await run(process.argv.slice(2), process.env);
+}
