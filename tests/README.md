@@ -7,6 +7,7 @@ ISAC の自動テストスイートです。
 - Docker が起動していること（テスト用コンテナはポート 8200 と 8201 で自動起動されます）
 - `jq` がインストールされていること
 - （APIテストのみ）`pytest` と `requests` がインストールされていること
+- （CLIテスト）Node 24 以上が `PATH` にあること（`packages/` の `npm ci` でパッケージを取りに行くので、ネットワークも要る）
 
 ```bash
 # jq インストール（未インストールの場合）
@@ -124,6 +125,13 @@ bash tests/test_web.sh
 テスト20は、ステータスライン（`statusline/statusline-command.sh`）を直接動かして、自動要約の表示（`[Summary:ON|OFF]`。フック `on-auto-summary.sh` と同じ判定になること）と Git のブランチの表示を確かめる。
 
 テスト22は、管理画面の起動スクリプト（`web/dev.sh`・`isac web`）を、vite・docker を動かさない乾いた実行（`ISAC_WEB_DEV_DRY_RUN=1`）と、`/health` に答える偽の Memory Service で確かめる（引数の誤り・`web/envs/*.env` の読み方・届かないとき・`web/.env` の `MEMORY_SERVICE_URL` で止まる・`MEMORY_SERVICE_URL` を export しない・止めると vite も止まる・`seed-dev.ts` はリンク越しのパスでも動く・練習用のコンテナが動いていれば消さずに止まる（偽の `docker` で確かめる）・廃止した `prod` は案内を出して止まる・`dev --from-prod` は偽の wrangler・docker・vite で、本番には `d1 export --remote` だけを流し、写しを読み取り専用でコンテナに渡し、見本を入れず、書き出したファイルを成功・失敗のどちらでも残さない）。練習用の Memory Service（`dev`）の本物の起動は確かめない（手順は [web/README.md](../web/README.md)）。
+
+テスト23は、`isac memory --json`（[Phase 1](../docs/superpowers/specs/2026-12-14-agent-runtime/01-client-cli.md)）を確かめる。Node 24 以上が無ければ（無い・古い）SKIP にせず FAIL にする。
+`packages/` で `npm ci && npm run build && npm test` を流し（`packages/test/*.test.ts`。失敗したときだけ出力の末尾を出す）、テスト用の Memory Service（`ISAC_TEST_URL`）に一時的なプロジェクト（`p01-test-…`）を作って
+`save` → 同じ場面で `find`（サブディレクトリから）→ `read` の往復で ID・本文・revision が一致することを見る。`PATH` に node が無い・Node 23 を名乗る node・`packages/dist` を一時的に退避した（`trap` で必ず戻す）ときは
+標準出力の JSON の code が `CONFIG` で終了 2、`PATH` に置いた `bin/isac` へのシンボリックリンク経由・別のディレクトリからでも動く、`config.yaml` の接続先（引用符・行末コメント・末尾の `/` が複数・CRLF）を
+`isac-memory-url` と同じに読む（`isac-memory-url` の出した URL で偽の Memory Service を立て、`isac memory` の要求がちょうどそこに 1 回だけ届くことで比べる。パスは要求行のままを記録する。
+Python 3.12 以降の `http.server` は先頭の `//` を 1 つにまとめるため）、`isac help` に `memory` が出る、を確かめる。
 
 - テストに `$HOME` を使う処理を足すときは、一時 HOME を前提に書くこと（実 HOME が必要なら `REAL_HOME` を使い、書き込まない）
 - 一時 HOME には `~/.gitconfig` が無いため、git の作者情報は `GIT_AUTHOR_*` / `GIT_COMMITTER_*` で与えている
@@ -401,7 +409,7 @@ bash tests/run_all_tests.sh --help
 --worker-only  # Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要）
 --web-only     # 管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要）
 --workflows-only  # Workflowスタブ実走テストのみ（node必要。無ければ SKIPPED と表示。Docker は起動しない）
---cli-only     # CLIテストのみ
+--cli-only     # CLIテストのみ（isac memory の packages の npm ci・build・test を含む。Node 24 以上が要る）
 --strict       # SKIPPED（道具が無くて流せなかったテスト）が 1 つでもあれば失敗にする（CI で使う。ほかのオプションと一緒に付ける）
 --coverage     # Memory Service のカバレッジを出す（HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ）
 ```
@@ -479,5 +487,6 @@ pip install pytest requests
 - `test-post-edit-sensitive`
 - `test-cli-init`
 - `integration-test-*`
+- `p01-test-*`（`test_cli.sh` のテスト23。`isac memory` の往復の試験）
 
 必要に応じてMemory ServiceのAPIで削除してください。

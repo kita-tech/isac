@@ -33,6 +33,7 @@ show_help() {
     echo "  projects      登録済みプロジェクト一覧"
     echo "  backup        Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧）"
     echo "  web           管理画面を手元で起動（web/dev.sh。local・dev・dev --from-prod からつなぐ先を選ぶ）"
+    echo "  memory        記憶の検索・全文取得・保存を JSON で 1 件行う（memory --json [--agent cli|claude-code|codex]。Node 24 以上と packages のビルドが要る）"
     echo "  help          このヘルプを表示"
     echo "  version       バージョン表示"
     echo ""
@@ -1440,6 +1441,34 @@ cmd_backup() {
     python3 "${script}" "$@"
 }
 
+# isac memory --json: 新しいランタイム（packages/dist/cli.mjs）を起動する。Node を探すのはこの分岐だけ。
+# 依存が足りなければ、cli.mjs と同じ応答の形（CONFIG）を標準出力に 1 行出して終了 2。
+# メッセージは固定の文だけにする（利用者の入力やパスを JSON に埋めない）。
+memory_config_error() {
+    printf '%s\n' "{\"v\":1,\"ok\":false,\"error\":{\"code\":\"CONFIG\",\"message\":\"${1}\",\"retryable\":false}}"
+    printf '%s\n' "isac memory - CONFIG 0ms" >&2
+    exit 2
+}
+
+cmd_memory() {
+    local cli="${ISAC_SOURCE_DIR}/packages/dist/cli.mjs"
+    local version major
+    if ! command -v node >/dev/null 2>&1; then
+        memory_config_error "node が見つかりません。Node 24 以上を入れてください"
+    fi
+    # node --version は "v26.14.0" の形（Node 本体を初期化しないので、node -p より速い）。先頭の v を外して読む
+    version="$(node --version 2>/dev/null || true)"
+    version="${version#v}"
+    major="${version%%.*}"
+    if ! [[ "${major}" =~ ^[0-9]+$ ]] || [ "${major}" -lt 24 ]; then
+        memory_config_error "Node 24 以上が必要です"
+    fi
+    if [ ! -f "${cli}" ]; then
+        memory_config_error "isac memory の生成物がありません。ISAC のソースの packages で npm ci && npm run build を実行してください"
+    fi
+    exec node "${cli}" "$@"
+}
+
 # メイン
 case "${1:-}" in
     install)
@@ -1467,6 +1496,10 @@ case "${1:-}" in
         shift
         # 管理画面を手元で起動する（中身は web/dev.sh の 1 か所）
         exec bash "${ISAC_SOURCE_DIR}/web/dev.sh" "$@"
+        ;;
+    memory)
+        shift
+        cmd_memory "$@"
         ;;
     version|--version|-v)
         show_version
