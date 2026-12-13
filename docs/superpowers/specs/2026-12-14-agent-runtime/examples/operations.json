@@ -1,0 +1,572 @@
+[
+  {
+    "name": "find-one",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "find",
+      "data": {
+        "scene": [
+          {
+            "id": "m1",
+            "headline": "接続先は端末の設定から決める",
+            "review_flag": null,
+            "scenes": [
+              "design"
+            ]
+          }
+        ],
+        "extra": [],
+        "truncated": false
+      }
+    }
+  },
+  {
+    "name": "find-empty",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "extra": 0
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "find",
+      "data": {
+        "scene": [],
+        "extra": [],
+        "truncated": false
+      }
+    }
+  },
+  {
+    "name": "read-review",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "read",
+      "input": {
+        "id": "m1"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "read",
+      "data": {
+        "id": "m1",
+        "type": "knowledge",
+        "content": "接続先には利用者の設定を使う。",
+        "headline": "接続先は端末の設定から決める",
+        "revision": 2,
+        "review_flag": "needs_review",
+        "deprecated": false
+      }
+    }
+  },
+  {
+    "name": "save-new",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "agent-runtime"
+        ],
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "save",
+      "data": {
+        "id": "m2",
+        "created": true,
+        "revision": 1,
+        "warnings": []
+      }
+    }
+  },
+  {
+    "name": "report-local",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "report",
+      "input": {
+        "turn": "abcd1234",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "report",
+      "data": {
+        "turn": "abcd1234",
+        "recorded": true
+      }
+    }
+  },
+  {
+    "name": "find-empty-scenes",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [],
+        "query": "記憶の取得を共通化する"
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "場面を指定してください",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "save-decision",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "decision",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "agent-runtime"
+        ],
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "保存できない種類です",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "save-scope",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "agent-runtime"
+        ],
+        "scenes": [
+          "test"
+        ],
+        "scope": "global"
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "共有範囲は指定できません",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "save-metadata",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "agent-runtime"
+        ],
+        "scenes": [
+          "test"
+        ],
+        "metadata": {
+          "isac_origin": {
+            "v": 1,
+            "agent": "codex",
+            "method": "explicit"
+          }
+        }
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "metadata は指定できません",
+        "retryable": false
+      }
+    },
+    "note": "metadata.isac_origin は Runtime が生成する。呼び出し元からの metadata は、isac_origin の形でも拒否する"
+  },
+  {
+    "name": "save-no-tags",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [],
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "タグを 1 つ以上指定してください",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "save-unknown-category",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "misc",
+        "tags": [
+          "agent-runtime"
+        ],
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "分類が一覧にありません",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "save-blank-tag",
+    "schemaValid": false,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "agent-runtime",
+          "　 "
+        ],
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "空白だけのタグは指定できません",
+        "retryable": false
+      }
+    },
+    "note": "Schema の pattern \\S でも、Runtime の空白除去（サービスの pyStrip と同じ文字の集合）でも拒否する。サービスに送るとタグが黙って落ち、全部落ちると本文から自動で拾われるため。送信なし"
+  },
+  {
+    "name": "save-dup-tag-after-trim",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "agent-runtime",
+          " agent-runtime"
+        ],
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "同じタグが重複しています",
+        "retryable": false
+      }
+    },
+    "note": "サービスは空白除去後の重複を黙って落とすので、Runtime が送信前に拒否する"
+  },
+  {
+    "name": "save-tag-normalized-too-long",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿㍿"
+        ],
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "タグが長すぎます",
+        "retryable": false
+      }
+    },
+    "note": "20 文字だが NFKC で 80 文字（㍿→株式会社）になる。サービスの tagsTooLong と同じく正規化後も 50 文字以下を求める。送信なし"
+  },
+  {
+    "name": "read-denied",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "read",
+      "input": {
+        "id": "m1"
+      }
+    },
+    "exit": 3,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "DENIED",
+        "message": "この操作は許可されていません",
+        "retryable": false
+      }
+    },
+    "note": "サービスは読めない記憶を 404 で返すので、DENIED はクライアント側のスコープ判定で出る。スタブは 200 で別プロジェクト（scope:project, scope_id≠解決した ID）の記憶を返す"
+  },
+  {
+    "name": "read-not-found",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "read",
+      "input": {
+        "id": "m9"
+      }
+    },
+    "exit": 3,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "NOT_FOUND",
+        "message": "記憶が見つからないか、読む権限がありません",
+        "retryable": false
+      }
+    },
+    "note": "スタブは 404 を返す。サービスは存在しない記憶と読めない記憶を区別しない"
+  },
+  {
+    "name": "find-timeout",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する"
+      }
+    },
+    "exit": 4,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "UNAVAILABLE",
+        "message": "検索が時間内に完了しませんでした",
+        "retryable": true
+      }
+    }
+  },
+  {
+    "name": "save-lost-response",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "agent-runtime"
+        ],
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 5,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "WRITE_UNKNOWN",
+        "message": "保存結果を確認してください",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "report-overlap",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "report",
+      "input": {
+        "turn": "abcd1234",
+        "use": [
+          "m1"
+        ],
+        "skip": [
+          "m1"
+        ],
+        "unread": "rest"
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "同じ記憶が複数の区分にあります",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "report-closed",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "report",
+      "input": {
+        "turn": "abcd1234",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest"
+      }
+    },
+    "exit": 5,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "CONFLICT",
+        "message": "この印は確定済みです",
+        "retryable": false
+      }
+    }
+  }
+]
