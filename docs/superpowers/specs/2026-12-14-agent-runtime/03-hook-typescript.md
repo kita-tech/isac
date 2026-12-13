@@ -49,7 +49,8 @@ flowchart TD
 | `packages/adapters/claude/` | ホストの入力を検査してイベントに変換。案内文・Stop の JSON・子処理の起動 | 検索順位、報告の確定判定 |
 | `packages/runtime/src/` | セッション、既出集合、想起、利用報告、編集記録、ジョブの要否、機密情報のマスク | Claude の生 JSON、シェルの表示形式 |
 | `packages/client/src/` | 既存 REST の呼び出し、応答検証、期限とエラーの変換、`/me` と通信失敗のキャッシュ | CLI の終了値、画面表示 |
-| `packages/cli/src/` | `isac hook claude <event>` と `isac memory --json` の別々の入口 | ホスト別の業務規則 |
+| `packages/cli/src/` | Hook の入口（配布した版の `hook.mjs`）と `isac memory --json` の別々の入口 | ホスト別の業務規則 |
+| `bin/isac-dispatch`（配布先は `~/.isac/bin/isac`） | CLI の振り分け用の入口（§5）。ターン付きの `isac memory` を、ソースを読まずに配布した版へ渡す | 記憶の操作の規則（振り分けだけ） |
 | 既存の `*.py` | 要約とバックアップの実処理、評価・移行用のツール | 同期 Hook の待ち時間 |
 
 Adapter を `packages/` の下に置くのは、Phase 1 のビルド設定・ロックファイル・生成物のハッシュの対象が `packages/` で閉じているため（[Phase 1](01-client-cli.md)）。`packages/` の外に TypeScript を置かない。
@@ -71,9 +72,9 @@ exec node "${ISAC_GLOBAL_DIR}/runtime/<hash>/hook.mjs" claude UserPromptSubmit
 - 本文を引数に載せない。イベントの JSON は標準入力で渡す。明示操作用の JSON 応答や診断文を Claude の標準出力へ混ぜない。
 - 起動スクリプトは macOS の Bash 3.2 で動く書き方に限る（連想配列・`${var,,}`・`mapfile` などを使わない）。§6 の受け入れ試験で Bash 3.2 でも流す。
 
-### `isac hook` はホスト専用
+### Hook の入口はホスト専用
 
-`isac hook claude <event>` は Claude Code のフックからだけ呼ぶ入口で、公開操作ではない（[IF-02](interfaces/events.md) の「`handle` は CLI の公開操作から呼べない」の Claude での実装）。AI が呼ぶと、報告や発言を偽れる。
+Hook の入口（配布した版の `hook.mjs claude <event>`。この文書で `isac hook` と呼ぶもの）は Claude Code のフックからだけ呼ぶ入口で、公開操作ではない。`isac` コマンドの振り分け（§5）からは呼べないようにする（[IF-02](interfaces/events.md) の「`handle` は CLI の公開操作から呼べない」の Claude での実装）。AI が呼ぶと、報告や発言を偽れる。
 
 - `isac init` が配る許可（`bin/isac` の `isac_permissions_json`）に `isac hook` を入れない。`Bash(isac:*)` のような広い許可も足さない。
 - AI 向けの案内・スキル・指示ファイルに `isac hook` を書かない。AI が呼ぶ記憶の操作は `isac memory --json`（[IF-01](interfaces/operations.md)）と、Phase 3 で足すターン付きの操作（`--session` を付けた `find`・`read`・`report`・`none`）だけ。
@@ -130,6 +131,7 @@ Phase 1 の実装（PR #197）の `packages/` と現行の Hook を照合した�
 **v1 では `/context` に送る発言を必ずマスクする**（2026-12-14 確定）。
 
 - マスクに失敗したら（`FILTER_FAILED` に当たるどの場合も）、`/context` を送らない。新しい印も作らず、案内も出さず（到達できないときと同じ）、Hook は終了 0 でホストの応答を続ける。失敗の理由だけをログに残す（発言は残さない）。
+- マスクは `/context` のどちらの経路にも当てる: 通常の `POST /context/{project_id}`（本文の `query`）と、POST に対応しない旧版のサーバー向けの互換の `GET /context/{project_id}`（URL の `query`）。互換の GET は、マスクした値だけを URL に入れる。マスクの失敗で POST を見送ったときに、マスクしていない値で GET に回ることはしない（GET への切り替えは、POST に対応しないと分かったときだけ）。
 - legacy の `on-prompt.sh` は今のまま（マスクしない）。
 - v1 の Hook の経路は TypeScript のマスクを使う。現行のフィルター（1 回約 195 ms）を発言ごとに呼ばないので、3E（互換性試験）を通るまで v1 の UserPromptSubmit は有効にしない。
 - **検索の精度への影響を測る**: マスクは発言の一部を `[MASKED:…]` に置き換えるので、`/context` の一致が変わりうる。[docs/EVAL_context.md](../../../EVAL_context.md) の評価（`scripts/eval-context.py`）で、同じケースをマスクあり・なしで流し、注入される記憶と順位の差を比べる。機密情報を含む発言のケースも足す。差が大きければ、既定化の前に人が扱いを決める。
@@ -183,6 +185,18 @@ Phase 1 の CLI は、起動のたびに ISAC のソースのハッシュを確�
 8. **配布した版は、ソースから独立して動く。** `~/.isac/runtime/<hash>/` には、動かすのに要るもの（バンドルした JS、マスクの定義の JSON、版の情報）をすべて入れ、実行時に ISAC のソース（`.source_dir`）を読まない。版の確認も、ソースのハッシュではなく、置いたときに記録した自分のファイルのハッシュと照らす（Phase 1 の CLI がソースと照らすのは単発の `isac memory` だけに残す）。
 9. **Runtime の版と状態の形式の版を分ける。** 状態ファイルは自分の形式の版（`format: 1` など、整数）を持つ。Runtime の生成物は、読める形式の範囲と書く形式を宣言する。Runtime の版（生成物のハッシュ）が変わっても、形式が同じなら状態をそのまま引き継ぐ。読めない形式の状態には書かず、そのセッションの記憶処理を見送る（壊さない）。形式を上げる変更は、前の形式を読めることをテストで確かめる。
 
+### CLI の入口もソースから独立させる
+
+今の `~/.local/bin/isac` は、ソースの `bin/isac` へのシンボリックリンク（`bin/isac` の `link_commands_to_local_bin`）。ソースを移す・消すとリンクが切れ、`isac` は終了 127 になる（Astra が再現した）。Hook の入口（`~/.isac/hooks/` のコピーから配布した版の `hook.mjs` を起動）はソースを読まないが、AI が呼ぶターン付きの `isac memory --json --session …` は `~/.local/bin/isac` を通るので、このままではソースに依存する。
+
+1. **振り分け用の入口を配る。** `install`・`update` が、小さな振り分け用のスクリプト（ソースでは `bin/isac-dispatch`）を `~/.isac/bin/isac` に**コピー**で置き（一時ファイルから置き換え）、`~/.local/bin/isac` をこのコピーへのリンクに替える。替えるのは、`~/.local/bin/isac` が無いか、シンボリックリンクのときだけ（今の決まりどおり、利用者の実ファイルは上書きしない）。Bash 3.2 で動く書き方にする。
+2. **振り分けの規則。** 入口は引数とセッションの記録だけを見て、次のどれかに `exec` する。
+   - `memory` で `--session <参照>` がある（ターン付き）: セッションの記録（§5「経路の選択と固定」の 1 行ずつのテキスト）から版を読み、`node ~/.isac/runtime/<hash>/cli.mjs …` を直接起動する。ソースも `bin/isac` も読まない。記録が無い・壊れている、その版の生成物が無い、`node` が無いときは、Phase 1 と同じ形の `CONFIG`（終了 2）の JSON を標準出力に出す。
+   - それ以外（`install`・`update`・`init`・`status`・単発の `isac memory` など）: `~/.isac/.source_dir` のソースの `bin/isac` に渡す。ソースが見つからなければ、終了 127 ではなく、理由（ISAC のソースが見つからない。`isac install` をやり直す）を出して終了 2。単発の `isac memory` なら `CONFIG` の JSON を出す。
+   - Hook の入口（`hook`）は振り分けない（§3。Hook は `hook.mjs` を直接起動する）。
+3. **入口の互換。** 入口はどの版の Runtime の記録も読めるよう、セッションの記録の形式の版（§5 の 9）を見て、知らない形式なら `CONFIG` で止まる。入口を変える `update` は、前の形式の記録を読めることをテストで確かめる。
+4. **残す依存。** `isac-curl`・`isac-memory-url`・`isac-memory-report`（legacy）の `~/.local/bin` のリンクは、この設計では変えない（legacy の経路はソースに依存したまま）。
+
 ### 経路の選択と固定
 
 1. **選択**　`ISAC_RUNTIME=v1` は新規セッションでのみ評価する。Node・生成物（`current`）・状態の書き込みを確認し、処理開始前に使えないと分かれば legacy で開始する。v1 の準備ができても報告の登録や権限が不足していれば summary を使う。
@@ -211,8 +225,8 @@ Phase 1 の CLI は、起動のたびに ISAC のソースのハッシュを確�
 | 3B　状態と報告 | [イベント例](examples/turns.json) 全件、同時 find、確定直後の再送、先頭 100 件が既出。状態の形式の版が違うファイル | Stop は印ごとに最大 1 回。遅延報告の取り違え、二重集計、見出しの取りこぼしがない。読めない形式には書かない |
 | 3C　Adapter と想起 | 通常・通知・設定不備・到達不能・本人変更、旧版サーバー。`/me` のキャッシュの期間切れ・401・403・設定変更。通信の失敗のキャッシュの間の Hook と明示的な CLI 操作 | 通常の通信目標を満たし、todo・要確認・既出除外が一致。失敗時に応答を止めない。明示的な CLI 操作は失敗のキャッシュに止められない |
 | 3D　編集・非同期起動 | 登録順を逆にした Stop、ワーカー内の再入、編集対象外、保存応答の消失 | 編集記録・要約・バックアップの起動回数が §3 の担当表どおり。二重保存なし |
-| 3E　マスクの移行 | §3 の互換性試験（perl と TypeScript の結果の一致）。`/context` のマスクの失敗（時間切れ・不正な出力・空になる） | すべて一致。一致しない入力の扱いを人が決めた。マスクに失敗した発言では `/context` を送らず、Hook は終了 0 |
-| 3F　版の管理と限定導入 | 配布先とシンボリックリンクで起動。Node 不在、Node 23、古いビルド、更新の失敗、更新の途中で動いている会話、resume、legacy 復帰、切り戻し後の送信待ちと期限切れの破棄。**Adapter・マスクの定義の JSON・ビルドの設定のどれか 1 つだけを変えるとハッシュが変わり、`update` が新しい版を置く**。**配布した版が、ソースのブランチの切り替え・未コミットの変更・ソースの移動や削除の後も同じに動く**。**切り戻し後に未確定ターンだけが残った場合**（[turns.json](examples/turns.json) の `rollback-open-turn-only`・`rollback-open-turn-reported`・`rollback-open-turn-fresh`） | 既存の単発 CLI・旧 Hook が継続利用できる。更新に失敗しても今の版で動き続ける。使われている版が消えない。24 時間を超えた未確定ターンは drain が確定して送り、超えていないものは残る。実 Claude で新規開始と復帰を確認 |
+| 3E　マスクの移行 | §3 の互換性試験（perl と TypeScript の結果の一致）。`/context` の POST と互換の GET の両方で、機密情報を含む発言（送った本文・URL に元の値が無く `[MASKED:…]` がある）。両経路でのマスクの失敗（時間切れ・不正な出力・空になる）。POST が失敗したときに GET に回る場合と回らない場合 | すべて一致。一致しない入力の扱いを人が決めた。どちらの経路でも、マスクしていない発言を送らない。マスクに失敗した発言では POST も GET も送らず、Hook は終了 0 |
+| 3F　版の管理と限定導入 | 配布先とシンボリックリンクで起動。Node 不在、Node 23、古いビルド、更新の失敗、更新の途中で動いている会話、resume、legacy 復帰、切り戻し後の送信待ちと期限切れの破棄。**Adapter・マスクの定義の JSON・ビルドの設定のどれか 1 つだけを変えるとハッシュが変わり、`update` が新しい版を置く**。**配布した版が、ソースのブランチの切り替え・未コミットの変更・ソースの移動や削除の後も同じに動く**。**v1 のセッションを始めた後にソースを移す・消すと、Hook（UserPromptSubmit・Stop）と、`~/.local/bin/isac` を通したターン付きの CLI 操作（`isac memory --json --session …`）の両方が動き続け、ソースを使うコマンドは終了 127 ではなく理由を出して終了 2（単発の `isac memory` は `CONFIG` の JSON）になる**。**`~/.local/bin/isac` がソースへの古いリンクのとき、`update` が振り分け用の入口へのリンクに替え、利用者の実ファイルは替えない**。**切り戻し後に未確定ターンだけが残った場合**（[turns.json](examples/turns.json) の `rollback-open-turn-only`・`rollback-open-turn-reported`・`rollback-open-turn-fresh`） | 既存の単発 CLI・旧 Hook が継続利用できる。更新に失敗しても今の版で動き続ける。使われている版が消えない。24 時間を超えた未確定ターンは drain が確定して送り、超えていないものは残る。実 Claude で新規開始と復帰を確認 |
 
 ### 計測方法と、時間・プロセスの確認
 
@@ -249,3 +263,4 @@ PR #196・#197 のレビューの後、利用者と Astra が確認して決め�
 - `none` は `{"v":1,"op":"none","input":{"turn":"abcd1234"}}` にそろえる（[IF-01](interfaces/operations.md)・[IF-02](interfaces/events.md)・要求と応答の Schema・[operations-turn.json](examples/operations-turn.json)・[turns.json](examples/turns.json)）。例は operations.json と別のファイルに置き、Phase 1 の契約テストを変えずに通す。
 - 切り戻した後の drain は、確定済みの未送信の報告に加えて、24 時間を超えた未確定ターンも確定して送る。未確定ターンだけが残った場合の回帰試験を足す（§5・§6）。
 - v1 では `/context` に送る発言を必ずマスクする。失敗したら送らずにホストの応答を続ける。legacy は今のまま。検索の精度への影響を評価する（§3）。
+- CLI の入口もソースから独立させる: 振り分け用の入口を `~/.isac/bin/isac` にコピーで配り、`~/.local/bin/isac` をそこへのリンクにする。ターン付きの CLI 操作は、ソースを読まずに配布した版へ渡す。ソースを移す・消した後も Hook とターン付きの CLI 操作が動くことを受け入れ試験に入れる（§5・§6）。マスクは `/context` の POST と互換の GET の両方で試験する（§3・§6）。

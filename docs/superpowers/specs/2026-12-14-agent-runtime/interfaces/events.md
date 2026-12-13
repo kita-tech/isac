@@ -2,7 +2,7 @@
 
 [目次](../README.md) · [Phase 3](../03-runtime.md) · [IF-01](operations.md) · [試験用のイベント列](../examples/turns.json)
 
-Claude での処理の配置と、同じイベントに複数の登録がある場合の役割分担は [Hook の移行設計](../03-hook-typescript.md) に従う。Claude のフックの入口 `isac hook claude <event>` はホスト専用で、公開操作ではない（許可の一覧・AI への案内に載せない）。以下の Effect はイベント全体の結果を表す。移行中に入口が複数あっても、各副作用を実行する担当は一つに限る。
+Claude での処理の配置と、同じイベントに複数の登録がある場合の役割分担は [Hook の移行設計](../03-hook-typescript.md) に従う。Claude のフックの入口（配布した版の `hook.mjs claude <event>`）はホスト専用で、公開操作ではない（`isac` コマンドの振り分けからは呼べず、許可の一覧・AI への案内に載せない）。以下の Effect はイベント全体の結果を表す。移行中に入口が複数あっても、各副作用を実行する担当は一つに限る。
 
 ## ホストの機能と入力
 
