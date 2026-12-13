@@ -1,0 +1,94 @@
+// 接続設定とプロジェクトの解決。bin/isac-memory-url・bin/isac-curl・
+// .claude/hooks/resolve-project.sh・bin/isac の validate_project_id の読み方に合わせる。
+import { dirname, join, parse } from "node:path";
+import { IsacError } from "../../client/src/errors";
+
+export type ResolvedConfig = {
+  baseUrl: string;
+  apiKey: string | null;
+  projectId: string;
+  projectSource: "local" | "global";
+  globalDir: string;
+};
+
+export type ConfigFs = { readFile(p: string): string | null };
+
+// bash の [[:space:]]（CR を含む）
+const SP = "[ \\t\\r\\n\\v\\f]";
+const LEADING = new RegExp(`^${SP}*`);
+const COMMENT = new RegExp(`${SP}+#[\\s\\S]*$`);
+const TRAILING = new RegExp(`${SP}*$`);
+
+/** `^key:` で始まる最初の行の値（行末の ` #コメント`・末尾の空白を除く）。無ければ null。 */
+function lineValue(text: string | null, key: string, stripComment: boolean): string | null {
+  if (text === null) return null;
+  const prefix = `${key}:`;
+  const line = text.split("\n").find((l) => l.startsWith(prefix));
+  if (line === undefined) return null;
+  let v = line.slice(prefix.length).replace(LEADING, "");
+  if (stripComment) v = v.replace(COMMENT, "");
+  return v.replace(TRAILING, "");
+}
+
+const noQuotes = (s: string): string => s.replace(/["']/g, "");
+const fail = (msg: string): never => {
+  throw new IsacError("CONFIG", msg);
+};
+
+/** bin/isac の validate_project_id と同じ検査。 */
+export function validateProjectId(id: string): boolean {
+  if (id === "" || [...id].length > 64) return false;
+  if (/[\s/\\\x00-\x1f\x7f]/.test(id)) return false;
+  if (/^[.-]|[.-]$/.test(id)) return false;
+  return true;
+}
+
+function findIsacYaml(cwd: string, fs: ConfigFs): string | null {
+  const root = parse(cwd).root;
+  let dir = cwd;
+  while (dir !== root) {
+    const text = fs.readFile(join(dir, ".isac.yaml"));
+    if (text !== null) return text;
+    const up = dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+
+/** 接続先・鍵・プロジェクトを決める。失敗は CONFIG。 */
+export function resolveConfig(
+  env: Record<string, string | undefined>,
+  cwd: string,
+  fs: ConfigFs,
+): ResolvedConfig {
+  const globalDir = env.ISAC_GLOBAL_DIR || (env.HOME ? join(env.HOME, ".isac") : "");
+  if (!globalDir) fail("HOME か ISAC_GLOBAL_DIR が必要です");
+  const cfg = fs.readFile(join(globalDir, "config.yaml"));
+
+  let url = env.MEMORY_SERVICE_URL || "";
+  if (!url) url = noQuotes(lineValue(cfg, "memory_service_url", true) ?? "");
+  url = url || "http://localhost:8100";
+  while (url.endsWith("/")) url = url.slice(0, -1);
+  url = url || "http://localhost:8100";
+
+  let key = env.ISAC_MEMORY_API_KEY || "";
+  if (!key) key = noQuotes(lineValue(cfg, "memory_api_key", true) ?? "");
+
+  let projectId: string;
+  let projectSource: "local" | "global";
+  const yaml = findIsacYaml(cwd, fs);
+  const local = lineValue(yaml, "project_id", false);
+  if (local !== null) {
+    projectId = noQuotes(local);
+    projectSource = "local";
+  } else {
+    const def = lineValue(cfg, "default_project", true);
+    if (def === null) return fail("プロジェクトを決められません。.isac.yaml の project_id か default_project を設定してください");
+    projectId = def.replace(/"/g, "");
+    projectSource = "global";
+  }
+  if (!validateProjectId(projectId)) fail("プロジェクト ID が不正です");
+
+  return { baseUrl: url, apiKey: key || null, projectId, projectSource, globalDir };
+}

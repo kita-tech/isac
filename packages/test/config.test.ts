@@ -1,0 +1,109 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { resolveConfig, validateProjectId } from "../runtime/src/config";
+import { IsacError } from "../client/src/errors";
+
+function mkfs(files: Record<string, string>) {
+  return { readFile: (p: string) => (p in files ? files[p] : null) };
+}
+const HOME = "/home/u";
+const CFG = "/home/u/.isac/config.yaml";
+const env = (o: Record<string, string | undefined> = {}) => ({ HOME, ...o });
+function code(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (e) {
+    assert.ok(e instanceof IsacError);
+    return e.code;
+  }
+  return "none";
+}
+const proj = (line: string) => ({ "/w/.isac.yaml": line });
+
+test("URL: env wins over config; trailing slashes removed; default", () => {
+  const fs = mkfs({ [CFG]: "memory_service_url: http://cfg\n", ...proj("project_id: demo\n") });
+  assert.equal(resolveConfig(env({ MEMORY_SERVICE_URL: "http://x//" }), "/w", fs).baseUrl, "http://x");
+  assert.equal(resolveConfig(env(), "/w", fs).baseUrl, "http://cfg");
+  assert.equal(resolveConfig(env({ MEMORY_SERVICE_URL: "" }), "/w", fs).baseUrl, "http://cfg");
+  assert.equal(resolveConfig(env(), "/w", mkfs(proj("project_id: demo"))).baseUrl, "http://localhost:8100");
+  assert.equal(resolveConfig(env({ MEMORY_SERVICE_URL: "/" }), "/w", mkfs(proj("project_id: demo"))).baseUrl, "http://localhost:8100");
+});
+
+test("URL/key: config.yaml quotes, comment, CRLF like isac-memory-url", () => {
+  const fs = mkfs({
+    [CFG]: "memory_service_url: \"http://c//\" # note\r\nmemory_api_key: 'k1' #x\r\n",
+    ...proj("project_id: demo"),
+  });
+  const c = resolveConfig(env(), "/w", fs);
+  assert.equal(c.baseUrl, "http://c");
+  assert.equal(c.apiKey, "k1");
+  assert.equal(resolveConfig(env({ ISAC_MEMORY_API_KEY: "e" }), "/w", fs).apiKey, "e");
+  assert.equal(resolveConfig(env({ ISAC_MEMORY_API_KEY: "" }), "/w", fs).apiKey, "k1");
+  assert.equal(resolveConfig(env(), "/w", mkfs(proj("project_id: demo"))).apiKey, null);
+  // '#' without preceding space is kept
+  const f2 = mkfs({ [CFG]: "memory_api_key: ab#cd\n", ...proj("project_id: demo") });
+  assert.equal(resolveConfig(env(), "/w", f2).apiKey, "ab#cd");
+});
+
+test("ISAC_GLOBAL_DIR overrides HOME/.isac", () => {
+  const fs = mkfs({ "/g/config.yaml": "memory_service_url: http://g\n", ...proj("project_id: demo") });
+  const c = resolveConfig(env({ ISAC_GLOBAL_DIR: "/g" }), "/w", fs);
+  assert.equal(c.baseUrl, "http://g");
+  assert.equal(c.globalDir, "/g");
+  assert.equal(resolveConfig(env(), "/w", fs).globalDir, "/home/u/.isac");
+});
+
+test("project: found in parent directory", () => {
+  const fs = mkfs({ "/w/.isac.yaml": "team_id: t\nproject_id: demo\n" });
+  const c = resolveConfig(env(), "/w/a/b", fs);
+  assert.equal(c.projectId, "demo");
+  assert.equal(c.projectSource, "local");
+});
+
+test("yaml-variants", () => {
+  const ok = (l: string) => resolveConfig(env(), "/w", mkfs(proj(l))).projectId;
+  assert.equal(ok('project_id: "demo"'), "demo");
+  assert.equal(ok("project_id: 'demo'"), "demo");
+  assert.equal(ok("project_id: demo\r\n"), "demo");
+  assert.equal(code(() => ok("project_id: demo # c")), "CONFIG");
+  assert.equal(code(() => ok("project_id:")), "CONFIG");
+  assert.equal(code(() => ok("project_id: -demo")), "CONFIG");
+  assert.equal(code(() => ok("project_id: a/b")), "CONFIG");
+  assert.equal(code(() => ok("project_id: " + "a".repeat(65))), "CONFIG");
+  assert.equal(ok("project_id: " + "a".repeat(64)), "a".repeat(64));
+});
+
+test("invalid local project_id does not fall through to default_project", () => {
+  const fs = mkfs({ [CFG]: "default_project: g\n", "/w/.isac.yaml": "project_id: -x\n" });
+  assert.equal(code(() => resolveConfig(env(), "/w", fs)), "CONFIG");
+});
+
+test("default_project: global; .isac.yaml without project_id falls to it", () => {
+  const fs = mkfs({ [CFG]: 'default_project: "gp" # c\n', "/w/.isac.yaml": "team_id: t\n" });
+  const c = resolveConfig(env(), "/w", fs);
+  assert.equal(c.projectId, "gp");
+  assert.equal(c.projectSource, "global");
+  assert.equal(resolveConfig(env(), "/w", mkfs({ [CFG]: "default_project: gp\n" })).projectSource, "global");
+});
+
+test("no project anywhere -> CONFIG; messages carry no values", () => {
+  assert.equal(code(() => resolveConfig(env(), "/w", mkfs({}))), "CONFIG");
+  try {
+    resolveConfig(env({ MEMORY_SERVICE_URL: "http://secret" }), "/w", mkfs(proj("project_id: a/b")));
+  } catch (e) {
+    assert.ok(!(e as Error).message.includes("a/b"));
+    assert.ok(!(e as Error).message.includes("secret"));
+  }
+});
+
+test("no HOME and no ISAC_GLOBAL_DIR -> CONFIG", () => {
+  assert.equal(code(() => resolveConfig({}, "/w", mkfs(proj("project_id: demo")))), "CONFIG");
+});
+
+test("validateProjectId boundaries", () => {
+  for (const [id, v] of [
+    ["a", true], ["a".repeat(64), true], ["a".repeat(65), false], ["", false],
+    ["a b", false], ["a\tb", false], ["a\x01b", false], ["a\\b", false], ["a/b", false],
+    [".a", false], ["a.", false], ["-a", false], ["a-", false], ["a.b-c", true], ["日本", true],
+  ] as [string, boolean][]) assert.equal(validateProjectId(id), v, JSON.stringify(id));
+});
