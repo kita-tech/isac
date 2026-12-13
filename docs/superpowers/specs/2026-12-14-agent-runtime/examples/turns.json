@@ -332,5 +332,166 @@
       ],
       "status": "forced"
     }
+  },
+  {
+    "name": "none-declared",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "none"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "items": [],
+      "matched": []
+    }
+  },
+  {
+    "name": "none-after-find",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": [
+          "m2"
+        ]
+      },
+      {
+        "op": "none"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [
+        "report"
+      ],
+      "status": "missing"
+    }
+  },
+  {
+    "name": "rollback-open-turn-only",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": [
+          "m2"
+        ]
+      },
+      {
+        "rollback": "legacy"
+      },
+      {
+        "advanceHours": 25
+      },
+      {
+        "drain": "legacy"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "interrupted",
+      "received": 1,
+      "queue": 0
+    }
+  },
+  {
+    "name": "rollback-open-turn-reported",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": [
+          "m2"
+        ]
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest"
+      },
+      {
+        "rollback": "legacy"
+      },
+      {
+        "advanceHours": 25
+      },
+      {
+        "drain": "legacy"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "received": 1,
+      "queue": 0
+    }
+  },
+  {
+    "name": "rollback-open-turn-fresh",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": [
+          "m2"
+        ]
+      },
+      {
+        "rollback": "legacy"
+      },
+      {
+        "advanceHours": 1
+      },
+      {
+        "drain": "legacy"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "open",
+      "received": 0,
+      "queue": 1
+    }
   }
 ]

@@ -10,7 +10,7 @@ Claude Code CLI + Memory Service による軽量開発支援システム
 
 ## 技術スタック
 
-- **言語**: TypeScript（Memory Service）, Python 3.11+（フックの一部・スクリプト・テスト）, Bash
+- **言語**: TypeScript（Memory Service・`packages/` の `isac memory`）, Python 3.11+（フックの一部・スクリプト・テスト）, Bash
 - **フレームワーク**: Hono（Memory Service。Node 24 + Node 標準の `node:sqlite`）
 - **データベース**: SQLite（Cloudflare で動かす場合は D1）
 - **コンテナ**: Docker
@@ -132,6 +132,7 @@ isac/
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-pr-review-issues.js）
 ├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
 ├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）・dev.sh（手元での起動。isac web から呼ばれる）・envs/（local のつなぐ先の値。git の管理外）・scripts/（練習用の Memory Service に見本を入れる seed-dev.ts）。起動・デプロイは web/README.md
+├── packages/              # Claude 以外からも記憶を使う共通の部品（TypeScript。isac memory --json の中身）。client/（HTTP と失敗の変換）・runtime/（要求の検証・接続設定・マスク・execute）・cli/（標準入出力と終了値）・test/（node:test）。依存とロックファイルは packages/ の中で閉じ、esbuild で dist/cli.mjs 1 本にまとめる（dist/ は git の管理外。Node 24 以上。設計は docs/superpowers/specs/2026-12-14-agent-runtime/）
 ├── .github/workflows/     # GitHub Actions（test.yml: PR と main への push でテストを流す。deploy.yml: v* のタグで Cloudflare に本番をデプロイ。docs/TEAM_SHARING.md 6.8）
 ├── templates/             # プロジェクトテンプレート
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
@@ -164,6 +165,13 @@ isac status --no-cache  # キャッシュを使わず最新情報を取得
 isac projects           # プロジェクト一覧
 isac backup             # Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧。セッション開始時にも24時間ごとに自動で取る）
 isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh。local＝手元の Docker 版、dev＝練習用の Memory Service（Miniflare・見本入り・使い捨て）、dev --from-prod＝練習用の Memory Service を本番の D1 の写しで起動（本番には書かない）。web/README.md）
+isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
+```
+
+`isac memory` だけは、ホストの Node 24 以上と、`packages/` のビルドが要る（ほかのコマンドは Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
+
+```bash
+cd packages && npm ci && npm run build   # packages/dist/cli.mjs を作る（npm test で型検査とテスト）
 ```
 
 ### バージョン確認
@@ -214,6 +222,11 @@ export ISAC_NO_CACHE=1
 - 複数の文にまたがる書き込みは、対話的なトランザクションではなく「読む → 条件付きでまとめて書く（`db.batch`）→ ぶつかったらやり直す」（`writeWithRetry`）で書く
 - 本文・タグを書く所は、検索用の列（`derivedColumns`）も必ず一緒に書く
 - スキーマの変更は、`memory-service/migrations/` に新しい番号のファイルを足す（当てた後のファイルは書き換えない）
+
+### TypeScript（`packages/`）
+
+- `strict` で型検査を通す。`cd packages && npm ci && npm run build && npm test` で、ビルド（`dist/cli.mjs`）・型検査（`tsc --noEmit`）・テスト（`node --test`）をまとめて流す（Node 24 以上）
+- 依存とロックファイルは `packages/` の中で閉じる（`memory-service/` のファイルは import して取り込むだけ）
 
 ### Bash
 
@@ -586,6 +599,9 @@ bash tests/run_all_tests.sh --unit-only
 
 # Cloudflare 版（Cloudflare のローカル実行環境 workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要。アカウントは不要）
 bash tests/run_all_tests.sh --worker-only
+
+# CLI のテストのみ（tests/test_cli.sh。packages/ の npm ci・build・test と isac memory の確認を含むので Node 24 以上が要る。無い・古いときは SKIP ではなく失敗）
+bash tests/run_all_tests.sh --cli-only
 
 # Workflow スクリプトのスタブ実走テストのみ（node 必要・LLM も Docker も不要）
 bash tests/run_all_tests.sh --workflows-only

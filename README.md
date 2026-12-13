@@ -61,7 +61,7 @@ cd ~/isac/memory-service
 docker compose up -d
 ```
 
-> **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない）。ISAC を更新（`git pull`）した後は、
+> **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない。ホストの Node 24 以上が要るのは `isac memory` だけ）。ISAC を更新（`git pull`）した後は、
 > **先に `isac update`**（フックを新しくする。古いフックのままだと、新しいコンテナで自動バックアップが取れない）、次に
 > `docker compose up -d --build` でイメージを作り直す。データ（Docker ボリューム `isac-memory-data`）はそのまま引き継がれ、
 > Python 版だった頃のデータベースも、初回の起動時に自動で移行して開く。
@@ -99,6 +99,7 @@ claude
 | `isac status --no-cache` | リモート更新チェックのキャッシュを無視して最新取得 | 更新直後に最新状態を確認したいとき |
 | `isac projects` | 登録済みの全プロジェクト一覧を表示 | どんなプロジェクトがあるか確認 |
 | `isac backup` | Memory Service のデータベースを `~/.isac/backups/` にバックアップ（`--list` で一覧。セッション開始時にも24時間ごとに自動で取る。戻し方は `memory-service/README.md`） | 記憶を守る |
+| `isac memory --json [--agent cli\|claude-code\|codex]` | 標準入力の要求（JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（下の「isac memory」。Node 24 以上と `packages/` のビルドが要る） | Claude の設定・セッションが無い所（Codex・シェル）から記憶を使うとき |
 
 ### isac init の動作
 
@@ -148,6 +149,35 @@ claude
 > **Note**: `settings.json` はHooks設定用です。MCPサーバーは `claude mcp add --scope user` で `~/.claude.json` に登録されます（詳細は [CLAUDE.md](CLAUDE.md) を参照）。
 
 > **チーム開発での注意**: `hooks/` と `skills/` はシンボリックリンクなので、Gitにはコミットされません。チームメンバーは各自 `isac init` を実行して自分の環境にリンクを作成してください（`--force` は不要）。
+
+### isac memory（Claude 以外から記憶を使う）
+
+Claude Code の設定・セッション・フックが無くても、プロジェクトの記憶を引いて読み、知見を保存できる単発のコマンド。
+標準入力に要求（v1 の JSON）を 1 件渡すと、標準出力に応答 1 件と改行だけを出す（ログは標準エラーに 1 行。鍵・本文・検索語は出さない）。
+接続先・API キーは `isac-memory-url`・`isac-curl` と同じ順で決め、プロジェクトは今のディレクトリから親へたどった `.isac.yaml` の `project_id`（保存はこれが要る）。
+ただし Bash 側のコマンドより厳しく、次のときは送らずに `CONFIG` で止まる: 接続先の URL が `http://`・`https://` でない、利用者名・パスワード・クエリ（`?`）・フラグメント（`#`）を含む。一番近い `.isac.yaml` が読めない・リンク切れ・同じ名前のディレクトリ（親の階層の `.isac.yaml` に進んで、別のプロジェクトに保存しないため）。`~/.isac/config.yaml` も、値を取りに行くとき（環境変数と `.isac.yaml` で決まらないとき）に、読めない・リンク切れ・ディレクトリなら止まる（無いだけなら値なしとして扱う）。
+
+**準備（一度だけ）**: ホストに Node 24 以上を入れ、ISAC のソースでビルドする。コマンドは `npm` を動かさない。ISAC を更新して生成物と合わなくなったら、
+`CONFIG`（終了 2）で再ビルドを案内する。Node が無い・古い、ビルドしていないときも `CONFIG` で、ほかの `isac` のコマンドと Claude Code での使い方は今までどおり動く。
+
+```bash
+cd ~/isac/packages && npm ci && npm run build   # packages/dist/cli.mjs を作る（npm test で型検査とテスト）
+```
+
+```bash
+# 場面で記憶の見出しと ID を引く（場面: design・build・test・review・release・investigate・operate）
+printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶の取得を共通化する"}}' | isac memory --json --agent codex
+
+# ID で全文を読む
+printf '%s\n' '{"v":1,"op":"read","input":{"id":"<ID>"}}' | isac memory --json
+
+# 知見を保存する（type は knowledge か work。headline・category・tags・scenes も必ず付ける。本文・見出しは機密情報のフィルターを通してから送り、フィルターが動かなければ送らない）
+printf '%s\n' '{"v":1,"op":"save","input":{"type":"knowledge","content":"…","headline":"…","category":"test","tags":["agent-runtime"],"scenes":["test"]}}' | isac memory --json
+```
+
+終了値は 0（成功）、2（入力・設定の誤り・未提供の操作）、3（認証・権限・見つからない）、4（つながらない・回数制限。やり直してよい）、5（そのほかの失敗。
+保存の結果が分からない `WRITE_UNKNOWN` は、検索で確かめるまで送り直さない）。`--agent` は記録用（既定 `cli`）。要求と応答の形は
+[docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md](docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md)。
 
 ### 使用例
 
@@ -422,6 +452,8 @@ isac/
 │   ├── migrations/             # スキーマの SQL（起動時に番号順に当てる）
 │   ├── test/                   # 単体テストと正解データ（fixtures/）
 │   └── README.md
+├── packages/                   # isac memory --json の中身（TypeScript。client/・runtime/・cli/・test/。依存とロックファイルはここで閉じる）
+│   └── dist/cli.mjs            # npm run build で作る生成物（git の管理外）
 ├── scripts/
 │   ├── setup.sh
 │   ├── eval-context.py         # 記憶の注入の評価（実際のプロンプトで、出てほしい記憶が注入されるか。--report で版ごとに集計）
@@ -469,6 +501,9 @@ bash tests/run_all_tests.sh --unit-only
 
 # Cloudflare 版（ローカルの workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要。アカウントは要らない）
 bash tests/run_all_tests.sh --worker-only
+
+# CLI テストのみ（isac memory の packages の npm ci・build・test と往復の試験を含む。Node 24 以上が要る）
+bash tests/run_all_tests.sh --cli-only
 ```
 
 ## ライセンス

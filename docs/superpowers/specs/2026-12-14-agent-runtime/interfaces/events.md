@@ -2,6 +2,8 @@
 
 [目次](../README.md) · [Phase 3](../03-runtime.md) · [IF-01](operations.md) · [試験用のイベント列](../examples/turns.json)
 
+Claude での処理の配置と、同じイベントに複数の登録がある場合の役割分担は [Hook の移行設計](../03-hook-typescript.md) に従う。Claude のフックの入口（配布した版の `hook.mjs claude <event>`）はホスト専用で、公開操作ではない（`isac` コマンドの振り分けからは呼べず、許可の一覧・AI への案内に載せない）。以下の Effect はイベント全体の結果を表す。移行中に入口が複数あっても、各副作用を実行する担当は一つに限る。
+
 ## ホストの機能と入力
 
 Adapter の登録時に使える機能を宣言する。未確認の項目は false。ホストが実際に提供できる情報だけを渡し、利用者の発言で機能をオンにできないようにする。
@@ -84,7 +86,7 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 | `session_started` | startup / compact / clear では見出しの既出集合 `seen` と注入済み `injected` をリセット。resume は保持。未送信の確定報告は残す。要約は起動しない |
 | `user_message` | index の背景通知は latest に触れる前に終了する。人の発言で直前に報告があれば確定。未報告なら開いたまま latest だけ外す。空の発言・index の `isac status`・到達不能時には新しい印を作らない。summary は `/context` を提示。index は新しい印と検索方法、関連する本人の todo を案内 |
 | `find` 成功 | `scene` → `extra` の順で重複を除く。既出の見出しは非表示だが一致情報には加える。未表示分は見出し行ごとに UTF-8 合計 24,000 バイトまで。あふれた ID は次回へ残す。再検索で一致情報を更新したら古い報告を無効にする。通信失敗時も既に提示した ID の報告は残す |
-| `find` が空 | まだ候補がなければ空報告を記録。候補があれば維持。旧 `--scene none` 相当はローカルの専用処理で同じ動作。通信障害は空と区別し、未提示なら検査・送信を免除 |
+| `find` が空 | まだ候補がなければ空報告を記録。候補があれば維持。IF-01 の `none` 操作（旧 `--scene none` 相当）も同じ動作で、空報告を記録したかを `recorded` で返す。通信障害は空と区別し、未提示なら検査・送信を免除 |
 | `report` | 検索後かつ未確定の印にのみ記録。確定前は再提出可。新しい発言が来ていても元の印で受ける |
 | `turn_ended`、報告あり | 一度停止済みなら forced、それ以外は reported。確定して latest がこの印なら外し、送信を予約 |
 | 同、報告なし | 対応ホストで未停止なら停止済みを永続化して一度だけ block。検索前は find、検索後は report を案内。再入または停止非対応なら missing で確定。確定済み・免除・印なしは何もしない |
@@ -92,7 +94,7 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 | `file_changed` | 編集の適用が確認されたファイルだけ、既存の除外・マスクを通して work に記録 |
 | `turn_ended / context_compacting / session_ended` | [IF-03](summary.md) の条件で要約予約。`stopHookActive` は要約の抑制に利用。報告で既に止めたかは印の状態から判断する |
 
-検索のない発言を明示する場合は Phase 3 の Adapter 専用 `isac memory none --session <参照> --turn <印>` を使う。HTTP や公開 MCP には追加しない。案内には呼び方を明記する。
+検索のない発言を明示する場合は、Phase 3 で足すターン付きの操作 `{"v":1,"op":"none","input":{"turn":"<印>"}}` を `isac memory --json --session <参照>` に渡す（[IF-01](operations.md) の `none`。操作は標準入力の JSON で指定し、位置引数の操作名は使わない。`--session` の無い呼び出しでは `UNSUPPORTED`）。ローカルの状態だけを変え、HTTP や公開 MCP には追加しない。案内には呼び方を明記する。
 
 ### 利用報告の規則
 
