@@ -1,12 +1,15 @@
 // isac init の Node 側の入口（packages/dist/init.mjs）。
 //   node packages/dist/init.mjs agents-md --root <dir> [--dry-run] [--remove]
 //   node packages/dist/init.mjs project-id --root <dir>
+//   node packages/dist/init.mjs project-id --check <id>
 // 触るのは <root>/AGENTS.md だけ（子のディレクトリの AGENTS.md は見ない）。
 // 標準出力の 1 行目は `<create|append|update|unchanged|removed|absent> <path>`。unchanged・absent 以外は続けて差分を出す。
 // 断るときは標準エラーに `<理由> <path>` と説明を出して終了 1。引数の誤り・生成物とソースの不一致は終了 2。
 // project-id は <root>/.isac.yaml だけを読み（親は探さない）、ID を標準出力に出す。ファイルが無ければ空で終了 0、
 // project_id の行が無ければ `missing-project-id <path>` で終了 1、値が不正・行末コメント付き・通常のファイルでない・
 // 読めないときは `CONFIG <path>` で終了 2（読み方は Phase 1 の resolveConfig と同じ parseProjectId）。
+// project-id --check <id> は、isac init が新しく書く `project_id: <id>` の行を同じ読み方で読み戻して <id> になるかを確かめる。
+// なれば終了 0（何も出さない）、ならなければ `invalid-project-id` と説明を標準エラーに出して終了 1。
 import { chmodSync, closeSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,21 +52,44 @@ function refuse(io: InitIo, reason: string, path: string): number {
   return 1;
 }
 
-/** --root <dir> だけを受ける（project-id）。 */
-function parseRootOnly(argv: string[]): string {
+/** project-id の引数: --root <dir> か --check <id> のどちらか 1 つ。 */
+type ProjectIdArgs = { root: string } | { check: string };
+function parseProjectIdArgs(argv: string[]): ProjectIdArgs {
   let root: string | null = null;
+  let check: string | null = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--root") {
       if (root !== null) throw new UsageError("--root が重なっています");
       if (i + 1 >= argv.length || argv[i + 1] === "") throw new UsageError("--root の値がありません");
       root = argv[++i];
+    } else if (a === "--check") {
+      if (check !== null) throw new UsageError("--check が重なっています");
+      if (i + 1 >= argv.length) throw new UsageError("--check の値がありません");
+      check = argv[++i];
     } else {
       throw new UsageError(`知らない引数です: ${a}`);
     }
   }
-  if (root === null) throw new UsageError("--root が必要です");
-  return root;
+  if (root !== null && check !== null) throw new UsageError("--root と --check は一緒に使えません");
+  if (check !== null) return { check };
+  if (root === null) throw new UsageError("--root か --check が必要です");
+  return { root };
+}
+
+/** isac init が書く行を共通の読み方で読み戻し、同じ ID になるかを確かめる（空・空白・NBSP・引用符・改行などを断る）。 */
+function checkProjectIdCmd(id: string, io: InitIo): number {
+  let back: string | null = null;
+  try {
+    back = parseProjectId(`project_id: ${id}\n`);
+  } catch (e) {
+    if (!(e instanceof IsacError)) throw e;
+  }
+  if (back !== id) {
+    io.stderr("invalid-project-id\nプロジェクト ID が不正です（isac memory が同じ ID として読めません。空白・引用符・制御文字・先頭や末尾の . と - は使えません）\n");
+    return 1;
+  }
+  return 0;
 }
 
 function rootDir(arg: string): string {
@@ -337,8 +363,11 @@ export async function run(
     }
     const [cmd, ...rest] = argv;
     if (cmd === "agents-md") return agentsMd(parseAgentsMdArgs(rest), io);
-    if (cmd === "project-id") return projectIdCmd(parseRootOnly(rest), io);
-    throw new UsageError("使い方: init.mjs agents-md --root <dir> [--dry-run] [--remove] | init.mjs project-id --root <dir>");
+    if (cmd === "project-id") {
+      const a = parseProjectIdArgs(rest);
+      return "check" in a ? checkProjectIdCmd(a.check, io) : projectIdCmd(a.root, io);
+    }
+    throw new UsageError("使い方: init.mjs agents-md --root <dir> [--dry-run] [--remove] | init.mjs project-id --root <dir>|--check <id>");
   } catch (e) {
     if (e instanceof UsageError) {
       io.stderr(`${e.message}\n`);

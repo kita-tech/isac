@@ -429,3 +429,18 @@ test("生成物 dist/init.mjs: project-id を子プロセスで呼べる", () =>
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "demo\n");
 });
+
+test("project-id --check: 書く行を共通の読み方で読み戻して同じ ID なら終了 0、違えば終了 1", async () => {
+  for (const ok of ["demo", "a".repeat(64), "my_proj.v2", "日本語"]) {
+    assert.deepEqual(await call(["project-id", "--check", ok]), { code: 0, stdout: "", stderr: "" }, ok);
+  }
+  for (const bad of ["", "a b", "a b", "a\tb", 'a"b', "a'b", "a\nb", "-a", "a.", "a/b", "a".repeat(65), "x # c", "　x"]) {
+    const r = await call(["project-id", "--check", bad]);
+    assert.equal(r.code, 1, JSON.stringify(bad));
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr.split("\n")[0], "invalid-project-id");
+  }
+  for (const argv of [["project-id", "--check"], ["project-id", "--check", "a", "--check", "b"], ["project-id", "--check", "a", "--root", TMP]]) {
+    assert.equal((await call(argv)).code, 2, JSON.stringify(argv));
+  }
+});

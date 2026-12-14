@@ -527,6 +527,7 @@ init_claude_steps() {
 # CONTEXT7_API_KEY: YOUR_CONTEXT7_API_KEY_HERE
 SECRETS_EOF
         echo -e "${GREEN}✓ Created .isac.secrets.yaml.example${NC}"
+        init_agent_done ".isac.secrets.yaml.example"
     fi
 
     # ========================================
@@ -584,6 +585,7 @@ SECRETS_EOF
 
     if [ "${create_claude_dir}" = true ]; then
         setup_claude_directory "${flag_force}"
+        init_agent_done ".claude/"
         # .isac.secrets.yaml が存在する場合は force=true で MCP サーバーを再登録
         if [ -f ".isac.secrets.yaml" ]; then
             setup_mcp_servers true
@@ -593,6 +595,7 @@ SECRETS_EOF
         check_superpowers
     elif [ "${resync_claude_dir}" = true ]; then
         setup_claude_directory false
+        init_agent_done ".claude/"
         check_superpowers
     fi
 
@@ -768,19 +771,42 @@ init_codex_connection_note() {
 }
 
 # 途中で止まったときに、変えたパスと残りを出す（--agent の経路の書き込み中だけ）
+# INIT_AGENT_PLAN は書く予定のもの、INIT_AGENT_DONE は書き終えたもの（どちらも「 項目」を並べた文字列）。
+# 残りは、予定のうち済んでいないもの。素の isac init では INIT_AGENT_WRITING が false のままなので、何も記録しない
 INIT_AGENT_WRITING=false
+INIT_AGENT_PLAN=""
 INIT_AGENT_DONE=""
-INIT_AGENT_LEFT=""
 INIT_AGENT_ERRFILE=""
+init_agent_done() {
+    if [ "${INIT_AGENT_WRITING}" = true ]; then
+        case "${INIT_AGENT_DONE} " in
+            *" ${1} "*) ;;
+            *) INIT_AGENT_DONE="${INIT_AGENT_DONE} ${1}" ;;
+        esac
+    fi
+    return 0
+}
+init_agent_left() {
+    local item left=""
+    for item in ${INIT_AGENT_PLAN}; do
+        case "${INIT_AGENT_DONE} " in
+            *" ${item} "*) ;;
+            *) left="${left} ${item}" ;;
+        esac
+    done
+    printf '%s\n' "${left}"
+}
 init_agent_on_exit() {
     local rc=$?
     [ -n "${INIT_AGENT_ERRFILE}" ] && rm -f "${INIT_AGENT_ERRFILE}"
     if [ "${INIT_AGENT_WRITING}" = true ] && [ "${rc}" -ne 0 ]; then
+        local left
+        left=$(init_agent_left)
         {
             echo ""
             echo "isac init が途中で止まりました（終了 ${rc}）。"
             echo "  済んだもの:${INIT_AGENT_DONE:- なし}"
-            echo "  残り:${INIT_AGENT_LEFT:- なし}"
+            echo "  残り:${left:- なし}"
             echo "  原因を直してから同じコマンドを流し直してください（済んだものは重ねて書きません）。"
         } >&2
     fi
@@ -874,6 +900,15 @@ cmd_init_agent() {
             printf '%s\n' "Error: Project ID cannot contain quotes or control characters" >&2
             exit 1
         fi
+        # Node が要る経路では、書く .isac.yaml を isac memory と同じ読み方（parseProjectId）で読み戻して同じ ID になるかを確かめる
+        # （bash の [[:space:]] は NBSP などに当たらず、TypeScript の \s は当たるため。Node が要らない --agent claude だけの経路は今のまま）
+        if [ "${want_codex}" = true ]; then
+            rc=0
+            node "${init_mjs}" project-id --check "${project_id}" > /dev/null 2>"${errfile}" || rc=$?
+            if [ "${rc}" -ne 0 ]; then
+                init_mjs_fail "${rc}" "${errfile}"
+            fi
+        fi
     fi
 
     # 事前の検査（すべて済ませてから書く。片方だけ書いて止まらないように）
@@ -920,23 +955,28 @@ cmd_init_agent() {
     fi
 
     INIT_AGENT_WRITING=true
-    INIT_AGENT_LEFT=""
-    if [ "${yaml_exists}" = false ]; then INIT_AGENT_LEFT="${INIT_AGENT_LEFT} .isac.yaml"; fi
-    if [ "${want_claude}" = true ]; then INIT_AGENT_LEFT="${INIT_AGENT_LEFT} Claude Code の設定（.claude/ など）"; fi
-    if [ "${want_codex}" = true ]; then INIT_AGENT_LEFT="${INIT_AGENT_LEFT} AGENTS.md"; fi
+    INIT_AGENT_PLAN=""
+    if [ "${yaml_exists}" = false ]; then INIT_AGENT_PLAN="${INIT_AGENT_PLAN} .isac.yaml"; fi
+    if [ "${want_claude}" = true ]; then
+        if [ ! -f ".isac.secrets.yaml.example" ]; then INIT_AGENT_PLAN="${INIT_AGENT_PLAN} .isac.secrets.yaml.example"; fi
+        INIT_AGENT_PLAN="${INIT_AGENT_PLAN} .claude/"
+    fi
+    if [ "${want_codex}" = true ]; then INIT_AGENT_PLAN="${INIT_AGENT_PLAN} AGENTS.md"; fi
     if [ "${yaml_exists}" = false ]; then
         write_isac_yaml "${project_id}"
         echo -e "${GREEN}✓ Created .isac.yaml${NC}"
-        INIT_AGENT_DONE="${INIT_AGENT_DONE} .isac.yaml"
-        INIT_AGENT_LEFT="${INIT_AGENT_LEFT# .isac.yaml}"
+        init_agent_done ".isac.yaml"
     else
         echo ".isac.yaml: そのまま使います（project_id: ${project_id}）"
     fi
 
     if [ "${want_claude}" = true ]; then
         init_claude_steps "${project_id}" "${flag_yes}" false
-        INIT_AGENT_DONE="${INIT_AGENT_DONE} Claude Code の設定（.claude/ など）"
-        INIT_AGENT_LEFT="${INIT_AGENT_LEFT# Claude Code の設定（.claude/ など）}"
+        # .claude/ の作成を断られた（--yes なしで n）ときは、済んだものにも残りにも数えない
+        INIT_AGENT_PLAN="${INIT_AGENT_PLAN/ .claude\//}"
+        case "${INIT_AGENT_DONE} " in
+            *" .claude/ "*) INIT_AGENT_PLAN="${INIT_AGENT_PLAN} .claude/" ;;
+        esac
     fi
 
     if [ "${want_codex}" = true ]; then
@@ -949,8 +989,7 @@ cmd_init_agent() {
         echo ""
         echo "Codex（AGENTS.md）:"
         printf '%s\n' "${out}"
-        INIT_AGENT_DONE="${INIT_AGENT_DONE} AGENTS.md"
-        INIT_AGENT_LEFT=""
+        init_agent_done "AGENTS.md"
         init_codex_connection_note
     fi
     INIT_AGENT_WRITING=false
@@ -1829,8 +1868,7 @@ require_node_runtime() {
     if [ "${kind}" = "memory" ]; then
         memory_config_error "${reason}"
     fi
-    printf '%s
-' "Error: ${reason}（isac init --agent は、.isac.yaml の ID を isac memory と同じ読み方で読み、AGENTS.md を書くのに使います）" >&2
+    printf '%s\n' "Error: ${reason}（isac init --agent は、.isac.yaml の ID を isac memory と同じ読み方で読み、AGENTS.md を書くのに使います）" >&2
     exit 2
 }
 
