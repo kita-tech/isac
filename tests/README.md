@@ -434,7 +434,7 @@ Memory Service 用（`ADMIN_API_KEY`）と管理画面用（`SESSION_SECRET`・`
 `scripts/trial-p03a/`（Phase 3A の実機試験の道具。手順は [scripts/trial-p03a/README.md](../scripts/trial-p03a/README.md)）を確かめる（`--api-only`・`--pytest-only` でも一緒に流れる。Docker は要らない）。
 Claude 本体は起動しない（`ISAC_TRIAL_CLAUDE_BIN` で `/bin/true` や偽のコマンドに替える）。WORKDIR の作り方と断る場所、Hook の入口が HOME・`CLAUDE_CONFIG_DIR`・PATH を替えて
 終了値・引数・標準入力をそのまま渡すこと、模擬の本人の設定・`~/.local/bin` だけに許可・旧コマンドがある組で旧版の判定が summary になること、呼び先の確認（終了 3・probe）、
-旧コマンドの入口と受け口の照合、作り込んだ前提（find 済みの印）、組の表が IF-01 の Schema に通ること（`jsonschema` が要る）、観測と抽出に値・パスが残らないこと、結果の決め方、managed の判定、表の行。
+旧コマンドの入口と受け口の照合、作り込んだ前提（find 済みの印。印と試行で同じスタブを使い、準備中と試行中の通信が記録で分かれること）、その試行の確認が済むまで対象のコマンドを PreToolUse で止めること（確認が NG・未実施・前の試行だけ・確認との連結で、起動と対象の HTTP が 0 件）、旧 find が記憶を出せなかった組を ok にしないこと、自然な会話の合成文が波括弧ごと届くこと、起動を PreToolUse の形と組にして数えること、信頼の前後を同じ WORKDIR で続けられ、`--trust-only` の間の記録がどの組にも入らないこと、組の表が IF-01 の Schema に通ること（`jsonschema` が要る）、観測と抽出に値・パスが残らないこと、結果の決め方、managed の判定、表の行。Claude の代わりは `tests/fixtures/trial_p03a/fake_claude.py`（PreToolUse を呼び、拒否でなければコマンドを実行する）。
 
 ### Workflowテスト (`test_workflows.sh` → `workflow_*.test.mjs`)
 
