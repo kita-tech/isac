@@ -3878,6 +3878,79 @@ else
     test_fail "24.22 素の isac init" "code=$INIT_CODE err=$INIT_ERR files=$(ls -A "$P22")"
 fi
 
+# 24.23 --dry-run は、実行で消す ISAC の古いリンクと、作るディレクトリも出す（決め方は実行と同じ isac_link_plan・ISAC_CLAUDE_DIRS）。
+#       利用者のリンク（ISAC の外を指す。名前が isac- で始まっても）は消す一覧に入れず、実行でも残す。実行は出した通りに消す・作る
+P23=$(init_new_dir)
+run_init "$P23" --agent claude --yes
+INIT_GLOBAL=$(dirname "$(dirname "$(readlink "$P23/.claude/hooks/on-prompt.sh")")")
+mkdir -p "$INIT_TMP/user-skill"
+# ISAC の古いリンク（ISAC の項目が無くなったリンク切れ）
+ln -s "$INIT_GLOBAL/skills/isac-gone" "$P23/.claude/skills/isac-gone"
+ln -s "$INIT_GLOBAL/hooks/old-hook.sh" "$P23/.claude/hooks/old-hook.sh"
+# 利用者のリンク: リンク切れ・生きている・isac- で始まるリンク切れ・ISAC の項目と同名で別の場所を指す
+ln -s /nonexistent/my-dangling "$P23/.claude/skills/my-dangling"
+ln -s "$INIT_TMP/user-skill" "$P23/.claude/skills/my-skill"
+ln -s /nonexistent/isac-mine "$P23/.claude/skills/isac-mine"
+rm -f "$P23/.claude/skills/isac-todo"
+ln -s "$INIT_TMP/user-skill" "$P23/.claude/skills/isac-todo"
+# 無いディレクトリ
+rm -rf "$P23/.claude/workflows" "$P23/.claude/agents"
+: > "$INIT_LOG"
+_before=$(init_snap "$P23")
+run_init "$P23" --agent claude --dry-run --yes
+_dry_out="$INIT_OUT"
+_dry_code=$INIT_CODE
+_listed_rm=$(printf '%s\n' "$_dry_out" | sed -n 's/^  リンクを消す: \([^ ]*\) -> .*/\1/p' | sort)
+_listed_dirs=$(printf '%s\n' "$_dry_out" | sed -n 's/^  ディレクトリを作る: \(.*\)\/$/\1/p' | sort)
+_want_rm=$(printf '%s\n' .claude/hooks/old-hook.sh .claude/skills/isac-gone | sort)
+_want_dirs=$(printf '%s\n' .claude/agents .claude/workflows | sort)
+if [ "$_dry_code" -eq 0 ] && [ "$(init_snap "$P23")" = "$_before" ] && init_log_empty \
+    && [ "$_listed_rm" = "$_want_rm" ] && [ "$_listed_dirs" = "$_want_dirs" ] \
+    && printf '%s\n' "$_dry_out" | grep -qF "リンクを作る: .claude/workflows/" \
+    && printf '%s\n' "$_dry_out" | grep -qF "リンクを作る: .claude/agents/"; then
+    test_pass "24.23 --dry-run は ISAC の古いリンクを消すこと・無いディレクトリを作ることを出し、何も変えない"
+else
+    test_fail "24.23 --dry-run の消す・作る" "code=$_dry_code rm=[$_listed_rm] dirs=[$_listed_dirs] log=$(cat "$INIT_LOG") out=$_dry_out"
+fi
+if ! printf '%s\n' "$_dry_out" | grep -qE 'my-dangling|my-skill|isac-mine|isac-todo'; then
+    test_pass "24.23 --dry-run は利用者のリンク（ISAC の外を指す。isac- で始まる名前も）を消す・張る一覧に入れない"
+else
+    test_fail "24.23 利用者のリンクが一覧にある" "$_dry_out"
+fi
+# 実行: 消えたリンクと、できたディレクトリが --dry-run の一覧と同じ
+_links_before=$(cd "$P23" && find .claude -type l | sort)
+_dirs_before=$(cd "$P23" && find .claude -type d | sort)
+run_init "$P23" --agent claude --yes
+_links_after=$(cd "$P23" && find .claude -type l | sort)
+_dirs_after=$(cd "$P23" && find .claude -type d | sort)
+_gone=$(comm -23 <(printf '%s\n' "$_links_before") <(printf '%s\n' "$_links_after"))
+_made=$(comm -13 <(printf '%s\n' "$_dirs_before") <(printf '%s\n' "$_dirs_after"))
+if [ "$INIT_CODE" -eq 0 ] && [ "$_gone" = "$_listed_rm" ] && [ "$_made" = "$_listed_dirs" ]; then
+    test_pass "24.23 実行は --dry-run が出したリンクだけを消し、出したディレクトリだけを作る"
+else
+    test_fail "24.23 実行と --dry-run の一致" "code=$INIT_CODE gone=[$_gone] listed=[$_listed_rm] made=[$_made] dirs=[$_listed_dirs] err=$INIT_ERR"
+fi
+if [ "$(readlink "$P23/.claude/skills/my-dangling")" = /nonexistent/my-dangling ] \
+    && [ "$(readlink "$P23/.claude/skills/my-skill")" = "$INIT_TMP/user-skill" ] \
+    && [ "$(readlink "$P23/.claude/skills/isac-mine")" = /nonexistent/isac-mine ] \
+    && [ "$(readlink "$P23/.claude/skills/isac-todo")" = "$INIT_TMP/user-skill" ] && [ -d "$INIT_TMP/user-skill" ]; then
+    test_pass "24.23 実行しても利用者のリンクは残る（リンク先も同じ）"
+else
+    test_fail "24.23 利用者のリンク" "$(ls -l "$P23/.claude/skills")"
+fi
+# 新しいプロジェクト: .claude/ と 4 つのディレクトリを出し、実行で同じものができる
+P23B=$(init_new_dir)
+run_init "$P23B" --agent claude --dry-run --yes
+_listed_dirs=$(printf '%s\n' "$INIT_OUT" | sed -n 's/^  ディレクトリを作る: \(.*\)\/$/\1/p' | sort)
+run_init "$P23B" --agent claude --yes
+_made=$(cd "$P23B" && find .claude -type d | sort)
+if [ -n "$_listed_dirs" ] && [ "$_listed_dirs" = "$_made" ] \
+    && [ "$_made" = "$(printf '%s\n' .claude .claude/agents .claude/hooks .claude/skills .claude/workflows | sort)" ]; then
+    test_pass "24.23 新しいプロジェクトの --dry-run は .claude/ と 4 つのディレクトリを出し、実行で同じものができる"
+else
+    test_fail "24.23 新しいプロジェクトのディレクトリ" "listed=[$_listed_dirs] made=[$_made]"
+fi
+
 # 24.18 書き込みの途中で止まったら、済んだもの・残りを正しく出す
 # AGENTS.md の書き込み（--dry-run でない agents-md）だけを失敗させる node（事前の検査は通る）
 INIT_FAILNODE="$INIT_TMP/node-fail-write"

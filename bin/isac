@@ -41,7 +41,7 @@ show_help() {
     echo "  -y, --yes     確認プロンプトをスキップ（すべてYesで回答）"
     echo "  -f, --force   既存ファイルを強制上書き（--agent とは一緒に使えない）"
     echo "  --agent LIST  対象を選ぶ（claude・codex・claude,codex）。既存の .isac.yaml は書き直さない。claude だけでも Node 24 以上と packages のビルドが要る"
-    echo "  --dry-run     --agent と一緒に、作る・変えるパスと AGENTS.md の差分だけを出す（何も書かない）"
+    echo "  --dry-run     --agent と一緒に、作る・変えるパス（ディレクトリ・リンク・消す ISAC の古いリンクを含む）と AGENTS.md の差分だけを出す（何も書かない）"
     echo ""
     echo -e "${YELLOW}Status Options:${NC}"
     echo "  --no-cache    キャッシュを使わずリモートを確認"
@@ -768,7 +768,7 @@ init_claude_precheck() {
         fi
     fi
     # setup_claude_directory が作るディレクトリ（mkdir -p）。リンクはこの中に張る
-    for d in .claude .claude/hooks .claude/skills .claude/agents .claude/workflows; do
+    for d in .claude "${ISAC_CLAUDE_DIRS[@]}"; do
         init_precheck_dir "${d}"
     done
     # ISAC の許可とフックを書く設定のファイル
@@ -783,28 +783,24 @@ init_claude_precheck() {
     fi
 }
 
-# --agent claude の --dry-run: リンクを張る ~/.isac/ の項目のうち、まだ無いものを出す（sync_isac_links が足すもの）
+# --agent claude の --dry-run: sync_isac_links が消す・張るリンクを出す（決めるのは実行と同じ isac_link_plan）
 init_dry_run_links() {
     local src="$1" dest="$2" kind="$3" glob="$4"
-    local item name
+    local action path extra
     [ -d "${src}" ] || return 0
-    for item in "${src}"/${glob}; do
-        if [ "${kind}" = "dir" ]; then
-            [ -d "${item}" ] || continue
-        else
-            [ -f "${item}" ] || continue
-        fi
-        name=$(basename "${item}")
-        if [ ! -e "${dest}/${name}" ] && [ ! -L "${dest}/${name}" ]; then
-            echo "  リンクを作る: ${dest}/${name} -> ${item}"
-        fi
-    done
+    while IFS= read -r -d '' action && IFS= read -r -d '' path && IFS= read -r -d '' extra; do
+        case "${action}" in
+            remove) echo "  リンクを消す: ${path} -> ${extra}（ISAC の項目が無くなったリンク切れ）" ;;
+            add) echo "  リンクを作る: ${path} -> ${extra}" ;;
+            relink) echo "  リンクを張り直す: ${path} -> ${extra}" ;;
+        esac
+    done < <(isac_link_plan "${src}" "${dest}" "${kind}" "${glob}" false)
 }
 
 # --agent claude の --dry-run: init_claude_steps が作る・変えるパスを出す（何も書かず、claude・npx・curl を呼ばない）
 init_claude_dry_run() {
     local flag_yes="$1"
-    local secrets_exclude target
+    local secrets_exclude target made_dir=""
     echo "Claude Code（--agent claude）:"
     if [ ! -f ".isac.secrets.yaml.example" ]; then
         echo "  作る: .isac.secrets.yaml.example"
@@ -812,20 +808,30 @@ init_claude_dry_run() {
     if ! git check-ignore -q .isac.secrets.yaml 2>/dev/null; then
         secrets_exclude=$(isac_secrets_exclude_path)
         if [ -n "${secrets_exclude}" ]; then
+            if [ ! -d "$(dirname "${secrets_exclude}")" ]; then
+                made_dir=$(dirname "${secrets_exclude}")
+                echo "  ディレクトリを作る: ${made_dir}/"
+            fi
             echo "  追記する: ${secrets_exclude}（.isac.secrets.yaml を git から外す）"
         elif [ -f ".gitignore" ] && ! grep -q '\.isac\.secrets\.yaml$' ".gitignore"; then
             echo "  追記する: .gitignore（.isac.secrets.yaml を git から外す）"
         fi
     fi
-    if [ ! -d ".claude" ]; then
-        if [ "${flag_yes}" = false ]; then
-            echo "  （.claude/ を作るかは、実行するときに確かめます。以下は作る場合）"
-        fi
-        echo "  作る: .claude/hooks/ .claude/skills/ .claude/agents/ .claude/workflows/"
+    if [ ! -d ".claude" ] && [ "${flag_yes}" = false ]; then
+        echo "  （.claude/ を作るかは、実行するときに確かめます。以下は作る場合）"
     fi
+    local d
+    while IFS= read -r d; do
+        echo "  ディレクトリを作る: ${d}/"
+    done < <(isac_missing_claude_dirs)
     target=$(isac_settings_target)
     if [ "${target}" = ".claude/settings.local.json" ] && ! git check-ignore -q .claude/settings.local.json 2>/dev/null; then
-        echo "  追記する: $(git rev-parse --git-path info/exclude 2>/dev/null)（.claude/settings.local.json を git から外す）"
+        local local_exclude
+        local_exclude=$(git rev-parse --git-path info/exclude 2>/dev/null || true)
+        if [ -n "${local_exclude}" ] && [ ! -d "$(dirname "${local_exclude}")" ] && [ "$(dirname "${local_exclude}")" != "${made_dir}" ]; then
+            echo "  ディレクトリを作る: $(dirname "${local_exclude}")/"
+        fi
+        echo "  追記する: ${local_exclude}（.claude/settings.local.json を git から外す）"
     fi
     if [ ! -f "${target}" ]; then
         echo "  作る: ${target}（ISAC の許可とフック）"
@@ -1474,22 +1480,23 @@ exclude_local_settings_from_git() {
 }
 
 
-# ~/.isac/ の項目へのシンボリックリンクを、プロジェクトの .claude/<種類>/ に非破壊で同期する
-# 引数: label src_dir dest_dir kind(file|dir) glob force
-#   - src にあって dest に無い項目 → リンクを追加
-#   - dest のリンクが src の同名項目を指している → そのまま
-#   - dest のリンクが src 内の消えた項目を指している（リンク切れ）→ 削除（ISAC が張ったリンクの後始末）
-#   - dest のリンクが別の場所を指している → 既定は残して警告、--force 時は張り替え（リンクのみで実体は消えない）
-#   - dest に同名の実ファイル/ディレクトリがある → --force でも削除せず警告（プロジェクト独自のものを守る）
-#   - src に無いリンク以外の項目（独自スキル等）→ 触らない
-sync_isac_links() {
-    local label="$1" src="$2" dest="$3" kind="$4" glob="$5" force="$6"
-    local added=0 linked=0 relinked=0 removed=0 skipped=0
-    local entry target item name path
+# sync_isac_links が何をするか（足す・消す・張り替える・残す）を決めて出す。実行（sync_isac_links）と
+# isac init --agent claude --dry-run（init_dry_run_links）が同じものを使う（決め方を 2 か所に書かず、ずれないように）。
+# 何も変えない。1 件を NUL 区切りの 3 つの欄（動作・パス・補足）で出す。動作は次のどれか:
+#   remove     … dest のリンク切れで、リンク先が src の中（ISAC が張ったリンクの後始末）。補足はリンク先
+#   keep       … src の同名項目を指している。補足は空
+#   relink     … 別の場所を指していて --force。補足は張り直すリンク先
+#   skip-link  … 別の場所を指していて --force なし（残して警告）。補足は今のリンク先
+#   skip-other … リンクではない同名の項目がある（残して警告）。補足は空
+#   add        … 無いので張る。補足はリンク先
+# リンク先が src の外のリンク（利用者が自分で張ったリンクなど）と、リンクでない項目は、消す側に入れない
+# 引数: src dest kind(file|dir) glob force
+isac_link_plan() {
+    local src="$1" dest="$2" kind="$3" glob="$4" force="$5"
+    local entry target item name path r gone
+    local -a removed=()
 
-    mkdir -p "${dest}"
-
-    # 1. src 内の消えた項目を指すリンク切れを掃除する
+    # 1. src 内の消えた項目を指すリンク切れを消す
     for entry in "${dest}"/* "${dest}"/.[!.]*; do
         [ -L "${entry}" ] || continue
         [ -e "${entry}" ] && continue
@@ -1497,13 +1504,13 @@ sync_isac_links() {
         target="${target%/}"
         case "${target}" in
             "${src}"/*)
-                rm -f "${entry}"
-                removed=$((removed + 1))
+                removed+=("${entry}")
+                printf '%s\0%s\0%s\0' remove "${entry}" "${target}"
                 ;;
         esac
     done
 
-    # 2. src の各項目へのリンクを張る
+    # 2. src の各項目へのリンク（1 で消すリンクは、無いものとして扱う）
     for item in "${src}"/${glob}; do
         if [ "${kind}" = "dir" ]; then
             [ -d "${item}" ] || continue
@@ -1512,30 +1519,89 @@ sync_isac_links() {
         fi
         name=$(basename "${item}")
         path="${dest}/${name}"
+        gone=false
+        for r in ${removed[@]+"${removed[@]}"}; do
+            if [ "${r}" = "${path}" ]; then gone=true; break; fi
+        done
 
-        if [ -L "${path}" ]; then
+        if [ "${gone}" = false ] && [ -L "${path}" ]; then
             target=$(readlink "${path}")
             target="${target%/}"
             if [ "${target}" = "${item}" ]; then
-                linked=$((linked + 1))
+                printf '%s\0%s\0%s\0' keep "${path}" ""
             elif [ "${force}" = true ]; then
-                rm -f "${path}"
-                ln -s "${item}" "${path}"
-                relinked=$((relinked + 1))
+                printf '%s\0%s\0%s\0' relink "${path}" "${item}"
             else
-                echo -e "  ${YELLOW}⚠${NC} ${label}/${name}: 別の場所へのリンクのため残しました（${target}）。張り替えるには --force"
-                skipped=$((skipped + 1))
+                printf '%s\0%s\0%s\0' skip-link "${path}" "${target}"
             fi
-        elif [ -e "${path}" ]; then
-            echo -e "  ${YELLOW}⚠${NC} ${label}/${name}: リンクではない同名の項目があるため残しました。ISAC 版を使うには手動で移動・削除してください"
-            skipped=$((skipped + 1))
+        elif [ "${gone}" = false ] && [ -e "${path}" ]; then
+            printf '%s\0%s\0%s\0' skip-other "${path}" ""
         else
-            ln -s "${item}" "${path}"
-            added=$((added + 1))
+            printf '%s\0%s\0%s\0' add "${path}" "${item}"
         fi
     done
+}
+
+# ~/.isac/ の項目へのシンボリックリンクを、プロジェクトの .claude/<種類>/ に非破壊で同期する
+# 引数: label src_dir dest_dir kind(file|dir) glob force
+#   - src にあって dest に無い項目 → リンクを追加
+#   - dest のリンクが src の同名項目を指している → そのまま
+#   - dest のリンクが src 内の消えた項目を指している（リンク切れ）→ 削除（ISAC が張ったリンクの後始末）
+#   - dest のリンクが別の場所を指している → 既定は残して警告、--force 時は張り替え（リンクのみで実体は消えない）
+#   - dest に同名の実ファイル/ディレクトリがある → --force でも削除せず警告（プロジェクト独自のものを守る）
+#   - src に無いリンク以外の項目（独自スキル等）→ 触らない
+# 何をするかは isac_link_plan が決める（--dry-run と同じ決め方）。ここはその通りに実行して数える
+sync_isac_links() {
+    local label="$1" src="$2" dest="$3" kind="$4" glob="$5" force="$6"
+    local added=0 linked=0 relinked=0 removed=0 skipped=0
+    local action path extra name
+
+    mkdir -p "${dest}"
+
+    while IFS= read -r -d '' action && IFS= read -r -d '' path && IFS= read -r -d '' extra; do
+        name=$(basename "${path}")
+        case "${action}" in
+            remove)
+                rm -f "${path}"
+                removed=$((removed + 1))
+                ;;
+            keep)
+                linked=$((linked + 1))
+                ;;
+            relink)
+                rm -f "${path}"
+                ln -s "${extra}" "${path}"
+                relinked=$((relinked + 1))
+                ;;
+            skip-link)
+                echo -e "  ${YELLOW}⚠${NC} ${label}/${name}: 別の場所へのリンクのため残しました（${extra}）。張り替えるには --force"
+                skipped=$((skipped + 1))
+                ;;
+            skip-other)
+                echo -e "  ${YELLOW}⚠${NC} ${label}/${name}: リンクではない同名の項目があるため残しました。ISAC 版を使うには手動で移動・削除してください"
+                skipped=$((skipped + 1))
+                ;;
+            add)
+                ln -s "${extra}" "${path}"
+                added=$((added + 1))
+                ;;
+        esac
+    done < <(isac_link_plan "${src}" "${dest}" "${kind}" "${glob}" "${force}")
 
     echo -e "  ${GREEN}✓${NC} ${label}: ${added} added, $((linked + relinked)) up to date$([ "${relinked}" -gt 0 ] && echo " (${relinked} relinked)"), ${removed} stale removed, ${skipped} skipped"
+}
+
+# setup_claude_directory が作るディレクトリ（mkdir -p。リンクはこの中に張る）。
+# 実行・事前の検査・--dry-run（isac_missing_claude_dirs）が同じ一覧を使う
+ISAC_CLAUDE_DIRS=(.claude/hooks .claude/skills .claude/agents .claude/workflows)
+
+# ISAC_CLAUDE_DIRS を作るときに新しくできるディレクトリ（.claude 自身を含む）を 1 行ずつ出す。何も変えない
+isac_missing_claude_dirs() {
+    local d
+    [ -d ".claude" ] || echo ".claude"
+    for d in "${ISAC_CLAUDE_DIRS[@]}"; do
+        [ -d "${d}" ] || echo "${d}"
+    done
 }
 
 # .claude/ ディレクトリのセットアップ
@@ -1545,8 +1611,8 @@ setup_claude_directory() {
     echo ""
     echo -e "${GREEN}Setting up .claude/ directory...${NC}"
 
-    # ディレクトリ作成
-    mkdir -p .claude/hooks .claude/skills .claude/agents .claude/workflows
+    # ディレクトリ作成（一覧は ISAC_CLAUDE_DIRS。--dry-run も同じ一覧で出す）
+    mkdir -p "${ISAC_CLAUDE_DIRS[@]}"
 
     # ========================================
     # settings.json の作成
