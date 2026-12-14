@@ -3,7 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { planAgentsMd, removeBlock, eolOf } from "../init/src/agentsmd";
-import { renderBlock, blockBodyHash, MARK_START, MARK_END, type Sep } from "../init/src/render";
+import { renderBlock, renderBlockFrom, blockBodyHash, MARK_START, MARK_END, type Sep } from "../init/src/render";
+import common from "../../templates/agents/memory-common.md";
+import codex from "../../templates/agents/codex.md";
 
 const real = (sep: Sep) => renderBlock("codex", sep);
 
@@ -254,4 +256,22 @@ test("BOM: created・empty の区画の前にエディタが BOM を足した �
   assert.deepEqual(planAgentsMd(two, real), { action: "refuse", reason: "partial-marker" });
   const second = "# T\n\uFEFF" + real("eol") + "\n";
   assert.deepEqual(planAgentsMd(second, real), { action: "refuse", reason: "partial-marker" });
+});
+
+test("雛形が CRLF・CR だけ: 作る → もう一度で unchanged、取り除くと元のバイト列（hand-edited にならない）", () => {
+  const variants: Array<[string, (t: string) => string]> = [
+    ["crlf", (t) => t.split("\n").join("\r\n")],
+    ["cr", (t) => t.split("\n").join("\r")],
+  ];
+  for (const [name, conv] of variants) {
+    const render = (sep: Sep) => renderBlockFrom([conv(common), conv(codex)], sep);
+    for (const c of CASES) {
+      const p1 = planAgentsMd(c.orig, render);
+      assert.ok(p1.action === c.action, `${name} ${c.name}: ${p1.action}`);
+      assert.deepEqual(planAgentsMd(p1.next, render), { action: "unchanged", next: p1.next }, `${name} ${c.name} 再実行`);
+      // LF の雛形で作った物と同じバイト列なので、LF の雛形でも unchanged
+      assert.deepEqual(planAgentsMd(p1.next, real), { action: "unchanged", next: p1.next }, `${name} ${c.name} LF の雛形`);
+      assert.deepEqual(removeBlock(p1.next), { action: "removed", next: c.orig }, `${name} ${c.name} 取り除き`);
+    }
+  }
 });

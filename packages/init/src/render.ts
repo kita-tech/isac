@@ -33,9 +33,17 @@ function example(name: string): string {
  * 2 行目は `<!-- isac:memory:hash sha256:<64 桁> sep:<sep> -->`。
  */
 export function renderBlock(agent: "codex", sep: Sep): string {
-  const parts = [common, agent === "codex" ? codex : ""];
+  return renderBlockFrom([common, agent === "codex" ? codex : ""], sep);
+}
+
+/**
+ * 雛形の中身（parts）から区画を作る（renderBlock の本体。雛形を差し替えて確かめるために分けている）。
+ * 雛形の改行（\r\n・\r）は \n にそろえてからつなぐ。雛形のファイルが CRLF でも、区画の本文に \r を残さないため
+ * （残ると、読み直したときに行末の \r が除かれてハッシュが合わず、手での編集と見なされる）。
+ */
+export function renderBlockFrom(parts: string[], sep: Sep): string {
   const body = parts
-    .map((p) => p.replace(/\s+$/, ""))
+    .map((p) => p.replace(/\r\n?/g, "\n").replace(/\s+$/, ""))
     .join("\n\n")
     .replaceAll("{{SCENES}}", MEMORY_SCENES.map((s) => `\`${s}\``).join("・"))
     .replaceAll("{{CATEGORIES}}", MEMORY_CATEGORIES.map((s) => `\`${s}\``).join("・"))

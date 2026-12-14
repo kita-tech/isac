@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { MEMORY_SCENES, MEMORY_CATEGORIES } from "../../memory-service/src/core/constants";
-import { renderBlock, blockBodyHash, MARK_START, MARK_END, type Sep } from "../init/src/render";
+import { renderBlock, renderBlockFrom, blockBodyHash, MARK_START, MARK_END, type Sep } from "../init/src/render";
+import common from "../../templates/agents/memory-common.md";
+import codex from "../../templates/agents/codex.md";
 
 const OPS = new URL("../../docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json", import.meta.url);
 const ops: Array<{ name: string; request: unknown }> = JSON.parse(readFileSync(fileURLToPath(OPS), "utf8"));
@@ -84,4 +86,20 @@ test("同じ入力は同じ文字列・改行は \\n だけ", () => {
   assert.equal(renderBlock("codex", "eol"), renderBlock("codex", "eol"));
   assert.ok(!renderBlock("codex", "eol").includes("\r"));
   assert.ok(!renderBlock("codex", "eol").endsWith("\n"));
+});
+
+test("雛形の改行が CRLF・CR だけでも、LF の雛形と同じ区画（ハッシュも同じ）になる", () => {
+  const toCrlf = (t: string) => t.split("\n").join("\r\n");
+  const toCr = (t: string) => t.split("\n").join("\r");
+  assert.ok(!common.includes("\r") && !codex.includes("\r"), "取り込んだ雛形は LF");
+  for (const sep of SEPS) {
+    const lf = renderBlock("codex", sep);
+    // LF の雛形からは renderBlock と同じバイト列（雛形を分けたことで変わらない）
+    assert.equal(renderBlockFrom([common, codex], sep), lf, `lf ${sep}`);
+    assert.equal(renderBlockFrom([toCrlf(common), toCrlf(codex)], sep), lf, `crlf ${sep}`);
+    assert.equal(renderBlockFrom([toCr(common), toCr(codex)], sep), lf, `cr ${sep}`);
+    // 混ざっていても同じ
+    assert.equal(renderBlockFrom([toCrlf(common), toCr(codex)], sep), lf, `mixed ${sep}`);
+    assert.ok(!renderBlockFrom([toCrlf(common), toCrlf(codex)], sep).includes("\r"), `\\r が残らない ${sep}`);
+  }
 });
