@@ -312,5 +312,8 @@
   {"id": "R311", "scenario": "failures", "step": "unwritable-start", "field": "http", "class": "intended", "reason": "「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる"},
   {"id": "R312", "scenario": "failures", "step": "unwritable-start", "field": "exit", "class": "exact", "reason": "Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」）"},
   {"id": "R313", "scenario": "failures", "step": "restore-writable", "field": "*", "class": "exact", "reason": "止めない。出力も通信も起動もしない"},
-  {"id": "R314", "scenario": "failures", "step": "restore-writable", "field": "state", "class": "semantic", "reason": "状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。書けるように戻した後、前の状態と同じ（3A 表 5 行目「前の状態」）"}
+  {"id": "R314", "scenario": "failures", "step": "restore-writable", "field": "state", "class": "semantic", "reason": "状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。書けるように戻した後、前の状態と同じ（3A 表 5 行目「前の状態」）"},
+  {"id": "R315", "scenario": "summary-and-edit", "step": "on-stop", "field": "spawns", "class": "semantic", "reason": "「起動する入口とプロセス」（3A 表 4 行目）。ワーカーの場所や起動のしかたは変わってよい（配置でも変わる）。引数の --event・--session-id・--transcript・--project-dir の値と、起こす回数（1 回）は同じに保つ"},
+  {"id": "R316", "scenario": "summary-and-edit", "step": "on-precompact", "field": "spawns", "class": "semantic", "reason": "「起動する入口とプロセス」（3A 表 4 行目）。ワーカーの場所や起動のしかたは変わってよい（配置でも変わる）。引数の --event・--session-id・--transcript・--project-dir の値と、起こす回数（1 回）は同じに保つ"},
+  {"id": "R317", "scenario": "summary-and-edit", "step": "on-sessionend", "field": "spawns", "class": "semantic", "reason": "「起動する入口とプロセス」（3A 表 4 行目）。ワーカーの場所や起動のしかたは変わってよい（配置でも変わる）。引数の --event・--session-id・--transcript・--project-dir の値と、起こす回数（1 回）は同じに保つ"}
 ]

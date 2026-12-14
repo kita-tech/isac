@@ -128,7 +128,7 @@ Hook を TypeScript に移す（Phase 3）前に、今の動作を固めてお�
 - `tests/replay/expectations.json` は、各手順の各項目を v1 でも同じ値が要る（`exact`）・同じ意味を確かめる（`semantic`）・意図して変える（`intended`）に分けた一覧。`test_replay_harness.py` が、基準データのすべての手順が分けてあることと、文書の表と一致することを確かめる
 
 ```bash
-python3 tests/replay/run_replay.py --check                     # 全部（7 場面、13 の場面×配置。1 分半ほど）
+python3 tests/replay/run_replay.py --check                     # 全部（7 場面、13 の場面×配置。30 秒ほど）
 python3 tests/replay/run_replay.py --check --scenario turn-flow --layout direct
 python3 tests/replay/run_replay.py --update                    # 基準データを作り直す（3 分ほど）
 python3 tests/replay/run_replay.py --timing                    # Hook ごとの時間（5 回の中央値と最大。7 分ほど）
@@ -146,7 +146,8 @@ python3 -m pytest tests/test_replay_harness.py -q              # 道具自体の
 - `"stdout"` の文だけが変わった: 案内の文を直した。意図したものなら `--update`
 - `"http"`・`"spawns"` の数や中身が変わった: 通信や子処理の回数が変わった。`expectations.json` でその手順の項目が `exact`・`semantic` なら、意図しない変化の疑いが強い
 - `<TURN2>` などの記号がずれた: 印の発行の回数や順が変わった（同じ印が別の記号になると、置き換えの段階で止まる）
-- `NG … 期限切れ`: 裏の起動が待ちの時間内に終わらなかった。マシンが重いときにも出るので、もう一度流して確かめる
+- `NG … 期限切れ`: 裏の起動が待ちの時間内に終わらなかった（Hook ごとに、Hook のプロセスグループが空になるまで 2 秒まで待つ。`nohup` の差し替えは記録して終わるだけなので、普段はすぐ空になる）。マシンが重いときにも出るので、もう一度流して確かめる
+- root で流すと、理由を出して終了 2（再生しない）。root は `chmod` で書けなくした場所にも書けるので、`failures` の書き込み不能の手順が基準データと違ってしまうため。一般の利用者で流す
 - `NG … 基準データが無い`: 台本を足した後に `--update` を流していない
 
 ### CLIテスト (`test_cli.sh`)

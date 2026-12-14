@@ -6,6 +6,7 @@
 --update: 別の砂場で 2 回再生し、2 回が一致したときだけ基準データを書く（揺れがあれば書かずに 1）。
 --timing: 5 回再生して Hook ごとの時間の中央値と最大を出す（基準データには入れない）。最大が 5,000 ms 以上なら 1。
 どの手順かで裏の起動の待ちが期限切れ（spawn_timeout）なら、比べも書きもせずに 1。
+root（実効 UID 0）では再生せずに 2（書き込み不能の場面が書けてしまい、基準データと違うため）。
 
 台本の形と手順の書き方は docs/superpowers/plans/2026-12-14-agent-runtime-p03a.md の Task 2。ここで足したもの:
   - 文字列の中の $SB_ROOT・$SB_HOME・$SB_GLOBAL・$SB_PROJECT・$STUB_URL を砂場の実際の値にする（$TURN・$TURN_PREV と同じ所に当てる）。
@@ -292,7 +293,7 @@ def _timing(targets: list[tuple[Path, str]], work: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI の入口。一致で 0、差・揺れ・期限切れで 1、呼び方の誤りで 2。"""
+    """CLI の入口。一致で 0、差・揺れ・期限切れで 1、呼び方の誤り・root での実行で 2。"""
     ap = argparse.ArgumentParser(description="今の Hook を場面の台本で再生し、基準データと比べる")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_const", const="check", dest="mode")
@@ -301,6 +302,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--layout", choices=["direct", "linked", "both"], default="both")
     ap.add_argument("--scenario", default=None, help="台本の名前（scenarios/<名前>.json）。無ければ全部")
     args = ap.parse_args(argv)
+    if os.geteuid() == 0:
+        # root は chmod で書けなくした場所にも書けるので、failures の「書き込み不能」の手順が基準データと違ってしまう
+        print("run_replay.py: root では流さない（書き込み不能の場面が再現できない）。一般の利用者で流す", file=sys.stderr)
+        return 2
     targets = _targets(args)
     if targets is None:
         return 2

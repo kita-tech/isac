@@ -52,7 +52,7 @@
 - 手順の名前は基準データの `step_id`。同じ手順で Hook が 2 本動く（例: Stop の `on-stop-memory-report.sh` と `on-auto-summary.sh stop`）ときは、両方をまとめて 1 つの手順として分ける。
 - 分けるのは direct の基準データ。linked との差は 5 に書いた 1 つだけ。
 
-合わせて 314 行（exact 115・semantic 118・intended 81）、手順は 105。
+合わせて 317 行（exact 115・semantic 121・intended 81）、手順は 105。
 
 ## 4. 場面ごとの表
 
@@ -324,12 +324,15 @@
 | R227 | `on-read` | * | exact | Read は matcher に合わず何も起動しない |
 | R228 | `on-read` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。何も変えない |
 | R229 | `on-stop` | * | exact | Phase 3 も on-auto-summary.sh だけがワーカーを同じ引数で 1 回起こす（03-hook-typescript.md §3「登録の重複を防ぐ」） |
+| R315 | `on-stop` | spawns | semantic | 「起動する入口とプロセス」（3A 表 4 行目）。ワーカーの場所や起動のしかたは変わってよい（配置でも変わる）。引数の --event・--session-id・--transcript・--project-dir の値と、起こす回数（1 回）は同じに保つ |
 | R230 | `on-stop` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。何も変えない |
 | R231 | `on-stop-active` | * | exact | stop_hook_active ではワーカーを起こさない（再入抑止） |
 | R232 | `on-stop-active` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。何も変えない |
 | R233 | `on-precompact` | * | exact | PreCompact でワーカーを同じ引数で 1 回起こす（03-hook-typescript.md §3 の担当表） |
+| R316 | `on-precompact` | spawns | semantic | 「起動する入口とプロセス」（3A 表 4 行目）。ワーカーの場所や起動のしかたは変わってよい（配置でも変わる）。引数の --event・--session-id・--transcript・--project-dir の値と、起こす回数（1 回）は同じに保つ |
 | R234 | `on-precompact` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。何も変えない |
 | R235 | `on-sessionend` | * | exact | SessionEnd でワーカーを同じ引数で 1 回起こす（03-hook-typescript.md §3 の担当表） |
+| R317 | `on-sessionend` | spawns | semantic | 「起動する入口とプロセス」（3A 表 4 行目）。ワーカーの場所や起動のしかたは変わってよい（配置でも変わる）。引数の --event・--session-id・--transcript・--project-dir の値と、起こす回数（1 回）は同じに保つ |
 | R236 | `on-sessionend` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。何も変えない |
 | R237 | `worker-prompt` | * | exact | ワーカーの中（ISAC_AUTO_SUMMARY_WORKER=1）では案内しない（03-hook-typescript.md §3） |
 | R238 | `worker-prompt` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。何も変えない |
@@ -421,7 +424,7 @@
 
 | # | 場面・手順 | 今の動作 | 扱い |
 |---|---|---|---|
-| U1 | `summary-and-edit` の Stop・PreCompact・SessionEnd（direct と linked の差） | 要約のワーカーは、direct では `<PROJECT>/.claude/hooks/auto-summary-worker.py`、linked では `<GLOBAL>/hooks/auto-summary-worker.py` から起動する。`isac init` は `*.sh` だけをリンクし、`on-auto-summary.sh` は自分の隣にワーカーがあればそれを、無ければ `~/.isac/hooks` のものを使うため。基準データで direct と linked が違うのはこの 3 か所だけで、ほかの場面は同じ（`memory-report-send.sh` は `.sh` なのでリンク経由でもプロジェクトの場所から、`memory-backup.py` はどちらでも `<GLOBAL>/hooks` から起動する） | [詳細設計](03-hook-typescript.md) §5「ISAC 自身の checkout と worktree」の実ファイルとリンクの区別に当たる。ワーカーの引数は同じなので R 表では exact。3F で配置ごとに起動先を確かめる |
+| U1 | `summary-and-edit` の Stop・PreCompact・SessionEnd（direct と linked の差） | 要約のワーカーは、direct では `<PROJECT>/.claude/hooks/auto-summary-worker.py`、linked では `<GLOBAL>/hooks/auto-summary-worker.py` から起動する。`isac init` は `*.sh` だけをリンクし、`on-auto-summary.sh` は自分の隣にワーカーがあればそれを、無ければ `~/.isac/hooks` のものを使うため。基準データで direct と linked が違うのはこの 3 か所だけで、ほかの場面は同じ（`memory-report-send.sh` は `.sh` なのでリンク経由でもプロジェクトの場所から、`memory-backup.py` はどちらでも `<GLOBAL>/hooks` から起動する） | [詳細設計](03-hook-typescript.md) §5「ISAC 自身の checkout と worktree」の実ファイルとリンクの区別に当たる。起動先が変わってよいので R315–R317 で spawns を semantic にし、引数と回数は同じに保つ。3F で配置ごとに起動先を確かめる |
 | U2 | `session-lifecycle` の SessionStart すべて | Memory Service につながり送信を止めていなければ、未送信の報告が無くても毎回送信役（`memory-report-send.sh`）を起こす。残りがあるかは送信役が決める | 詳細設計 §3 の担当表（SessionStart に起動）と合う。v1 でも回数は同じとし semantic |
 | U3 | `startup-again` | startup・clear でも、未確定の最新の印（`memory-report/sessions/<sid>`）を消さない。消すのは既出と注入済みだけで、印は次の発言まで最新のまま残る | 6 の B1 |
 | U4 | `find-after-resume` | resume の後の新しい印での find は、見出しを出さず「（ほか 2 件は、この会話で前に出した）」とだけ出す。`unread rest` はその既出の ID も覆う | 6 の B2 |

@@ -258,10 +258,11 @@ def make_sandbox(
     return sb
 
 
-def wait_spawns(sb: Sandbox, deadline_ms: int = 2000, quiet_ms: int = 200) -> tuple[list[list[str]], bool]:
+def wait_spawns(sb: Sandbox, deadline_ms: int = 2000, quiet_ms: int = 0) -> tuple[list[list[str]], bool]:
     """.pending が無く、新しい .json が quiet_ms 出ない状態になるまで、deadline_ms まで待つ。
 
     記録を読み、読んだ記録は消す。返すのは引数の列を並べ替えたもの（多重集合）と、期限切れかどうか。
+    _run は先に Hook のプロセスグループが空になるのを待つ（_wait_group）ので、静かな時間は既定で 0 にする。
     """
     end = time.monotonic() + deadline_ms / 1000
     collected: list[list[str]] = []
@@ -306,6 +307,25 @@ def _stub_since(sb: Sandbox, n: int) -> list[dict]:
     return s.requests()[n:] if s else []
 
 
+def _wait_group(pgid: int, deadline_ms: int = 2000) -> bool:
+    """Hook のプロセスグループ（start_new_session で Hook の pid と同じ）が空になるまで、deadline_ms まで待つ。
+
+    非対話の bash には job control が無いので、Hook が `nohup … &` で回した子も同じグループに残る。
+    子（nohup の写し）が記録を書いて終わるまで待てば、記録が遅れても次の手順に紛れない。期限切れなら真を返す。
+    """
+    end = time.monotonic() + deadline_ms / 1000
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        if time.monotonic() >= end:
+            return True
+        time.sleep(0.02)
+
+
 def _run(sb: Sandbox, kind: Literal["hook", "cli", "send"], name: str, argv: list[str], stdin: str,
          env: dict[str, str], timeout: float) -> StepResult:
     before = _stub_count(sb)
@@ -322,7 +342,9 @@ def _run(sb: Sandbox, kind: Literal["hook", "cli", "send"], name: str, argv: lis
         code = 124
         err += "\n[replay] timeout"
     elapsed = (time.monotonic() - t0) * 1000
+    group_left = _wait_group(proc.pid)
     spawns, timed_out = wait_spawns(sb)
+    timed_out = timed_out or group_left
     return StepResult(kind, name, code, out, err, _stub_since(sb, before), spawns, _snapshot_state(sb), elapsed, timed_out)
 
 

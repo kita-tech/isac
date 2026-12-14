@@ -324,6 +324,21 @@ def test_leftover_detector_catches_background_grandchild(tmp_path):
                 os.kill(pid, 9)
 
 
+def test_slow_background_spawn_stays_in_its_step(tmp_path):
+    """Hook が & で回した子が 400 ms 後に裏の起動を記録しても、同じ手順の記録になる（次の手順に紛れない）。"""
+    with StubServer(OK_ROUTES) as stub:
+        sb = make_sandbox(tmp_path, REPO, "direct", stub.url)
+        hook = sb.project / ".claude/hooks/on-session-start.sh"
+        original = hook.read_text()
+        first, rest = original.split("\n", 1)
+        hook.write_text(first + "\n(sleep 0.4; nohup slow-marker) > /dev/null 2>&1 &\n" + rest)
+        r1 = run_event(sb, "SessionStart", {"session_id": "s1", "source": "startup"})
+        hook.write_text(original)
+        r2 = run_event(sb, "SessionStart", {"session_id": "s1", "source": "startup"})
+    assert ["slow-marker"] in r1[0].spawns and not r1[0].spawn_timeout
+    assert all(["slow-marker"] not in x.spawns for x in r2)
+
+
 def test_send_runs_synchronously(tmp_path, stub_echo_accepted):
     sb = make_sandbox(tmp_path, REPO, "direct", stub_echo_accepted.url, send_enabled=True)
     turn = finalize_one_turn(sb)
@@ -374,6 +389,15 @@ def _rr():
     """run_replay を読み込む（無ければ、その試験だけが落ちる）。"""
     from tests.replay import run_replay as m
     return m
+
+
+def test_run_replay_refuses_root(monkeypatch, capsys):
+    """root で流すと書けないはずの所に書けて failures が DIFF になるので、理由を出して 2 で止める（再生しない）。"""
+    m = _rr()
+    monkeypatch.setattr(m.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(m, "_targets", lambda args: pytest.fail("root でも再生しようとした"))
+    assert m.main(["--check"]) == 2
+    assert "root" in capsys.readouterr().err
 
 
 def run_scenario(path: Path, layout: str, root: Path) -> list[dict]:
@@ -764,6 +788,19 @@ def test_expectations_well_formed():
             default = next(d for d in exp if d["field"] == "*"
                            and (d["scenario"], d["step"]) == (e["scenario"], e["step"]))
             assert e["class"] != default["class"], f"{e['id']} は既定と同じ class"
+
+
+def test_worker_spawns_are_semantic():
+    """自動要約のワーカーを起こす手順は、spawns を semantic にする（spec の「起動する入口とプロセス」。入口とプロセスは変わってよい）。"""
+    exp = _exp()
+    worker_steps = {(g.stem.split(".")[0], s["step_id"])
+                    for g in GOLDEN.glob("*.json") for s in json.loads(g.read_text(encoding="utf-8"))
+                    if any("auto-summary-worker.py" in " ".join(a) for a in s["spawns"])}
+    assert worker_steps
+    for sc, step in sorted(worker_steps):
+        rows = [e for e in exp if (e["scenario"], e["step"], e["field"]) == (sc, step, "spawns")]
+        assert len(rows) == 1 and rows[0]["class"] == "semantic", (sc, step)
+        assert "「起動する入口とプロセス」" in rows[0]["reason"], (sc, step)
 
 
 def test_intended_reasons_cite_spec():
