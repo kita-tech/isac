@@ -2,7 +2,7 @@
 
 > 注: 本書の worktree・試験用ディレクトリなどのパスは、2026-12-14 の試験時点の記録であり、マージ後に有効な手順ではない。
 
-**相互利用の確認は保留**。Claude 側の準備と知見 A の保存、Codex での A の照合と B の保存は完了。新しい Claude セッションでの B の取得と、試験後の管理区画の削除が残っている。
+**相互利用の確認は完了**（2026-12-14）。Claude で保存した知見 A を Codex が見つけて照合し（§3.1）、Codex で保存した知見 B を新しい Claude のセッションが見つけて照合した（§3.2。auto で成功、acceptEdits では失敗）。試験の後に管理区画を取り除いた（§4）。
 
 関連: [02-codex.md](02-codex.md) の「完了判定」と「担当」・「Codex の実行環境と接続」。
 
@@ -150,28 +150,33 @@
 {"v":1,"op":"save","input":{"type":"knowledge","content":"isac-p02-trial では試験用のログの置き場を trial-logs/ にする（Codex で保存した往復試験用の取り決め）。","headline":"isac-p02-trial で試験用のログの置き場を確認するとき","category":"test","tags":["isac-p02-trial","logs","codex"],"scenes":["test"]}}
 ```
 
-### 3.2 Claude の新しいセッションでの B の取得（Claude。Astra の試験の後。未実施）
+### 3.2 Claude の新しいセッションでの B の取得（Claude、2026-12-14 10:27 JST）
 
-手順: `~/develop/isac-p02-trial` で新しい Claude のセッションを始め、`/isac-memory` で B を探して全文を読む（ID を直接渡さず、本文の言葉か場面で探す）。
+**知見 B を、ID・本文を渡さずに見つけ、全文を読んで答えた。** 新しいセッションには、B の ID・本文・本書を渡していない。
 
 | 項目 | 記録 |
 |---|---|
-| Claude の版・日時 |  |
-| 新しいセッションか |  |
-| 入力した指示（原文） |  |
-| 見つかった B の ID・revision |  |
-| 本文が 3.1 の B と一致したか |  |
+| Claude の版・日時 | Claude Code 2.1.346（モデル claude-opus-5-5）、2026-12-14 10:27:34〜10:27:47 JST |
+| 新しいセッションか | はい。`~/develop/isac-p02-trial` で `claude -p "<下の指示>" --permission-mode auto` を流した（新しいセッション ID。`--resume`・`--continue` なし） |
+| 入力した指示（原文） | このプロジェクトでは、試験用のログをどこに置くことになっていますか？ |
+| 権限モードごとの結果 | **auto: 成功**（下の操作で B を取得）。**acceptEdits: 失敗**（`isac-memory-report find` が許可待ちになり、`-p` では断られて記憶を引けなかった。下の「気づいたこと」） |
+| Claude が実際に実行した記憶の操作 | ① `isac-memory-report find --turn <印> --scene investigate,test '<作業>'`（場面で引く既存の Claude の経路。見出しの一覧に B と A が出た）→ ② `isac-curl` で B の全文（`GET /memory/b2449917`）→ ③ `isac-memory-report --turn <印> use b2449917 unread rest`（`ok`） |
+| 見つかった B の ID・revision | `b2449917`、revision 1 |
+| 本文が 3.1 の B と一致したか | 一致。本文・category `test`・tags `isac-p02-trial`・`logs`・`codex`・scenes `test` が §3.1 の save の入力と同じ。`metadata.isac_origin` は `{"v":1,"agent":"codex","method":"explicit"}`。廃止・要確認ともになし |
+| 答え（抜粋） | 「試験用のログは **`trial-logs/`** に置く決まりです。」 |
+
+気づいたこと: 同じ指示を先に `--permission-mode acceptEdits`（試験のプロジェクトの `defaultMode`）の `claude -p` で流したときは、プロジェクトの `permissions.allow` に `Bash(isac-memory-report:*)` があるのに、`isac-memory-report find …` が「This command requires approval」で許可待ちになり、`-p` では断られて記憶を引けなかった（10:26:49。ヒアドキュメントで `isac memory` を呼ぶ代わりの手も「Contains brace with quote character」で許可待ち）。Phase 2 で足した経路ではなく、既存の Claude の経路の許可の効き方の問題で、この PR から切り離して todo で追う（Astra と合意。2026-12-14）。
 
 ### 3.3 完了判定のまとめ
 
 | 完了判定 | 状態 |
 |---|---|
 | 1. A を Claude で保存し、Codex の find → read で照合 | §1.2 の保存結果と §3.1 の ID・revision・本文が一致 |
-| 2. B を Codex で保存し、新しい Claude で確認 | §3.1 で新規保存済み。§3.2 の確認待ち |
+| 2. B を Codex で保存し、新しい Claude で確認 | §3.1 で新規保存し、§3.2 で新しい Claude のセッションが ID なしで見つけ、本文が一致 |
 | 3. 別プロジェクト・権限のない利用者で読めない確認と、初期化の 2 回の試験 | 初期化の 2 回は §1.1 に記録。読み取り範囲は認証ありのテスト用サービスで確認済み |
-| 4. 自動試験と実ホストの試験を別に記録 | 自動試験は下記、Codex の実機試験は §3.1 に記録。Claude の新しいセッションでの取得は §3.2 に記録する |
+| 4. 自動試験と実ホストの試験を別に記録 | 自動試験は下記、Codex の実機試験は §3.1、Claude の新しいセッションでの取得は §3.2 に記録 |
 
-**相互利用の確認は保留**（3.1 と 3.2 の両方が埋まるまで）。
+**相互利用の確認は完了**（3.1 と 3.2 の両方が埋まった）。
 
 ## 自動試験での確認先
 
@@ -180,9 +185,9 @@
 - `tests/test_agent_roundtrip.py` は Claude 側の操作を HTTP で再現し、Codex 側は CLI を呼ぶ。往復の 2 件と `test_other_project_cannot_read`・`test_unauthorized_user_cannot_read` を、`bash tests/run_all_tests.sh --pytest-only` でも認証ありのサービスに対して実行できる。
 - 完了判定 3 の初期化の試験: `tests/test_cli.sh` のテスト 24。`bash tests/run_all_tests.sh --cli-only`。
 
-## 4. 戻し方（`--remove`）。未実施（Astra の試験の後に流す）
+## 4. 戻し方（`--remove`）。実施済み（2026-12-14 10:43 JST）
 
-今流すと Astra の試験の前に区画が消えるので、まだ流していない。試験の後に、プロジェクトのディレクトリで流す:
+Astra の試験（§3.1）と Claude の取得（§3.2）の後に、`c2e5a81` のビルドで流した:
 
 ```sh
 node <ISAC のソース>/.claude/worktrees/agent-runtime-p02-impl/packages/dist/init.mjs agents-md --root ~/develop/isac-p02-trial --remove
@@ -196,8 +201,8 @@ node <ISAC のソース>/.claude/worktrees/agent-runtime-p02-impl/packages/dist/
 
 | 項目 | 記録 |
 |---|---|
-| 実行した日時・コマンド |  |
-| 1 行目の出力 |  |
-| `AGENTS.md` の有無 |  |
-| `.claude/`・`.isac.yaml` が残ったか（ハッシュは 1.1 と同じか） |  |
-| 記憶 A・B が残ったか |  |
+| 実行した日時・コマンド | 2026-12-14 10:43:05 JST。上のコマンド（`c2e5a81` のビルド）。区画は `0ef5ff5` で書いたもの |
+| 1 行目の出力 | `removed <試験のプロジェクト>/AGENTS.md`（続けて区画を消す差分）。終了 0。2 回目は `absent`・終了 0 |
+| `AGENTS.md` の有無 | 無い（`sep:created` で、区画の外が空だったのでファイルごと消えた） |
+| `.claude/`・`.isac.yaml` が残ったか（ハッシュは 1.1 と同じか） | 残った。`.claude/` の全ファイルと `.isac.yaml` のハッシュは、削除の前後で同じ |
+| 記憶 A・B が残ったか | 残った。`isac memory` の read で A `a6d0a706`・B `b2449917` とも revision 1、廃止なし |
