@@ -264,7 +264,8 @@ test("雛形が CRLF・CR だけ: 作る → もう一度で unchanged、取り�
     ["cr", (t) => t.split("\n").join("\r")],
   ];
   for (const [name, conv] of variants) {
-    const render = (sep: Sep) => renderBlockFrom([conv(common), conv(codex)], sep);
+    const parts = [common, codex].map(t => conv(t.replace(/\r\n?/g, "\n")));
+    const render = (sep: Sep) => renderBlockFrom(parts, sep);
     for (const c of CASES) {
       const p1 = planAgentsMd(c.orig, render);
       assert.ok(p1.action === c.action, `${name} ${c.name}: ${p1.action}`);

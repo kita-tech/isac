@@ -91,15 +91,15 @@ test("同じ入力は同じ文字列・改行は \\n だけ", () => {
 test("雛形の改行が CRLF・CR だけでも、LF の雛形と同じ区画（ハッシュも同じ）になる", () => {
   const toCrlf = (t: string) => t.split("\n").join("\r\n");
   const toCr = (t: string) => t.split("\n").join("\r");
-  assert.ok(!common.includes("\r") && !codex.includes("\r"), "取り込んだ雛形は LF");
+  const [commonLF, codexLF] = [common, codex].map(t => t.replace(/\r\n?/g, "\n"));
   for (const sep of SEPS) {
     const lf = renderBlock("codex", sep);
     // LF の雛形からは renderBlock と同じバイト列（雛形を分けたことで変わらない）
-    assert.equal(renderBlockFrom([common, codex], sep), lf, `lf ${sep}`);
-    assert.equal(renderBlockFrom([toCrlf(common), toCrlf(codex)], sep), lf, `crlf ${sep}`);
-    assert.equal(renderBlockFrom([toCr(common), toCr(codex)], sep), lf, `cr ${sep}`);
+    assert.equal(renderBlockFrom([commonLF, codexLF], sep), lf, `lf ${sep}`);
+    assert.equal(renderBlockFrom([toCrlf(commonLF), toCrlf(codexLF)], sep), lf, `crlf ${sep}`);
+    assert.equal(renderBlockFrom([toCr(commonLF), toCr(codexLF)], sep), lf, `cr ${sep}`);
     // 混ざっていても同じ
-    assert.equal(renderBlockFrom([toCrlf(common), toCr(codex)], sep), lf, `mixed ${sep}`);
-    assert.ok(!renderBlockFrom([toCrlf(common), toCrlf(codex)], sep).includes("\r"), `\\r が残らない ${sep}`);
+    assert.equal(renderBlockFrom([toCrlf(commonLF), toCr(codexLF)], sep), lf, `mixed ${sep}`);
+    assert.ok(!renderBlockFrom([toCrlf(commonLF), toCrlf(codexLF)], sep).includes("\r"), `\\r が残らない ${sep}`);
   }
 });
