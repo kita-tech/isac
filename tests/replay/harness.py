@@ -211,7 +211,7 @@ def make_sandbox(
     """砂場を作る。
 
     direct: プロジェクトの .claude/hooks に今の Hook の実ファイルをコピー（ISAC 自身の checkout と同じ）。
-    linked: global_dir/hooks にコピーし（memory-backup.py を除く）、プロジェクトからシンボリックリンク（ふつうの導入先と同じ）。
+    linked: global_dir/hooks にコピーし（memory-backup.py を除く）、プロジェクトには *.sh だけをシンボリックリンク（isac init と同じ。.py は global_dir/hooks にだけある）。
     source_bin: direct のときだけ。プロジェクトに実行できる bin/isac（exit 0 だけ）を置く。
     backup_script: global_dir/hooks/memory-backup.py を置く（どちらの配置でも）。
     """
@@ -233,7 +233,9 @@ def make_sandbox(
             if p.name in _HOOK_LINK_EXCLUDE:
                 continue
             shutil.copy2(p, sb.global_dir / "hooks" / p.name)
-            (sb.project / ".claude" / "hooks" / p.name).symlink_to(sb.global_dir / "hooks" / p.name)
+            # isac init（sync_isac_links … ".claude/hooks" "file" "*.sh"）と同じく、プロジェクトには *.sh だけをリンクする
+            if p.suffix == ".sh":
+                (sb.project / ".claude" / "hooks" / p.name).symlink_to(sb.global_dir / "hooks" / p.name)
     if backup_script:
         shutil.copy2(src_hooks / "memory-backup.py", sb.global_dir / "hooks" / "memory-backup.py")
     if source_bin:

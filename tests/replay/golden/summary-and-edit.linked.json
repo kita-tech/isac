@@ -252,7 +252,7 @@
   "spawns": [
    [
     "python3",
-    "<PROJECT>/.claude/hooks/auto-summary-worker.py",
+    "<GLOBAL>/hooks/auto-summary-worker.py",
     "--event",
     "stop",
     "--session-id",
@@ -301,7 +301,7 @@
   "spawns": [
    [
     "python3",
-    "<PROJECT>/.claude/hooks/auto-summary-worker.py",
+    "<GLOBAL>/hooks/auto-summary-worker.py",
     "--event",
     "pre-compact",
     "--session-id",
@@ -326,7 +326,7 @@
   "spawns": [
    [
     "python3",
-    "<PROJECT>/.claude/hooks/auto-summary-worker.py",
+    "<GLOBAL>/hooks/auto-summary-worker.py",
     "--event",
     "session-end",
     "--session-id",

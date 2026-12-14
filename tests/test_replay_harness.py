@@ -425,11 +425,13 @@ def report_state(r: list[dict], turn: str, after_step: str) -> str:
     return _report_status(steps_of(r, after_step)[-1]["state"], turn) or "pending"
 
 
+_LAYOUT_PATH_RE = re.compile(r"<GLOBAL>/hooks/|<PROJECT>/\.claude/hooks/")
+
+
 def strip_layout(results: list[dict]) -> list[dict]:
-    """配置に由来する差（Hook の実ファイルの場所）だけを消す。"""
-    t = json.dumps(results, ensure_ascii=False, sort_keys=True)
-    t = t.replace("<GLOBAL>/hooks/", "<HOOKS>/").replace("<PROJECT>/.claude/hooks/", "<HOOKS>/")
-    return json.loads(t)
+    """配置に由来する差（Hook の実ファイルの場所。例: 自動要約のワーカーが direct では <PROJECT>/.claude/hooks/、
+    linked では <GLOBAL>/hooks/ にある）だけを消す。"""
+    return json.loads(_LAYOUT_PATH_RE.sub("<HOOKS>/", json.dumps(results, ensure_ascii=False, sort_keys=True)))
 
 
 def test_replay_twice_identical(tmp_path):
@@ -655,10 +657,28 @@ def test_prompt_kinds_bodies(replayed):
     assert "record_access" not in s2[0]["body"] and "dec-1" in s2[0]["body"]["exclude_ids"]
 
 
-def test_direct_and_linked_same_except_paths(tmp_path):
-    d = run_scenario(SC / "prompt-kinds.json", "direct", tmp_path / "d")
-    l = run_scenario(SC / "prompt-kinds.json", "linked", tmp_path / "l")
+@pytest.mark.parametrize("name", ["prompt-kinds", "summary-and-edit"])
+def test_direct_and_linked_same_except_paths(tmp_path, name):
+    d = run_scenario(SC / f"{name}.json", "direct", tmp_path / "d")
+    l = run_scenario(SC / f"{name}.json", "linked", tmp_path / "l")
     assert strip_layout(d) == strip_layout(l)
+
+
+def test_direct_and_linked_differ_before_strip(replayed):
+    """strip_layout が何かを消していること（配置の差が生の結果に出ること）。自動要約のワーカーは、
+    linked ではプロジェクトにリンクが無いので ~/.isac/hooks のものを起動する（isac init は *.sh だけをリンクする）。"""
+    d, l = replayed("summary-and-edit", "direct"), replayed("summary-and-edit", "linked")
+    assert d != l
+    worker = lambda r: [a[1] for s in r for a in s["spawns"] if "auto-summary-worker.py" in " ".join(a)]
+    assert worker(d) == ["<PROJECT>/.claude/hooks/auto-summary-worker.py"] * 3
+    assert worker(l) == ["<GLOBAL>/hooks/auto-summary-worker.py"] * 3
+
+
+def test_linked_layout_links_only_shell_scripts(tmp_path, stub):
+    sb = make_sandbox(tmp_path / "sb", REPO, "linked", stub.url)
+    linked = sorted(p.name for p in (sb.project / ".claude/hooks").iterdir())
+    assert linked and all(n.endswith(".sh") for n in linked)
+    assert (sb.global_dir / "hooks/auto-summary-worker.py").is_file()
 
 
 def test_step_env_empty_string_unsets():
