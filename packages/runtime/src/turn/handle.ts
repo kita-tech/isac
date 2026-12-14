@@ -426,7 +426,8 @@ export type PruneContext = Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | 
 
 /**
  * 本人ごとの印の予約のうち、持ち主のセッションに無い印を外す（巡回の一部）。持ち主ごとに、本人と持ち主のセッションの鍵を
- * 1 回の withLocks で取り、読み直してから pruneReservation を当てる。持ち主が読めない・隔離済みなら外さない（時間では外さない）。索引が壊れていれば何もしない。
+ * 1 回の withLocks で取り、読み直してから pruneReservation を当てる。持ち主が読めない・隔離済み（同じ参照で作り直した後も、
+ * 隔離したファイルが残る間）なら外さない（時間では外さない）。索引が壊れていれば何もしない。
  */
 export async function pruneReservations(ctx: PruneContext, key: string): Promise<{ removed: number }> {
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
@@ -444,9 +445,11 @@ export async function pruneReservations(ctx: PruneContext, key: string): Promise
       let state: "absent" | "unreadable" | { turns: ReadonlySet<string> };
       try {
         const s = readSession(ctx.paths, owner);
-        // 隔離した持ち主のセッションはその印を持っていたかもしれないので、無いと確かめられない（読めないと同じに扱う）
-        state = s.kind === "ok" ? { turns: new Set(Object.keys(s.value.turns)) }
-          : s.kind === "absent" && !hasQuarantined(ctx.paths, "session", owner) ? "absent" : "unreadable";
+        // 隔離した持ち主のセッションはその印を持っていたかもしれないので、無いと確かめられない（読めないと同じに扱う）。
+        // 同じ参照で作り直した正常なファイルがあっても、隔離が残る間は、そこに印が無いことだけでは外さない（掃除を保留する）
+        state = hasQuarantined(ctx.paths, "session", owner) ? "unreadable"
+          : s.kind === "ok" ? { turns: new Set(Object.keys(s.value.turns)) }
+            : s.kind === "absent" ? "absent" : "unreadable";
       } catch (e) {
         if (e instanceof StoreCrash) throw e;
         state = "unreadable";

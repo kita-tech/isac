@@ -799,3 +799,31 @@ test("予約の掃除: 予約だけが残った印を外し、持ち主に印が
   const pr2 = readPrincipal(env.paths, env.pk);
   assert.ok(pr2.kind === "ok" && Object.keys(pr2.value.reserved).length === 1);
 });
+
+test("quarantine-recreate: 隔離した持ち主のセッションを同じ参照で作り直しても、隔離前の印の予約を外さず、別のセッションが同じ印を使えない", async () => {
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"] } });
+  const ta = await issued(env);
+  assert.equal(ta, "aaaa0001");
+  // 持ち主のセッションを壊し、次の発言で隔離する
+  writeFileSync(join(env.paths.sessions, `${env.ref}.json`), "{", { mode: 0o600 });
+  assert.deepEqual(await env.send(human()), { enqueue: [] });
+  assert.ok(readdirSync(env.paths.quarantine).some((f) => f.startsWith(`session-${env.ref}.`)));
+  const pctx = { paths: env.paths, lock: env.ctx.lock, maxWaitMs: 2000, diag: env.ctx.diag, deadline: Date.now() + 60_000 };
+  const reserved = () => {
+    const pr = readPrincipal(env.paths, env.pk);
+    assert.ok(pr.kind === "ok");
+    return Object.keys(pr.value.reserved).sort();
+  };
+  // 隔離した直後（持ち主のファイルが無い）
+  assert.deepEqual(await pruneReservations(pctx, env.pk), { removed: 0 }, "隔離した直後は外さない");
+  assert.deepEqual(reserved(), ["aaaa0001"]);
+  // 同じ参照で作り直した後（新しい正常なファイルに A が無い）
+  const tb = await issued(env);
+  assert.equal(tb, "bbbb0002");
+  assert.deepEqual(Object.keys(env.state()!.turns), ["bbbb0002"], "作り直したファイルに A は無い");
+  assert.deepEqual(await pruneReservations(pctx, env.pk), { removed: 0 }, "作り直した後も、隔離が残る間は外さない");
+  assert.deepEqual(reserved(), ["aaaa0001", "bbbb0002"]);
+  // 同じ本人の別のセッションが同じ乱数を引いても、A は使えない
+  const other = mkEnv({ dir: env.dir, sessionId: "s2", ports: { random: ["aaaa0001", "cccc0003"] } });
+  assert.equal(await issued(other), "cccc0003");
+});
