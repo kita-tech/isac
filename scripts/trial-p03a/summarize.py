@@ -20,7 +20,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -34,15 +33,8 @@ VERDICTS = ("aborted", "not-run", "denied-before-launch", "differs", "error-afte
 
 
 def claude_version() -> str:
-    """claude --version の 1 行目（取れなければ unknown）。ISAC_TRIAL_CLAUDE_BIN があればそれを使う。"""
-    exe = os.environ.get("ISAC_TRIAL_CLAUDE_BIN") or "claude"
-    try:
-        p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
-        line = (p.stdout.strip().splitlines() or [""])[0]
-    except (OSError, subprocess.SubprocessError):
-        line = ""
-    line = re.sub(r"[^0-9A-Za-z .()_-]", "", line)[:60].strip()
-    return line or "unknown"
+    """集計のときの claude --version の 1 行目（試行の記録に版が無い古い記録だけに使う）。"""
+    return trial_lib.claude_version()
 
 
 def _for(recs: list[dict[str, Any]], case: str, attempt: int) -> list[dict[str, Any]]:
@@ -51,7 +43,7 @@ def _for(recs: list[dict[str, Any]], case: str, attempt: int) -> list[dict[str, 
 
 def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verdict: str | None = None,
                    note: str | None = None, server_managed_checked: bool = False,
-                   extra_hooks: str = "unknown") -> dict[str, Any]:
+                   extra_hooks: str | None = None) -> dict[str, Any]:
     """観測から 1 組 1 試行の記録を作って obs/cases.jsonl に足し、その記録を返す。"""
     workdir = Path(workdir)
     obs = workdir / "obs"
@@ -89,10 +81,18 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
     reasons = sorted({d["reason"] for d in denials if d.get("matches_case") and isinstance(d.get("reason"), str)})
     if auto == "denied-before-launch" and reasons:
         notes.append("reason=" + ",".join(reasons))
+    prev_all = [r for r in read_jsonl(obs / "cases.jsonl")
+                if not r.get("_broken") and r.get("case") == case_id and r.get("attempt") == attempt]
+    prev = prev_all[-1:]
+    # 集計のときに人が渡した値（サーバー側の managed の確認・追加の Hook とプラグイン）は、新しい引数が無ければ前の記録から
+    # 引き継ぐ（人の上書きと同じ考え方）。前の道具の記録は server_managed_checked を持たないので、managed が no なら確かめた扱い
+    if prev and not server_managed_checked:
+        server_managed_checked = prev[0].get("server_managed_checked", prev[0].get("managed") == "no") is True
+    if extra_hooks is None:
+        extra_hooks = prev[0].get("extra_hooks_plugins") if prev and prev[0].get("extra_hooks_plugins") in (
+            "none", "present") else "unknown"
     if verdict is None:
         # 前の記録が人の上書きなら、集計し直しても上書きを引き継ぐ（黙って自動の判定に戻さない）
-        prev = [r for r in read_jsonl(obs / "cases.jsonl")
-                if not r.get("_broken") and r.get("case") == case_id and r.get("attempt") == attempt]
         if prev and prev[-1].get("overridden") and prev[-1].get("verdict") in VERDICTS:
             verdict = prev[-1]["verdict"]
             note = note or prev[-1].get("override_note")
@@ -107,6 +107,14 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
     trusted = run.get("workspace_trusted")
     if trusted is not True:
         notes.append("workspace-untrusted" if trusted is False else "workspace-trust-unknown")
+    # 試行のときの条件（runs.jsonl）があればそれを使い、集計のときの環境は使わない。無い古い記録は集計のときに取り、注記で区別する
+    if isinstance(run.get("claude_version"), str) and run.get("managed_files") in ("yes", "absent"):
+        version = run["claude_version"]
+        managed = "yes" if run["managed_files"] == "yes" else ("no" if server_managed_checked else "unknown")
+    else:
+        version = claude_version()
+        managed = managed_status(default_managed_paths(), server_managed_checked)
+        notes.append("env-from-summarize")
     if note:
         notes.append(note)
     events: list[dict[str, Any]] = []
@@ -118,9 +126,8 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
         "case": case_id, "attempt": attempt, "kind": case["kind"], "mode": case["mode"], "op": case["op"],
         "form": case["form"], "path_kind": case["path_kind"], "allow": trial["allow"],
         "launcher": run.get("launcher"), "permission_mode_arg": run.get("permission_mode_arg"),
-        "setting_sources": "project,local", "claude_version": claude_version(),
-        "managed": managed_status(default_managed_paths(), server_managed_checked),
-        "extra_hooks_plugins": extra_hooks, "workspace_trusted": trusted, "hook_events": events, "probe_ok": probe_ok,
+        "setting_sources": "project,local", "claude_version": version, "managed": managed,
+        "server_managed_checked": server_managed_checked, "extra_hooks_plugins": extra_hooks, "workspace_trusted": trusted, "hook_events": events, "probe_ok": probe_ok,
         "launches": len(launches),
         "matched_launches": sum(1 for l in launches if l.get("args_match") is True and l.get("input_match", True) is True),
         "denials": len(denials), "verdict": final, "auto_verdict": auto, "overridden": overridden,
@@ -299,7 +306,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--note")
     ap.add_argument("--server-managed-checked", action="store_true",
                     help="組織から配られる設定（サーバー側の managed）が無いことを /status で確かめた")
-    ap.add_argument("--extra-hooks", choices=("none", "present", "unknown"), default="unknown")
+    ap.add_argument("--extra-hooks", choices=("none", "present", "unknown"), default=None,
+                    help="付けなければ前の記録の値を引き継ぐ（無ければ unknown）")
     ap.add_argument("--table", action="store_true")
     ap.add_argument("--control", action="store_true", help="対照の試行（run-claude.sh --control）を判定する")
     a = ap.parse_args(argv)

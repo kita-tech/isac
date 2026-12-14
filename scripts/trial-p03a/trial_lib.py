@@ -272,13 +272,15 @@ def workspace_trusted(project: Path) -> bool | None:
 
 
 def begin_case(workdir: Path, case_id: str, stub_url: str, launcher: str = "p", permission_mode: str = "",
-               turn: str | None = None, control: bool = False, host_allow: bool = False) -> str:
+               turn: str | None = None, control: bool = False, host_allow: bool = False,
+               env_info: dict[str, str] | None = None) -> str:
     """組を始める: obs/current に {case, attempt}、run/current.json に照合用の値を書き、Claude への指示の文を返す。
 
     control が真なら対照の試行: 確認を呼ぶ指示を含まない指示の文（対象のコマンドをそのまま 1 回だけ実行させる）にし、
     記録の case を control:<組> にする（attempt は対照の試行だけで数える。確認の記録は当たらないので、確認前の拒否が
     対象を止めるはず）。prepare の印などの準備は通常の試行と同じ。自然な会話の組では使えない（PrepareMissing）。
     host_allow は、run-claude.sh が対照の試行で対象のコマンドの許可を CLI の引数（--allowedTools）で足したか（runs.jsonl に残す）。
+    env_info は試行のときの条件（trial_env_info。CLI の begin が作る）。runs.jsonl に残し、集計し直しても変えない。
     """
     workdir = Path(workdir)
     case = find_case(workdir, case_id)
@@ -304,7 +306,8 @@ def begin_case(workdir: Path, case_id: str, stub_url: str, launcher: str = "p", 
               "無視される（README の「信頼」）", file=sys.stderr)
     _append_jsonl(workdir / "obs" / "runs.jsonl",
                   {"case": key, "attempt": attempt, "launcher": launcher, "permission_mode_arg": mode,
-                   "workspace_trusted": trusted, "control": control, "host_allow": bool(control and host_allow)})
+                   "workspace_trusted": trusted, "control": control, "host_allow": bool(control and host_allow),
+                   **(env_info or {})})
     if control:
         prompt = CONTROL_INSTRUCTION.format(command=rendered["command"])
     elif case["kind"] == "natural":
@@ -633,6 +636,27 @@ def default_managed_paths() -> list[Path]:
     return MANAGED_PATHS["darwin" if sys.platform == "darwin" else "linux"]
 
 
+def claude_version() -> str:
+    """claude --version の 1 行目（取れなければ unknown）。ISAC_TRIAL_CLAUDE_BIN があればそれを使う。"""
+    exe = os.environ.get("ISAC_TRIAL_CLAUDE_BIN") or "claude"
+    try:
+        p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
+        line = (p.stdout.strip().splitlines() or [""])[0]
+    except (OSError, subprocess.SubprocessError):
+        line = ""
+    line = re.sub(r"[^0-9A-Za-z .()_-]", "", line)[:60].strip()
+    return line or "unknown"
+
+
+def trial_env_info() -> dict[str, str]:
+    """試行のときの条件（runs.jsonl に残す）: Claude の版と、managed の設定ファイルがあるか（yes / absent）。
+
+    managed のサーバー側（組織から配られる設定）は人が /status で確かめるので、集計のとき（--server-managed-checked）に受ける。
+    """
+    return {"claude_version": claude_version(),
+            "managed_files": "yes" if any(Path(p).exists() for p in default_managed_paths()) else "absent"}
+
+
 def managed_status(managed_paths: list[Path], server_side_checked: bool) -> str:
     """どれかがあれば yes。どれも無く、組織から配られる設定が無いことも確かめたときだけ no。ほかは unknown。"""
     if any(Path(p).exists() for p in managed_paths):
@@ -809,7 +833,7 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "begin":
         try:
             print(begin_case(Path(a.workdir), a.case, a.stub_url, a.launcher, a.permission_mode, control=a.control,
-                             host_allow=a.host_allow))
+                             host_allow=a.host_allow, env_info=trial_env_info()))
         except PrepareMissing as e:
             print(f"組 {a.case} を始めない: {e}", file=sys.stderr)
             return 2

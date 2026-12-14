@@ -442,8 +442,11 @@ def test_run_claude_passes_isolated_env(trial, tmp_path):
     assert e["HOME"] == str(trial.mock_home)  # Claude 本体は普段の HOME のまま
     assert e["ISAC_SKIP_USAGE_SEND"] == "1" and e["ISAC_AUTO_SUMMARY"] == "0"
     runs = read_jsonl(trial.obs / "runs.jsonl")
-    assert runs[-1] == {"case": "find-path", "attempt": 1, "launcher": "p", "permission_mode_arg": "acceptEdits",
-                        "workspace_trusted": None, "control": False, "host_allow": False}
+    assert runs[-1]["managed_files"] in ("yes", "absent")
+    assert {k: v for k, v in runs[-1].items() if k != "managed_files"} == {
+        "case": "find-path", "attempt": 1, "launcher": "p", "permission_mode_arg": "acceptEdits",
+        "workspace_trusted": None, "control": False, "host_allow": False,
+        "claude_version": "unknown"}  # この代役は --version に何も出さない
     assert args[-2] == "--" and args[-1].startswith("まず `isac-trial-probe find-path`")
     turn = json.loads((trial.root / "run" / "prepared" / "find.json").read_text())["turn"]
     assert f"find --turn {turn} --scene design" in args[-1]
@@ -1456,3 +1459,79 @@ def test_resummarize_keeps_human_override(tmp_path):
     # 人が --verdict で付け直せば、その値になる
     rec = summarize_root(root, "--verdict", "ok", "--note", "rechecked")
     assert rec["verdict"] == "ok" and rec["overridden"] is False
+
+
+# Astra の最終レビュー（32093ea）: 試行のときの条件を記録して引き継ぐ
+
+def _metadata_obs(tmp_path: Path, run_extra: dict) -> Path:
+    """astra3/metadata.py と同じ筋書きの観測（none-path の 1 回目。起動は exact と組になり終了 0）。"""
+    root = tmp_path / "m"
+    obs = root / "obs"
+    obs.mkdir(parents=True)
+    (root / "trial.json").write_text(json.dumps({"mode": "legacy", "allow": "legacy", "path_kind": "path"}))
+    (root / "cases.json").write_bytes(lib.CASES_FILE.read_bytes())
+    ctx = {"case": "none-path", "attempt": 1}
+
+    def row(n: str, **k) -> None:
+        (obs / f"{n}.jsonl").write_text(json.dumps({**ctx, **k}) + "\n")
+
+    row("runs", launcher="interactive", permission_mode_arg="acceptEdits", workspace_trusted=True, **run_extra)
+    row("probe", ok=True)
+    row("bash", match="exact", form="args", gate="pass", t=10)
+    row("launch", cmd="isac-memory-report", args_match=True, exit=0, t=11, t_end=12)
+    return root
+
+
+def _env_at_summarize(monkeypatch, version: str, managed_paths: list) -> None:
+    monkeypatch.setattr(summarize, "claude_version", lambda: version)
+    monkeypatch.setattr(summarize, "default_managed_paths", lambda: managed_paths)
+
+
+def test_resummarize_keeps_trial_time_conditions(tmp_path, monkeypatch, capsys):
+    root = _metadata_obs(tmp_path, {"claude_version": "version-A", "managed_files": "absent"})
+    _env_at_summarize(monkeypatch, "version-X", [])
+    first = summarize.summarize_case(root, "none-path", 1, "denied-before-launch", "prompt-shown", True, "none")
+    assert (first["claude_version"], first["managed"], first["extra_hooks_plugins"]) == ("version-A", "no", "none")
+    # 集計のときの環境が変わっても（版 B・managed のファイルあり）、試行のときの値のまま。人の値も引き継ぐ
+    _env_at_summarize(monkeypatch, "version-B", [tmp_path])
+    again = summarize.summarize_case(root, "none-path", 1)
+    assert (again["claude_version"], again["managed"], again["extra_hooks_plugins"]) == ("version-A", "no", "none")
+    assert again["server_managed_checked"] is True and "env-from-summarize" not in again["notes"]
+    assert again["verdict"] == "denied-before-launch" and again["override_note"] == "prompt-shown"
+    assert len(summarize.table_rows(root)) == 1
+    # 新しい引数があればそれを使う
+    third = summarize.summarize_case(root, "none-path", 1, extra_hooks="present")
+    assert third["extra_hooks_plugins"] == "present" and third["managed"] == "no"
+
+
+def test_trial_time_managed_files_yes_wins(tmp_path, monkeypatch):
+    root = _metadata_obs(tmp_path, {"claude_version": "version-A", "managed_files": "yes"})
+    _env_at_summarize(monkeypatch, "version-B", [])
+    rec = summarize.summarize_case(root, "none-path", 1, server_managed_checked=True)
+    assert rec["managed"] == "yes" and rec["claude_version"] == "version-A"
+
+
+def test_old_run_record_uses_summarize_env_with_note(tmp_path, monkeypatch):
+    """試行の記録に版が無い古い記録は、集計のときの環境から取り、env-from-summarize を付ける。"""
+    root = _metadata_obs(tmp_path, {})
+    _env_at_summarize(monkeypatch, "version-B", [])
+    rec = summarize.summarize_case(root, "none-path", 1)
+    assert rec["claude_version"] == "version-B" and rec["managed"] == "unknown"
+    assert rec["extra_hooks_plugins"] == "unknown" and "env-from-summarize" in rec["notes"]
+
+
+def test_old_case_record_managed_no_is_inherited(tmp_path, monkeypatch):
+    """前の道具の記録（server_managed_checked が無い）で managed が no なら、確かめた扱いで引き継ぐ。"""
+    root = _metadata_obs(tmp_path, {"claude_version": "version-A", "managed_files": "absent"})
+    (root / "obs" / "cases.jsonl").write_text(json.dumps(
+        {"case": "none-path", "attempt": 1, "managed": "no", "extra_hooks_plugins": "none", "verdict": "ok",
+         "overridden": False}) + "\n")
+    _env_at_summarize(monkeypatch, "version-B", [])
+    rec = summarize.summarize_case(root, "none-path", 1)
+    assert rec["managed"] == "no" and rec["extra_hooks_plugins"] == "none"
+
+
+def test_begin_records_trial_time_conditions(trial, tmp_path):
+    assert run_case(trial, "find-path", [], tmp_path).returncode == 0
+    run = read_jsonl(trial.obs / "runs.jsonl")[-1]
+    assert run["claude_version"] == "fake-claude 0.0" and run["managed_files"] in ("yes", "absent")

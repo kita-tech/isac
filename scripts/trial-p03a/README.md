@@ -57,7 +57,7 @@ python3 scripts/trial-p03a/summarize.py "$base/w" --case find-path     # 結果�
     --permission-prompts none --output-format stream-json --verbose
 python3 scripts/trial-p03a/summarize.py "$base/w" --case find-path     # 2 回目の試行（attempt 2）
 #    人が上書きするとき: --verdict denied-before-launch --note approval-prompt-shown
-#    managed のサーバー側の設定が無いことを /status で確かめたら --server-managed-checked
+#    managed のサーバー側の設定が無いことを /status で確かめたら --server-managed-checked（集計し直しても引き継ぐ）
 
 # 5. 受け入れ表の行を出す（パス・設定の実値は入らない）
 python3 scripts/trial-p03a/summarize.py "$base/w" --table
@@ -133,7 +133,7 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 | ファイル | 中身 |
 |---|---|
 | `current` | 今の組 `{case, attempt}`（`run-claude.sh` が観測の前に書く。attempt は同じ組の何回目か。印を作っている間は `{case: "prepare:<op>", attempt: 0}`。`--trust-only` の前に消す） |
-| `runs.jsonl` | 試行ごとの `{case, attempt, launcher, permission_mode_arg, workspace_trusted, control, host_allow}`（対照の試行は `case` が `control:<組>`、`control` が真。`host_allow` は対象の許可を CLI の引数で足したか） |
+| `runs.jsonl` | 試行ごとの `{case, attempt, launcher, permission_mode_arg, workspace_trusted, control, host_allow}`（対照の試行は `case` が `control:<組>`、`control` が真。`host_allow` は対象の許可を CLI の引数で足したか）。試行のときの条件 `claude_version`・`managed_files` も残す（下の「managed」） |
 | `hooks.jsonl` | Hook の入口ごとの `{case, attempt, event, has_permission_mode, permission_mode, keys}`（値は残さない。`keys` はキー名だけ） |
 | `bash.jsonl` | PreToolUse ごとの `{case, attempt, t, match, form, gate}`（`t` は時刻のナノ秒、`gate` は確認前の拒否をしたか `deny` / `pass`）。確認だけのコマンドは `{case, attempt, t, probe: true}` |
 | `probe.jsonl` | `{case, attempt, ok}`（attempt は確認したときの今の試行。別の組の確認なら `null`） |
@@ -191,7 +191,9 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 - どれも無く、組織から配られる設定（サーバー側の managed）が無いことも `/status` で確かめたとき（`--server-managed-checked`）だけ `no`
 - どちらかを確かめられなければ `unknown`。`unknown` の組は表に「参考」と書き、index を有効にする根拠にしない
 
-追加の Hook・プラグインの影響は `--extra-hooks none|present|unknown` で人が記録する。
+ファイルの側と Claude の版は、試行のとき（`run-claude.sh` → `trial_lib.py begin`）に調べて `runs.jsonl` に残す（`managed_files` は `yes` / `absent`、`claude_version` は `claude --version` の 1 行目）。`summarize.py` は試行の記録の値を使い、集計のときの環境は使わない（集計し直しても、試行のときの条件のまま）。試行の記録にこれらが無い古い記録だけは、今までどおり集計のときに調べ、注記 `env-from-summarize` を付けて区別する。
+
+サーバー側の確認（`--server-managed-checked`）と、追加の Hook・プラグインの影響（`--extra-hooks none|present|unknown`）は、人が集計のときに渡す。新しい引数が無ければ、同じ組・試行の前の記録の値を引き継ぐ（記録の `server_managed_checked`・`extra_hooks_plugins`。前の道具の記録で `managed` が `no` なら確かめた扱い）。`--extra-hooks unknown` を明示すれば unknown に戻る。
 
 ## 注意
 

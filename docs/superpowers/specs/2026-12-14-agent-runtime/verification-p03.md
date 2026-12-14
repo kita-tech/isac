@@ -83,6 +83,7 @@
    - read-path・acceptEdits は `denied-before-launch`（`reason=asyncAgent`）✅。`--allow legacy` は計画どおり `Bash(isac-memory-report:*)` だけで、read の形（`isac-curl -s "$(isac-memory-url)/…"`）は許可に入らないため。本物の `isac init` は `Bash(isac-curl:*)`・`Bash(isac-memory-url)`・`Bash(isac-memory-url:*)` も配る（[bin/isac](../../../../bin/isac) の `isac_permissions_json`）。**この行は計画の限定の許可での結果で、導入先の今の動きではない。** `isac init` の許可での read は流していない（⚠️未確認）。
    - read-path・auto は `ok`。auto では許可に無い read の形も実行された ✅。
    - report・none・自然な会話（acceptEdits・auto）と find（auto）は `ok` ✅。
+     - 自然な会話の `ok` は、確認の後に観測した旧コマンドの起動がすべて終了 0 だったことだけを表す（`summarize.py` の定義。組のコマンドが無いので、書き方・拒否の有無・記憶を出せたかは見ていない）。自然な会話の acceptEdits では、検索の POST が 1 件、Bash の拒否（asyncAgent）が 2 件あり、全文取得の GET は 0 件だった。auto では拒否は 0 件、全文取得の GET は 1 件だった。自然な会話では対象のコマンドを指定していないため、拒否された操作は特定できない。
    - Hook の入力の `permission_mode` は、UserPromptSubmit と Stop にあり、値は起動したモード（acceptEdits / auto）。SessionStart・SessionEnd には無い ✅。準備中（prepare）の UserPromptSubmit は `default` ✅。
    - 指定と違う形の起動（`other-form-launches`）が多くの組で 1〜2 回ある。Stop の Hook に促された記憶の報告などで、指定の書き方の判定には数えていない。
 4. **[todo 01951d9f](baseline-p03.md#引き継いだ課題)**（Phase 2 の実機試験で、acceptEdits の `-p` で `isac-memory-report` が許可待ちになった件）: 信頼していないプロジェクトでは `-p` が project の `permissions.allow` を無視し、信頼した後は同じ許可で通ることを、同じプロジェクトの前後で確かめた ✅。これが原因の有力な説明だが、Phase 2 の試験プロジェクトが当時信頼されていなかったかは記録が無く、確かめられない ⚠️未確認。
@@ -156,10 +157,10 @@
 | Claude の起動 | 3A 旧経路 | 3F 新しいコマンドの実行可否 | 新規・再開・切り戻し |
 |---|---|---|---|
 | 対話、acceptEdits | 未実施（人の担当。手順は README） | 未実施 | 未実施 |
-| 非対話、acceptEdits | 参考（managed unknown）。信頼前は確認ごと許可が無視されて aborted。信頼後、限定の許可（legacy）・PATH で find・report・none・自然な会話は ok、read は denied-before-launch（計画の限定の許可に read の形が無いため。導入先の `isac init` の許可での結果ではない）。許可なし・絶対パスは未実施（別のプロジェクトの信頼が要る） | 未実施 | 未実施 |
+| 非対話、acceptEdits | 参考（managed unknown）。信頼前は確認ごと許可が無視されて aborted。信頼後、限定の許可（legacy）・PATH で find・report・none・自然な会話は ok（自然な会話の ok は下の注記）、read は denied-before-launch（計画の限定の許可に read の形が無いため。導入先の `isac init` の許可での結果ではない）。許可なし・絶対パスは未実施（別のプロジェクトの信頼が要る） | 未実施 | 未実施 |
 | 対話、auto | 未実施（人の担当。手順は README） | 未実施 | 未実施 |
-| 非対話、auto | 参考（managed unknown）。信頼後、限定の許可（legacy）・PATH で find・read・report・none・自然な会話はすべて ok（read は許可に無い形も実行された）。許可なし・絶対パスは未実施（別のプロジェクトの信頼が要る） | 未実施 | 未実施 |
+| 非対話、auto | 参考（managed unknown）。信頼後、限定の許可（legacy）・PATH で find・read・report・none・自然な会話はすべて ok（read は許可に無い形も実行された。自然な会話の ok は下の注記）。許可なし・絶対パスは未実施（別のプロジェクトの信頼が要る） | 未実施 | 未実施 |
 
-3A 旧経路の列の詳細は [3A の実機の記録](#3a-の実機の記録2026-12-14)。実行できない組（許可なし）で summary になり停止要求が出ないことは、実機ではまだ確かめていない ⚠️未確認。
+3A 旧経路の列の詳細は [3A の実機の記録](#3a-の実機の記録2026-12-14)。自然な会話の `ok` は、確認の後に観測した旧コマンドの起動がすべて終了 0 だったことだけを表す（`summarize.py` の定義。組のコマンドが無いので、書き方・拒否の有無・記憶を出せたかは見ていない）。自然な会話の acceptEdits では、検索の POST が 1 件、Bash の拒否（asyncAgent）が 2 件あり、全文取得の GET は 0 件だった。auto では拒否は 0 件、全文取得の GET は 1 件だった。自然な会話では対象のコマンドを指定していないため、拒否された操作は特定できない。実行できない組（許可なし）で summary になり停止要求が出ないことは、実機ではまだ確かめていない ⚠️未確認。
 
 **完了の判定**　実 Claude で少なくとも一つの確認済み環境が新規・再開で index の検索から確定まで通り、切り戻し後も未送信分を処理できること。未確認の環境は有効化の対象から外す。結果には対象コミット、配布版、実行モード、再現手順、実際の差、未実施の理由を残す。既定化の判断は [Phase 6](06-evaluation.md) で行う。
