@@ -70,14 +70,25 @@ function isBusy(e: unknown): boolean {
   return typeof code === "number" && (code & 0xff) === SQLITE_BUSY;
 }
 
-/** 鍵のファイルを 0600 で用意する（無ければ作るだけ。既存のものは切り詰めも置き換えもしない）。ディレクトリは 0700。 */
+/**
+ * 鍵のファイルを 0600 で用意する（無ければ作るだけ。既存のものは開きも切り詰めも置き換えもしない）。ディレクトリは 0700。
+ * 既存のファイルを SQLite 以外の記述子で開いて閉じると、同じプロセスの別の接続が持つ POSIX の鍵まで外れる
+ * （https://www.sqlite.org/howtocorrupt.html §2.2）。そのため作るときだけ "wx" で開き、EEXIST ならそのまま SQLite に渡す。
+ */
 function prepareLockFile(file: string): void {
   const dir = dirname(file);
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
   }
-  closeSync(openSync(file, "a", 0o600));
+  let fd: number;
+  try {
+    fd = openSync(file, "wx", 0o600);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return;
+    throw e;
+  }
+  closeSync(fd);
 }
 
 function release(db: DatabaseSync): void {

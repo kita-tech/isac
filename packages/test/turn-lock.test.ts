@@ -16,7 +16,7 @@ if (process.env.ISAC_WARN_CHILD) {
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -306,6 +306,40 @@ test("lock-one-session: 鍵を持ったまま入れ子の withLocks で鍵を取
   // 外の withLocks を抜けた後の呼び出しは取れる（同じ非同期の流れでも）
   assert.equal(await withLocks({ route: lockFile(p, "route", "r1") }, budget(), realOpts(), () => 5), 5);
   assert.equal(await withLocks({ session: f2 }, budget(), realOpts(), () => 6), 6);
+});
+
+/** 別プロセスで 1 回だけ BEGIN IMMEDIATE を試す（"busy" / "acquired"）。同じプロセスの記述子とは無関係に OS の鍵を見る */
+function childTry(file: string): string {
+  const script = "const d=new(require('node:sqlite').DatabaseSync)(process.argv[1]);"
+    + "try{d.exec('PRAGMA busy_timeout=0');d.exec('BEGIN IMMEDIATE');console.log('acquired');d.exec('ROLLBACK')}"
+    + "catch(e){console.log(e.errcode===5?'busy':'error')}finally{d.close()}";
+  const r = spawnSync(process.execPath, ["--no-warnings", "-e", script, file], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+
+test("lock-same-process-contender: 同じプロセスの別の処理が 0 ms 待ちで時間切れになっても、持ち主の鍵は外れない（別プロセスは busy のまま）", async () => {
+  const p = paths();
+  const f = lockFile(p, "session", S1);
+  let entered!: () => void, release!: () => void;
+  const held = new Promise<void>((r) => { entered = r; });
+  const released = new Promise<void>((r) => { release = r; });
+  const a = withLocks({ session: f }, budget(), realOpts(), async () => { entered(); await released; });
+  await held;
+  const ino = statSync(f).ino;
+  assert.equal(childTry(f), "busy", "A が持つ間、別プロセスは取れない");
+  await assert.rejects(
+    withLocks({ session: f }, newLockBudget({ deadline: Date.now() + 5000, maxWaitMs: 0 }), realOpts(), () => 1),
+    (e) => e instanceof LockTimeout,
+    "同じプロセスの B は 0 ms 待ちで時間切れ",
+  );
+  assert.equal(childTry(f), "busy", "B の失敗の後も、A が持つ間は別プロセスが取れない");
+  // 既存の鍵のファイルは消さない・置き換えない
+  assert.equal(statSync(f).ino, ino);
+  release();
+  await a;
+  assert.equal(childTry(f), "acquired", "A が放した後だけ取れる");
+  assert.equal(statSync(f).ino, ino);
 });
 
 test("lock-no-steal: 持ち主が生きている間は、ファイルの時刻を 1 日前にしても取れない。ファイルは消えない", async () => {
