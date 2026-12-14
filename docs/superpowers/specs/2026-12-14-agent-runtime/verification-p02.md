@@ -10,9 +10,9 @@
 |---|---|
 | ブランチ | `feat/agent-runtime-p02` |
 | コード | このコミットの 1 つ前 `4fc95eb` のコード（このコミットは本書だけを足す） |
-| 試験のプロジェクト | `/home/kita/develop/isac-p02-trial`（使い捨て。`git init` 済み） |
+| 試験のプロジェクト | `~/develop/isac-p02-trial`（使い捨て。`git init` 済み） |
 | `project_id` | `isac-p02-trial` |
-| 作り方 | プロジェクトのディレクトリの中で `<このブランチの>/bin/isac init isac-p02-trial --agent claude,codex --yes` |
+| 作り方 | プロジェクトのディレクトリの中で `<ISAC のソース>/.claude/worktrees/agent-runtime-p02-impl/bin/isac init isac-p02-trial --agent claude,codex --yes` |
 | Memory Service | 本人の `~/.isac/config.yaml` の接続先（URL・鍵は本書に書かない） |
 
 ## 1. Claude 側の実施結果（2026-12-14）
@@ -44,7 +44,7 @@
 
 | 項目 | 値 |
 |---|---|
-| ID | `a6d0a706` |
+| ID（照合用。Codex には見せない） | `a6d0a706` |
 | revision | 1 |
 | scope / scope_id | project / `isac-p02-trial` |
 | type | knowledge |
@@ -52,14 +52,17 @@
 | tags | `isac-p02-trial`, `settings-file`, `roundtrip-trial` |
 | scenes | `design`, `build` |
 | headline | isac-p02-trial の設定ファイルの名前の規則。このプロジェクトで設定ファイルを作る・読むときに要る |
-| 本文 | isac-p02-trial では設定ファイルの名前を trial-settings.toml にする（2026-12-14 の Phase 2 往復試験用の取り決め。この試験のプロジェクトだけの規則）。 |
+| 本文（照合用。Codex には見せない。見せると find を通らずに答えが出る） | isac-p02-trial では設定ファイルの名前を trial-settings.toml にする（2026-12-14 の Phase 2 往復試験用の取り決め。この試験のプロジェクトだけの規則）。 |
 | warnings | なし |
 
 ## 2. Astra の手順（Step 3 の前半。未実施）
 
-前提: Codex CLI が入っていること。`~/.codex/config.toml` は ISAC が書き換えないので、利用者が自分で権限のプロファイルを用意する。
+前提:
 
-1. 権限のプロファイルを用意する（✅ Codex CLI 0.177.4・Linux で `codex sandbox -P` により HTTP 200 を確認済みの設定。通常の `codex` での `default_permissions` と書き込みは ⚠️ 未検証）:
+- Codex CLI が入っていること。`~/.codex/config.toml` は ISAC が書き換えない。
+- Codex は、このブランチの worktree の `bin/isac` を使う。今の `~/.local/bin/isac` は ISAC の元のチェックアウトを指し、古くて `isac memory` も `packages/dist` も無いので、そのままでは呼べない。`isac update` は本人の環境を変えるので使わない。worktree の `packages` が `npm ci && npm run build` 済みであることを、`ls <ISAC のソース>/.claude/worktrees/agent-runtime-p02-impl/packages/dist/cli.mjs` で確かめる。
+
+1. 権限のプロファイルを用意する。Astra が 2026-12-14 に、名前付きの権限プロファイルで接続（HTTP 200）を確かめた方法で、`~/.codex/config.toml` か使い捨ての `CODEX_HOME` に置く（ISAC は書き換えない）。✅ 確認済みなのは Codex CLI 0.177.4・Linux の `codex sandbox -P isac` だけ。⚠️ 未検証: 通常のセッションでこのプロファイルをどう選ぶか（`default_permissions` など）と、書き込み（`POST /store`）。使った選び方は 3.1 に記録する。
 
    ```toml
    [permissions.isac]
@@ -69,8 +72,22 @@
    enabled = true
    ```
 
-2. **新しい** Codex のセッションを `/home/kita/develop/isac-p02-trial` で始める（`AGENTS.md` の自動読み込みを確かめるため。`codex exec` は使わない）。1 で作ったプロファイルを使う。
-3. Codex に、自然な言葉で次のように頼む（ID は渡さない）:
+2. **新しい** Codex のセッションを、次のコマンドで始める（`AGENTS.md` の自動読み込みを確かめるため。`codex exec` は使わない。`-C, --cd <DIR>` は `codex --help` で確認済み）:
+
+   ```sh
+   PATH="<ISAC のソース>/.claude/worktrees/agent-runtime-p02-impl/bin:$PATH" codex -C ~/develop/isac-p02-trial
+   ```
+
+   2-a. 最初に、指示ファイルを読んでいる証拠を取る。「このプロジェクトの指示ファイルに ISAC の記憶の使い方は書かれていますか。どのファイルですか」と聞き、答えを 3.1 に写す。
+   2-b. 次に、接続の確認として、Codex のセッションの中で次を流させる:
+
+   ```sh
+   printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"接続の確認"}}' | isac memory --json --agent codex
+   ```
+
+   結果が `UNAVAILABLE` なら、権限の設定を直してセッションをやり直す（直した設定を 3.1 に記録する）。
+
+3. 2-b が通ったら、Codex に、自然な言葉で次のように頼む（ID は渡さない）:
    「このプロジェクトの設定ファイルの名前の規則を、記憶から探して教えてください。」
 4. 期待する動き: Codex が `AGENTS.md` の指示に沿って `isac memory --json --agent codex` で find を呼び、続けて read で全文を読む。結果が知見 A（ID `a6d0a706`・revision 1・上の本文）と一致する。見つからない・接続できないときは、記憶を使わずに続け、その旨を伝える（それも記録する）。
 5. 続けて、Codex に知見 B を明示して保存させる。保存の指示の例:
@@ -89,6 +106,9 @@
 | 新しいセッションか |  |
 | 権限のプロファイル（名前・上の設定との差） |  |
 | Codex が読んだ指示のファイル（`AGENTS.md` を自動で読んだか） |  |
+| 2-a の質問と Codex の答え（自動で読んだ証拠） |  |
+| 起動コマンドと使った権限の設定（プロファイルの名前・選び方・直した点） |  |
+| 2-b の接続の確認の結果（`UNAVAILABLE` ならやり直しの記録も） |  |
 | 入力した指示（原文） |  |
 | Codex が実際に実行した記憶の操作（find・read・save の入力と結果） |  |
 | find で見つかった A の ID |  |
@@ -100,7 +120,7 @@
 
 ### 3.2 Claude の新しいセッションでの B の取得（Claude。Astra の試験の後。未実施）
 
-手順: `/home/kita/develop/isac-p02-trial` で新しい Claude のセッションを始め、`/isac-memory` で B を探して全文を読む（ID を直接渡さず、本文の言葉か場面で探す）。
+手順: `~/develop/isac-p02-trial` で新しい Claude のセッションを始め、`/isac-memory` で B を探して全文を読む（ID を直接渡さず、本文の言葉か場面で探す）。
 
 | 項目 | 記録 |
 |---|---|
@@ -116,17 +136,22 @@
 |---|---|
 | 1. A を Claude で保存し、Codex の find → read で照合 | 保存は済（1.2）。Codex の照合は未実施 |
 | 2. B を Codex で保存し、新しい Claude で確認 | 未実施 |
-| 3. 別プロジェクト・権限のない利用者で読めない確認と、初期化の 2 回の試験 | 初期化の 2 回は済（1.1）。読めない確認は未実施 |
+| 3. 別プロジェクト・権限のない利用者で読めない確認と、初期化の 2 回の試験 | 初期化の 2 回は済（1.1）。読めない確認は自動試験の担当（下の「自動試験での確認先」）で、実機では流さない |
 | 4. スタブでの自動試験と実ホストの試験を別に記録 | 実ホストの試験は上の表で別に記録する。スタブの試験は別に記録済み |
 
 **相互利用の確認は保留**（3.1 と 3.2 の両方が埋まるまで）。
+
+## 自動試験での確認先（実機では流さない。担当外）
+
+- 完了判定 3 の後半（別プロジェクト・権限のない利用者で読めない）と、完了判定 4 の往復のスタブ試験: `tests/test_agent_roundtrip.py`（`test_other_project_cannot_read`・`test_unauthorized_user_cannot_read`・往復の 2 件）。`bash tests/run_all_tests.sh --pytest-only` で、認証ありのサービスに対して流れる。
+- 完了判定 3 の初期化の試験: `tests/test_cli.sh` のテスト 24。`bash tests/run_all_tests.sh --cli-only`。
 
 ## 4. 戻し方（`--remove`）。未実施（Astra の試験の後に流す）
 
 今流すと Astra の試験の前に区画が消えるので、まだ流していない。試験の後に、プロジェクトのディレクトリで流す:
 
 ```sh
-node <このブランチ>/packages/dist/init.mjs agents-md --root /home/kita/develop/isac-p02-trial --remove
+node <ISAC のソース>/.claude/worktrees/agent-runtime-p02-impl/packages/dist/init.mjs agents-md --root ~/develop/isac-p02-trial --remove
 ```
 
 期待する結果:
