@@ -219,6 +219,17 @@ export function writeRoute(p: StatePaths, index: string, r: RouteState, f?: Stor
 export function readPrincipal(p: StatePaths, key: string): ReadResult<PrincipalTurns> {
   return readJson<PrincipalTurns>(p, p.principals, "principal", key, checkPrincipal);
 }
+/** 隔離した状態が残っているか（作り直すまで、無いものとして扱わないため）。 */
+export function hasQuarantined(p: StatePaths, kind: "session" | "route" | "principal", id: string): boolean {
+  checkId(id);
+  const prefix = `${kind}-${id}.`;
+  try {
+    return readdirSync(p.quarantine).some((f) => f.startsWith(prefix) && f.endsWith(".json"));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw internal("読み込み", e);
+  }
+}
 /** 本人ごとの印の予約を書く。 */
 export function writePrincipal(p: StatePaths, key: string, v: PrincipalTurns, f?: StoreFaults): void {
   checkId(key);
