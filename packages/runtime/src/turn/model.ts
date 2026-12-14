@@ -106,12 +106,9 @@ export type Guidance =
 /** このイベントで確定して送信待ちに入った印（送信禁止の印は含めない）。 */
 export type EnqueuedTurn = { sessionRef: string; turn: string };
 
-/**
- * イベント全体の結果。IF-02 の enqueue は起動する裏の処理の種類（"usage" など）だが、3B の handle は
- * 送信待ちに入った印そのものを返す（空でなければ Adapter が送信役を起こす）。要約・バックアップは Phase 3 の既存登録が担う。
- */
+/** イベント全体の結果（IF-02）。enqueue は Adapter が裏で起動する処理の種類。Phase 3 の handle が返すのは "usage" だけ。 */
 export type Effect = {
   guidance?: Guidance;
   block?: { turn: string; reason: "find" | "report" };
-  enqueue: EnqueuedTurn[];
+  enqueue: ("usage" | "summary" | "backup")[];
 };

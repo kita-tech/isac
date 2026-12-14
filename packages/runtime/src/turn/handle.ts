@@ -66,7 +66,9 @@ const TURN_RE = /^[0-9a-f]{8}$/;
 const CLOSED = new Set(["reported", "forced", "missing", "interrupted"]);
 const BINDING_KEYS = ["url", "keyFingerprint", "originHash", "agent", "projectId", "principal", "teamId"] as const;
 const iso = (ms: number): string => new Date(ms).toISOString();
-const none = (enqueue: EnqueuedTurn[] = []): Effect => ({ enqueue });
+/** 内部の結果。enqueue はこのイベントで確定して送信待ちに入った印（Effect では "usage" 1 つにまとめる）。 */
+type Outcome = Omit<Effect, "enqueue"> & { enqueue: EnqueuedTurn[] };
+const none = (enqueue: EnqueuedTurn[] = []): Outcome => ({ enqueue });
 
 function sameBinding(a: SessionBinding, b: SessionBinding): boolean {
   return BINDING_KEYS.every((k) => a[k] === b[k]);
@@ -129,11 +131,11 @@ function addInjected(s: SessionState, ids: string[]): SessionState {
 
 // ---- session_started ----
 
-async function sessionStarted(ctx: HandleContext, budget: LockBudget, reason: "startup" | "clear" | "compact" | "resume"): Promise<Effect> {
+async function sessionStarted(ctx: HandleContext, budget: LockBudget, reason: "startup" | "clear" | "compact" | "resume"): Promise<Outcome> {
   const set = reason === "startup" || reason === "clear"
     ? { route: lockFile(ctx.paths, "route", ctx.routeIndex), session: lockFile(ctx.paths, "session", ctx.session.ref) }
     : { session: lockFile(ctx.paths, "session", ctx.session.ref) };
-  return guarded(() => withLocks(set, budget, lockOpts(ctx, "session_started", "write"), (): Effect => {
+  return guarded(() => withLocks(set, budget, lockOpts(ctx, "session_started", "write"), (): Outcome => {
     const now = ctx.now();
     let enqueue: EnqueuedTurn[] = [];
     if (set.route !== undefined) {
@@ -278,11 +280,16 @@ async function recordSummary(ctx: HandleContext, budget: LockBudget, utterance: 
   }), "ok");
 }
 
+/** 呼び出しの期限を過ぎたか。期限は鍵の待ちと同じ時計（ctx.lock.now）で見る（ctx.now は状態に残す試験の時計）。 */
+function expired(ctx: HandleContext): boolean {
+  return ctx.lock.now() >= ctx.deadline;
+}
+
 async function callContext(fn: () => Promise<ContextResult>): Promise<ContextResult> {
   try { return await fn(); } catch { return { kind: "unreachable" }; }
 }
 
-async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockBudget, event: EventV1, text: string, statusRequested: boolean): Promise<Effect> {
+async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockBudget, event: EventV1, text: string, statusRequested: boolean): Promise<Outcome> {
   // 1. 区切り（マスク・通信より前）
   const d = await detach(ctx, budget);
   const enqueue = d.enqueue;
@@ -296,8 +303,7 @@ async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockB
     if (ports.showStatus) {
       let r: { ok: boolean; authFailed: boolean };
       try { r = await ports.showStatus(); } catch { r = { ok: false, authFailed: false }; }
-      // 期限は鍵の待ちと同じ時計（ctx.lock.now）で見る。ctx.now は状態に残す時刻
-      if (r.authFailed || ctx.lock.now() >= ctx.deadline) return none(enqueue);
+      if (r.authFailed || expired(ctx)) return none(enqueue);
     }
     if (index) return none(enqueue);
   }
@@ -317,6 +323,8 @@ async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockB
       res = await callContext(() => get(query));
     }
     if (res.kind !== "ok") return none(enqueue);
+    // 全体の期限切れでは注入しない（events.md「発言時の案内」）
+    if (expired(ctx)) return none(enqueue);
     if (d.utterance !== null) {
       const ids = [...res.memories.map((m) => m.id), ...res.todos.map((t) => t.id)];
       if ((await recordSummary(ctx, budget, d.utterance, b, ids)) === "stale") return none(enqueue);
@@ -332,6 +340,8 @@ async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockB
   // 通信の間に本人・照合値が変わっていれば出さない
   const b2 = await currentBinding(ctx, ports, event);
   if (!b2 || !sameBinding(b, b2)) return none(enqueue);
+  // 全体の期限切れでは印も案内もなし（見せない印を保存して Stop の対象にしない）
+  if (expired(ctx)) return none(enqueue);
 
   // 4. 印の発行（一続きの排他）
   const r = await issue(ctx, ports, budget, d.utterance!, b, todos);
@@ -348,11 +358,11 @@ async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockB
 
 // ---- turn_ended ----
 
-async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBudget, event: EventV1): Promise<Effect> {
+async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBudget, event: EventV1): Promise<Outcome> {
   const b = await currentBinding(ctx, ports, event);
   if (!b) return none();
   const set = { session: lockFile(ctx.paths, "session", ctx.session.ref) };
-  return guarded(() => withLocks(set, budget, lockOpts(ctx, "turn_ended", "stop"), (): Effect => {
+  return guarded(() => withLocks(set, budget, lockOpts(ctx, "turn_ended", "stop"), (): Outcome => {
     const sr = readSession(ctx.paths, ctx.session.ref);
     if (sr.kind !== "ok" || !sessionFits(ctx, sr.value, b)) return none();
     const s = sr.value;
@@ -372,8 +382,21 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
 
 const KINDS = new Set(["session_started", "user_message", "file_changed", "turn_ended", "context_compacting", "session_ended"]);
 
+export type HandleResult = { effect: Effect; queued: EnqueuedTurn[] };
+
 /** イベント 1 件を処理し、状態を更新して Effect を返す。未知の版・種別は何もしない。 */
 export async function handle(ctx: HandleContext, ports: HandlePorts, event: EventV1): Promise<Effect> {
+  return (await handleDetailed(ctx, ports, event)).effect;
+}
+
+/** handle と同じ処理で、このイベントで確定して送信待ちに入った印（queued）も返す（試験と送信役の起動の判断用）。 */
+export async function handleDetailed(ctx: HandleContext, ports: HandlePorts, event: EventV1): Promise<HandleResult> {
+  const { enqueue: queued, ...rest } = await dispatch(ctx, ports, event);
+  // 要約は Phase 3 の既存登録が担うので "summary" は返さない（events.md の遷移表）
+  return { effect: { ...rest, enqueue: queued.length > 0 ? ["usage"] : [] }, queued };
+}
+
+async function dispatch(ctx: HandleContext, ports: HandlePorts, event: EventV1): Promise<Outcome> {
   if (!event || event.v !== 1 || !event.body || !KINDS.has(event.body.kind)) return none();
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   const body = event.body;

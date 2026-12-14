@@ -11,9 +11,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  GUIDANCE_TEXT, handle, pruneReservations, type ContextResult, type HandleContext, type HandlePorts,
+  GUIDANCE_TEXT, handle, handleDetailed, pruneReservations, type ContextResult, type HandleContext, type HandlePorts,
 } from "../runtime/src/turn/handle";
-import type { Capabilities, Effect, EventBody, EventV1, SessionBinding, SessionState } from "../runtime/src/turn/model";
+import type { Capabilities, Effect, EnqueuedTurn, EventBody, EventV1, SessionBinding, SessionState } from "../runtime/src/turn/model";
 import { principalKey, routeIndex, sessionRef } from "../runtime/src/turn/ids";
 import {
   StoreCrash, lockFile, readPrincipal, readRoute, readSession, statePaths, writeRoute, writeSession, type StatePaths,
@@ -53,10 +53,13 @@ type PortsOpts = {
   random?: string[] | (() => string);
 };
 
+type Sent = Omit<Effect, "enqueue"> & { enqueue: EnqueuedTurn[] };
+
 type Env = {
   dir: string; paths: StatePaths; calls: Calls; held: { n: number; sessions: number; maxSessions: number }; trace: string[];
   ctx: HandleContext; ports: HandlePorts; sessionId: string; ref: string; pk: string;
-  send(body: EventBody, o?: { ctx?: Partial<HandleContext> }): Promise<Effect>;
+  /** Effect の enqueue を、このイベントで送信待ちに入った印（queued）に置き換えて返す（Effect の enqueue は毎回検査する）。 */
+  send(body: EventBody, o?: { ctx?: Partial<HandleContext> }): Promise<Sent>;
   state(): SessionState | null;
   diags: unknown[];
 };
@@ -113,7 +116,12 @@ function mkEnv(o: { dir?: string; sessionId?: string; ports?: PortsOpts; caps?: 
   };
   const env: Env = {
     dir, paths, calls, held, trace, ctx, ports, sessionId, ref, pk, diags,
-    send: (body, so) => handle({ ...ctx, ...so?.ctx }, ports, ev(sessionId, body)),
+    send: async (body, so) => {
+      const { effect, queued } = await handleDetailed({ ...ctx, ...so?.ctx }, ports, ev(sessionId, body));
+      // IF-02 の Effect: 送信待ちに入った印があれば "usage" だけ、無ければ空。summary は返さない
+      assert.deepEqual(effect.enqueue, queued.length > 0 ? ["usage"] : []);
+      return { ...effect, enqueue: queued };
+    },
     state: () => { const r = readSession(paths, ref); return r.kind === "ok" ? r.value : null; },
   };
   return env;
@@ -476,7 +484,7 @@ test("principal-index-quarantined: 予約の索引が壊れていると、どの
 
 test("utterance-race-at-save: A の照合の後、A が鍵を取る前に B が発行すると、A は保存せず B の印が残る", async () => {
   let n = 0;
-  let inner: Promise<Effect> | null = null;
+  let inner: Promise<Sent> | null = null;
   const env: Env = mkEnv({
     ports: {
       random: ["aaaa0001", "bbbb0002"],
@@ -681,6 +689,44 @@ test("session_started: startup/clear の後の Stop は止めず、報告済み�
     assert.deepEqual((await env.send(stop)).block, { turn, reason: "find" }, reason);
     assert.deepEqual(await env.send(started(reason)), { enqueue: [] });
     assert.deepEqual(await env.send(stop), { enqueue: [{ sessionRef: env.ref, turn }] }, `${reason}: 2 回目は missing`);
+  }
+});
+
+test("handle の Effect: 確定して送信待ちに入れば enqueue は [\"usage\"]、block だけ・送信禁止の確定では []", async () => {
+  const env = mkEnv();
+  await issued(env);
+  const ev1 = ev(env.sessionId, stop);
+  assert.deepEqual(await handle(env.ctx, env.ports, ev1), { block: { turn: "abcd1234", reason: "find" }, enqueue: [] });
+  assert.deepEqual(await handle(env.ctx, env.ports, ev1), { enqueue: ["usage"] });
+  const env2 = mkEnv({ caps: { blockCompletion: false }, ctx: { skipUsage: true } });
+  await issued(env2);
+  assert.deepEqual(await handle(env2.ctx, env2.ports, ev(env2.sessionId, stop)), { enqueue: [] });
+  assert.equal(env2.state()!.turns.abcd1234.status, "missing");
+});
+
+test("全体の期限切れ: /context が期限の後に戻ると、index は印を保存せず案内もせず、次の Stop も止めない。summary は注入しない", async () => {
+  for (const mode of ["index", "summary"] as const) {
+    let clock = Date.now();
+    let slow = false;
+    const env = mkEnv({
+      mode, caps: mode === "summary" ? { turnCommands: false } : {},
+      // 期限の後に戻る /context（期限は lock.now の時計で見る）
+      ports: { random: ["aaaa0001", "bbbb0002"], context: () => { if (slow) clock += 10_000; return OK; } },
+      ctx: { deadline: clock + 5_000 },
+    });
+    env.ctx.lock = { ...env.ctx.lock, now: () => clock };
+    const turn = mode === "index" ? await issued(env, "前の発言（期限内）") : null;
+    slow = true;
+    assert.deepEqual(await env.send(human()), { enqueue: [] }, mode);
+    assert.equal(env.state()?.latest ?? null, null, mode);
+    if (turn) assert.deepEqual(Object.keys(env.state()!.turns), [turn], "期限切れの印を保存しない");
+    if (mode === "summary") assert.deepEqual(env.state()?.injected ?? [], [], "注入した扱いにしない");
+    const route = readRoute(env.paths, env.ctx.routeIndex);
+    assert.ok(route.kind === "ok" && route.value.stopTurn === null, mode);
+    assert.equal(env.calls.context, mode === "index" ? 2 : 1);
+    // 次の Stop は止めない（鍵の待ちの予算が 0 でも、競合の無い鍵は 1 回取れる）
+    assert.deepEqual(await env.send(stop), { enqueue: [] }, mode);
+    if (turn) assert.equal(env.state()!.turns[turn].blocked, false);
   }
 });
 
