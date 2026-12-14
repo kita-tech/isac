@@ -274,7 +274,8 @@ function tryWrite(fn: () => void): boolean {
 
 /**
  * 印の発行。経路 → 本人 → セッションの鍵を 1 回で取り、発言・照合値を照らし直して、予約 → セッション → 経路の順に保存する。
- * どれかの保存に失敗したら印を案内しない（予約だけが残った分は pruneReservations が外す）。
+ * どれかの保存に失敗したら印を案内しない（予約だけが残った分は pruneReservations が外す。ただし持ち主のセッションに
+ * 隔離したファイルが残る間は外さない。隔離の解決は 3F で扱う）。
  */
 async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget, utterance: string, b: SessionBinding, todos: Todo[]): Promise<Issued> {
   const set = {

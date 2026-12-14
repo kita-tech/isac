@@ -1030,3 +1030,55 @@ test("summary-history-unsaved: 照合と発言は確かめられ、履歴（inje
   assert.deepEqual(e, { guidance: { mode: "summary", memories: [M1], todos: [T1] }, enqueue: [] });
   assert.deepEqual(env.state()!.injected, before, "履歴は変わらない");
 });
+
+test("boundary-interleave: N の 1 段目 → N+1 の 1 段目 → N の 2 段目 → N+1 の 2 段目の順でも、N は stale で何も外さず、N+1 が今の発言として発行され Stop の対象になる", async () => {
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002", "cccc0003"] } });
+  const ta = await issued(env, "最初の発言");
+  const h = hold(lockFile(env.paths, "session", env.ref));
+  const signal = () => { let r!: () => void; const p = new Promise<void>((res) => { r = res; }); return { p, r }; };
+  const nWaiting = signal(), n1Waiting = signal(), gateN = signal();
+  let nSleeps = 0, n1Sleeps = 0;
+  const order: string[] = [];
+  // N: 2 段目でセッションの鍵を待つ間に止める
+  const lockN = { ...env.ctx.lock, sleep: async (ms: number) => { if (nSleeps++ === 0) { order.push("N:1段目の後"); nWaiting.r(); await gateN.p; } else await new Promise((r) => setTimeout(r, ms)); } };
+  const pN = env.send(human("発言 N"), { ctx: { lock: lockN } });
+  await nWaiting.p;
+  // N+1: 1 段目を済ませ、2 段目でセッションの鍵を待つ間に N の 2 段目を先に終わらせる
+  let pNdone: Promise<Sent> | null = null;
+  const lockN1 = { ...env.ctx.lock, sleep: async (ms: number) => { if (n1Sleeps++ === 0) { order.push("N+1:1段目の後"); n1Waiting.r(); await pNdone; } else await new Promise((r) => setTimeout(r, ms)); } };
+  const pN1 = env.send(human("発言 N+1"), { ctx: { lock: lockN1 } });
+  await n1Waiting.p;
+  pNdone = pN.then((r) => { order.push("N:2段目の後"); return r; });
+  h.release();
+  gateN.r();
+  const rN = await pNdone;
+  const rN1 = await pN1;
+  order.push("N+1:2段目の後");
+  assert.deepEqual(order, ["N:1段目の後", "N+1:1段目の後", "N:2段目の後", "N+1:2段目の後"], "試験の前提（順序）");
+  assert.deepEqual(rN, { enqueue: [] }, "N は stale で案内しない");
+  assert.equal(env.calls.context, 2, "N は /context を送らない");
+  const tb = (rN1.guidance as { turn: string }).turn;
+  assert.equal(tb, "bbbb0002", "N+1 は今の発言として発行する");
+  const s = env.state()!;
+  assert.equal(s.latest, tb);
+  assert.equal(s.turns[ta].status, "open", "最初の印は N+1 の 2 段目で切り離されるだけ");
+  const route = readRoute(env.paths, env.ctx.routeIndex);
+  assert.ok(route.kind === "ok" && route.value.stopTurn === tb, "経路の Stop の対象は N+1 の印");
+  assert.deepEqual(await env.send(stop), { block: { turn: tb, reason: "find" }, enqueue: [] });
+});
+
+test("summary-route-unreadable: 返す前の確認で経路のファイルを読めなければ（EACCES）、summary は案内も injected の更新もしない", async () => {
+  let env!: Env;
+  const file = () => join(env.paths.routes, `${env.ctx.routeIndex}.json`);
+  env = mkEnv({
+    mode: "summary", caps: { turnCommands: false },
+    // 区切りの後、/context の間に経路のファイルが読めなくなる
+    ports: { context: () => { chmodSync(file(), 0o000); return OK; } },
+  });
+  let e: Sent;
+  try {
+    e = await env.send(human());
+  } finally { chmodSync(file(), 0o600); }
+  assert.deepEqual(e, { enqueue: [] });
+  assert.deepEqual(env.state()?.injected ?? [], []);
+});
