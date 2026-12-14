@@ -1,0 +1,500 @@
+// 状態の排他（packages/runtime/src/turn/lock.ts）。node:sqlite の BEGIN IMMEDIATE による鍵の取り合い・待ちの予算・
+// 異常終了からの復旧・順序・診断・警告の抑止・保存先で使えるかの確認を、一時ディレクトリと別プロセスで確かめる。
+// 子プロセスとして起動されたとき（ISAC_WARN_CHILD）は、警告の抑止を入れて警告を出すだけで終わる。
+import { installSqliteWarningFilter } from "../runtime/src/turn/lock";
+if (process.env.ISAC_WARN_CHILD) {
+  installSqliteWarningFilter();
+  installSqliteWarningFilter(); // 2 回呼んでも同じ
+  process.emitWarning("SQLite is an experimental feature and might change at any time", "ExperimentalWarning");
+  process.emitWarning(new Error("SQLite is an experimental feature (as Error)"), { type: "ExperimentalWarning" } as never);
+  if (process.env.ISAC_WARN_CHILD === "other") {
+    process.emitWarning("other-warning-visible", "DeprecationWarning");
+    process.emitWarning("Fetch is an experimental feature", "ExperimentalWarning");
+  }
+  setTimeout(() => process.exit(0), 50);
+}
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { IsacError } from "../client/src/errors";
+import {
+  LockTimeout, newLockBudget, probeLockSupport, remainingWait, withLocks,
+  type LockOptions, type LockStage,
+} from "../runtime/src/turn/lock";
+import { lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
+
+// node:sqlite は警告の抑止を入れてから読む（子の試験の標準エラーを汚さないため、静的には読まない）
+const { DatabaseSync } = process.env.ISAC_WARN_CHILD ? ({} as typeof import("node:sqlite")) : (installSqliteWarningFilter(), await import("node:sqlite"));
+
+if (!process.env.ISAC_WARN_CHILD) {
+
+const HOLDER = fileURLToPath(new URL("../test/fixtures/lock-holder.mjs", import.meta.url));
+const S1 = "a".repeat(64);
+const S2 = "b".repeat(64);
+const dirs = new Set<string>();
+const children = new Set<ChildProcess>();
+function paths(): StatePaths {
+  const d = mkdtempSync(join(tmpdir(), "isac-lock-"));
+  dirs.add(d);
+  const p = statePaths(d);
+  mkdirSync(p.locks, { recursive: true, mode: 0o700 });
+  return p;
+}
+const gone = (pid: number) => {
+  try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; }
+};
+test.after(async () => {
+  for (const c of children) {
+    if (c.exitCode === null && c.signalCode === null) {
+      const done = new Promise((r) => c.once("exit", r));
+      c.kill("SIGKILL");
+      await done;
+    }
+    assert.ok(gone(c.pid!), "子が残っていない");
+  }
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+type Holder = { pid: number; child: ChildProcess; kill(): Promise<void> };
+/** 鍵を持つ別プロセスを起動し、「locked」を待つ（来なくても pid で止められる）。 */
+function spawnHolder(file: string, script = HOLDER, waitFor: "locked" | "pid" = "locked"): Promise<Holder> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, file], { stdio: ["ignore", "pipe", "ignore"] });
+    children.add(child);
+    const kill = async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const done = new Promise<void>((r) => child.once("exit", () => r()));
+      child.kill("SIGKILL");
+      await done;
+    };
+    let out = "";
+    let done = false;
+    child.stdout!.on("data", (b) => {
+      out += b;
+      if (!done && (waitFor === "pid" ? /^pid \d+\n/.test(out) : out.includes("locked\n"))) {
+        done = true;
+        resolve({ pid: child.pid!, child, kill });
+      }
+    });
+    child.on("error", reject);
+    child.on("exit", () => { if (!done) reject(new Error(`holder exited: ${out}`)); });
+  });
+}
+
+const realOpts = (extra: Partial<LockOptions> = {}): LockOptions => ({
+  now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 10, op: "find", stage: "before-request", ...extra,
+});
+const budget = (maxWaitMs = 2000) => newLockBudget({ deadline: Date.now() + 60_000, maxWaitMs });
+
+/** 同じプロセスの別の接続で鍵を持つ（試験の中で BUSY を確実に起こす） */
+function hold(file: string): { release(): void } {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout=0");
+  db.exec("BEGIN IMMEDIATE");
+  return { release() { db.exec("ROLLBACK"); db.close(); } };
+}
+/** 別の接続で取れるかを 1 回だけ試す */
+function canTake(file: string): boolean {
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA busy_timeout=0");
+    db.exec("BEGIN IMMEDIATE");
+    db.exec("ROLLBACK");
+    return true;
+  } catch (e) {
+    if ((e as { errcode?: number }).errcode === 5) return false;
+    throw e;
+  } finally { db.close(); }
+}
+
+test("lock-budget: remainingWait は 2 秒の残りと期限までの短い方で、負にならない", () => {
+  const b = newLockBudget({ deadline: 10_000 });
+  assert.equal(b.limitMs, 2000);
+  assert.equal(b.spentMs, 0);
+  assert.equal(remainingWait(b, 0), 2000);
+  assert.equal(remainingWait(b, 9_000), 1000);
+  b.spentMs = 1500;
+  assert.equal(remainingWait(b, 0), 500);
+  assert.equal(remainingWait(b, 9_800), 200);
+  assert.equal(remainingWait(b, 20_000), 0);
+  b.spentMs = 2500;
+  assert.equal(remainingWait(b, 0), 0);
+  assert.equal(newLockBudget({ deadline: 5, maxWaitMs: 300 }).limitMs, 300);
+});
+
+test("lock-busy-then-free: 2 つ目は 1 つ目が終わるまで待って取れる。持ち続けると LockTimeout", async () => {
+  const p = paths();
+  const f = lockFile(p, "session", S1);
+  const order: string[] = [];
+  const first = withLocks({ session: f }, budget(), realOpts(), async () => {
+    order.push("first-in");
+    await new Promise((r) => setTimeout(r, 80));
+    order.push("first-out");
+  });
+  await new Promise((r) => setImmediate(r));
+  const b2 = budget();
+  const second = withLocks({ session: f }, b2, realOpts(), () => { order.push("second-in"); return 7; });
+  assert.equal(await second, 7);
+  await first;
+  assert.deepEqual(order, ["first-in", "first-out", "second-in"]);
+  assert.ok(b2.spentMs > 0, "待った時間を予算に足す");
+
+  let release!: () => void;
+  const holding = withLocks({ session: f }, budget(), realOpts(), () => new Promise<void>((r) => { release = r; }));
+  await new Promise((r) => setTimeout(r, 10));
+  const b3 = budget(150);
+  await assert.rejects(withLocks({ session: f }, b3, realOpts(), () => 1), (e) => e instanceof LockTimeout);
+  assert.ok(b3.spentMs >= 150 && b3.spentMs < 400, `spent ${b3.spentMs}`);
+  release();
+  await holding;
+});
+
+test("lock-shared-budget: 通信の前に 1,500 ms 待った後、取り直しで残り 500 ms / 期限まで 300 ms だけ待つ", async () => {
+  for (const c of [{ toDeadline: 3000, expectWait: 500 }, { toDeadline: 300, expectWait: 300 }]) {
+    const p = paths();
+    const f = lockFile(p, "session", S1);
+    let clock = 1_000_000;
+    let phase1 = true;
+    let holder = hold(f);
+    const sleeps: { ms: number; remaining: number }[] = [];
+    const b = newLockBudget({ deadline: clock + 1500 + 100 + c.toDeadline });
+    const o = (pollMs: number): LockOptions => ({
+      now: () => clock, pollMs, op: "find", stage: phase1 ? "before-request" : "reacquire",
+      sleep: async (ms) => {
+        sleeps.push({ ms, remaining: remainingWait(b, clock) });
+        clock += ms;
+        if (phase1 && clock - 1_000_000 >= 1500) holder.release();
+      },
+    });
+    await withLocks({ session: f }, b, o(100), () => "read");
+    assert.equal(b.spentMs, 1500);
+    assert.equal(clock - 1_000_000, 1500);
+    // 通信（100 ms）。鍵は持たない。待ちの合計には数えない
+    phase1 = false;
+    clock += 100;
+    holder = hold(f);
+    sleeps.length = 0;
+    await assert.rejects(withLocks({ session: f }, b, o(70), () => "never"), (e) => e instanceof LockTimeout);
+    const waited = sleeps.reduce((a, s) => a + s.ms, 0);
+    assert.equal(waited, c.expectWait, `期限まで ${c.toDeadline}`);
+    assert.ok(sleeps.every((s) => s.ms <= s.remaining && s.ms <= 70), "待ちの間隔が残りを超えない");
+    assert.equal(sleeps.at(-1)!.ms, c.expectWait % 70 || 70);
+    assert.equal(b.spentMs, 1500 + c.expectWait);
+    holder.release();
+  }
+});
+
+test("lock-crash: 鍵を持つ別プロセスを SIGKILL すると、次の withLocks が 100 ms 以内に取れる（5 回）", async () => {
+  const p = paths();
+  const f = lockFile(p, "session", S1);
+  for (let i = 0; i < 5; i++) {
+    const h = await spawnHolder(f);
+    assert.equal(canTake(f), false, "持っている間は取れない");
+    await h.kill();
+    assert.ok(gone(h.pid));
+    const t0 = Date.now();
+    await withLocks({ session: f }, budget(), realOpts(), () => undefined);
+    assert.ok(Date.now() - t0 < 100, `${Date.now() - t0} ms`);
+  }
+});
+
+test("lock-holder-pid: 取得の知らせが来なくても PID で止めて回収できる", async () => {
+  const p = paths();
+  const f = lockFile(p, "session", S1);
+  const h1 = await spawnHolder(f);
+  const h2 = await spawnHolder(f, HOLDER, "pid"); // 取れずに異常終了するか、まだ取得を待っている
+  await h2.kill();
+  assert.ok(gone(h2.pid));
+  await h1.kill();
+  assert.ok(gone(h1.pid));
+});
+
+test("lock-order: 3 種類の組を同時に回してもデッドロックせず 2 秒以内に終わり、取得は常に経路 → 本人 → セッション", async () => {
+  const p = paths();
+  const route = lockFile(p, "route", "r1");
+  const principal = lockFile(p, "principal", "k1");
+  const session = lockFile(p, "session", S1);
+  const rank = { route: 0, principal: 1, session: 2 };
+  const run = async (set: Parameters<typeof withLocks>[0]) => {
+    const events: { kind: string; name: keyof typeof rank }[] = [];
+    for (let i = 0; i < 15; i++) {
+      await withLocks(set, budget(), realOpts({ pollMs: 2, trace: (e) => events.push(e) }), async () => {
+        await new Promise((r) => setImmediate(r));
+      });
+    }
+    let last = -1;
+    for (const e of events) {
+      if (e.kind === "release") { last = -1; continue; }
+      assert.ok(rank[e.name] > last, `順序: ${JSON.stringify(events)}`);
+      last = rank[e.name];
+    }
+  };
+  const t0 = Date.now();
+  await Promise.all([run({ session, principal, route }), run({ session, principal }), run({ session })]);
+  assert.ok(Date.now() - t0 < 2000);
+});
+
+test("lock-release-order: 解放は取得の逆順", async () => {
+  const p = paths();
+  const events: string[] = [];
+  await withLocks(
+    { session: lockFile(p, "session", S1), route: lockFile(p, "route", "r1"), principal: lockFile(p, "principal", "k1") },
+    budget(), realOpts({ trace: (e) => events.push(`${e.kind}:${e.name}`) }), () => { events.push("fn"); },
+  );
+  assert.deepEqual(events, [
+    "acquire:route", "acquire:principal", "acquire:session", "fn", "release:session", "release:principal", "release:route",
+  ]);
+  // 失敗した処理でも逆順に放す
+  events.length = 0;
+  await assert.rejects(withLocks({ route: lockFile(p, "route", "r1"), session: lockFile(p, "session", S1) },
+    budget(), realOpts({ trace: (e) => events.push(`${e.kind}:${e.name}`) }), () => { throw new Error("boom"); }), /boom/);
+  assert.deepEqual(events, ["acquire:route", "acquire:session", "release:session", "release:route"]);
+  // 後ろの鍵が競合したら、先に取った鍵も放してからやり直す
+  events.length = 0;
+  const h = hold(lockFile(p, "session", S1));
+  setTimeout(() => h.release(), 30);
+  await withLocks({ route: lockFile(p, "route", "r1"), session: lockFile(p, "session", S1) },
+    budget(), realOpts({ trace: (e) => events.push(`${e.kind}:${e.name}`) }), () => undefined);
+  assert.deepEqual(events.slice(0, 2), ["acquire:route", "release:route"]);
+  assert.deepEqual(events.slice(-4), ["acquire:route", "acquire:session", "release:session", "release:route"]);
+});
+
+test("lock-one-session: withLocks の中から別のセッションの鍵を取ろうとすると INTERNAL。外の鍵は放される", async () => {
+  const p = paths();
+  const f1 = lockFile(p, "session", S1);
+  const f2 = lockFile(p, "session", S2);
+  await assert.rejects(
+    withLocks({ session: f1 }, budget(), realOpts(), () => withLocks({ session: f2 }, budget(), realOpts(), () => 1)),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  // 本人の鍵の中から経路の鍵（順序の逆）も INTERNAL
+  await assert.rejects(
+    withLocks({ principal: lockFile(p, "principal", "k1") }, budget(), realOpts(),
+      () => withLocks({ route: lockFile(p, "route", "r1") }, budget(), realOpts(), () => 1)),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  assert.ok(canTake(f1) && canTake(f2));
+  // 入れ子でなければ（別々の非同期の流れ）別のセッションを同時に持てる
+  let r1!: () => void;
+  const a = withLocks({ session: f1 }, budget(), realOpts(), () => new Promise<void>((r) => { r1 = r; }));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(await withLocks({ session: f2 }, budget(), realOpts(), () => 2), 2);
+  r1();
+  await a;
+  // 経路の鍵の中からセッションの鍵（順序どおり）は取れる
+  assert.equal(await withLocks({ route: lockFile(p, "route", "r1") }, budget(), realOpts(),
+    () => withLocks({ session: f1 }, budget(), realOpts(), () => 3)), 3);
+});
+
+test("lock-no-steal: 持ち主が生きている間は、ファイルの時刻を 1 日前にしても取れない。ファイルは消えない", async () => {
+  const p = paths();
+  const f = lockFile(p, "session", S1);
+  const h = await spawnHolder(f);
+  const old = (Date.now() - 86_400_000) / 1000;
+  utimesSync(f, old, old);
+  await assert.rejects(withLocks({ session: f }, budget(150), realOpts(), () => 1), (e) => e instanceof LockTimeout);
+  assert.ok(statSync(f).isFile());
+  assert.equal(Math.round(statSync(f).mtimeMs / 1000), Math.round(old));
+  await h.kill();
+  assert.equal(await withLocks({ session: f }, budget(), realOpts(), () => 1), 1);
+});
+
+test("lock-release-before-io: withLocks を抜けた直後に、別の接続で経路・セッションの両方を取れる", async () => {
+  const p = paths();
+  const route = lockFile(p, "route", "r1");
+  const session = lockFile(p, "session", S1);
+  await withLocks({ route, session }, budget(), realOpts(), () => {
+    assert.equal(canTake(route), false);
+    assert.equal(canTake(session), false);
+  });
+  assert.equal(canTake(route), true);
+  assert.equal(canTake(session), true);
+  await assert.rejects(withLocks({ route, session }, budget(), realOpts(), async () => { throw new Error("x"); }), /x/);
+  assert.equal(canTake(route), true);
+  assert.equal(canTake(session), true);
+});
+
+test("lock-files-remain: 処理の後も .sqlite は 0 バイト・0600 で残り、ディレクトリは 0700", async () => {
+  const d = mkdtempSync(join(tmpdir(), "isac-lock-"));
+  dirs.add(d);
+  const p = statePaths(d); // locks/ はまだ無い
+  const files = [lockFile(p, "route", "r1"), lockFile(p, "principal", "k1"), lockFile(p, "session", S1)];
+  await withLocks({ route: files[0], principal: files[1], session: files[2] }, budget(), realOpts(), () => undefined);
+  assert.equal(statSync(p.locks).mode & 0o777, 0o700);
+  for (const f of files) {
+    const st = statSync(f);
+    assert.equal(st.size, 0, f);
+    assert.equal(st.mode & 0o777, 0o600, f);
+  }
+});
+
+test("lock-diag-once: 時間切れ 1 回で診断は 1 件だけ（待ち直しを数えない）。BUSY 以外は LOCK_ERROR と INTERNAL", async () => {
+  const p = paths();
+  const f = lockFile(p, "session", S1);
+  const h = hold(f);
+  const diags: unknown[] = [];
+  const stage: LockStage = "stop";
+  await assert.rejects(
+    withLocks({ session: f }, budget(100), realOpts({ pollMs: 5, op: "stop", stage, diag: (d) => diags.push(d) }), () => 1),
+    (e) => e instanceof LockTimeout,
+  );
+  assert.deepEqual(diags, [{ op: "stop", stage: "stop", reason: "LOCK_TIMEOUT", count: 1 }]);
+  h.release();
+  // 成功なら診断なし
+  diags.length = 0;
+  await withLocks({ session: f }, budget(), realOpts({ diag: (d) => diags.push(d) }), () => 1);
+  assert.equal(diags.length, 0);
+  // fn の失敗は鍵の診断にしない
+  await assert.rejects(withLocks({ session: f }, budget(), realOpts({ diag: (d) => diags.push(d) }), () => { throw new Error("fn"); }), /fn/);
+  assert.equal(diags.length, 0);
+  // 鍵のファイルがディレクトリ → 開けない（BUSY ではない）。待ち直さず INTERNAL、診断は LOCK_ERROR 1 件
+  const bad = lockFile(p, "session", S2);
+  mkdirSync(bad);
+  const b = budget();
+  const events: string[] = [];
+  await assert.rejects(
+    withLocks({ route: lockFile(p, "route", "r1"), session: bad }, b,
+      realOpts({ op: "sweep", stage: "sweep", diag: (d) => diags.push(d), trace: (e) => events.push(`${e.kind}:${e.name}`) }), () => 1),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  assert.deepEqual(diags, [{ op: "sweep", stage: "sweep", reason: "LOCK_ERROR", count: 1 }]);
+  assert.equal(b.spentMs, 0);
+  assert.deepEqual(events, ["acquire:route", "release:route"]);
+  assert.equal(canTake(lockFile(p, "route", "r1")), true);
+  // 診断が投げても結果は変わらない
+  const h2 = hold(f);
+  await assert.rejects(withLocks({ session: f }, budget(30), realOpts({ diag: () => { throw new Error("log"); } }), () => 1),
+    (e) => e instanceof LockTimeout);
+  h2.release();
+});
+
+test("sqlite-warning-filter: SQLite の ExperimentalWarning だけを捨て、ほかの警告は出る", async () => {
+  const self = fileURLToPath(import.meta.url);
+  const run = (mode: string) => new Promise<string>((resolve, reject) => {
+    const c = spawn(process.execPath, [self], { env: { ...process.env, ISAC_WARN_CHILD: mode }, stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    c.stderr!.on("data", (b) => { err += b; });
+    c.on("error", reject);
+    c.on("close", (code) => (code === 0 ? resolve(err) : reject(new Error(`child exit ${code}: ${err}`))));
+  });
+  assert.equal(await run("sqlite"), "");
+  const other = await run("other");
+  assert.match(other, /other-warning-visible/);
+  assert.match(other, /Fetch is an experimental feature/);
+  assert.doesNotMatch(other, /SQLite/);
+});
+
+// ---- probeLockSupport ----
+const probeEnv = () => {
+  const p = paths();
+  return { p, cacheFile: join(p.root, "lock-support.json"), now: () => Date.parse("2026-12-15T00:00:00Z") };
+};
+const readCache = (f: string) => JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>;
+
+test("probe-ok: 本物の別プロセスで競合と復旧を確かめ、キャッシュに realpath と st_dev を残す", async () => {
+  const { p, cacheFile, now } = probeEnv();
+  const pids: number[] = [];
+  const r = await probeLockSupport(p.locks, {
+    cacheFile, now, spawnHolder: async (file) => { const h = await spawnHolder(file); pids.push(h.pid); return h; },
+  });
+  assert.deepEqual(r, { ok: true });
+  assert.equal(pids.length, 1);
+  assert.ok(gone(pids[0]));
+  const c = readCache(cacheFile);
+  assert.deepEqual(Object.keys(c).sort(), ["at", "dev", "ok", "realpath"]);
+  assert.equal(c.realpath, realpathSync(p.locks));
+  assert.equal(c.dev, statSync(p.locks).dev);
+  assert.equal(c.ok, true);
+  assert.equal(c.at, "2026-12-15T00:00:00.000Z");
+  assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
+});
+
+test("probe-no-contention: 鍵を持たない偽の別プロセス → no-contention。子は回収される", async () => {
+  const { p, cacheFile, now } = probeEnv();
+  const pids: number[] = [];
+  const idle = join(p.root, "idle.mjs");
+  writeFileSync(idle, 'process.stdout.write(`pid ${process.pid}\\nlocked\\n`); setInterval(() => {}, 1 << 30);\n');
+  const r = await probeLockSupport(p.locks, {
+    cacheFile, now, timeoutMs: 200,
+    spawnHolder: async (file) => { const h = await spawnHolder(file, idle); pids.push(h.pid); return h; },
+  });
+  assert.deepEqual(r, { ok: false, reason: "no-contention" });
+  assert.ok(gone(pids[0]));
+  const c = readCache(cacheFile);
+  assert.equal(c.ok, false);
+  assert.equal(c.reason, "no-contention");
+  assert.equal(c.realpath, realpathSync(p.locks));
+});
+
+test("probe-no-recovery: SIGKILL の後も鍵が返らない → no-recovery", async () => {
+  const { p, cacheFile, now } = probeEnv();
+  let real: Holder | undefined;
+  let killCalls = 0;
+  const r = await probeLockSupport(p.locks, {
+    cacheFile, now, timeoutMs: 200,
+    // kill() は止めずに返る（鍵を持ち続ける）。取得は常に BUSY になる
+    spawnHolder: async (file) => { real = await spawnHolder(file); return { pid: real.pid, kill: async () => { killCalls += 1; } }; },
+  });
+  assert.deepEqual(r, { ok: false, reason: "no-recovery" });
+  assert.ok(killCalls >= 2, "返る前にもう一度止めようとする");
+  assert.equal(readCache(cacheFile).reason, "no-recovery");
+  await real!.kill();
+  assert.ok(gone(real!.pid));
+});
+
+test("probe-error: 子が起動しない・時間切れ・例外 → error。子は残らない", async () => {
+  // 起動しない
+  {
+    const { p, cacheFile, now } = probeEnv();
+    const r = await probeLockSupport(p.locks, { cacheFile, now, spawnHolder: async () => { throw new Error("ENOENT"); } });
+    assert.deepEqual(r, { ok: false, reason: "error" });
+    assert.equal(readCache(cacheFile).reason, "error");
+  }
+  // 取得の知らせが来ない（時間切れ）。起動した子は返る前に止めて回収する
+  {
+    const { p, cacheFile, now } = probeEnv();
+    let pid = 0;
+    const t0 = Date.now();
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now, timeoutMs: 150,
+      spawnHolder: async (file) => {
+        const h = await spawnHolder(file, HOLDER, "pid");
+        pid = h.pid;
+        await new Promise((res) => setTimeout(res, 400));
+        return h;
+      },
+    });
+    assert.deepEqual(r, { ok: false, reason: "error" });
+    assert.ok(Date.now() - t0 < 1000);
+    // 遅れて届いた子も止めて回収する
+    for (let i = 0; i < 50 && !gone(pid); i++) await new Promise((res) => setTimeout(res, 20));
+    assert.ok(gone(pid), "遅れた子も残らない");
+  }
+  // kill() が終わらない（時間切れ）
+  {
+    const { p, cacheFile, now } = probeEnv();
+    let real: Holder | undefined;
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now, timeoutMs: 150,
+      spawnHolder: async (file) => { real = await spawnHolder(file); return { pid: real.pid, kill: () => new Promise<void>(() => {}) }; },
+    });
+    assert.deepEqual(r, { ok: false, reason: "error" });
+    await real!.kill();
+    assert.ok(gone(real!.pid));
+  }
+  // 鍵のディレクトリが作れない（ファイルがある）
+  {
+    const { p, cacheFile, now } = probeEnv();
+    const blocked = join(p.root, "not-a-dir");
+    writeFileSync(blocked, "");
+    const r = await probeLockSupport(join(blocked, "locks"), { cacheFile, now, spawnHolder: async () => { throw new Error("unreached"); } });
+    assert.deepEqual(r, { ok: false, reason: "error" });
+  }
+});
+
+}

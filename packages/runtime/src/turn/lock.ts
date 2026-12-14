@@ -1,0 +1,292 @@
+// 状態の排他。鍵のファイル（パスは store.ts の lockFile だけが作る）を node:sqlite で開き、BEGIN IMMEDIATE で取る。
+// SQLITE_BUSY だけを待ち直し、1 回の操作の待ちは LockBudget で共有する。鍵のファイルは奪わない・消さない・置き換えない。
+// 取った鍵は finally で逆順に放す（ROLLBACK と close）。保持プロセスが異常終了すると OS が鍵を返す。
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, realpathSync, renameSync, statSync, unlinkSync, writeSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { dirname, join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { IsacError } from "../../../client/src/errors";
+import { lockFile, statePaths } from "./store";
+
+export type LockStage = "before-request" | "reacquire" | "stop" | "sweep" | "issue" | "write";
+type LockName = "route" | "principal" | "session";
+
+/** 鍵の待ちが予算（2 秒か呼び出しの期限の短い方）を使い切った。 */
+export class LockTimeout extends Error {
+  constructor() {
+    super("鍵の待ちが時間切れになりました");
+    this.name = "LockTimeout";
+  }
+}
+
+/** 1 回の操作で共有する待ちの予算。通信の前と取り直しの両方で同じものを使う */
+export type LockBudget = { readonly limitMs: number; readonly deadline: number; spentMs: number };
+
+/** 待ちの予算を作る（既定で 2,000 ms、かつ deadline まで）。 */
+export function newLockBudget(o: { deadline: number; maxWaitMs?: number }): LockBudget {
+  return { limitMs: o.maxWaitMs ?? 2000, deadline: o.deadline, spentMs: 0 };
+}
+
+/** 次に待てる時間。max(0, min(limitMs - spentMs, deadline - now))。 */
+export function remainingWait(b: LockBudget, now: number): number {
+  return Math.max(0, Math.min(b.limitMs - b.spentMs, b.deadline - now));
+}
+
+/** 診断。操作名・段階・理由・件数 1 だけを渡す（印・本人・パスは渡さない）。失敗した withLocks ごとに 1 回。 */
+export type LockDiag = (d: { op: string; stage: LockStage; reason: "LOCK_TIMEOUT" | "LOCK_ERROR"; count: 1 }) => void;
+
+export type LockOptions = {
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  pollMs?: number; // 既定 20
+  trace?: (e: { kind: "acquire" | "release"; name: LockName }) => void;
+  /** 診断に出す操作名と取得段階 */
+  op: string;
+  stage: LockStage;
+  diag?: LockDiag;
+};
+
+/** それぞれ lockFile が返すパス。名前で渡し、順序は経路 → 本人 → セッションに固定。session は 1 つだけ */
+export type LockSet = { route?: string; principal?: string; session?: string };
+
+const ORDER: readonly LockName[] = ["route", "principal", "session"];
+const RANK: Record<LockName, number> = { route: 0, principal: 1, session: 2 };
+const SQLITE_BUSY = 5;
+
+/** 今の非同期の流れで持っている鍵のうち、順序の最も後ろのもの（入れ子の withLocks の検査用）。 */
+const heldRank = new AsyncLocalStorage<number>();
+
+let sqliteMod: Promise<typeof import("node:sqlite")> | undefined;
+function loadSqlite(): Promise<typeof import("node:sqlite")> {
+  installSqliteWarningFilter();
+  sqliteMod ??= import("node:sqlite");
+  return sqliteMod;
+}
+
+function isBusy(e: unknown): boolean {
+  const code = (e as { errcode?: unknown })?.errcode;
+  return typeof code === "number" && (code & 0xff) === SQLITE_BUSY;
+}
+
+/** 鍵のファイルを 0600 で用意する（無ければ作るだけ。既存のものは切り詰めも置き換えもしない）。ディレクトリは 0700。 */
+function prepareLockFile(file: string): void {
+  const dir = dirname(file);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+  }
+  closeSync(openSync(file, "a", 0o600));
+}
+
+function release(db: DatabaseSync): void {
+  try { db.exec("ROLLBACK"); } catch { /* 取れていなければ戻すものは無い */ }
+  try { db.close(); } catch { /* 既に閉じている */ }
+}
+
+type Attempt = { kind: "busy" } | { kind: "ok"; db: DatabaseSync };
+function tryAcquire(sqlite: typeof import("node:sqlite"), file: string): Attempt {
+  let db: DatabaseSync | undefined;
+  try {
+    prepareLockFile(file);
+    db = new sqlite.DatabaseSync(file);
+    db.exec("PRAGMA busy_timeout=0");
+    db.exec("BEGIN IMMEDIATE");
+    return { kind: "ok", db };
+  } catch (e) {
+    if (db) release(db);
+    if (isBusy(e)) return { kind: "busy" };
+    throw e;
+  }
+}
+
+function emit(o: LockOptions, reason: "LOCK_TIMEOUT" | "LOCK_ERROR"): void {
+  try { o.diag?.({ op: o.op, stage: o.stage, reason, count: 1 }); } catch { /* ログが書けなくても結果を変えない */ }
+}
+
+/** 鍵を経路 → 本人 → セッションの順で取り、fn を実行して、逆順に放す。待ちきれなければ LockTimeout。 */
+export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOptions, fn: () => Promise<T> | T): Promise<T> {
+  const names = ORDER.filter((n) => set[n] !== undefined);
+  const outer = heldRank.getStore();
+  // 入れ子の呼び出しは、外で持っている鍵より後ろの種類だけを取れる（セッションの鍵を 2 つ持たない・順序を逆にしない）
+  if (outer !== undefined && names.some((n) => RANK[n] <= outer)) {
+    throw new IsacError("INTERNAL", "鍵の取り方が不正です（順序の逆、または 2 つ目のセッションの鍵）");
+  }
+  const pollMs = o.pollMs ?? 20;
+  const held: { name: LockName; db: DatabaseSync }[] = [];
+  const releaseAll = () => {
+    while (held.length > 0) {
+      const h = held.pop()!;
+      release(h.db);
+      o.trace?.({ kind: "release", name: h.name });
+    }
+  };
+  try {
+    try {
+      const sqlite = await loadSqlite();
+      for (;;) {
+        let busy = false;
+        for (const name of names) {
+          const a = tryAcquire(sqlite, set[name]!);
+          if (a.kind === "busy") { busy = true; break; }
+          held.push({ name, db: a.db });
+          o.trace?.({ kind: "acquire", name });
+        }
+        if (!busy) break;
+        // 後ろの鍵が競合したら、先に取った鍵も放してから最初からやり直す
+        releaseAll();
+        const wait = remainingWait(budget, o.now());
+        if (wait <= 0) throw new LockTimeout();
+        const ms = Math.min(pollMs, wait);
+        const before = o.now();
+        await o.sleep(ms);
+        budget.spentMs += Math.max(ms, o.now() - before);
+      }
+    } catch (e) {
+      releaseAll();
+      if (e instanceof LockTimeout) {
+        emit(o, "LOCK_TIMEOUT");
+        throw e;
+      }
+      emit(o, "LOCK_ERROR");
+      throw new IsacError("INTERNAL", "鍵を取れませんでした");
+    }
+    const rank = names.length > 0 ? RANK[names[names.length - 1]] : (outer ?? -1);
+    return await heldRank.run(rank, fn);
+  } finally {
+    releaseAll();
+  }
+}
+
+const FILTER_MARK = Symbol.for("isac:sqliteWarningFilter");
+
+/** node:sqlite の ExperimentalWarning だけを捨てる（ほかの警告はそのまま出す）。何度呼んでも 1 回だけ入る。 */
+export function installSqliteWarningFilter(): void {
+  const proc = process as unknown as Record<symbol, unknown>;
+  if (proc[FILTER_MARK]) return;
+  proc[FILTER_MARK] = true;
+  const original = process.emitWarning;
+  const filtered = function (this: unknown, warning: string | Error, ...rest: unknown[]): void {
+    const first = rest[0];
+    const type = warning instanceof Error
+      ? (typeof first === "object" && first !== null && typeof (first as { type?: unknown }).type === "string"
+        ? (first as { type: string }).type : warning.name)
+      : typeof first === "string" ? first
+        : typeof first === "object" && first !== null ? (first as { type?: string }).type : undefined;
+    const message = warning instanceof Error ? warning.message : String(warning);
+    if (type === "ExperimentalWarning" && /sqlite/i.test(message)) return;
+    (original as (...a: unknown[]) => void).call(process, warning, ...rest);
+  };
+  process.emitWarning = filtered as typeof process.emitWarning;
+}
+
+export type ProbeResult = { ok: boolean; reason?: "no-contention" | "no-recovery" | "error" };
+export type ProbeOptions = {
+  spawnHolder: (file: string) => Promise<{ pid: number; kill(): Promise<void> }>;
+  cacheFile: string;
+  now: () => number;
+  timeoutMs?: number; // 既定 2000（段階ごと）
+};
+
+class ProbeTimeout extends Error {}
+function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ProbeTimeout()), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** 1 回だけ取ってすぐ放す。BUSY なら false。 */
+function tryOnce(sqlite: typeof import("node:sqlite"), file: string): boolean {
+  const a = tryAcquire(sqlite, file);
+  if (a.kind === "busy") return false;
+  release(a.db);
+  return true;
+}
+
+/** until の結果が want になるまで、ms の間だけ繰り返し試す。 */
+async function pollUntil(sqlite: typeof import("node:sqlite"), file: string, want: boolean, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (tryOnce(sqlite, file) === want) return true;
+    if (Date.now() >= end) return false;
+    await pause(10);
+  }
+}
+
+/** 試し用の鍵のファイル（パスは lockFile で作る。セッションの参照は 64 桁の 16 進なので重ならない）。 */
+function probeLockFile(locksDir: string): string {
+  return lockFile({ ...statePaths(locksDir), locks: locksDir }, "session", "lock-probe");
+}
+
+/** 判定を cacheFile に残す（locksDir の realpath・st_dev・判定・時刻だけ）。一時ファイルから置換し 0600。 */
+function writeCache(file: string, value: Record<string, unknown>): void {
+  const dir = dirname(file);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+  }
+  const tmp = join(dir, `.lock-support.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      writeSync(fd, JSON.stringify(value));
+      chmodSync(tmp, 0o600);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    renameSync(tmp, file);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* 無くてよい */ }
+    throw e;
+  }
+}
+
+/**
+ * 実際の locksDir で排他が使えるかを確かめる。別プロセスが鍵を持つ間はこちらが BUSY になり、
+ * そのプロセスを止めた後は同じファイルで取れること。判定できなければ ok:false（v1 を始めない）。
+ * どの場合も、子を止めて回収してから返す。
+ */
+export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promise<ProbeResult> {
+  const timeoutMs = o.timeoutMs ?? 2000;
+  let result: ProbeResult = { ok: false, reason: "error" };
+  let holder: { pid: number; kill(): Promise<void> } | undefined;
+  let pending: Promise<{ pid: number; kill(): Promise<void> }> | undefined;
+  try {
+    if (!existsSync(locksDir)) {
+      mkdirSync(locksDir, { recursive: true, mode: 0o700 });
+      chmodSync(locksDir, 0o700);
+    }
+    const sqlite = await loadSqlite();
+    const file = probeLockFile(locksDir);
+    prepareLockFile(file);
+    pending = o.spawnHolder(file);
+    holder = await within(pending, timeoutMs);
+    if (!(await pollUntil(sqlite, file, false, timeoutMs))) {
+      result = { ok: false, reason: "no-contention" };
+    } else {
+      await within(holder.kill(), timeoutMs);
+      result = (await pollUntil(sqlite, file, true, timeoutMs)) ? { ok: true } : { ok: false, reason: "no-recovery" };
+    }
+  } catch {
+    result = { ok: false, reason: "error" };
+  } finally {
+    if (holder) {
+      try { await within(holder.kill(), timeoutMs); } catch { /* 止められなかった */ }
+    } else if (pending) {
+      // 起動が時間切れ。遅れて届いた子も止めて回収する
+      pending.then((h) => h.kill()).catch(() => { /* 起動しなかった */ });
+    }
+  }
+  try {
+    const st = statSync(locksDir);
+    writeCache(o.cacheFile, {
+      realpath: realpathSync(locksDir), dev: st.dev, ok: result.ok,
+      ...(result.reason ? { reason: result.reason } : {}), at: new Date(o.now()).toISOString(),
+    });
+  } catch { /* 残せなくても判定は変えない（次の利用前にもう一度確かめる） */ }
+  return result;
+}

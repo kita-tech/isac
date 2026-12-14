@@ -156,6 +156,7 @@ test("lock-file-path: lockFile のパスと、store.ts 以外に鍵のパスの�
   assert.equal(lockFile(p, "principal", "k1"), "/g/state/runtime/v1/locks/principal-k1.sqlite");
   assert.throws(() => lockFile(p, "session", "../x"), (e) => e instanceof IsacError);
   const dir = fileURLToPath(new URL("../runtime/src/turn/", import.meta.url));
+  assert.ok(readdirSync(dir).includes("lock.ts"), "排他（lock.ts）も検査の対象に入る");
   for (const f of readdirSync(dir)) {
     if (f === "store.ts") continue;
     const src = readFileSync(join(dir, f), "utf8");
