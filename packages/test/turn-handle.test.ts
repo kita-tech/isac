@@ -668,6 +668,20 @@ test("Stop の保存に失敗したら block を返さない", async () => {
 
 // ---- session_started ----
 
+test("session_started: 知らない理由は状態も経路も変えず、ports を呼ばない", async () => {
+  const env = mkEnv();
+  const turn = await issued(env);
+  const calls = { ...env.calls };
+  const route = readRoute(env.paths, env.ctx.routeIndex);
+  const before = JSON.stringify(env.state());
+  const odd = { kind: "session_started", reason: "restart" } as unknown as EventBody;
+  assert.deepEqual(await env.send(odd), { enqueue: [] });
+  assert.deepEqual(env.calls, calls);
+  assert.deepEqual(readRoute(env.paths, env.ctx.routeIndex), route);
+  assert.equal(JSON.stringify(env.state()), before);
+  assert.deepEqual((await env.send(stop)).block, { turn, reason: "find" }, "前の印はそのまま Stop の対象");
+});
+
 test("session_started: startup/clear の後の Stop は止めず、報告済みは確定する。compact/resume は前の印で止める", async () => {
   for (const reason of ["startup", "clear"] as const) {
     const env = mkEnv();

@@ -397,12 +397,16 @@ export async function handleDetailed(ctx: HandleContext, ports: HandlePorts, eve
   return { effect: { ...rest, enqueue: queued.length > 0 ? ["usage"] : [] }, queued };
 }
 
+const START_REASONS = new Set<unknown>(["startup", "clear", "compact", "resume"]);
+
 async function dispatch(ctx: HandleContext, ports: HandlePorts, event: EventV1): Promise<Outcome> {
   if (!event || event.v !== 1 || !event.body || !KINDS.has(event.body.kind)) return none();
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   const body = event.body;
   switch (body.kind) {
     case "session_started":
+      // 知らない理由は、状態を変えずに何もしない（startup/clear と compact/resume で扱いが分かれるため）
+      if (!START_REASONS.has(body.reason)) return none();
       return sessionStarted(ctx, budget, body.reason);
     case "user_message":
       // 背景の通知は index・summary とも、印を変えず通信も案内もしない
