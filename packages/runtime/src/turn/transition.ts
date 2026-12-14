@@ -244,7 +244,7 @@ export function applyNone(
   if (!t || CLOSED_STATUS.has(t.status)) return { error: "CLOSED" };
   if (t.candidates.length > 0) return { state: s, recorded: false, reportRequired: t.report === null };
   if (emptyReported(t)) return { state: s, recorded: false, reportRequired: false };
-  // 空報告の印に受けた use/skip の報告は保つ（空報告に戻すと items を失う）
+  // 空報告の印に受けた use/skip の報告は保つ（空報告に戻すと、今回は何も記録していないのに recorded:true を返してしまう）
   if (t.report) return { state: s, recorded: false, reportRequired: false };
   const next: TurnRecord = { ...t, emptyReport: true, status: "exempt", updatedAt: iso(now) };
   return { state: withTurn(s, next, { updatedAt: iso(now) }), recorded: true, reportRequired: false };
