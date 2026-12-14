@@ -493,5 +493,206 @@
       "received": 0,
       "queue": 1
     }
+  },
+  {
+    "name": "seen-only",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "op": "report",
+        "use": [],
+        "skip": [],
+        "unread": "rest"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "event": "user_message",
+        "turn": "efef1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [
+        "report"
+      ],
+      "turn": "efef1234",
+      "status": "missing",
+      "lastFind": {
+        "scene": [],
+        "extra": [],
+        "truncated": false,
+        "report_required": true
+      }
+    }
+  },
+  {
+    "name": "mask-failure-after-find",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "user_message",
+        "mask": "error"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "open",
+      "latest": null,
+      "contextCalls": 1
+    }
+  },
+  {
+    "name": "command-unverified",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": null,
+      "latest": null,
+      "mode": "summary",
+      "received": 0
+    },
+    "capabilities": {
+      "turnCommands": false
+    }
+  },
+  {
+    "name": "rollback-exact-24h",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "rollback": "legacy"
+      },
+      {
+        "advanceHours": 24
+      },
+      {
+        "drain": "legacy"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "open",
+      "received": 0,
+      "queue": 1
+    }
+  },
+  {
+    "name": "rollback-exact-8d",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "rollback": "legacy"
+      },
+      {
+        "advanceHours": 192
+      },
+      {
+        "drain": "legacy"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "received": 0,
+      "queue": 0,
+      "expired": 1
+    }
+  },
+  {
+    "name": "skip-at-creation",
+    "steps": [
+      {
+        "skipUsage": true
+      },
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "none"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "skipUsage": false
+      },
+      {
+        "rollback": "legacy"
+      },
+      {
+        "drain": "legacy"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "received": 0,
+      "queue": 0
+    }
   }
 ]

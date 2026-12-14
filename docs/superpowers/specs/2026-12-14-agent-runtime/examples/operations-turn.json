@@ -146,5 +146,224 @@
         "retryable": false
       }
     }
+  },
+  {
+    "name": "turn-find-hit",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "find",
+      "data": {
+        "scene": [
+          {
+            "id": "m1",
+            "headline": "接続先は端末の設定から決める",
+            "review_flag": null,
+            "scenes": [
+              "design"
+            ]
+          }
+        ],
+        "extra": [],
+        "truncated": false,
+        "report_required": true
+      }
+    }
+  },
+  {
+    "name": "turn-find-seen",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "find",
+      "data": {
+        "scene": [],
+        "extra": [],
+        "truncated": false,
+        "report_required": true
+      }
+    }
+  },
+  {
+    "name": "turn-find-empty",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "extra": 0,
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "find",
+      "data": {
+        "scene": [],
+        "extra": [],
+        "truncated": false,
+        "report_required": false
+      }
+    }
+  },
+  {
+    "name": "turn-read-own-provisional",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "read",
+      "input": {
+        "id": "m1",
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "read",
+      "data": {
+        "id": "m1",
+        "type": "knowledge",
+        "content": "接続先には利用者の設定を使う。",
+        "headline": "接続先は端末の設定から決める",
+        "revision": 2,
+        "review_flag": "needs_review",
+        "deprecated": false
+      }
+    }
+  },
+  {
+    "name": "turn-read-other-provisional",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "read",
+      "input": {
+        "id": "m1",
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 3,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "DENIED",
+        "message": "このセッションの記憶ではありません",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "turn-find-no-turn",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する"
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "turn が必要です",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "turn-find-closed",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 5,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "CONFLICT",
+        "message": "この印は確定済みです",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "turn-save",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "save",
+      "input": {
+        "type": "knowledge",
+        "content": "試験環境で同じ記憶を読み返せた。",
+        "headline": "引き継ぎ試験の結果",
+        "category": "test",
+        "tags": [
+          "agent-runtime"
+        ],
+        "scenes": [
+          "test"
+        ]
+      }
+    },
+    "exit": 2,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "UNSUPPORTED",
+        "message": "save は単発で実行してください",
+        "retryable": false
+      }
+    }
   }
 ]

@@ -10,7 +10,7 @@
 
 ```bash
 python3 - <<'PY'
-import json
+import json, re
 from pathlib import Path
 from jsonschema import Draft202012Validator as Validator
 
@@ -25,6 +25,12 @@ def validator(name):
 request, response = validator("request"), validator("response")
 cases = load("examples/operations.json") + load("examples/operations-turn.json")
 assert cases and len({c["name"] for c in cases}) == len(cases)
+exit_codes = {
+    2: {"INVALID_INPUT", "CONFIG", "UNSUPPORTED"},
+    3: {"AUTH", "DENIED", "NOT_FOUND"},
+    4: {"UNAVAILABLE", "RATE_LIMITED"},
+    5: {"CONFLICT", "FILTER_FAILED", "INVALID_RESPONSE", "WRITE_UNKNOWN", "INTERNAL"},
+}
 for c in cases:
     assert request.is_valid(c["request"]) == c["schemaValid"], c["name"]
     output = c["response"]
@@ -32,26 +38,62 @@ for c in cases:
     assert output["ok"] == (c["exit"] == 0), c["name"]
     if output["ok"]:
         assert output["op"] == c["request"]["op"], c["name"]
+        if output["op"] == "find":
+            assert ("report_required" in output["data"]) == ("turn" in c["request"]["input"]), c["name"]
     else:
+        assert output["error"]["code"] in exit_codes[c["exit"]], c["name"]
         assert output["error"]["retryable"] == (c["exit"] == 4), c["name"]
-print(len(cases), "cases passed")
+by_name = {c["name"]: c["response"] for c in cases}
+for name, required in [("hit", True), ("seen", True), ("empty", False)]:
+    data = by_name["turn-find-" + name]["data"]
+    assert data["report_required"] is required and not data["truncated"], name
+    assert bool(data["scene"] or data["extra"]) == (name == "hit"), name
+runs = load("examples/turns.json")
+assert runs and len({r["name"] for r in runs}) == len(runs)
+for r in runs:
+    assert r["steps"] and all(b in ("find", "report") for b in r["expect"]["blocks"]), r["name"]
+    issued = set()
+    for step in r["steps"]:
+        if "turn" in step:
+            assert re.fullmatch("[0-9a-f]{8}", step["turn"]), r["name"]
+            if step.get("event") == "user_message":
+                assert step["turn"] not in issued, r["name"]
+                issued.add(step["turn"])
+            else:
+                assert step["turn"] in issued, r["name"]
+    if "turn" in r["expect"]:
+        assert r["expect"]["turn"] in issued, r["name"]
+    if "lastFind" in r["expect"]:
+        data = r["expect"]["lastFind"]
+        response.validate({"v": 1, "op": "find", "ok": True, "data": data})
+        assert "report_required" in data, r["name"]
+        if r["name"] == "seen-only":
+            assert data == by_name["turn-find-seen"]["data"]
+print(len(cases), "operation examples,", len(runs), "scenario structures passed")
 PY
 ```
 
 これは例の整合性の検査。機能が実装されたら、同じ要求を実際の CLI に渡して確かめる。`find-one / find-empty / read-review` は対応するスタブ応答、`read-denied` は別プロジェクトの記憶を返す 200（クライアント側のスコープ判定で `DENIED`）、`read-not-found` は 404、`find-timeout` は期限超過、`save-lost-response` は保存後の切断。`report-local / report-overlap` は m1 を提示した未確定ターン、`report-closed` は確定後のターンで実施する。
 
-[ターン付きの操作の例](examples/operations-turn.json) は Phase 3 の `none` の例で、上の検査に含める。[operations.json](examples/operations.json) とファイルを分けるのは、Phase 1 の契約テスト（PR #197 の `packages/test/contract.test.ts`）が operations.json の全件（20 件）を単発の操作として読むため。`none-before-find` は候補を見せていない未確定ターン、`none-after-find` は m1 を提示した未確定ターン、`none-closed` は確定後のターン、`none-no-session` は `--session` の無い呼び出しで実施する。
+[ターン付きの操作の例](examples/operations-turn.json) は Phase 3 の追加分。[既存の契約テスト](../../../../packages/test/contract.test.ts) は operations.json の 20 件を単発で流し、report は一律 `UNSUPPORTED` として検査している。3B では既存の単発試験を残し、report の 3 例を有効なセッションでも実行する。
+
+- 追加例は `none-no-session` 以外、正しい `--session` を付け、印 `abcd1234` の未確定状態から開始。`*-closed` は確定済み。`none-after-find` は m1 を表示済み。`none-before-find` は候補なし。
+- `turn-find-hit` と `turn-find-seen` の HTTP スタブは `find-one` と同じ応答。seen のみ既出集合に m1 がある。`turn-find-empty` は両配列が空のスタブ。成功時は表示する ID と `report_required` を両方照合する。
+- `turn-read-*-provisional` は `read-review` のサービス応答に `provisional:true` と `session_id`（own は s1、other は s2）を加える。入力で拒否する例と確定済みの例は HTTP 0 件。
+- 上のスクリプトは操作の Schema、要求と応答の対応、シナリオの名前・印の参照などを調べる。状態遷移と副作用を実際に再生するのは [Phase 3 の試験](verification-p03.md)。
 
 ## イベント列の読み方
 
 [turns.json](examples/turns.json) は Phase 3 でテストランナーに読み込ませるシナリオ。IF-02 のイベントそのものとは用途が異なる。各ケースで状態と時計を初期化し、agent は claude-code、sessionId は s1、projectId は demo、index 準備済みとする。全機能を有効とし `capabilities` があればその項目だけ変更する。
 
-- `event` は合成入力。`user_message` の turn は乱数の固定値を表し、後の省略時は最新の印を使う。`origin:notification` は作業中の背景通知で、印を発行しない。`turn_ended` は Stop、2 回目以降は再入として扱う。
+- `event` は合成入力。`user_message` の turn は乱数の固定値を表し、後の省略時は最新の印を使う。`origin:notification` は作業中の背景通知で、印を発行しない。`turn_ended` は Stop、同じ発言での 2 回目以降は再入として扱う。
 - `op:find` は design を選択したときのスタブ結果。`scene` は design に一致、`extra` は場面外。`op:report` は IF-01 の報告入力に変換する。
+- `mask:"error"` はその発言のマスク失敗。`contextCalls` は発言による /context の累計、`latest` は最後に Stop が参照できる印、`mode` は選んだ注入方式。印の候補を渡しても、発行条件を満たさなければ保存しない。`lastFind` は最後の成功応答の data。
+- `skipUsage` はその時点から送信禁止設定を切り替える。作成時から禁止の分は送信待ちに入れない。`expired` は期限で破棄した件数。
 - `op:none` は IF-01 の `none`（`{"v":1,"op":"none","input":{"turn":…}}`）に変換する。
 - `rollback:"legacy"` は、以後の新しいセッションを legacy にする切り戻し（v1 の状態と送信待ちはそのまま残る）。`drain:"legacy"` は、legacy の SessionStart が記録の版の v1 の送信処理を起動したことを表す（[Hook の移行設計](03-hook-typescript.md) §5）。`queue` は試験の終わりに残った v1 の送信待ちと未確定ターンの数。`status:"open"` は、まだ確定していない（24 時間を超えていないので drain が触らない）ことを表す。
 - `advanceHours` は試験時計を進める。`flush` は期限切れの確認と送信、`send` は送信結果を表す。明記のない送信は受理。`timeout-after-accept` は受理後に応答が失われたケース。
-- `expect.blocks` は停止理由の順序。`status` は指定された印（省略なら最初の印）の最終報告状態、null は免除。`received` はサーバーが保存した一意の発言数。追加の期待値は記載した項目だけ比較する。
+- `expect.blocks` は停止理由の順序。`status` は指定された印（省略なら最初の印）の最終報告状態、null は免除または印なし。`received` はサーバーが保存した一意の発言数。追加の期待値は記載した項目だけ比較する。
 
 ## 実装フェーズの検証
 
@@ -60,7 +102,7 @@ PY
 | 対象 | 既存の実行例 | 追加する確認 |
 |---|---|---|
 | 1・2 | `bash tests/run_all_tests.sh --cli-only` | packages で build / test、契約例、Codex 実機の往復、初期化を 2 回 |
-| 3 | `bash tests/run_all_tests.sh --quick` | 新旧 Hook のイベント再生、同時実行、停止回数、印・接続先の分離 |
+| 3 | `bash tests/run_all_tests.sh --hooks-only --strict` | [Phase 3 受け入れ表](verification-p03.md)、新旧 Hook のイベント再生、同時実行、停止回数、印・接続先の分離 |
 | 4 | CLI の回帰試験 | stdio のスタブと実ホスト。公開ツールの一覧、接続をまたぐ ID の拒否 |
 | 5 | `bash tests/run_all_tests.sh --pytest-only` | 要約スタブ、会話ログの違い、ロック競合、再開、配布後の起動 |
 | 6 | `bash tests/run_all_tests.sh` | [比較試験](06-evaluation.md)、旧経路への復帰、取りこぼしの点検 |

@@ -195,6 +195,40 @@
         "recorded"
       ],
       "additionalProperties": false
+    },
+    "turnFind": {
+      "type": "object",
+      "properties": {
+        "scene": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hit"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "extra": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hit"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "report_required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scene",
+        "extra",
+        "truncated",
+        "report_required"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -211,7 +245,14 @@
           "const": "find"
         },
         "data": {
-          "$ref": "#/$defs/find"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/find"
+            },
+            {
+              "$ref": "#/$defs/turnFind"
+            }
+          ]
         }
       },
       "required": [

@@ -15,6 +15,7 @@ type Capabilities = {
   toolEvents: boolean
   transcript: boolean
   turnEnd: boolean
+  turnCommands: boolean
   blockCompletion: boolean
   contextInjection: boolean
 }
@@ -38,8 +39,13 @@ type EventV1 = {
   body: EventBody
 }
 
+// ContextItem は表示を許した本文、Todo は本人の関連項目。
+type Guidance =
+  | { mode: "index", sessionRef: string, turn: string, todos: Todo[] }
+  | { mode: "summary", memories: ContextItem[], todos: Todo[] }
+
 type Effect = {
-  output?: string
+  guidance?: Guidance
   block?: { turn: string, reason: "find" | "report" }
   enqueue: ("usage" | "summary" | "backup")[]
 }
@@ -47,13 +53,13 @@ type Effect = {
 
 - 内部入口は `handle(context, event) → Promise<Effect>`。CLI の公開操作からは呼べない。`occurredAt` は UTC の ISO 8601。`sessionId` はホストの識別子、`projectId` は解決済み。`transcriptRef` は検証済みの会話ログ参照で、要約ワーカーだけに渡す。ログ本文やプロンプトを永続イベント列にしない。
 - ホストが安定した `eventId` を提供できればセッション内で同一イベントの副作用を再実行しない。ID がなければ本文のハッシュで異なる発言を統合しない。Stop の再入は下表で制限する。未知の版・種別・不正な ID は記憶処理をスキップしてホストを続行する。
-- `output` がなければ案内なし。`block` を返せるのは対応するホストだけ。Claude Adapter は `{"decision":"block","reason":"…"}` に変換し具体的なコマンドを載せる。`enqueue` はアダプターがバックグラウンド起動し、標準入出力を切り離す。Hook 全体は 5 秒以内、ホストの上限が短ければそちらを優先する。
+- `guidance` はホストが案内に変換する。未指定なら記憶の案内なし。接続表示や更新通知は Adapter が扱う。`block` を返せるのは対応するホストだけ。Claude Adapter は `{"decision":"block","reason":"…"}` に変換し具体的なコマンドを載せる。`enqueue` はアダプターがバックグラウンド起動し、標準入出力を切り離す。Hook 全体は 5 秒以内、ホストの上限が短ければそちらを優先する。
 
 | 対応段階 | 要件 | 動作 |
 |---|---|---|
 | 単発 | CLI または MCP のみ | 明示した find/read/save。自動報告・要約なし |
 | 自動案内 | 有効な sessionId、userMessage、contextInjection | summary で要約を提示。自動報告の前提がなければ印を作らない |
-| ターン付き | 自動案内に加え turnEnd、印の受け渡し、報告コマンド | index で案内。blockCompletion が false なら不足時も止めない |
+| ターン付き | 自動案内に加え turnEnd、印の受け渡し、実行確認済みの turnCommands | index で案内。blockCompletion が false なら不足時も止めない |
 | 追加機能 | toolEvents または transcript | 編集記録と要約を個別に許可。両方なくても記憶操作は可能 |
 
 ### イベント変換の例
@@ -72,27 +78,34 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 
 ## 状態の所有者
 
-`$ISAC_GLOBAL_DIR/state/runtime/v1/` 配下に新しい状態を置く。旧 `memory-report/`・`memory-seen/`・`context-injected/` は旧処理だけが更新する。接続先・認証主体・project・agent・sessionId のタプルを JSON 配列として SHA-256 にかけた値を端末のセッション参照に使う。認証時は `/me` で本人を確認し、送信時にも照合する。本人不明なら保留。認証なしはその接続先専用の匿名区分。生の API キーは保存しない。
+`$ISAC_GLOBAL_DIR/state/runtime/v1/` 配下に新しい状態を置く。旧 `memory-report/`・`memory-seen/`・`context-injected/` は旧処理だけが更新する。[経路の記録](../03-hook-typescript.md#5-配布版の固定切り戻し) は本人照合の前に選べる。照合後のセッション参照 `sessionRef` は、正規化済みの接続先、認証主体、projectId、agent、sessionId の順の文字列配列を `JSON.stringify` し、UTF-8 の SHA-256 を小文字 16 進で表す。認証主体は `user:<user_id>` または `anonymous`。認証時は `/me` で本人を確認し、送信時にも照合する。本人不明なら保留。認証なしはその接続先専用の匿名区分。生の API キーは保存しない。
 
 - HTTP の `session_id` は既存 Claude では元の ID を維持し、他ホストは `agent-` と上記ハッシュを連結する（最大 128 文字）。検索・報告・暫定要約は必ず同じ値。セッション参照や印を認可に使わない。
-- セッションごとに `latest, seen, injected, turns` を保存。turn は小文字 16 進 8 桁をランダム生成し、使用中の印と衝突したら取り直す。各 turn が持つのは作成日時、選択場面、候補 ID と一致場面、検索実施の有無、報告、停止済みフラグ、確定状態、送信状態。検索語と本文を残さない。
+- セッションごとに `latest, seen, injected, turns` を保存。turn は小文字 16 進 8 桁をランダム生成し、同じ接続先・本人の手元に残る印と衝突したら取り直す。利用報告の重複判定には session_id も入るが、[全文の読み取り記録](../../../../../memory-service/src/routes/usage.ts) は user_id・turn・memory_id だけで照合する。別の端末との衝突までは防げない。各 turn が持つのは作成日時、選択場面、候補 ID と一致場面、検索実施の有無、報告、停止済みフラグ、確定状態、送信状態。検索語と本文を残さない。
 - 新経路での Claude の案内にはセッション参照と印を渡す。専用の `isac memory --json --session <参照> --agent claude-code` がセッションを解決し、IF-01 の `input.turn` と照合する。`--session` は Phase 3 の追加。旧 `isac-memory-report --turn` は旧状態だけを読む。両方を同じ発言に案内しない。
 - 所有者だけが読めるディレクトリ・ファイルにする。セッション単位で排他し、同じディレクトリの一時ファイルから置換。通信中はロックを放し、戻ったら確定状態を読み直して差分だけをマージする。タイムアウト・破損・書き込み失敗時は止めない。状態を永続化できなければ報告を強制しない。
+
+### 状態を更新するときの順序
+
+1. 問い合わせ前に経路・主体・印を検査。通信後に同じセッションの排他を取り直す。確定済みや別の主体になっていたら、取得した本文や候補を返さない。二つの find が並行したときは先に保存した側の既出と候補を読み直す。
+2. 端末での確定と送信待ちへの登録を一つの更新にする。確定内容を保存できてから送信役を起こす。起動に失敗しても次の巡回で確定内容を取り出せること。送信禁止の印は確定だけを行う。
+3. 印と候補を保存してから案内・見出しを出す。見出しの出力に成功してから `seen` に足す。出力途中で落ちても未表示の見出しを永久に除外しない。並行表示による重複は許し、候補の重複と消失は防ぐ。
+4. Stop は最新の印だけを見る。停止済みを保存できた一回だけ block を返す。人の発言だと判別したらマスクや通信の前に直前の停止対象を外し、新しい印を保存できたときだけその印を対象にする。書き込み障害などで最新の印だと確認できない場合は停止を抑止する。失敗した CLI は [IF-01](operations.md) のエラー、Hook は案内・停止なしで終了 0。
 
 ## 遷移表
 
 | きっかけ | 更新と出力 |
 |---|---|
 | `session_started` | startup / compact / clear では見出しの既出集合 `seen` と注入済み `injected` をリセット。resume は保持。未送信の確定報告は残す。要約は起動しない |
-| `user_message` | index の背景通知は latest に触れる前に終了する。人の発言で直前に報告があれば確定。未報告なら開いたまま latest だけ外す。空の発言・index の `isac status`・到達不能時には新しい印を作らない。summary は `/context` を提示。index は新しい印と検索方法、関連する本人の todo を案内 |
-| `find` 成功 | `scene` → `extra` の順で重複を除く。既出の見出しは非表示だが一致情報には加える。未表示分は見出し行ごとに UTF-8 合計 24,000 バイトまで。あふれた ID は次回へ残す。再検索で一致情報を更新したら古い報告を無効にする。通信失敗時も既に提示した ID の報告は残す |
-| `find` が空 | まだ候補がなければ空報告を記録。候補があれば維持。IF-01 の `none` 操作（旧 `--scene none` 相当）も同じ動作で、空報告を記録したかを `recorded` で返す。通信障害は空と区別し、未提示なら検査・送信を免除 |
+| `user_message` | index の背景通知は latest に触れる前に終了する。人の発言で直前に報告があれば確定。未報告なら開いたまま latest だけ外す。空の発言・index の `isac status`・マスク失敗・到達不能時には新しい印を作らない。summary は `/context` を提示。index は新しい印と検索方法、関連する本人の todo を案内 |
+| `find` 成功 | `scene` → `extra` の順で重複を除く。既出の見出しは非表示だが一致情報には加える。未表示分は見出し行ごとに UTF-8 合計 24,000 バイトまで。あふれた ID は次回へ残す。候補がある印で検索が成功したら、追加 0 件でも旧報告を外して `report_required:true` を返す。通信失敗時も既に提示した ID の報告は残す |
+| `find` が空 | この印に候補がなければ空報告を記録し `report_required:false`。過去の検索で候補があれば上の成功規則に従う。IF-01 の `none` 操作（旧 `--scene none` 相当）は候補がある場合に報告も含めて状態を保ち、空報告を記録したかを `recorded` で返す。通信障害や検索語のマスク失敗は空と区別し、候補なしなら検査・送信を免除 |
 | `report` | 検索後かつ未確定の印にのみ記録。確定前は再提出可。新しい発言が来ていても元の印で受ける |
 | `turn_ended`、報告あり | 一度停止済みなら forced、それ以外は reported。確定して latest がこの印なら外し、送信を予約 |
 | 同、報告なし | 対応ホストで未停止なら停止済みを永続化して一度だけ block。検索前は find、検索後は report を案内。再入または停止非対応なら missing で確定。確定済み・免除・印なしは何もしない |
 | 前の発言が未確定のまま 24 時間超 | 次の送信処理でロック下に再確認。報告があれば通常の確定、なければ interrupted。後から届いた報告で確定状態を上書きしない |
-| `file_changed` | 編集の適用が確認されたファイルだけ、既存の除外・マスクを通して work に記録 |
-| `turn_ended / context_compacting / session_ended` | [IF-03](summary.md) の条件で要約予約。`stopHookActive` は要約の抑制に利用。報告で既に止めたかは印の状態から判断する |
+| `file_changed` | 自動要約が無効で、編集の適用が確認されたファイルだけ、既存の除外・マスクを通して work に記録 |
+| `turn_ended / context_compacting / session_ended` | Phase 3 は要約用の既存登録だけが起動を判断し、報告の `enqueue` に summary を含めない。Phase 5 で [IF-03](summary.md) の条件を使う。`stopHookActive` は要約の抑制に利用。報告で既に止めたかは印の状態から判断する |
 
 検索のない発言を明示する場合は、Phase 3 で足すターン付きの操作 `{"v":1,"op":"none","input":{"turn":"<印>"}}` を `isac memory --json --session <参照>` に渡す（[IF-01](operations.md) の `none`。操作は標準入力の JSON で指定し、位置引数の操作名は使わない。`--session` の無い呼び出しでは `UNSUPPORTED`）。ローカルの状態だけを変え、HTTP や公開 MCP には追加しない。案内には呼び方を明記する。
 
@@ -101,6 +114,19 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 - 見出しを見せた ID は `seen`、本文を注入した ID と確定した use/skip は `injected` に保持。現行の `exclude_ids` は最大 500 件。両集合を混同しない。
 - この印の候補を use / skip / unread のどれか 1 つで覆う。`unread:"rest"` は残り全部。過去の発言で提示済みの ID は use / skip にも使える。未知 ID、区分の重複、未分類は状態を変えず拒否する。
 - `matched` は選択場面との積集合。場面のない項目は `["none"]`、場面外の候補は `["extra"]`。同じ ID を再検索したら和集合を取り、通常の場面に一致したら extra を除く。
+
+### 表示予算と報告の有無
+
+[既存の見出し行](../../../../../bin/isac-memory-report) と同じ数え方を使う。見出し中の連続する CR・LF を空白一つにし、`- <見出し> (id: <ID>)` に `needs_review` のときだけ ` ⚠️要確認` を付け、末尾 LF を含む UTF-8 バイト数を足す。JSON のエスケープは数えない。ちょうど 24,000 は含める。最初の超過以降は新規分をすべて次回に回す。既出分は引き続き候補に含める。
+
+| 成功した find の後 | 今回返す見出し | report_required | truncated |
+|---|---|---|---|
+| 初回で一致なし | なし | false | false |
+| 全件が既出 | なし | true | false |
+| 前の find に候補あり、今回は一致なし | なし | true | false |
+| 新規分の一部が予算を超える | 予算内の分 | true | true |
+
+`seen` の更新は、標準出力への書き込みを担当する CLI から Runtime に完了を通知する。`execute` の返却時点で出力成功とみなさない。通知が遅れて compact / clear 済みの集合を復元しないよう、表示時の世代が一致するときだけ反映する。
 
 ## HTTP への変換
 
@@ -112,4 +138,4 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 
 - 送信時刻と区別し `shown_at` には案内時刻を使う。試験の日時は試験時計に置換する。新形式の `items` は use → used、skip → skipped の順に先頭 100 件。未読は matched に残す。`matched` は先頭 500 件。省略件数を診断に残す。両方空でも `matched:[]` を明示する。1 要求は最大 20 発言、サーバーの変換後上限 1,000,000 バイトに注意する。
 - 同じ接続先・認証主体だけをまとめる。送信禁止設定 `ISAC_SKIP_USAGE_SEND=1` は発言作成時点でも記録し、他プロジェクトの送信処理からも外す。HTTP 200 でも `results` を session_id と turn で照合し、accepted は送付済み、rejected は再送対象外、欠落は保留。422 は 1 発言ずつ切り分け、単独でも 422 のものだけを除外する。
-- 障害時は同じ確定内容のまま次回に再送する。利用者・session_id・turn が同じなら最初の受理が残るので、同じ印の分割送信や修正再送はしない。宛先・本人の不一致では送信を保留し、旧版相当の保管期間（最終更新から 8 日以上）で破棄件数を記録して掃除する。
+- 障害時は同じ確定内容のまま次回に再送する。利用者・session_id・turn が同じなら最初の受理が残るので、同じ印の分割送信や修正再送はしない。宛先・本人の不一致では送信を保留し、旧版相当の保管期間（最後の発言・操作による状態更新から 8 日以上）で破棄件数を記録して掃除する。再送・巡回・自動確定で保管期限を延ばさない。

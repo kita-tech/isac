@@ -19,7 +19,26 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 
 - v1 の入力は未知のキー・型違い・未知の版を拒否。空白だけの文字列、サイズ、操作の解禁時期、状態との整合は Schema の後に検査する。v1 の追加操作は既存の受け手に送らない。必須項目や意味の変更は v2 にする。
 - 正常応答の `op` は要求と一致させる。HTTP 成功でも必須項目がなければ異常。HTTP 側の追加項目は無視し、公開する項目だけを投影する。例は [operations.json](../examples/operations.json) にある。
-- 単発操作は最大 10 秒を提案。Hook からの呼び出しは [IF-02](events.md) の短い期限が優先。残り時間を子処理にも渡す。エラー時の暗黙の別接続先への再送は禁止。
+- 単発操作は最大 10 秒。Hook からの呼び出しは [IF-02](events.md) の短い期限が優先。残り時間を子処理にも渡す。エラー時の暗黙の別接続先への再送は禁止。
+
+### Phase 3 で追加する呼び方（案）
+
+`isac memory --json --session <参照> --agent claude-code` に同じ形式の要求を渡す。参照は [IF-02](events.md) の 64 桁の小文字 16 進。`--agent` の省略時は経路の記録から実行元を決め、指定があれば一致を確認する。初期段階では Claude だけがこの参照を発行する。[入口の選択](../03-hook-typescript.md#5-配布版の固定切り戻し) は標準入力を消費しない。
+
+| 入口 | find / read | report / none | save |
+|---|---|---|---|
+| 単発（現行） | `input.turn` なし。ありは `UNSUPPORTED` | report は `UNSUPPORTED`、none は `INVALID_INPUT` | 現行の明示保存 |
+| 単発（Phase 3） | 同上 | 両方 `UNSUPPORTED` | 同上 |
+| `--session` あり（Phase 3） | `input.turn` 必須 | `input.turn` 必須。端末内だけで完結 | `UNSUPPORTED`。単発へ転送しない |
+
+- 引数の欠落・重複・不正な参照形式は `INVALID_INPUT`。形式が正しくても経路・固定版・対応形式が使えなければ `CONFIG`。配布物の確認後、操作の提供可否、入力、セッション、印を検査する。必要な印の欠落・書式違反は `INVALID_INPUT`。
+- 接続先・鍵・プロジェクト・agent・本人の不一致は `DENIED`。照合済みセッション内で印が未発行・確定済み・免除済みなら `CONFLICT`。別の印や最新の印で補わない。排他の時間切れは `CONFLICT`、確定に必要な状態の書き込み失敗は `INTERNAL`。
+- **ターン付き find の成功時だけ** `data.report_required` を必須とする案。見出しを返した場合も、既出分だけが一致した場合も、候補の報告が必要なら true。候補がなく空報告を記録したときは false。再検索時は今回の件数にかかわらず更新後の印から決める。`truncated` は表示予算に収まらない新規分の有無。既出だけでは true にしない。単発の応答はそのまま。応答単体の Schema と [要求と組にした検査](../verification.md) を併用する。
+- 例として、全件が既出で利用した記憶がなければ、次の成功応答を受けて `{"v":1,"op":"report","input":{"turn":"abcd1234","use":[],"skip":[],"unread":"rest"}}` を渡せる。`none` で候補を消すことはできない。
+
+```json
+{"v":1,"ok":true,"op":"find","data":{"scene":[],"extra":[],"truncated":false,"report_required":true}}
+```
 
 ## 接続と対象の解決
 
@@ -28,7 +47,7 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 | 設定ディレクトリ | `ISAC_GLOBAL_DIR` → `$HOME/.isac`。以下のユーザー設定はその直下の `config.yaml` |
 | URL | `MEMORY_SERVICE_URL` → `memory_service_url` → `http://localhost:8100`。[isac-memory-url](../../../../../bin/isac-memory-url) と照合。末尾の / を除き、各パス変数を個別にエンコード |
 | 鍵 | `ISAC_MEMORY_API_KEY` → `memory_api_key`。あれば `X-API-Key`。なければヘッダーなし。認証エラーでも鍵を取り外して再試行しない |
-| プロジェクト | 新 CLI は最寄りの親を含む `.isac.yaml` の `project_id` → `default_project`。保存にはローカル定義を必須とする。明示設定の破損・空欄・未解決は `CONFIG`。既存 Claude 経路は [resolve-project.sh](../../../../../.claude/hooks/resolve-project.sh) のローカル → `CLAUDE_PROJECT` → グローバル → 既定の動作を維持 |
+| プロジェクト | 新 CLI は最寄りの親を含む `.isac.yaml` の `project_id` → `default_project`。保存にはローカル定義を必須とする。明示設定の破損・空欄・未解決は `CONFIG`。Claude のターン操作は、SessionStart と同じプロジェクトの起点から再解決して照合する。既存 Claude 経路は [resolve-project.sh](../../../../../.claude/hooks/resolve-project.sh) のローカル → `CLAUDE_PROJECT` → グローバル → 既定の動作を維持 |
 | 検証 | 新 CLI は [bin/isac](../../../../../bin/isac) の `validate_project_id` に合わせ、1〜64 文字、空白・制御文字・スラッシュ類や先頭末尾のドットとハイフンを拒否。リポジトリのファイルから接続先・鍵・実行コマンドを採用しない |
 
 認可の最終判定はサービスに任せる。`GET /me` で得た `user_id` と `team_id` は状態の分離・表示範囲の確認に使える。代理で他者の ID を指定させない。認証なしの試験は専用の接続先を使う。鍵・本文・検索語・会話を診断ログや例外に含めない。
@@ -37,13 +56,13 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 
 | 操作 | 入力から HTTP への変換 | 結果と注意点 |
 |---|---|---|
-| `find` | `POST /context/{project_id}/find` に `scenes, query, extra`。ターン付きなら照合済みの `session_id` を追加 | [find.ts](../../../../../memory-service/src/routes/find.ts) の `scene` → `extra` の順。ID が重複したら先頭を優先。単発の返却は合計 100 件を提案。重複除去後の extra 全件の枠を先に確保し、残りは scene の先頭から採る。省略時は `truncated:true` を返し、呼び手には場面を絞るよう案内する。ターン付きは IF-02 の表示予算を適用。アクセス数は増やさない |
+| `find` | `POST /context/{project_id}/find` に `scenes, query, extra`。ターン付きなら照合済みの `session_id` を追加 | [find.ts](../../../../../memory-service/src/routes/find.ts) の `scene` → `extra` の順。ID が重複したら先頭を優先。単発の返却は合計 100 件。重複除去後の extra 全件の枠を先に確保し、残りは scene の先頭から採る。省略時は `truncated:true` を返し、呼び手には場面を絞るよう案内する。ターン付きは IF-02 の表示予算を適用。アクセス数は増やさない |
 | `read` | `GET /memory/{id}`。ターン付きだけ `?turn=xxxxxxxx` を付ける | [memory.ts](../../../../../memory-service/src/routes/memory.ts) は読み取りでアクセス数を増やす。サービスは存在しない記憶と読めない記憶をどちらも 404 で返すので、404 は `NOT_FOUND`。`DENIED` は下記のクライアント側のスコープ判定で外したとき（管理者キーなどでサービスが返した範囲外の記憶）に出す。ID 一致を確認し、`id,type,content,headline,revision,review_flag,deprecated` を返す。廃止・要確認は明示する |
 | `save` | `POST /store` に `type,content,headline,category,tags,scenes` と固定の `scope:"project", scope_id:解決したID, source:"agent:<agent>"` を送る。監査ログ用に `X-ISAC-Actor: agent:<agent>` も付ける（サービスの `actorOf` が `^[a-z0-9:_-]{1,64}$` だけを採る）。出自は [IF-03](summary.md) 参照 | [store.ts](../../../../../memory-service/src/routes/store.ts) の `id,created,revision,warnings` を返す。新規のみ。`key, supersedes, provisional, metadata` の呼び出し元からの指定は不可。`metadata` は Runtime が `{"isac_origin":{"v":1,"agent":"<agent>","method":"explicit"}}` だけを生成して送る（2026-12-14 確定。`source`・`X-ISAC-Actor` と併用）。`created:false` は契約違反として要調査 |
 | `report` | `turn,use,skip,unread` を端末の未確定ターンへ記録。操作時に HTTP 送信しない | `{turn,recorded:true}` を返す。確定後に [IF-02](events.md) が `POST /usage/report` へ変換する |
-| `none` | `{"v":1,"op":"none","input":{"turn":"abcd1234"}}`。この発言では記憶を引かないと明示する（旧 `isac-memory-report find --scene none` の置き換え）。端末の状態だけを変え、HTTP には送らない | まだ候補を見せていない未確定の印なら空の報告を記録して `{turn,recorded:true}`。候補を見せた後なら状態を変えずに `{turn,recorded:false}`（報告は別に要る）。確定済みの印は `CONFLICT`。[IF-02](events.md) の「`find` が空」と同じ扱い |
+| `none` | `{"v":1,"op":"none","input":{"turn":"abcd1234"}}`。この発言では記憶を引かないと明示する（旧 `isac-memory-report find --scene none` の置き換え）。端末の状態だけを変え、HTTP には送らない | まだ候補のない未確定の印なら空の報告を記録して `{turn,recorded:true}`。既出分を含め候補があれば状態を変えずに `{turn,recorded:false}`（報告がまだなら別に要る）。確定済みの印は `CONFLICT`。[IF-02](events.md) の遷移表を参照 |
 
-`read` では他プロジェクトの本文をホストに返さない。project は `scope_id` 一致、team は現在の `/me.team_id` 一致（`GET /me` は team の記憶を読んだときだけ呼ぶ）、global はサービスで読み取り可能なもの。暫定は同じセッションのものだけ。想定外のスコープは拒否。直接 GET はクライアントで除外してもサービス側のアクセス数が増え得る。MCP での ID 制約は [Phase 4](../04-mcp.md) を参照。
+`read` では他プロジェクトの本文をホストに返さない。project は `scope_id` 一致、team は現在の `/me.team_id` 一致（単発の read で `GET /me` を呼ぶのは team の記憶だけ）、global はサービスで読み取り可能なもの。単発は暫定を除外。ターン付きはサービスの `session_id` が照合済みの ID と一致する暫定だけを許す。欠落時も本文を返さない。想定外のスコープは拒否。直接 GET はクライアントで除外してもサービス側のアクセス数が増え得る。MCP での ID 制約は [Phase 4](../04-mcp.md) を参照。
 
 ### 入力の境界
 
