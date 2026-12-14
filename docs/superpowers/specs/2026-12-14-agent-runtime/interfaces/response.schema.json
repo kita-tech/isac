@@ -222,6 +222,10 @@
         "truncated": {
           "type": "boolean"
         },
+        "seen_count": {
+          "type": "integer",
+          "minimum": 0
+        },
         "report_required": {
           "type": "boolean"
         }
@@ -230,6 +234,7 @@
         "scene",
         "extra",
         "truncated",
+        "seen_count",
         "report_required"
       ],
       "additionalProperties": false

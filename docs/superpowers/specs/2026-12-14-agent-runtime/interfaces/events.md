@@ -22,7 +22,7 @@ type Capabilities = {
 
 type EventBody =
   | { kind: "session_started", reason: "startup" | "clear" | "compact" | "resume" }
-  | { kind: "user_message", text: string, origin: "human" | "notification" }
+  | { kind: "user_message", text: string, origin: "human" | "notification", statusRequested?: true }
   | { kind: "file_changed", tool: "Edit" | "Write", path: string }
   | { kind: "turn_ended", stopHookActive: boolean }
   | { kind: "context_compacting" }
@@ -41,7 +41,8 @@ type EventV1 = {
 
 // ContextItem は表示を許した本文、Todo は本人の関連項目。
 type Guidance =
-  | { mode: "index", sessionRef: string, turn: string, todos: Todo[] }
+  | { mode: "index", sessionRef: string, turn: string, todos: Todo[], reviewCount: number }
+  | { mode: "todos", todos: Todo[] }
   | { mode: "summary", memories: ContextItem[], todos: Todo[] }
 
 type Effect = {
@@ -89,21 +90,28 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 - 新経路での Claude の案内にはセッション参照と印を渡す。専用の `isac memory --json --session <参照> --agent claude-code` がセッションを解決し、IF-01 の `input.turn` と照合する。`--session` は Phase 3 の追加。旧 `isac-memory-report --turn` は旧状態だけを読む。両方を同じ発言に案内しない。
 - 所有者だけが読めるディレクトリ・ファイルにする。セッション単位で排他し、同じディレクトリの一時ファイルから置換。通信中はロックを放し、戻ったら確定状態を読み直して差分だけをマージする。タイムアウト・破損・書き込み失敗時は止めない。状態を永続化できなければ報告を強制しない。
 
+### Stop が対象にできる印
+
+本人不明でも旧主体の状態を参照せずに停止を抑止できるよう、経路ごとに現在の発言を識別する値を持つ。人の発言・startup・clear のたびに本人照合より先に新しい値に替え、案内する印にもその値を保存する。compact / resume と背景通知では替えない。表示用の世代や非常停止の世代とは別に扱う。
+
+Stop はその時点の経路・本人を照合し、値が一致する `latest` だけを扱う。不一致・確認不能なら停止も確定もせず、古い未確定分は遅延報告と巡回の対象に残す。印の発行前に経路側の更新に失敗した場合も、新しい印は出さない。経路とセッションの両方に一切書けず、次の Stop までに復旧した場合は、以前の値だけでは発言の入れ替わりを検出できない。3B ではこの障害を印だけの保存失敗と分けて再現し、結果を記録する。
+
 ### 状態を更新するときの順序
 
 1. 問い合わせ前に経路・主体・印を検査。通信後に同じセッションの排他を取り直す。確定済みや別の主体になっていたら、取得した本文や候補を返さない。二つの find が並行したときは先に保存した側の既出と候補を読み直す。
 2. 端末での確定と送信待ちへの登録を一つの更新にする。確定内容を保存できてから送信役を起こす。起動に失敗しても次の巡回で確定内容を取り出せること。送信禁止の印は確定だけを行う。
 3. 印と候補を保存してから案内・見出しを出す。見出しの出力に成功してから `seen` に足す。出力途中で落ちても未表示の見出しを永久に除外しない。並行表示による重複は許し、候補の重複と消失は防ぐ。
-4. Stop は最新の印だけを見る。停止済みを保存できた一回だけ block を返す。人の発言だと判別したらマスクや通信の前に直前の停止対象を外し、新しい印を保存できたときだけその印を対象にする。書き込み障害などで最新の印だと確認できない場合は停止を抑止する。失敗した CLI は [IF-01](operations.md) のエラー、Hook は案内・停止なしで終了 0。
+4. Stop は最新の印だけを見る。停止済みを保存できた一回だけ block を返す。人の発言だと判別したらマスクや通信の前に直前の停止対象を外し、新しい印を保存できたときだけその印を対象にする。書き込み障害などで最新の印だと確認できない場合は停止を抑止する。失敗した CLI は [IF-01](operations.md) のエラー、Hook は印の案内・停止なしで終了 0。発行時の書き込み失敗に限り、下記の条件で本人の todo を表示できる。
 
 ## 遷移表
 
 | きっかけ | 更新と出力 |
 |---|---|
-| `session_started` | startup / compact / clear では見出しの既出集合 `seen` と注入済み `injected` をリセット。resume は保持。未送信の確定報告は残す。要約は起動しない |
-| `user_message` | index の背景通知は latest に触れる前に終了する。人の発言で直前に報告があれば確定。未報告なら開いたまま latest だけ外す。空の発言・index の `isac status`・マスク失敗・到達不能時には新しい印を作らない。summary は `/context` を提示。index は新しい印と検索方法、関連する本人の todo を案内 |
+| `session_started` | startup / clear は直前の報告があれば通常どおり確定し、未報告なら開いたまま `latest` だけ外す。次の発言まで Stop は止めない。compact / resume は `latest` と停止済みフラグを保持し、Stop の規則を継続する。resume 以外で `seen` と `injected` をリセット。全理由で未送信分を保持し、要約は起動しない |
+| `user_message` | 背景通知は latest に触れる前に終了する。人の発言なら直前の報告があれば確定し、未報告なら開いたまま latest だけ外す。空の発言はここで終える。以降は[発言時の案内](#発言時の案内)に従う |
 | `find` 成功 | `scene` → `extra` の順で重複を除く。既出の見出しは非表示だが一致情報には加える。未表示分は見出し行ごとに UTF-8 合計 24,000 バイトまで。あふれた ID は次回へ残す。候補がある印で検索が成功したら、追加 0 件でも旧報告を外して `report_required:true` を返す。通信失敗時も既に提示した ID の報告は残す |
 | `find` が空 | この印に候補がなければ空報告を記録し `report_required:false`。過去の検索で候補があれば上の成功規則に従う。IF-01 の `none` 操作（旧 `--scene none` 相当）は候補がある場合に報告も含めて状態を保ち、今回空報告を記録したかを `recorded`、報告がまだ必要かを `report_required` で返す |
+| `find` の排他が時間切れ | 通信前も再取得時も状態を変えず `CONFLICT`。免除を書かず、報告要否も返さない。Stop 自身がロックを取れなければ終了 0。取得できた Stop はその時点の最新の印を通常どおり検査する |
 | `find` 失敗 | 通信障害やマスク失敗は空の成功と区別する。初回で候補も報告もなければ検査・送信を免除。以前の候補や有効な報告（空報告も含む）があれば維持し、[IF-01](operations.md#報告要否の読み方) の条件で残っている報告の要否を返す |
 | `report` | 検索後かつ未確定の印にのみ記録。確定前は再提出可。新しい発言が来ていても元の印で受ける |
 | `turn_ended`、報告あり | 一度停止済みなら forced、それ以外は reported。確定して latest がこの印なら外し、送信を予約 |
@@ -113,6 +121,24 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 | `turn_ended / context_compacting / session_ended` | Phase 3 は要約用の既存登録だけが起動を判断し、報告の `enqueue` に summary を含めない。Phase 5 で [IF-03](summary.md) の条件を使う。`stopHookActive` は要約の抑制に利用。報告で既に止めたかは印の状態から判断する |
 
 検索のない発言を明示する場合は、Phase 3 で足すターン付きの操作 `{"v":1,"op":"none","input":{"turn":"<印>"}}` を `isac memory --json --session <参照>` に渡す（[IF-01](operations.md) の `none`。操作は標準入力の JSON で指定し、位置引数の操作名は使わない。`--session` の無い呼び出しでは `UNSUPPORTED`）。ローカルの状態だけを変え、HTTP や公開 MCP には追加しない。案内には呼び方を明記する。
+
+### 発言時の案内
+
+1. **状態の区切り**　人の発言と startup / clear では、以前の印で新たに停止しない。未報告の印には明示した印で遅れて報告できる。確定は後の巡回で行う。`latest` に戻さない。通信中に後続の発言やリセットがあれば、古い結果で最新の印や表示用の集合を上書きしない。
+2. **状態表示**　Claude Adapter は人の `isac status` を検出して `statusRequested:true` を渡す。直前の停止対象を外した後、`handle` は排他を解いて Adapter が渡した `context.showStatus()` を残り時間内で 1 回だけ呼び、完了を待つ。引数はなく、Adapter が固定の `status` を実行し、成功時の出力を案内より先に表示する。index はこれだけで終了し、`/context`・印・停止なし。summary は状態表示の成否によらず通常のマスクと注入を続ける。[起動元と期限](../03-hook-typescript.md#状態表示の呼び出し) は Adapter が管理する。
+3. **検索の準備**　通常の index は `record_access:false` の POST。案内する印とセッション参照は保存成功後に渡す。summary は関連記憶と本人の todo を表示し、印を作らない。下表は記憶の案内に適用する。状態表示の CLI に発言や検索語を渡さない。
+4. **要確認**　正常な `/context` の `global_knowledge, team_knowledge, project_decisions, project_recent` にある `review_flag:"needs_review"` の ID を重複なく数える。index の `reviewCount` が正なら「関連する記憶に要確認が N 件あります」と知らせる。件数だけでは本文・見出しを見せたことにせず、`seen, injected, matched` に足さない。summary は表示した項目に要確認を付ける。`my_todos` は両方式とも該当する行に表示し、記憶の件数には含めない。
+
+| 条件 | index | summary |
+|---|---|---|
+| マスク失敗、接続不能、全体の期限切れ | 印も案内もなし | 注入なし |
+| 本人不明、`/me` または `/context` の 401 / 403 | 印・案内・停止なし | 注入なし。互換 GET も試さない |
+| `/context` の POST が 405 | GET も新しい印もなし。停止しない | マスク済みの同じ検索語で 1 回だけ GET。成功時だけ注入 |
+| `/context` だけ時間切れ | 期限内に到達と本人を確認できれば印を案内。todo・要確認の表示なし | 注入なし |
+| index の印の保存だけ失敗 | 検証済みの当該応答に本人の todo があれば `mode:"todos"` でその行だけを表示。空なら案内なし | 該当なし |
+
+- 本人の判定は [詳細設計 §4](../03-hook-typescript.md#4-発言ごとの通信と時間制限) に従う。401 / 403 は本人情報のキャッシュを捨て、未送信分を保留。匿名への切替や別の鍵での再試行はしない。405 は POST 非対応と扱い、接続失敗のキャッシュに入れない。
+- `mode:"todos"` は前の停止対象がないと確認でき、本人・対象・応答が有効な場合に限る。追加通信・古い値の再利用・検索や報告の指示・新しい印の保存・停止は行わない。表示履歴を保存できず次回同じ todo が出ることは許容する。
 
 ### 利用報告の規則
 
@@ -124,15 +150,17 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 
 [既存の見出し行](../../../../../bin/isac-memory-report) と同じ数え方を使う。見出し中の連続する CR・LF を空白一つにし、`- <見出し> (id: <ID>)` に `needs_review` のときだけ ` ⚠️要確認` を付け、末尾 LF を含む UTF-8 バイト数を足す。JSON のエスケープは数えない。ちょうど 24,000 は含める。最初の超過以降は新規分をすべて次回に回す。既出分は引き続き候補に含める。
 
-| 成功した find の後 | 今回返す見出し | report_required | truncated |
-|---|---|---|---|
-| 初回で一致なし | なし | false | false |
-| 同じ印の 1 回目が空、再検索で候補あり | 新規の分 | true（空報告を外す） | 予算超過時のみ true |
-| 全件が既出 | なし | true | false |
-| 前の find に候補あり、今回は一致なし | なし | true | false |
-| 新規分の一部が予算を超える | 予算内の分 | true | true |
+通信後に排他を取り直し、最新の `seen` と重複除去後の全一致 ID の積集合の大きさを `seen_count` にする。今回の出力完了を反映する前に数える。既出分は予算を使わず `matched` に残す。未表示の新規分は `matched` にも `seen` にも入れない。
 
-`seen` の更新は、標準出力への書き込みを担当する CLI から Runtime に完了を通知する。`execute` の返却時点で出力成功とみなさない。通知が遅れて compact / clear 済みの集合を復元しないよう、表示時の世代が一致するときだけ反映する。
+| 成功した find の後 | 今回返す見出し | seen_count | report_required | truncated |
+|---|---|---|---|---|
+| 初回で一致なし | なし | 0 | false | false |
+| 同じ印の初回が空、再検索で新規 1 件 | 1 件 | 0 | true（空報告を外す） | false |
+| 一致した 2 件とも既出 | なし | 2 | true | false |
+| 前の find に候補あり、今回は一致なし | なし | 0 | true | false |
+| 新規 2 件のうち 1 件が予算超過、その後に既出 1 件 | 1 件 | 1 | true | true |
+
+`seen` の更新は、標準出力への書き込みを担当する CLI から Runtime に完了を通知する。`execute` の返却時点で出力成功とみなさない。通知が遅れて compact / clear 済みの集合を復元しないよう、表示時の世代が一致するときだけ反映する。世代をまたぐ遅延報告も、元の印に記録・送信し、リセット後の `injected` は更新しない。
 
 ## HTTP への変換
 
@@ -141,6 +169,15 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 ```json
 {"turns":[{"turn":"abcd1234","session_id":"s1","project_id":"demo","shown_at":"2026-12-14T00:00:00Z","status":"reported","scenes":["design"],"matched":[{"memory_id":"m1","scenes":["design"]},{"memory_id":"m2","scenes":["extra"]}],"items":[{"memory_id":"m1","outcome":"used"}]}]}
 ```
+
+[複数の印を一緒に送る例](../examples/turns.json) の `usage-batch` は、同じ接続先・本人の次の 4 発言を 1 要求にする。`missing` と `interrupted` でも実際の候補と場面は保ち、use / skip を推定しない。受信側が場面別に集計するのは `reported` と `forced` のみ。
+
+| status | 確定の理由 | scenes・matched | items |
+|---|---|---|---|
+| reported | 停止前に報告あり | 検索した場面と候補 | 報告の use / skip |
+| forced | 一度停止した後に報告あり | 同上 | 同上 |
+| missing | 報告なしで Stop が再入、または停止不可 | 検索前なら両方 `[]`。検索後なら保持 | `[]` |
+| interrupted | 最終更新から 24 時間を超え、巡回時も報告なし | missing と同じ | `[]` |
 
 - 送信時刻と区別し `shown_at` には案内時刻を使う。試験の日時は試験時計に置換する。新形式の `items` は use → used、skip → skipped の順に先頭 100 件。未読は matched に残す。`matched` は先頭 500 件。省略件数を診断に残す。両方空でも `matched:[]` を明示する。1 要求は最大 20 発言、サーバーの変換後上限 1,000,000 バイトに注意する。
 - 同じ接続先・認証主体だけをまとめる。送信禁止設定 `ISAC_SKIP_USAGE_SEND=1` は発言作成時点でも記録し、他プロジェクトの送信処理からも外す。HTTP 200 でも `results` を session_id と turn で照合し、accepted は送付済み、rejected は再送対象外、欠落は保留。422 は 1 発言ずつ切り分け、単独でも 422 のものだけを除外する。
