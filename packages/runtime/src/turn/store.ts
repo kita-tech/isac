@@ -1,0 +1,265 @@
+// 状態（セッション・経路・本人ごとの印の予約）の永続化。JSON を同じディレクトリの一時ファイルから置換する。
+// 壊れた状態は上書きも削除もせず quarantine/ に移す。鍵（lock）のファイルはここでは作らない（パスだけ決める）。
+import {
+  chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
+  renameSync, unlinkSync, writeSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { IsacError } from "../../../client/src/errors";
+import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "./model";
+
+export type StatePaths = {
+  root: string; sessions: string; routes: string; principals: string; locks: string; quarantine: string; secret: string;
+};
+export type ReadResult<T> =
+  | { kind: "ok"; value: T }
+  | { kind: "absent" }
+  | { kind: "quarantined"; reason: "corrupt" | "unknown-format" };
+/** 試験用の差し込み口。crash* はそこで StoreCrash を投げ、プロセスの異常終了を模す。 */
+export type StoreFaults = { failWrite?: boolean; crashBeforeRename?: boolean; crashAfterRename?: boolean };
+
+/** 試験の差し込み口が投げる、プロセスの異常終了の模擬。 */
+export class StoreCrash extends Error {
+  constructor(where: string) {
+    super(`store crash: ${where}`);
+    this.name = "StoreCrash";
+  }
+}
+
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
+const SAFE_ID = /^[0-9A-Za-z_-]{1,200}$/;
+
+/** 状態の置き場所（<globalDir>/state/runtime/v1/ の下）を決める。作りはしない。 */
+export function statePaths(globalDir: string): StatePaths {
+  const root = join(globalDir, "state", "runtime", "v1");
+  return {
+    root, sessions: join(root, "sessions"), routes: join(root, "routes"), principals: join(root, "principals"),
+    locks: join(root, "locks"), quarantine: join(root, "quarantine"), secret: join(root, "secret"),
+  };
+}
+
+/** 鍵のファイルのパス。鍵のパスはここだけで作る（別のパスだと別々の鍵が取れてしまう）。 */
+export function lockFile(p: StatePaths, kind: "route" | "principal" | "session", id: string): string {
+  checkId(id);
+  return join(p.locks, kind === "session" ? `${id}.sqlite` : `${kind}-${id}.sqlite`);
+}
+
+function checkId(id: string): void {
+  if (!SAFE_ID.test(id)) throw new IsacError("INTERNAL", "状態の識別子が不正です");
+}
+
+function internal(what: string, e: unknown): IsacError {
+  const code = (e as NodeJS.ErrnoException)?.code;
+  return new IsacError("INTERNAL", `状態の${what}に失敗しました${code ? `（${code}）` : ""}`);
+}
+
+/** 0700 でディレクトリを作る（無ければ。作ったものと中間のものを chmod する）。 */
+function ensureDir(dir: string): void {
+  if (existsSync(dir)) return;
+  const made = mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  if (made === undefined) return;
+  // made は最初に作ったディレクトリ。そこから dir までを 0700 にする。
+  let cur = dir;
+  while (cur.length >= made.length) {
+    chmodSync(cur, DIR_MODE);
+    if (cur === made) break;
+    cur = join(cur, "..");
+  }
+}
+
+function fsyncDirBestEffort(dir: string): void {
+  try {
+    const fd = openSync(dir, "r");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  } catch { /* best effort */ }
+}
+
+/** 同じ名前の対象の、前に残った一時ファイルを片付ける。 */
+function sweepTemp(dir: string, name: string): void {
+  const prefix = `.${name}.`;
+  for (const f of readdirSync(dir)) {
+    if (f.startsWith(prefix) && f.endsWith(".tmp")) {
+      try { unlinkSync(join(dir, f)); } catch { /* 他で消えた */ }
+    }
+  }
+}
+
+function writeJson(dir: string, name: string, value: unknown, f?: StoreFaults): void {
+  try {
+    if (f?.failWrite) throw Object.assign(new Error("injected"), { code: "EINJECTED" });
+    ensureDir(dir);
+    sweepTemp(dir, name);
+    const tmp = join(dir, `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+    const fd = openSync(tmp, "wx", FILE_MODE);
+    try {
+      writeSync(fd, JSON.stringify(value));
+      fchmodSafe(tmp);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    if (f?.crashBeforeRename) throw new StoreCrash("before-rename");
+    renameSync(tmp, join(dir, name));
+    if (f?.crashAfterRename) throw new StoreCrash("after-rename");
+    fsyncDirBestEffort(dir);
+  } catch (e) {
+    if (e instanceof StoreCrash) throw e;
+    throw internal("書き込み", e);
+  }
+}
+
+function fchmodSafe(path: string): void {
+  chmodSync(path, FILE_MODE);
+}
+
+/** 壊れたファイルを quarantine/<kind>-<id>.<epochms>.json に移す（既存の隔離ファイルは消さない）。 */
+function quarantineFile(p: StatePaths, kind: string, id: string, from: string): void {
+  ensureDir(p.quarantine);
+  let ms = Date.now();
+  let to = join(p.quarantine, `${kind}-${id}.${ms}.json`);
+  while (existsSync(to)) { ms += 1; to = join(p.quarantine, `${kind}-${id}.${ms}.json`); }
+  renameSync(from, to);
+}
+
+function readJson<T>(p: StatePaths, dir: string, kind: string, id: string, validate: (v: unknown) => "ok" | "corrupt" | "unknown-format"): ReadResult<T> {
+  checkId(id);
+  const file = join(dir, `${id}.json`);
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { kind: "absent" };
+    throw internal("読み込み", e);
+  }
+  let reason: "corrupt" | "unknown-format" = "corrupt";
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const r = validate(parsed);
+    if (r === "ok") return { kind: "ok", value: parsed as T };
+    reason = r;
+  } catch { /* 途中で切れた JSON など */ }
+  try { quarantineFile(p, kind, id, file); } catch (e) { throw internal("隔離", e); }
+  return { kind: "quarantined", reason };
+}
+
+// ---- 構造の検査 ----
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const strOrNull = (v: unknown): boolean => v === null || isStr(v);
+
+function versioned(v: unknown): "unknown-format" | Record<string, unknown> | "corrupt" {
+  if (!isObj(v)) return "corrupt";
+  return v.v === 1 ? v : "unknown-format";
+}
+
+function isBinding(v: unknown): boolean {
+  return isObj(v) && ["url", "keyFingerprint", "originHash", "agent", "projectId", "principal"].every((k) => isStr(v[k])) && strOrNull(v.teamId);
+}
+
+function isTurn(v: unknown): v is TurnRecord {
+  if (!isObj(v)) return false;
+  const rep = v.report;
+  const repOk = rep === null || (isObj(rep) && isStrArr(rep.use) && isStrArr(rep.skip) && (rep.unread === "rest" || isStrArr(rep.unread)) && isStr(rep.at));
+  const matched = v.matched;
+  const matchedOk = isObj(matched) && Object.values(matched).every(isStrArr);
+  return ["turn", "createdAt", "updatedAt", "utterance"].every((k) => isStr(v[k]))
+    && isNum(v.displayGen) && isStrArr(v.scenes) && isStrArr(v.candidates) && matchedOk && isStrArr(v.overflow)
+    && ["searched", "emptyReport", "blocked", "skipUsage"].every((k) => typeof v[k] === "boolean")
+    && repOk && strOrNull(v.finalizedAt)
+    && ["open", "reported", "forced", "missing", "interrupted", "exempt"].includes(v.status as string)
+    && ["none", "queued", "skip"].includes(v.send as string);
+}
+
+/** セッション状態の構造を検査する。 */
+export function checkSession(v: unknown): "ok" | "corrupt" | "unknown-format" {
+  const o = versioned(v);
+  if (typeof o === "string") return o;
+  const ok = isStr(o.sessionRef) && isBinding(o.binding) && isStr(o.httpSessionId) && strOrNull(o.latest)
+    && isNum(o.displayGen) && isStrArr(o.seen) && isStrArr(o.injected) && isStr(o.updatedAt)
+    && isObj(o.turns) && Object.values(o.turns).every(isTurn);
+  return ok ? "ok" : "corrupt";
+}
+
+/** 経路状態の構造を検査する。 */
+export function checkRoute(v: unknown): "ok" | "corrupt" | "unknown-format" {
+  const o = versioned(v);
+  if (typeof o === "string") return o;
+  return isStr(o.utterance) && strOrNull(o.sessionRef) && strOrNull(o.stopTurn) && isStr(o.updatedAt) ? "ok" : "corrupt";
+}
+
+/** 本人ごとの予約の構造を検査する。 */
+export function checkPrincipal(v: unknown): "ok" | "corrupt" | "unknown-format" {
+  const o = versioned(v);
+  if (typeof o === "string") return o;
+  const r = o.reserved;
+  return isObj(r) && Object.values(r).every((e) => isObj(e) && isStr(e.sessionRef) && isStr(e.at)) ? "ok" : "corrupt";
+}
+
+/** セッション状態を読む。壊れていれば隔離して quarantined を返す。 */
+export function readSession(p: StatePaths, ref: string): ReadResult<SessionState> {
+  return readJson<SessionState>(p, p.sessions, "session", ref, checkSession);
+}
+/** セッション状態を書く。失敗は IsacError("INTERNAL")。 */
+export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults): void {
+  checkId(ref);
+  writeJson(p.sessions, `${ref}.json`, s, f);
+}
+/** 経路状態を読む。 */
+export function readRoute(p: StatePaths, index: string): ReadResult<RouteState> {
+  return readJson<RouteState>(p, p.routes, "route", index, checkRoute);
+}
+/** 経路状態を書く。 */
+export function writeRoute(p: StatePaths, index: string, r: RouteState, f?: StoreFaults): void {
+  checkId(index);
+  writeJson(p.routes, `${index}.json`, r, f);
+}
+/** 本人ごとの印の予約を読む。 */
+export function readPrincipal(p: StatePaths, key: string): ReadResult<PrincipalTurns> {
+  return readJson<PrincipalTurns>(p, p.principals, "principal", key, checkPrincipal);
+}
+/** 本人ごとの印の予約を書く。 */
+export function writePrincipal(p: StatePaths, key: string, v: PrincipalTurns, f?: StoreFaults): void {
+  checkId(key);
+  writeJson(p.principals, `${key}.json`, v, f);
+}
+
+/** 鍵の指紋の塩（32 バイト）。無ければ作り、先に置かれていればそれを読む。常にディスク上の値を返す。 */
+export function fingerprintSalt(p: StatePaths): Buffer {
+  const file = join(p.secret, "fingerprint-salt");
+  const readIt = (): Buffer | null => {
+    try {
+      const b = readFileSync(file);
+      return b.length === 32 ? b : null;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw internal("読み込み", e);
+    }
+  };
+  try {
+    const have = readIt();
+    if (have) return have;
+    ensureDir(p.secret);
+    const tmp = join(p.secret, `.fingerprint-salt.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+    const fd = openSync(tmp, "wx", FILE_MODE);
+    try {
+      writeSync(fd, randomBytes(32));
+      chmodSync(tmp, FILE_MODE);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    try {
+      linkSync(tmp, file);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    } finally {
+      try { unlinkSync(tmp); } catch { /* 無くてよい */ }
+    }
+    const got = readIt();
+    if (!got) throw new Error("salt unreadable");
+    return got;
+  } catch (e) {
+    if (e instanceof IsacError) throw e;
+    throw internal("塩の準備", e);
+  }
+}
