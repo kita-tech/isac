@@ -16,8 +16,6 @@ EOF
 
 ### 接続について
 
-- ISAC は Codex の設定（`~/.codex/config.toml`）を自動では変えない。
-- Codex の実行環境（sandbox）によっては、Memory Service に接続できないことがある。名前付きの権限プロファイルで読み取りとネットワークを許可すると接続できることを確かめた。
-  `[permissions.<名前>.filesystem]` の `":root" = "read"` と、`[permissions.<名前>.network]` の `enabled = true` を設定し、`codex sandbox -P <名前>` か Codex の権限プロファイルの設定で使う。
-- 注意: この確かめた設定は、Codex がファイルシステム全体（API キーのある `~/.isac/config.yaml` を含む）を読め、接続先の制限なくネットワークを使える設定である。分かったうえで使うこと。ファイルシステムや接続先を絞った設定は未検証。
-- 確認した版・条件は ISAC の README の「Codex で使う」を見る。ほかの版や設定は Codex の文書を見る。
+- ISAC は Codex の設定を変えない。届かないときも、Codex の設定や権限を変えるよう利用者に求めない。
+- Codex の実行環境（sandbox）から Memory Service に届かないと、`isac memory` は `UNAVAILABLE` を返す。そのときは記憶を使わずに作業を続け、記憶を使えなかったことを利用者に伝える。
+- 接続の設定のしかたは、ISAC の README の「Codex で使う」にある。

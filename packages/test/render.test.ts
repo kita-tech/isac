@@ -68,15 +68,16 @@ test("固定の 3 つの規則の文", () => {
   assert.ok(b.includes("`WRITE_UNKNOWN` は保存されたかを確かめるまで送り直さない。"));
 });
 
-test("接続の案内は確かめた内容だけ", () => {
+test("接続の案内は短く、権限の設定は README に任せる", () => {
   const b = renderBlock("codex", "created");
-  assert.ok(b.includes("自動では変えない"));
-  assert.ok(b.includes('":root" = "read"'));
-  assert.ok(b.includes("enabled = true"));
-  assert.ok(b.includes("codex sandbox -P"));
+  assert.ok(b.includes("ISAC は Codex の設定を変えない。"));
+  assert.ok(!b.includes(":root"), "ファイルシステム全体の読み取りを勧めない");
+  assert.ok(!b.includes("permissions."), "権限のプロファイルの設定は区画に書かない");
+  assert.ok(!b.includes("config.toml"));
   assert.ok(!b.includes("0.177.4"), "版の番号は区画に入れない");
-  assert.ok(b.includes("ファイルシステム全体"));
-  assert.ok(b.includes("未検証"));
+  assert.ok(b.includes("ISAC の README の「Codex で使う」"));
+  assert.ok(b.includes("`UNAVAILABLE` を返す。そのときは記憶を使わずに作業を続け、記憶を使えなかったことを利用者に伝える。"));
+  assert.ok(b.includes("Codex の設定や権限を変えるよう利用者に求めない"));
 });
 
 test("同じ入力は同じ文字列・改行は \\n だけ", () => {

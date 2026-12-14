@@ -61,7 +61,7 @@ cd ~/isac/memory-service
 docker compose up -d
 ```
 
-> **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない。ホストの Node 24 以上が要るのは `isac memory` だけ）。ISAC を更新（`git pull`）した後は、
+> **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない。ホストの Node 24 以上が要るのは `isac memory` と `isac init --agent` だけ）。ISAC を更新（`git pull`）した後は、
 > **先に `isac update`**（フックを新しくする。古いフックのままだと、新しいコンテナで自動バックアップが取れない）、次に
 > `docker compose up -d --build` でイメージを作り直す。データ（Docker ボリューム `isac-memory-data`）はそのまま引き継がれ、
 > Python 版だった頃のデータベースも、初回の起動時に自動で移行して開く。
@@ -199,6 +199,8 @@ isac init --agent codex             # AGENTS.md に区画を入れる
 isac init --agent claude,codex      # Claude 向けの設定と、AGENTS.md の両方
 ```
 
+- `--agent` を付けた init は、`claude` だけでも（`--dry-run` でも）Node 24 以上とビルド済みの `packages/dist/init.mjs` が要る（新しく作る `.isac.yaml` の ID を `isac memory` と同じ検査に通し、既存の `.isac.yaml` を同じ読み方で読むため）。Node が無い・古い、生成物が無い、生成物がソースと合わない（ISAC を更新した後にビルドしていない）ときは、何も書かずに終了 2。素の `isac init` は Node を要さない。
+- 書く前に、Claude 向けに作るディレクトリ（`.claude` と `hooks`・`skills`・`agents`・`workflows`）と書くファイル（設定・`.isac.secrets.yaml.example` など）が使えるか（ディレクトリが通常のファイルになっていないか、書けるか）を確かめ、使えなければパスと理由を出して何も書かずに終了 1（`--dry-run` でも同じ）。
 - `.isac.yaml` が無ければ作り、あれば書き直さない。ID は実行したディレクトリの `.isac.yaml` の `project_id` を使う（親のディレクトリのものは使わない。`isac init <ID> --agent codex` で ID を渡したときは、`.isac.yaml` の ID と同じであること）。
 - `--agent codex` だけなら、`.claude/`・`~/.claude.json`・`~/.codex/` には触れない。
 - 管理するのは `AGENTS.md` の行頭の `<!-- isac:memory:start v1 -->` から `<!-- isac:memory:end -->` までだけ。区画の外は 1 バイトも変えない。2 回目以降は差分が出ないか、区画だけが更新される。
@@ -214,20 +216,42 @@ node ~/isac/packages/dist/init.mjs agents-md --root . --remove
 `init.mjs` は、生成物とソースのハッシュが合わないと終了 2 になる（ISAC を更新した後など）。そのときは `~/isac/packages` で `npm run build` を流し直す。
 
 **Codex から Memory Service への接続**: `isac init` は `~/.codex/config.toml` を書き換えない。Codex の sandbox からは Memory Service に届かないことがあるので、接続の設定は各自で行う。
-実機で確かめた方法は次の 1 つだけ（Codex CLI 0.177.4・Linux。`codex sandbox -P <名前> -- curl <URL>/health` が HTTP 200 になった。読み取りだけの確認）。
+届かないとき、`isac memory` は `UNAVAILABLE` を返し、Codex は記憶を使わずに作業を続ける（`AGENTS.md` の区画にそう書いてある）。
+
+**ファイルシステム全体の読み取り（`":root" = "read"`）と、接続先を限らないネットワークを組み合わせた権限は使わない。** API キーのある `~/.isac/config.yaml` を含め、手元のどのファイルでも読めて、どこへでも送れる設定になるため。
+次のように、読むファイルと接続先を絞った名前付きの権限プロファイルを使う（Astra が 2026-12-14 に Codex の対話セッションで記憶の検索・全文取得・保存を確かめた構成。TOML の書き方は、同じ日に `codex sandbox` で確かめた）。
 
 ```toml
-# ~/.codex/config.toml（名前は自由。ここでは isac）
-[permissions.isac]
+# ~/.codex/config.toml（プロファイルの名前は自由。ここでは isac）
+default_permissions = "isac"   # 通常の codex でこのプロファイルを使う（codex sandbox では -P isac）
+
+[features]
+network_proxy = true           # これが無いと、下の domains の制限が効かない
+
 [permissions.isac.filesystem]
-":root" = "read"
+":minimal" = "read"
+"<Node のインストール先>" = "read"                     # 例: nvm なら ~/.nvm/versions/node/<版>
+"<プロジェクトのディレクトリ>" = "read"                 # Codex にファイルを書かせるなら "write"
+"~/.isac/config.yaml" = "read"
+"<ISAC のソース>/bin" = "read"
+"<ISAC のソース>/packages" = "read"
+"<ISAC のソース>/templates/agents" = "read"
+"<ISAC のソース>/memory-service/src/core" = "read"
+"<ISAC のソース>/.claude/hooks/sensitive-filter.sh" = "read"
+"<ISAC のソース>/docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json" = "read"
+
 [permissions.isac.network]
 enabled = true
+
+[permissions.isac.network.domains]
+"<Memory Service のホスト名>" = "allow"    # 許可するのはこの 1 件だけ
 ```
 
-- 注意: この設定は、Codex がファイルシステム全体（API キーのある `~/.isac/config.yaml` を含む）を読め、接続先の制限なくネットワークを使える設定である。分かったうえで使うこと。ファイルシステムや接続先を絞った設定は未検証。
-- 従来の設定（`-c sandbox_workspace_write.network_access=true`）だけでは、`codex sandbox` では届かなかった。
-- 未検証: 書き込み（保存）の確認、`filesystem` をもっと絞った設定、ドメインを絞った動き、通常の `codex`（`codex sandbox` 以外）での使い方、ほかの版・macOS・Windows。詳しくは [docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md](docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「Codex の実行環境と接続」。
+- Codex のシェルの `PATH` に、`<ISAC のソース>/bin` と Node の `bin` を入れる。`NODE_USE_ENV_PROXY=1`（Node がプロキシを通って接続する）も要る（`codex sandbox` では Codex が自分で付けていた）。
+- 注意: このプロファイルでも、許可した `~/.isac/config.yaml`（API キーを含む）は Codex から読める。鍵を Codex から隠す設定ではない。
+- 確かめたのは Codex CLI 0.177.4・Linux だけ。`codex sandbox` では、許可したホストの `/health` が 200、許可していないホストは届かない（プロキシが 403 を返すか、接続できない）こと、`features.network_proxy` を外すと許可していないホストにも届くこと、許可していないファイルが読めないこと、`~` が展開されることを確かめた。
+- ⚠️ 未検証: これより少ない許可で足りるか、macOS・Windows、Codex のほかの版。
+- 従来の設定（`-c sandbox_workspace_write.network_access=true`）だけでは、`codex sandbox` では届かなかった。経緯は [docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md](docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「Codex の実行環境と接続」。
 - 接続できないときは、記憶を使わずに作業を続ける。保存できなかったときは、その旨が伝わる。保存の結果が分からない（`WRITE_UNKNOWN`）ときは、find・read で確かめるまで送り直さない。
 
 ### 使用例

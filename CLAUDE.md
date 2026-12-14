@@ -160,7 +160,7 @@ isac/
 isac install            # グローバルインストール
 isac update             # グローバル設定を更新（~/.local/bin に isac・isac-curl・isac-memory-url・isac-memory-report へのリンクも置く。Claude Code の Bash ツールから見えるように。プロジェクトの settings は変えないので、記憶を場面で引く形を使うには各プロジェクトで isac init を流し直すよう知らせる）
 isac init               # プロジェクト初期化（既存プロジェクトで再実行すると、増えたスキル等のリンク追加と許可設定のマージだけを非破壊で行う）
-isac init [project_id] --agent claude|codex|claude,codex [--dry-run] [--yes]  # 対象を選んで初期化（既存の .isac.yaml は書き直さない。codex は AGENTS.md の管理区画だけを入れ、Claude の設定・~/.codex には触れない。--dry-run は何も書かず外部と通信せず、パスと差分だけを出す。codex を含むときと .isac.yaml があるときは Node 24 以上とビルド済みの packages/dist/init.mjs が要る。--force とは一緒に使えない）
+isac init [project_id] --agent claude|codex|claude,codex [--dry-run] [--yes]  # 対象を選んで初期化（既存の .isac.yaml は書き直さない。codex は AGENTS.md の管理区画だけを入れ、Claude の設定・~/.codex には触れない。--dry-run は何も書かず外部と通信せず、パスと差分だけを出す。--agent の値によらず（claude だけでも、--dry-run でも）Node 24 以上とビルド済みの packages/dist/init.mjs が要り（無い・古いときは何も書かずに終了 2）、新しい ID は isac memory と同じ検査に通す。書く前に、作るディレクトリ・書くファイルの種類と書けるかを確かめ、通らなければ何も書かない。--force とは一緒に使えない）
 isac status             # 状態表示（バージョン情報含む）
 isac status --no-cache  # キャッシュを使わず最新情報を取得
 isac projects           # プロジェクト一覧

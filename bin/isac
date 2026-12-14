@@ -40,7 +40,7 @@ show_help() {
     echo -e "${YELLOW}Init Options:${NC}"
     echo "  -y, --yes     確認プロンプトをスキップ（すべてYesで回答）"
     echo "  -f, --force   既存ファイルを強制上書き（--agent とは一緒に使えない）"
-    echo "  --agent LIST  対象を選ぶ（claude・codex・claude,codex）。既存の .isac.yaml は書き直さない"
+    echo "  --agent LIST  対象を選ぶ（claude・codex・claude,codex）。既存の .isac.yaml は書き直さない。claude だけでも Node 24 以上と packages のビルドが要る"
     echo "  --dry-run     --agent と一緒に、作る・変えるパスと AGENTS.md の差分だけを出す（何も書かない）"
     echo ""
     echo -e "${YELLOW}Status Options:${NC}"
@@ -691,6 +691,98 @@ init_mjs_fail() {
     exit "${rc}"
 }
 
+# --agent の経路の事前の検査で、使えないパスを見つけたとき。理由とパスを標準エラーに出して終了 1（何も書かない）
+init_precheck_fail() {
+    printf '%s\n' "Error: ${2}: ${1}（isac init は何も書いていません）" >&2
+    exit 1
+}
+
+# パスの一番近くにある既存の祖先（パス自身は含めない）が、書けるディレクトリかを確かめる（無いディレクトリを作れるか）
+init_precheck_ancestor() {
+    local p="$1" a
+    a=$(dirname "${p}")
+    while [ ! -e "${a}" ] && [ ! -L "${a}" ]; do
+        a=$(dirname "${a}")
+    done
+    if [ -L "${a}" ] && [ ! -e "${a}" ]; then
+        init_precheck_fail "${a}" "リンク切れのため ${p} を作れません"
+    fi
+    if [ ! -d "${a}" ]; then
+        init_precheck_fail "${a}" "ディレクトリではないため ${p} を作れません"
+    fi
+    if [ ! -w "${a}" ] || [ ! -x "${a}" ]; then
+        init_precheck_fail "${a}" "書けないため ${p} を作れません"
+    fi
+}
+
+# 使うディレクトリ: 無くて作れる（祖先が書けるディレクトリ）か、本物のディレクトリ（ディレクトリへのリンクを含む）で書けること
+init_precheck_dir() {
+    local p="$1"
+    if [ -L "${p}" ] && [ ! -e "${p}" ]; then
+        init_precheck_fail "${p}" "リンク切れです（ディレクトリが要ります）"
+    elif [ -e "${p}" ]; then
+        if [ ! -d "${p}" ]; then
+            init_precheck_fail "${p}" "ディレクトリではありません（通常のファイルなど）"
+        fi
+        if [ ! -w "${p}" ] || [ ! -x "${p}" ]; then
+            init_precheck_fail "${p}" "書けません"
+        fi
+    else
+        init_precheck_ancestor "${p}"
+    fi
+}
+
+# 書くファイル: 無くて作れるか、通常のファイル（通常のファイルへのリンクを含む）で書けること
+init_precheck_file() {
+    local p="$1"
+    if [ -L "${p}" ] && [ ! -e "${p}" ]; then
+        init_precheck_fail "${p}" "リンク切れです（通常のファイルが要ります）"
+    elif [ -e "${p}" ]; then
+        if [ ! -f "${p}" ]; then
+            init_precheck_fail "${p}" "通常のファイルではありません（ディレクトリなど）"
+        fi
+        if [ ! -w "${p}" ]; then
+            init_precheck_fail "${p}" "書けません"
+        fi
+    else
+        init_precheck_ancestor "${p}"
+    fi
+}
+
+# --agent claude の事前の検査（--dry-run でも同じ）。init_claude_steps と setup_claude_directory が作る・書くパスのうち、
+# この実行で書くものの種類と書けるかを、書く前に確かめる（途中まで書いて止まらないように）。素の isac init は呼ばない
+init_claude_precheck() {
+    local d secrets_exclude target exclude
+    # .isac.secrets.yaml.example は、通常のファイルが無いときだけ書く
+    if [ ! -f ".isac.secrets.yaml.example" ]; then
+        init_precheck_file ".isac.secrets.yaml.example"
+    fi
+    # .isac.secrets.yaml を git から外す（.git/info/exclude か .gitignore に追記する）
+    if ! git check-ignore -q .isac.secrets.yaml 2>/dev/null; then
+        secrets_exclude=$(isac_secrets_exclude_path)
+        if [ -n "${secrets_exclude}" ]; then
+            init_precheck_dir "$(dirname "${secrets_exclude}")"
+            init_precheck_file "${secrets_exclude}"
+        elif [ -f ".gitignore" ] && ! grep -q '\.isac\.secrets\.yaml$' ".gitignore"; then
+            init_precheck_file ".gitignore"
+        fi
+    fi
+    # setup_claude_directory が作るディレクトリ（mkdir -p）。リンクはこの中に張る
+    for d in .claude .claude/hooks .claude/skills .claude/agents .claude/workflows; do
+        init_precheck_dir "${d}"
+    done
+    # ISAC の許可とフックを書く設定のファイル
+    target=$(isac_settings_target)
+    init_precheck_file "${target}"
+    if [ "${target}" = ".claude/settings.local.json" ] && ! git check-ignore -q .claude/settings.local.json 2>/dev/null; then
+        exclude=$(git rev-parse --git-path info/exclude 2>/dev/null || true)
+        if [ -n "${exclude}" ]; then
+            init_precheck_dir "$(dirname "${exclude}")"
+            init_precheck_file "${exclude}"
+        fi
+    fi
+}
+
 # --agent claude の --dry-run: リンクを張る ~/.isac/ の項目のうち、まだ無いものを出す（sync_isac_links が足すもの）
 init_dry_run_links() {
     local src="$1" dest="$2" kind="$3" glob="$4"
@@ -756,20 +848,13 @@ init_claude_dry_run() {
     echo "  外部（--dry-run では呼ばない）: Memory Service への接続確認"
 }
 
-# --agent codex の後に出す、Codex から Memory Service への接続の案内（02-codex.md「Codex の実行環境と接続」で
-# 実機で確かめた方法だけを書く。Codex の設定は変えない。権限の昇格は求めない）
+# --agent codex の後に出す、Codex から Memory Service への接続の案内（短くし、設定のしかたは README の「Codex で使う」に任せる。
+# Codex の設定は変えない。権限の昇格は求めない。広い権限のプロファイルを勧めない）
 init_codex_connection_note() {
     echo ""
     echo "Codex から Memory Service への接続:"
-    echo "  ISAC は Codex の設定（~/.codex/config.toml）を自動では変えません。"
-    echo "  Codex の sandbox からは Memory Service に届かないことがあります。Codex CLI 0.177.4 では、"
-    echo "  名前付きの権限プロファイルで読み取りとネットワークを許可すると届くことを確かめました:"
-    echo "    [permissions.<名前>.filesystem] の \":root\" = \"read\" と [permissions.<名前>.network] の enabled = true"
-    echo "    を設定し、codex sandbox -P <名前> か Codex の権限プロファイルの設定で使う"
-    echo "  注意: この設定は、Codex がファイルシステム全体（API キーのある ~/.isac/config.yaml を含む）を読め、"
-    echo "  接続先の制限なくネットワークを使える設定です。分かったうえで使ってください。"
-    echo "  ファイルシステムや接続先を絞った設定は未検証です。"
-    echo "  ほかの版・設定は Codex の文書を、ISAC での使い方は ISAC の README の「Codex で使う」を見てください。"
+    echo "  ISAC は Codex の設定（~/.codex/config.toml）を変えません。"
+    echo "  Codex の sandbox から Memory Service に届くようにする設定のしかたは、ISAC の README の「Codex で使う」を見てください。"
     echo "  届かないときは、記憶を使わずに作業を続けられます。"
 }
 
@@ -859,10 +944,9 @@ cmd_init_agent() {
         yaml_exists=true
     fi
 
-    # codex を含むか .isac.yaml があれば、ID を共通の解析で読むため Node 24 以上と生成物が要る
-    if [ "${want_codex}" = true ] || [ "${yaml_exists}" = true ]; then
-        require_node_runtime init "${init_mjs}"
-    fi
+    # ID を isac memory と同じ読み方で読む・確かめるため、--agent の値によらず（claude だけでも）Node 24 以上と生成物が要る
+    # （素の isac init は Node を要さない）
+    require_node_runtime init "${init_mjs}"
 
     local errfile rc existing_id
     errfile=$(mktemp)
@@ -907,14 +991,12 @@ cmd_init_agent() {
             printf '%s\n' "Error: Project ID cannot contain quotes or control characters" >&2
             exit 1
         fi
-        # Node が要る経路では、書く .isac.yaml を isac memory と同じ読み方（parseProjectId）で読み戻して同じ ID になるかを確かめる
-        # （bash の [[:space:]] は NBSP などに当たらず、TypeScript の \s は当たるため。Node が要らない --agent claude だけの経路は今のまま）
-        if [ "${want_codex}" = true ]; then
-            rc=0
-            node "${init_mjs}" project-id --check "${project_id}" > /dev/null 2>"${errfile}" || rc=$?
-            if [ "${rc}" -ne 0 ]; then
-                init_mjs_fail "${rc}" "${errfile}"
-            fi
+        # 書く .isac.yaml を isac memory と同じ読み方（parseProjectId）で読み戻して同じ ID になるかを確かめる
+        # （bash の [[:space:]] は NBSP などに当たらず、TypeScript の \s は当たるため。--agent claude だけでも同じ）
+        rc=0
+        node "${init_mjs}" project-id --check "${project_id}" > /dev/null 2>"${errfile}" || rc=$?
+        if [ "${rc}" -ne 0 ]; then
+            init_mjs_fail "${rc}" "${errfile}"
         fi
     fi
 
@@ -932,13 +1014,7 @@ cmd_init_agent() {
         fi
     fi
     if [ "${want_claude}" = true ]; then
-        local p
-        for p in .claude .claude/settings.json .claude/settings.local.json; do
-            if [ -e "${p}" ] && [ ! -w "${p}" ]; then
-                printf '%s\n' "Error: 書けません: ${p}" >&2
-                exit 1
-            fi
-        done
+        init_claude_precheck
     fi
 
     if [ "${flag_dry_run}" = true ]; then
@@ -1875,7 +1951,7 @@ require_node_runtime() {
     if [ "${kind}" = "memory" ]; then
         memory_config_error "${reason}"
     fi
-    printf '%s\n' "Error: ${reason}（isac init --agent は、.isac.yaml の ID を isac memory と同じ読み方で読み、AGENTS.md を書くのに使います）" >&2
+    printf '%s\n' "Error: ${reason}（isac init --agent は、Project ID を isac memory と同じ読み方で読み・確かめ、AGENTS.md を書くのに使います）" >&2
     exit 2
 }
 
