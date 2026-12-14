@@ -129,28 +129,84 @@ function addInjected(s: SessionState, ids: string[]): SessionState {
   return add.length ? { ...s, injected: [...s.injected, ...add] } : s;
 }
 
+// ---- 発言の区切り（人の発言・startup・clear） ----
+//
+// 区切りは 2 段で記録する。1 段目は経路の鍵だけで経路の「現在の発言」を替え、Stop の対象（stopTurn）を外す
+// （セッションの鍵が混んでいても、前の発言の印で Stop が止まらないように）。2 段目で経路 → セッションの鍵を取り、
+// 経路がまだ 1 段目の値のときだけセッション側（直前の印の確定・切り離し）を当てる。後の発言が間に割り込んでいれば、
+// セッション側はその発言の処理が当てるので、前の処理は後の印を外さない。
+
+/** 経路の今の値の目印。読めなければ "unreadable"（1 段目と 2 段目で同じなら、その間に誰も記録できていない）。 */
+type RouteMark = string | null | "unreadable";
+
+function routeMark(ctx: HandleContext): RouteMark {
+  try {
+    const r = readRoute(ctx.paths, ctx.routeIndex);
+    return r.kind === "ok" ? r.value.utterance : null;
+  } catch (e) {
+    if (e instanceof StoreCrash) throw e;
+    return "unreadable";
+  }
+}
+
+/** 1 段目の結果。utterance は記録できた新しい発言（書けなければ null）、mark は 2 段目で照らす経路の値。 */
+type Marked = { utterance: string | null; mark: RouteMark; routeUsable: boolean };
+
+/** 1 段目。経路の鍵だけで、経路の発言を新しい値に替えて Stop の対象を外す。鍵を取れなければ null。 */
+async function markUtterance(ctx: HandleContext, budget: LockBudget, op: string, stage: LockStage): Promise<Marked | null> {
+  const set = { route: lockFile(ctx.paths, "route", ctx.routeIndex) };
+  return guarded(() => withLocks(set, budget, lockOpts(ctx, op, stage), (): Marked => {
+    try {
+      const r = renewRoute(ctx, ctx.now());
+      return { utterance: r.utterance, mark: r.utterance, routeUsable: !r.quarantined };
+    } catch (e) {
+      if (e instanceof StoreCrash) throw e;
+      // 経路に書けない（読めない）。セッション側の切り離しは 2 段目で行う
+      return { utterance: null, mark: routeMark(ctx), routeUsable: false };
+    }
+  }), null);
+}
+
+/** 2 段目。経路 → セッションの鍵を取り、経路がまだ 1 段目の値なら fn(セッションの読み取り結果) を当てる。鍵を取れなければ "timeout"。 */
+async function confirmUtterance<T>(
+  ctx: HandleContext, budget: LockBudget, op: string, stage: LockStage, m: Marked,
+  fn: (r: ReturnType<typeof readSession>, current: boolean) => T,
+): Promise<T | "timeout"> {
+  const set = { route: lockFile(ctx.paths, "route", ctx.routeIndex), session: lockFile(ctx.paths, "session", ctx.session.ref) };
+  return guarded<T | "timeout">(() => withLocks(set, budget, lockOpts(ctx, op, stage), (): T => {
+    const current = routeMark(ctx) === m.mark;
+    return fn(readSession(ctx.paths, ctx.session.ref), current);
+  }), "timeout");
+}
+
 // ---- session_started ----
 
 async function sessionStarted(ctx: HandleContext, budget: LockBudget, reason: "startup" | "clear" | "compact" | "resume"): Promise<Outcome> {
-  const set = reason === "startup" || reason === "clear"
-    ? { route: lockFile(ctx.paths, "route", ctx.routeIndex), session: lockFile(ctx.paths, "session", ctx.session.ref) }
-    : { session: lockFile(ctx.paths, "session", ctx.session.ref) };
-  return guarded(() => withLocks(set, budget, lockOpts(ctx, "session_started", "write"), (): Outcome => {
-    const now = ctx.now();
-    let enqueue: EnqueuedTurn[] = [];
-    if (set.route !== undefined) {
-      // 人の発言と同じく、前の発言の印を Stop の対象から外す（本人の照合より先）
-      try { renewRoute(ctx, now); } catch (e) { if (e instanceof StoreCrash) throw e; }
-    }
-    const r = readSession(ctx.paths, ctx.session.ref);
+  const apply = (r: ReturnType<typeof readSession>, mode: typeof reason): Outcome => {
     if (r.kind !== "ok") return none();
-    const next = startSession(r.value, reason, now);
-    if (next !== r.value) {
-      writeSession(ctx.paths, ctx.session.ref, next);
-      enqueue = finalized(ctx.session.ref, r.value, next);
+    const now = ctx.now();
+    const next = startSession(r.value, mode, now);
+    if (next === r.value) return none();
+    writeSession(ctx.paths, ctx.session.ref, next);
+    return none(finalized(ctx.session.ref, r.value, next));
+  };
+  if (reason === "compact" || reason === "resume") {
+    const set = { session: lockFile(ctx.paths, "session", ctx.session.ref) };
+    return guarded(() => withLocks(set, budget, lockOpts(ctx, "session_started", "write"), (): Outcome => apply(readSession(ctx.paths, ctx.session.ref), reason)), none());
+  }
+  // startup/clear は人の発言と同じく、前の発言の印を Stop の対象から外す（本人の照合より先）
+  const m = await markUtterance(ctx, budget, "session_started", "write");
+  if (m === null) return none();
+  const out = await confirmUtterance(ctx, budget, "session_started", "write", m, (r, current): Outcome => {
+    try {
+      // 後の発言が割り込んでいれば、直前の印の切り離しはその発言が済ませている。後の印を外さず、表示の集合だけを空にする
+      return apply(r, current ? reason : "compact");
+    } catch (e) {
+      if (e instanceof StoreCrash) throw e;
+      return none();
     }
-    return none(enqueue);
-  }), none());
+  });
+  return out === "timeout" ? none() : out;
 }
 
 /** 経路の「現在の発言」を新しい値に替え、Stop の対象（stopTurn）を外す。壊れていれば隔離されて新しく始める。 */
@@ -166,38 +222,35 @@ function renewRoute(ctx: HandleContext, now: number): { utterance: string; quara
 
 // ---- user_message ----
 
-type Detached = { utterance: string | null; usable: boolean; enqueue: EnqueuedTurn[] };
+/** utterance は 1 段目で記録した発言。stale は 2 段目までに後の発言が割り込んだこと。 */
+type Detached = { utterance: string | null; usable: boolean; stale: boolean; enqueue: EnqueuedTurn[] };
 
 /** 人の発言の区切り。経路の発言を替えて Stop の対象を外し、直前の印を確定または切り離す（マスク・通信より前）。 */
 async function detach(ctx: HandleContext, budget: LockBudget): Promise<Detached> {
-  const set = { route: lockFile(ctx.paths, "route", ctx.routeIndex), session: lockFile(ctx.paths, "session", ctx.session.ref) };
-  return guarded(() => withLocks(set, budget, lockOpts(ctx, "user_message", "before-request"), (): Detached => {
-    const now = ctx.now();
-    const out: Detached = { utterance: null, usable: true, enqueue: [] };
-    try {
-      const r = renewRoute(ctx, now);
-      out.utterance = r.utterance;
-      if (r.quarantined) out.usable = false;
-    } catch (e) {
-      if (e instanceof StoreCrash) throw e;
-      out.usable = false;
-    }
-    try {
-      const r = readSession(ctx.paths, ctx.session.ref);
-      if (r.kind === "quarantined") out.usable = false;
-      if (r.kind === "ok") {
-        const next = beginHumanUtterance(r.value, now);
-        if (next !== r.value) {
+  const m = await markUtterance(ctx, budget, "user_message", "before-request");
+  if (m === null) return { utterance: null, usable: false, stale: false, enqueue: [] };
+  const out = await confirmUtterance(ctx, budget, "user_message", "before-request", m, (r, current): Detached => {
+    const d: Detached = { utterance: m.utterance, usable: m.routeUsable, stale: !current, enqueue: [] };
+    // 後の発言が割り込んでいれば、セッション側はその発言の処理に任せる（後の印を外さない）
+    if (!current) return d;
+    if (r.kind === "quarantined") d.usable = false;
+    if (r.kind === "ok") {
+      const next = beginHumanUtterance(r.value, ctx.now());
+      if (next !== r.value) {
+        try {
           writeSession(ctx.paths, ctx.session.ref, next);
-          out.enqueue = finalized(ctx.session.ref, r.value, next);
+          d.enqueue = finalized(ctx.session.ref, r.value, next);
+        } catch (e) {
+          if (e instanceof StoreCrash) throw e;
+          // 書けなくても経路の stopTurn は外れている。発行のときにもう一度切り離す
         }
       }
-    } catch (e) {
-      if (e instanceof StoreCrash) throw e;
-      // 書けなくても経路の stopTurn は外れている。発行のときにもう一度切り離す
     }
-    return out;
-  }), { utterance: null, usable: false, enqueue: [] });
+    return d;
+  });
+  // セッションの鍵を取れなくても、経路の Stop の対象は 1 段目で外れている。セッションを確かめられないので印は出さない
+  if (out === "timeout") return { utterance: m.utterance, usable: false, stale: false, enqueue: [] };
+  return out;
 }
 
 type Issued =
@@ -296,7 +349,8 @@ async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockB
   // 1. 区切り（マスク・通信より前）
   const d = await detach(ctx, budget);
   const enqueue = d.enqueue;
-  if (text.trim() === "") return none(enqueue);
+  // 後の発言が割り込んでいれば、この発言では何も出さない（後の発言の案内・印を優先する）
+  if (d.stale || text.trim() === "") return none(enqueue);
   const caps = ctx.capabilities;
   if (!caps.userMessage || !caps.contextInjection) return none(enqueue);
   const index = ctx.mode === "index" && caps.turnEnd && caps.turnCommands;

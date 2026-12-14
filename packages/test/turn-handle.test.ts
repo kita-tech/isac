@@ -854,3 +854,98 @@ test("deadline-after-lock-wait: /context は期限内でも、保存の鍵を待
     assert.deepEqual(await env.send(stop, { ctx: { deadline: 2000 } }), { enqueue: [] }, `${mode}: 次の Stop は止めない`);
   }
 });
+
+// ---- 発言の区切り（経路の鍵だけで先に記録する） ----
+
+test("boundary-session-contended: セッションの鍵だけが混んでいても、人の発言・startup・clear は経路の Stop の対象を外し、鍵が戻った後の Stop は前の印で止めない", async () => {
+  for (const kind of ["human", "startup", "clear"] as const) {
+    const env = mkEnv({ ctx: { maxWaitMs: 30 }, ports: { random: ["aaaa0001", "bbbb0002"] } });
+    const ta = await issued(env, "前の発言");
+    const h = hold(lockFile(env.paths, "session", env.ref));
+    try {
+      assert.deepEqual(await env.send(kind === "human" ? human("次の発言") : started(kind)), { enqueue: [] }, kind);
+    } finally { h.release(); }
+    const route = readRoute(env.paths, env.ctx.routeIndex);
+    assert.ok(route.kind === "ok" && route.value.stopTurn === null, `${kind}: 経路の Stop の対象を外す`);
+    assert.equal(env.calls.context, 1, `${kind}: セッションを確かめられない発言では通信しない`);
+    assert.deepEqual(await env.send(stop), { enqueue: [] }, `${kind}: 前の印 ${ta} で止めない`);
+    assert.equal(env.state()!.turns[ta].blocked, false, kind);
+    // 前の印は消えず、次の発言で通常どおり切り離される
+    assert.equal(env.state()!.turns[ta].status, "open", kind);
+    assert.equal((await env.send(human("その次の発言"))).guidance?.mode, "index", kind);
+    assert.equal(env.state()!.latest, "bbbb0002", kind);
+  }
+});
+
+test("boundary-report-kept: セッションの鍵が混んで区切りをセッションに書けなくても、前の印の報告は失われず、次の区切りで reported として確定する", async () => {
+  const env = mkEnv({ ctx: { maxWaitMs: 30 }, ports: { random: ["aaaa0001", "bbbb0002"] } });
+  const ta = await issued(env, "前の発言");
+  let s = applyFind(env.state()!, ta, { scene: [{ id: "m1", headline: "h", review_flag: null, scenes: ["design"] }], extra: [] }, ["design"], T0).state;
+  const r = applyReport(s, ta, { use: ["m1"], skip: [], unread: "rest" }, T0);
+  assert.ok("state" in r);
+  s = r.state;
+  writeSession(env.paths, env.ref, s);
+  const h = hold(lockFile(env.paths, "session", env.ref));
+  try {
+    assert.deepEqual(await env.send(human("次の発言")), { enqueue: [] });
+  } finally { h.release(); }
+  const r1 = await env.send(stop);
+  assert.equal(r1.block, undefined, "Stop は止めない");
+  assert.deepEqual(env.state()!.turns[ta].report?.use, ["m1"], "報告は残る");
+  const r2 = await env.send(human("その次の発言"));
+  assert.deepEqual([...r1.enqueue, ...r2.enqueue], [{ sessionRef: env.ref, turn: ta }], "Stop か次の区切りで 1 回だけ確定して送信待ちに入る");
+  assert.equal(env.state()!.turns[ta].status, "reported");
+  assert.ok(env.state()!.injected.includes("m1"), "use の報告を injected に反映する");
+});
+
+test("boundary-race: 区切りを経路に記録した後、セッションの鍵を待つ間に後の発言が印を発行しても、前の処理は後の印を外さず、案内もしない", async () => {
+  for (const kind of ["human", "startup", "clear"] as const) {
+    const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002", "cccc0003"] } });
+    await issued(env, "最初の発言");
+    // 表示の履歴がある状態から始める（startup/clear が空にすることを確かめるため）
+    writeSession(env.paths, env.ref, { ...env.state()!, seen: ["m9"] });
+    let h: { release(): void } | null = hold(lockFile(env.paths, "session", env.ref));
+    let later: Sent | null = null;
+    const lock = {
+      ...env.ctx.lock,
+      // 前の処理がセッションの鍵を待つ間に、後の発言を最後まで処理する
+      sleep: async (ms: number) => {
+        if (h) {
+          h.release();
+          h = null;
+          later = await env.send(human("後の発言"));
+        }
+        await new Promise((r) => setTimeout(r, ms));
+      },
+    };
+    const r = await env.send(kind === "human" ? human("前の発言") : started(kind), { ctx: { lock } });
+    assert.ok(later !== null, `${kind}: 試験の前提（後の発言が割り込んだ）`);
+    const tb = ((later as Sent).guidance as { turn: string }).turn;
+    assert.equal(tb, "bbbb0002", kind);
+    assert.deepEqual(r, { enqueue: [] }, `${kind}: 前の処理は案内しない`);
+    const s = env.state()!;
+    assert.equal(s.latest, tb, `${kind}: 後の印を外さない`);
+    assert.deepEqual(Object.keys(s.turns).sort(), ["aaaa0001", "bbbb0002"], `${kind}: 前の処理は印を発行しない`);
+    const route = readRoute(env.paths, env.ctx.routeIndex);
+    assert.ok(route.kind === "ok" && route.value.stopTurn === tb, `${kind}: 経路の Stop の対象は後の印のまま`);
+    assert.deepEqual(await env.send(stop), { block: { turn: tb, reason: "find" }, enqueue: [] }, `${kind}: Stop は後の印で止める`);
+    assert.deepEqual(s.seen, kind === "human" ? ["m9"] : [], `${kind}: startup/clear は表示の履歴を空にする`);
+    assert.equal(env.calls.context, 2, `${kind}: 前の処理は /context を送らない`);
+  }
+});
+
+test("boundary-route-unwritable: 経路の書き込みだけが失敗しても、セッション側で前の印を外し、Stop は止めない", async () => {
+  for (const kind of ["human", "clear"] as const) {
+    const env = mkEnv();
+    const ta = await issued(env, "前の発言");
+    chmodSync(env.paths.routes, 0o500);
+    try {
+      assert.deepEqual(await env.send(kind === "human" ? human("書けない間の発言") : started(kind)), { enqueue: [] }, kind);
+    } finally { chmodSync(env.paths.routes, 0o700); }
+    const route = readRoute(env.paths, env.ctx.routeIndex);
+    assert.ok(route.kind === "ok" && route.value.stopTurn === ta, `${kind}: 試験の前提（経路は書けていない）`);
+    assert.equal(env.state()!.latest, null, `${kind}: セッション側で外す`);
+    assert.deepEqual(await env.send(stop), { enqueue: [] }, kind);
+    assert.equal(env.state()!.turns[ta].blocked, false, kind);
+  }
+});
