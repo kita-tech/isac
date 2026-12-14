@@ -50,6 +50,13 @@
 | 4 team の照らし直しと HTTP の位置 | 鍵の中の `binding()` はローカルの照合に限る。team の read は、鍵を放した状態で `/me` を呼び、取り直した後に、その結果とローカルの状態を照らす。`report`・`none` は HTTP 0 回のまま（Task 4） |
 | 補足 | 単発の `read` は今の形のままにし、`session_id` を返すのはターン付き用の `readTurn` だけにする。塩を初回に同時に作っても全プロセスが同じ値を使う。試験用の子プロセスは、取得の通知が来なくても PID で止めて回収できる |
 
+## 計画の承認（Astra、b023a3c）で足した確認
+
+印の発行の途中で異常終了し、経路の最後の保存が終わっていない印では、Stop が止まらないようにする（Astra の `check-issue.mjs` で、セッションを保存した直後の異常終了と、経路だけに書けない場合に、今の照合が通ってしまうことを再現）。
+- 経路に `stopTurn`（Stop の対象にしてよい印）を持たせる。人の発言・startup・clear で `utterance` を替えるときに null にし、発行の最後の経路の保存で印を入れる。compact・resume では前の値を残す。
+- Stop は、経路・本人・`utterance` に加えて、`stopTurn` と `latest` が一致するときだけ扱う。明示的な遅延の報告（`report`）にはこの条件を使わない。
+- Task 1・6・7 に試験を入れる。保存がすべて終わった後のホストの画面表示は、3B では確かめない。
+
 ## Global Constraints
 
 - **変えないもの**: 既存の Hook（`.claude/hooks/`）、`bin/isac`・`bin/isac-memory-report`、Memory Service の REST と DB、legacy の再生の基準データ（`tests/replay/golden/`）。単発の `find/read/save` の出力の形も変えない。
@@ -144,7 +151,7 @@
     latest: string | null; displayGen: number; seen: string[]; injected: string[];
     turns: Record<string, TurnRecord>; updatedAt: string;
   };
-  type RouteState = { v: 1; utterance: string; sessionRef: string | null; updatedAt: string };
+  type RouteState = { v: 1; utterance: string; sessionRef: string | null; stopTurn: string | null; updatedAt: string };
   type PrincipalTurns = { v: 1; reserved: Record<string /* turn */, { sessionRef: string; at: string }> };
   ```
 - Produces `transition.ts`。どれも状態を書き換えず、新しい値を返す。
@@ -156,7 +163,7 @@
   - `applyReport(s, turn, r: Omit<TurnReport,"at">, now): { state } | { error: "UNKNOWN_ID" | "OVERLAP" | "UNCOVERED" | "CLOSED" | "NOT_SEARCHED" }`
   - `applyNone(s, turn, now): { state; recorded: boolean; reportRequired: boolean } | { error: "CLOSED" }`
   - `commitShown(s, turn, ids: string[], gen: number): SessionState`。`gen` が `s.displayGen` と違えば何もしない。
-  - `onStop(s, a: { canBlock: boolean; turnCommands: boolean; utteranceOk: boolean }, now): { state; block?: { turn: string; reason: "find" | "report" } }`
+  - `onStop(s, a: { canBlock: boolean; turnCommands: boolean; utteranceOk: boolean; routeStopTurn: string | null }, now)`。`routeStopTurn !== s.latest` なら何もしない（状態も変えない）。戻り値は `{ state; block?: { turn: string; reason: "find" | "report" } }`。
   - `sweep(s, now): { state; interrupted: number; expired: number }`
   - `reserveTurn(p: PrincipalTurns, turn, sessionRef, now): PrincipalTurns`
   - `pruneReservation(p: PrincipalTurns, turn: string, owner: { ref: string; state: "absent" | "unreadable" | { turns: ReadonlySet<string> } }): PrincipalTurns`。1 つの予約について、次のときだけ外す: 予約の持ち主が `owner.ref` のまま、かつ持ち主のセッションが無い（`absent`）か、そのセッションにその印が無い。`unreadable`（隔離・読み書きの失敗）なら外さない。予約の時刻では外さない（印の期限はセッション側の `sweep` が決め、その後にこの関数が外す）。
@@ -181,6 +188,7 @@
     - 検索前 → `"find"`。
     - `canBlock:false` または `turnCommands:false` → `missing`。
     - `utteranceOk:false` → 何もしない。
+  - `stop-requires-route-final`: `latest` があっても `routeStopTurn` が null・別の印 → block も確定も無く、状態は同じオブジェクト。`routeStopTurn === latest` なら `stop-once` と同じ動き。遅延の `applyReport` は `routeStopTurn` に関係なく受け付ける。
   - `start-reasons`: 未報告・報告済み・停止済みの印ごとに、startup / clear / compact / resume の後の `latest`・`blocked`・`seen`・`injected` が遷移表どおり。
   - `late-report-24h`: 切り離した印に報告し、最後の更新から 24 時間ちょうどの `sweep` では open、24 時間 + 1 ms では reported（停止済みなら forced）。
   - `injected-generation`: 遅れて確定した use / skip が `injected` に入るのは resume の後だけ。compact・startup・clear の後は入らない。
@@ -449,18 +457,18 @@
   function handle(ctx: HandleContext, ports: HandlePorts, event: EventV1): Promise<Effect>;
   ```
 - `Todo`・`ContextItem`・`Capabilities`・`EventV1`・`Effect` は IF-02 の型をそのまま `model.ts` に置く。
-- 経路の `utterance` は、人の発言・startup・clear のたびに、本人の照合より前に新しい値に替える。
+- 経路の `utterance` は、人の発言・startup・clear のたびに、本人の照合より前に新しい値に替え、同時に `stopTurn` を null にする。compact・resume では `stopTurn` を変えない。
 - 印の発行の順序（通信をすべて終えてから、一続きの排他で行う）:
   1. 経路 → 本人 → 対象のセッションの順で鍵を取る（どれかが取れなければ、取った鍵をすべて放してやり直すか、時間切れ）。
   2. 鍵を持ったまま、経路の `utterance` がこの発言のものか、セッションの照合値と本人が変わっていないかを照らす。合わなければ何も書かずに放し、印を案内しない。
   3. 本人の予約の索引を読み、同じ本人のどのセッションの印とも重ならない印を `pickTurn` で選ぶ。
-  4. 予約を保存 → セッションに印と `latest` を保存 → 経路を保存、の順で書く。
+  4. 予約を保存 → セッションに印と `latest` を保存 → 経路を保存（`stopTurn` にこの印を入れる）、の順で書く。
   5. 逆順に鍵を放してから案内する。
 
   予約の保存の後で異常終了したときは、予約だけが残る。予約の掃除（巡回の一部）が、その本人と持ち主のセッションの鍵の下で `pruneReservation` を当てて外す。
 - 本人の予約の索引が隔離された（壊れていた）ときは、その本人の発行を止め、印を案内しない（空の索引から発行し直さない）。手元に残るセッションの状態から索引を作り直す手順は 3B では作らず、3F に引き継ぐ。
 - /context の応答が戻った後、発行の手順 2 の照合で `utterance` が別の発言に替わっていたら、案内・`latest`・表示の履歴を更新しない。
-- Stop は `utterance` が一致する `latest` だけを扱う。
+- Stop は `utterance` が一致し、経路の `stopTurn` が `latest` と同じときだけ扱う。
 
 - [ ] **Step 1: 失敗する試験を書く**
   - B5〜B9 の表（events.md「発言時の案内」）の各行を 1 試験にする: `unwritable-todos`、`index-405`、`summary-405`、`index-401`、`summary-403`、`identity-unknown`、`index-review`、`index-review-empty`、`index-review-unknown`、`status-*`。それぞれ guidance・`block`・印の有無・ports の呼び出し回数を確かめる。
@@ -504,7 +512,9 @@
   - `issue-prune-race`: 本物の状態と排他で、次の順序を試験用の差し込み口で止めて並べる。
     - A が予約を保存した直後に止める → その間に予約の掃除と、セッション B の発行（乱数は同じ 8 桁）を流す → A を進める。同じ印が 2 つのセッションに残らない（A は鍵を持ったままなので、掃除と B は待つか時間切れになる）。
     - A が予約だけを保存した時点で異常終了する（子プロセスを SIGKILL）→ 次の掃除で予約が外れる。
-    - A がセッションまで保存した直後に異常終了する → 予約は残る（印がセッションにあるため）。
+    - A がセッションまで保存した直後に異常終了する → 予約は残る（印がセッションにあるため）。続けて新しいプロセスで Stop を呼ぶ → block 0 回、Stop による確定も送信待ちの追加も 0 件。
+    - 経路の最後の保存だけが失敗する（`issueWrite` の差し込み）→ 同じく、予約は残り、Stop は block 0 回・確定 0 件・送信待ち 0 件。
+    - 正常に発行した印では、新しいプロセスの Stop が従来どおり 1 回止める。
     - 持ち主のセッションが読めない → 予約は保留される。
   - `stop-concurrent`: 同じ一時領域の同じセッションに、Stop を 2 つ（別の非同期処理として、本物の排他で）同時に流す → block は合わせて 1 回以下。確定は 1 回、送信待ちへの登録も 1 回。
   - `replay-find-locked-chain`: 3A の `failures` の `find-locked → stop-locked → before-unwritable → find-before-unwritable → report-before-unwritable → stop-before-unwritable` を IF-02 のイベントに直した列。
