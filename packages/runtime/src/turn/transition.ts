@@ -167,7 +167,8 @@ export function applyFind(
     }
     const merged = [...(matched[hit.id] ?? [])];
     for (const m of add) if (!merged.includes(m)) merged.push(m);
-    matched[hit.id] = merged.length > 1 ? merged.filter((m) => m !== "extra") : merged;
+    // 通常の場面（none・extra 以外）に一致したときだけ extra を除く（events.md の matched の規則）
+    matched[hit.id] = merged.some((m) => m !== "extra" && m !== "none") ? merged.filter((m) => m !== "extra") : merged;
     if (!candidates.includes(hit.id)) candidates.push(hit.id);
   }
 

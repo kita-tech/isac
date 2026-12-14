@@ -173,6 +173,10 @@ test("matched-scenes", () => {
   assert.deepEqual(r2.state.turns.aaaaaaaa.scenes, ["build", "review"]);
   const r3 = applyFind(r2.state, "aaaaaaaa", { scene: [hit("a", ["test"])], extra: [] }, ["test"], T0 + 3);
   assert.deepEqual(r3.state.turns.aaaaaaaa.matched.a, ["build", "test"]);
+
+  // 場面のない項目が extra でも当たったときは、none と extra を両方残す（通常の場面ではないため）
+  const r4 = applyFind(r3.state, "aaaaaaaa", { scene: [], extra: [hit("n", [])] }, ["build"], T0 + 4);
+  assert.deepEqual(r4.state.turns.aaaaaaaa.matched.n, ["none", "extra"]);
 });
 
 test("retry-after-report", () => {
