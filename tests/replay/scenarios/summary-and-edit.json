@@ -120,7 +120,7 @@
     "session_id": "s1",
     "tool_name": "Edit",
     "tool_input": {
-     "file_path": "$SB_PROJECT/src/settings.py"
+     "file_path": "$FIXED_PROJECT/src/settings.py"
     },
     "cwd": "$SB_PROJECT"
    }
@@ -132,7 +132,7 @@
     "session_id": "s1",
     "tool_name": "Write",
     "tool_input": {
-     "file_path": "$SB_PROJECT/docs/設定 の {説明}.md"
+     "file_path": "$FIXED_PROJECT/docs/設定 の {説明}.md"
     },
     "cwd": "$SB_PROJECT"
    }
@@ -144,7 +144,7 @@
     "session_id": "s1",
     "tool_name": "Read",
     "tool_input": {
-     "file_path": "$SB_PROJECT/src/settings.py"
+     "file_path": "$FIXED_PROJECT/src/settings.py"
     },
     "cwd": "$SB_PROJECT"
    }
@@ -186,7 +186,7 @@
     "session_id": "s1",
     "tool_name": "Edit",
     "tool_input": {
-     "file_path": "$SB_PROJECT/src/settings.py"
+     "file_path": "$FIXED_PROJECT/src/settings.py"
     },
     "cwd": "$SB_PROJECT"
    },
@@ -201,7 +201,7 @@
     "session_id": "s1",
     "tool_name": "Write",
     "tool_input": {
-     "file_path": "$SB_PROJECT/docs/設定 の {説明}.md"
+     "file_path": "$FIXED_PROJECT/docs/設定 の {説明}.md"
     },
     "cwd": "$SB_PROJECT"
    },
@@ -216,7 +216,7 @@
     "session_id": "s1",
     "tool_name": "Read",
     "tool_input": {
-     "file_path": "$SB_PROJECT/src/settings.py"
+     "file_path": "$FIXED_PROJECT/src/settings.py"
     },
     "cwd": "$SB_PROJECT"
    },
@@ -295,7 +295,7 @@
     "session_id": "s1",
     "tool_name": "Edit",
     "tool_input": {
-     "file_path": "$SB_PROJECT/src/settings.py"
+     "file_path": "$FIXED_PROJECT/src/settings.py"
     },
     "cwd": "$SB_PROJECT"
    },

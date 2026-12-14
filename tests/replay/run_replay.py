@@ -10,6 +10,9 @@ root（実効 UID 0）では再生せずに 2（書き込み不能の場面が�
 
 台本の形と手順の書き方は docs/superpowers/plans/2026-12-14-agent-runtime-p03a.md の Task 2。ここで足したもの:
   - 文字列の中の $SB_ROOT・$SB_HOME・$SB_GLOBAL・$SB_PROJECT・$STUB_URL を砂場の実際の値にする（$TURN・$TURN_PREV と同じ所に当てる）。
+  - $FIXED_PROJECT は、砂場に関係しない固定の場所（FIXED_PROJECT。ファイルは作らない）。Edit / Write の file_path に使う。
+    post-edit.sh は親を含むパス全体でカテゴリを決めるので、砂場の下のパスでは一時領域の名前（TMPDIR の末尾が review・
+    pytest の test_… など）で分類が変わる。基準データでは <FIXED_PROJECT> に置き換える。
   - files の op に git_init（その場所に、決まった日時・名前の空のコミットを 1 つ持つ Git のリポジトリを作る。リモートは無い）。
     path の前置きに root:（砂場の根）も使える。chmod の mode は 8 進の文字列。
 """
@@ -46,6 +49,8 @@ GOLDEN_DIR = REPO / "tests" / "replay" / "golden"
 LAYOUTS = ("direct", "linked")
 TIMING_RUNS = 5
 TIMING_LIMIT_MS = 5000
+# Edit / Write の file_path の固定の場所（post-edit.sh の分類の語を含まない。試験が確かめる）
+FIXED_PROJECT = "/replay-fixed/project"
 
 # git_init が作るコミットを毎回同じにする（ハッシュが基準データに出るため）
 _GIT_ENV = {
@@ -62,7 +67,7 @@ def scenario_layouts(scenario: dict) -> list[str]:
 
 def _placeholders(sb: Sandbox) -> dict[str, str]:
     return {"$SB_ROOT": str(sb.root), "$SB_HOME": str(sb.home), "$SB_GLOBAL": str(sb.global_dir),
-            "$SB_PROJECT": str(sb.project), "$STUB_URL": sb.stub_url}
+            "$SB_PROJECT": str(sb.project), "$STUB_URL": sb.stub_url, "$FIXED_PROJECT": FIXED_PROJECT}
 
 
 def _expand(value: Any, turns: list[str], sb: Sandbox) -> Any:
@@ -194,7 +199,8 @@ def _run_raw(path: Path, layout: str, root: Path) -> tuple[list[dict], list[tupl
                 except OSError:
                     pass
     roots = {"<ROOT>": str(sb.root), "<HOME>": str(sb.home), "<GLOBAL>": str(sb.global_dir),
-             "<PROJECT>": str(sb.project), "<BIN>": str(sb.bin_dir), "<REPO>": str(REPO)}
+             "<PROJECT>": str(sb.project), "<BIN>": str(sb.bin_dir), "<REPO>": str(REPO),
+             "<FIXED_PROJECT>": FIXED_PROJECT}
     return out, timing, roots, collect_turns(raw)
 
 

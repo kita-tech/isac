@@ -837,3 +837,56 @@ def test_hooks_sh_runs_replay_check():
     tail = sh[sh.index("run_replay.py"):]
     assert "テスト結果" in tail, "再生試験は集計の前に流す"
     assert "SKIP" not in sh[sh.index("# 再生試験"):sh.index("テスト結果")]
+
+
+# ---------------------------------------------------------------------------
+# ファイル分類が一時領域の名前に左右されない（Astra の追試。TMPDIR の末尾が review だと backend が ui に変わった）
+# ---------------------------------------------------------------------------
+
+# post-edit.sh が親を含むパス全体（dirname）で分類に使う語（.claude/hooks/post-edit.sh の case と同じ並び）
+_CATEGORY_WORDS = ("test", "spec", "doc", "component", "ui", "view", "pages", "api", "routes", "endpoint", "handlers",
+                   "infra", "deploy", "ci", "cd", ".github", "db", "database", "migration", "models", "schema", "auth",
+                   "security", "permission")
+
+
+def _file_paths(value):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k == "file_path" and isinstance(v, str):
+                yield v
+            else:
+                yield from _file_paths(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _file_paths(v)
+
+
+def test_scenario_file_paths_do_not_depend_on_sandbox():
+    """台本の Edit / Write の file_path は砂場（一時領域）の下ではなく、分類の語を含まない固定の場所に置く。"""
+    m = _rr()
+    fixed = m.FIXED_PROJECT
+    assert fixed.startswith("/") and not any(w in fixed.lower() for w in _CATEGORY_WORDS), fixed
+    seen = 0
+    for p in sorted(SC.glob("*.json")):
+        for fp in _file_paths(json.loads(p.read_text(encoding="utf-8"))):
+            seen += 1
+            assert fp.startswith("$FIXED_PROJECT/"), (p.name, fp)
+            assert "$SB_" not in fp, (p.name, fp)
+    assert seen > 0
+
+
+@pytest.mark.parametrize("suffix", ["review", "tests-api-docs-db"])
+def test_check_independent_of_tmpdir_name(tmp_path, suffix):
+    """分類の語を含む TMPDIR でも、Edit / Write の場面の --check が基準データと一致する（分類の比較は残す）。"""
+    tmpdir = tmp_path / suffix
+    tmpdir.mkdir()
+    env = {"HOME": str(tmp_path / "home"), "TMPDIR": str(tmpdir), "LANG": "C.UTF-8",
+           "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONDONTWRITEBYTECODE": "1"}
+    (tmp_path / "home").mkdir()
+    p = subprocess.run([sys.executable, str(REPO / "tests" / "replay" / "run_replay.py"), "--check",
+                        "--scenario", "summary-and-edit"], capture_output=True, text=True, env=env, timeout=300,
+                       cwd=REPO)
+    assert p.returncode == 0, p.stdout + p.stderr
+    golden = json.loads((GOLDEN / "summary-and-edit.direct.json").read_text(encoding="utf-8"))
+    cats = [h["body"]["category"] for s in golden for h in s["http"] if h["path"] == "/store"]
+    assert cats == ["backend", "docs"]

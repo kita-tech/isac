@@ -33,9 +33,9 @@
      "importance": 0.3,
      "metadata": {
       "action": "edit",
-      "directory": "<PROJECT>/src",
+      "directory": "<FIXED_PROJECT>/src",
       "extension": "py",
-      "file": "<PROJECT>/src/settings.py",
+      "file": "<FIXED_PROJECT>/src/settings.py",
       "filename": "settings.py",
       "team_id": "",
       "user": "unknown"
@@ -101,9 +101,9 @@
      "importance": 0.3,
      "metadata": {
       "action": "edit",
-      "directory": "<PROJECT>/docs",
+      "directory": "<FIXED_PROJECT>/docs",
       "extension": "md",
-      "file": "<PROJECT>/docs/設定 の {説明}.md",
+      "file": "<FIXED_PROJECT>/docs/設定 の {説明}.md",
       "filename": "設定 の {説明}.md",
       "team_id": "",
       "user": "unknown"

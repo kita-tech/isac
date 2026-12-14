@@ -123,7 +123,7 @@ Hook を TypeScript に移す（Phase 3）前に、今の動作を固めてお�
 
 - 毎回、一時 HOME・一時の `ISAC_GLOBAL_DIR`・一時のプロジェクトを作る。環境変数は引き継がず、本人の `~/.isac`・`~/.claude`・`~/.local/bin` を読まない
 - 配置は 2 通り。`direct` はリポジトリの `.claude/hooks/` をそのまま、`linked` は `isac init` と同じく `*.sh` だけをプロジェクトにリンクする
-- 印・時刻・ポート・絶対パスは記号（`<TURN1>`・`<TIME>`・`<STUB>`・`<PROJECT>` など）に置き換える。時間は基準データに入れない
+- 印・時刻・ポート・絶対パスは記号（`<TURN1>`・`<TIME>`・`<STUB>`・`<PROJECT>` など）に置き換える。時間は基準データに入れない。Edit / Write の `file_path` は砂場の下ではなく、分類の語を含まない固定の場所（`$FIXED_PROJECT`、基準データでは `<FIXED_PROJECT>`。ファイルは作らない）に置く（`post-edit.sh` は親を含むパス全体でカテゴリを決めるので、一時領域の名前で分類が変わるため）
 - 基準データは、出力・HTTP の順と中身・終了値・`state/` の中身・裏で起こした子処理（起動はしないで記録だけ）を手順（`step_id`）ごとに持つ
 - `tests/replay/expectations.json` は、各手順の各項目を v1 でも同じ値が要る（`exact`）・同じ意味を確かめる（`semantic`）・意図して変える（`intended`）に分けた一覧。`test_replay_harness.py` が、基準データのすべての手順が分けてあることと、文書の表と一致することを確かめる
 

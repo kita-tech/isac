@@ -23,6 +23,7 @@
 - 一時 HOME・一時の `ISAC_GLOBAL_DIR`・一時のプロジェクト（`replay`）を毎回作る。環境変数は引き継がない。接続先はループバックのスタブだけで、鍵は使わない。git の利用者情報も試験用に固定する。
 - 登録は [bin/isac](../../../../bin/isac) の `isac_hooks_json` と [リポジトリの設定](../../../../.claude/settings.json) から採り、両者が食い違えば止まる。手順ごとに、その時点で登録に合う Hook をすべて登録の順に動かす。
 - 印・時刻・ポート・絶対パスは記号（`<TURN1>`・`<TIME>`・`<STUB>`・`<PROJECT>` など）に置き換える。同じ印が別の記号になる・別の印が同じ記号になるときは止まる。時間は基準データに入れない。
+- Edit / Write の `file_path` は、砂場の下ではなく固定の場所（`$FIXED_PROJECT`、基準データでは `<FIXED_PROJECT>`）にする。`post-edit.sh` は親を含むパス全体でカテゴリを決めるので、砂場の下だと一時領域の名前（TMPDIR の末尾が `review` など）で `backend` が `ui` に変わった（Astra の追試）。分類の語を含む TMPDIR でも `--check` が通ることを試験が確かめる。
 - 配置は 2 通り。direct はリポジトリの `.claude/hooks/` をそのまま置き、linked は `isac init` と同じく `*.sh` だけをプロジェクトにリンクする。
 
 ## 2. 流した試験
