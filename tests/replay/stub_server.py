@@ -134,10 +134,8 @@ class StubServer:
             if route.get("echo_turns") in ("accepted", "rejected") and isinstance(body, dict):
                 turns = [t.get("turn") for t in body.get("turns", []) if isinstance(t, dict)]
                 response = {"results": [{"turn": t, "result": route["echo_turns"]} for t in turns]}
-            delay = route.get("delay_ms")
-            if delay:
-                time.sleep(float(delay) / 1000)
 
+        # 届いたときに記録する（delay_ms で待たせている間に呼び手が諦めても、その手順の要求として残るように）
         record = {"method": method, "path": parts.path, "query": query, "body": body,
                   "status": 0 if close else status, "response": None if close else response}
         with self._lock:
@@ -146,6 +144,9 @@ class StubServer:
                 with self._log_path.open("a", encoding="utf-8") as f:
                     f.write(json.dumps({"method": method, "path": parts.path, "status": record["status"]},
                                        ensure_ascii=False) + "\n")
+        delay = route.get("delay_ms") if route is not None else None
+        if delay:
+            time.sleep(float(delay) / 1000)
         if close:
             h.close_connection = True
             try:
@@ -153,13 +154,18 @@ class StubServer:
             except OSError:
                 pass
             return
-        data = response.encode("utf-8") if isinstance(response, str) else json.dumps(response, ensure_ascii=False).encode("utf-8")
-        h.send_response(status)
-        h.send_header("Content-Type", "text/plain; charset=utf-8" if isinstance(response, str) else "application/json")
-        h.send_header("Content-Length", str(len(data)))
-        h.end_headers()
-        if method != "HEAD":
-            h.wfile.write(data)
+        # 本物（Hono の c.json）と同じ詰めた JSON で返す（bin/isac は "total_memories":[0-9]* のように詰めた形を grep する）
+        data = response.encode("utf-8") if isinstance(response, str) else \
+            json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        try:
+            h.send_response(status)
+            h.send_header("Content-Type", "text/plain; charset=utf-8" if isinstance(response, str) else "application/json")
+            h.send_header("Content-Length", str(len(data)))
+            h.end_headers()
+            if method != "HEAD":
+                h.wfile.write(data)
+        except OSError:  # 呼び手が待ちきれずに切った（delay_ms の試験）
+            pass
 
     @staticmethod
     def _read_body(h: BaseHTTPRequestHandler) -> bytes:

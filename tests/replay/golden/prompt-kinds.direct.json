@@ -1,0 +1,279 @@
+[
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "record_access": false,
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n",
+   "memory-report/sessions/s1": "<TURN1>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN1>.rejected": ""
+  },
+  "stderr": "",
+  "stdout": "\n## 📇 記憶（この発言の印: <TURN1>）\n```\n場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない\n```\nisac-memory-report find --turn <TURN1> --scene <場面,…> '<これからする作業を 1〜2 行で>'\n（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n",
+  "step_id": "human"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n",
+   "memory-report/sessions/s1": "<TURN1>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN1>.rejected": ""
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "notification"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "exclude_ids": [
+      "todo-1"
+     ],
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "record_access": false,
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\ntodo-1\n",
+   "memory-report/sessions/s1": "<TURN2>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": ""
+  },
+  "stderr": "",
+  "stdout": "\n## 📇 記憶（この発言の印: <TURN2>）\n```\n場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない\n```\nisac-memory-report find --turn <TURN2> --scene <場面,…> '<これからする作業を 1〜2 行で>'\n（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n",
+  "step_id": "human-2"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\ntodo-1\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": ""
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "empty"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\ntodo-1\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": ""
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "status"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "exclude_ids": [
+      "todo-1"
+     ],
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\ntodo-1\ndec-1\ntodo-1\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": ""
+  },
+  "stderr": "\n[ISAC Memory: project=replay (local), 42 tokens]\n",
+  "stdout": "\n## 📋 プロジェクト決定事項\n- [0.9] 設定の優先順位 (id: dec-1) ⚠️要確認: 1 年たった\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n\n（(id: …) を添えた記憶は一部だけを見せている。同じセッションでは二度と注入しないので、全文が要るときは isac-curl \"http://<STUB>/memory/{id}\" で読む）\n\n（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）\n",
+  "step_id": "summary-1"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "exclude_ids": [
+      "todo-1",
+      "dec-1"
+     ],
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\ntodo-1\ndec-1\ntodo-1\ndec-1\ntodo-1\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": ""
+  },
+  "stderr": "\n[ISAC Memory: project=replay (local), 42 tokens]\n",
+  "stdout": "\n## 📋 プロジェクト決定事項\n- [0.9] 設定の優先順位 (id: dec-1) ⚠️要確認: 1 年たった\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n\n（(id: …) を添えた記憶は一部だけを見せている。同じセッションでは二度と注入しないので、全文が要るときは isac-curl \"http://<STUB>/memory/{id}\" で読む）\n\n（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）\n",
+  "step_id": "summary-2"
+ }
+]

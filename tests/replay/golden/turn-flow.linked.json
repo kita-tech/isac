@@ -1,0 +1,1014 @@
+[
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "record_access": false,
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n",
+   "memory-report/sessions/s1": "<TURN1>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n"
+  },
+  "stderr": "",
+  "stdout": "\n## 📇 記憶（この発言の印: <TURN1>）\n```\n場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない\n```\nisac-memory-report find --turn <TURN1> --scene <場面,…> '<これからする作業を 1〜2 行で>'\n（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n",
+  "step_id": "prompt-1"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": {
+     "query": "設定の 優先順位 と {波括弧} を 確かめる",
+     "scenes": [
+      "build"
+     ],
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay/find",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "cli",
+  "name": "isac-memory-report",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n",
+   "memory-report/sessions/s1": "<TURN1>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "## 📇 記憶の見出し\n- 設定の優先順位の決まり。設定を読む処理を書くときに要る (id: 3f9a1c2e)\n- 波括弧の扱い。テンプレートを直すときに要る (id: mem-b2) ⚠️要確認\n\n今の作業のやり方や判断が変わりそうな記憶は全文を見る: isac-curl \"http://<STUB>/memory/<ID>?turn=<TURN1>\"（複数なら URL を並べて 1 回で）\nどれを読んだかを報告する: isac-memory-report --turn <TURN1> use <ID>… skip <ID>… unread rest\n（use=全文を読んで使う・skip=全文を読んだが使わない・unread rest=残りは見出しだけで外した）\n（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）\n",
+  "step_id": "find-hits"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/memory/3f9a1c2e",
+    "query": {
+     "turn": "<TURN1>"
+    },
+    "status": 200
+   }
+  ],
+  "kind": "cli",
+  "name": "isac-curl",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n",
+   "memory-report/sessions/s1": "<TURN1>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "{\"id\":\"3f9a1c2e\",\"content\":\"設定は .isac.secrets.yaml が環境変数より優先\",\"headline\":\"設定の優先順位の決まり\"}",
+  "step_id": "read"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "cli",
+  "name": "isac-memory-report",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n",
+   "memory-report/sessions/s1": "<TURN1>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "ok\n",
+  "step_id": "report-1"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-stop-memory-report.sh",
+  "spawn_timeout": false,
+  "spawns": [
+   [
+    "bash",
+    "<PROJECT>/.claude/hooks/memory-report-send.sh"
+   ]
+  ],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "stop-1"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh stop",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "stop-1"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": {
+     "turns": [
+      {
+       "items": [
+        {
+         "memory_id": "3f9a1c2e",
+         "outcome": "used"
+        }
+       ],
+       "matched": [
+        {
+         "memory_id": "3f9a1c2e",
+         "scenes": [
+          "build"
+         ]
+        },
+        {
+         "memory_id": "mem-b2",
+         "scenes": [
+          "build"
+         ]
+        }
+       ],
+       "project_id": "replay",
+       "scenes": [
+        "build"
+       ],
+       "session_id": "s1",
+       "shown_at": "<TIME>",
+       "status": "reported",
+       "turn": "<TURN1>"
+      }
+     ]
+    },
+    "method": "POST",
+    "path": "/usage/report",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "send",
+  "name": "memory-report-send.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "send-accepted"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "exclude_ids": [
+      "3f9a1c2e",
+      "todo-1"
+     ],
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "record_access": false,
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\n",
+   "memory-report/sessions/s1": "<TURN2>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "\n## 📇 記憶（この発言の印: <TURN2>）\n```\n場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない\n```\nisac-memory-report find --turn <TURN2> --scene <場面,…> '<これからする作業を 1〜2 行で>'\n（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n",
+  "step_id": "prompt-2"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-stop-memory-report.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\n",
+   "memory-report/sessions/s1": "<TURN2>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "{\"decision\":\"block\",\"reason\":\"この発言では、記憶の見出しをまだ出していません（印 <TURN2>）。この発言の作業の場面を選んで次のように呼び、出た見出しのうちどれを読んだかを報告してから終えてください:\\nisac-memory-report find --turn <TURN2> --scene <場面,…> '<これからする作業を 1〜2 行で>'\\n（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）\"}\n",
+  "step_id": "stop-2a"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh stop",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\n",
+   "memory-report/sessions/s1": "<TURN2>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "stop-2a"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-stop-memory-report.sh",
+  "spawn_timeout": false,
+  "spawns": [
+   [
+    "bash",
+    "<PROJECT>/.claude/hooks/memory-report-send.sh"
+   ]
+  ],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "stop-2b"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh stop",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "stop-2b"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "exclude_ids": [
+      "todo-1",
+      "3f9a1c2e"
+     ],
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "record_access": false,
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "memory-report/sessions/s1": "<TURN3>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "\n## 📇 記憶（この発言の印: <TURN3>）\n```\n場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない\n```\nisac-memory-report find --turn <TURN3> --scene <場面,…> '<これからする作業を 1〜2 行で>'\n（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n",
+  "step_id": "prompt-3"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "cli",
+  "name": "isac-memory-report",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "memory-report/sessions/s1": "<TURN3>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "場面なし。報告は要らない。このまま進めてよい\n",
+  "step_id": "find-none"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-stop-memory-report.sh",
+  "spawn_timeout": false,
+  "spawns": [
+   [
+    "bash",
+    "<PROJECT>/.claude/hooks/memory-report-send.sh"
+   ]
+  ],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "stop-3"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh stop",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "stop-3"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": {
+     "turns": [
+      {
+       "items": [],
+       "matched": [],
+       "project_id": "replay",
+       "scenes": [],
+       "session_id": "s1",
+       "shown_at": "<TIME>",
+       "status": "reported",
+       "turn": "<TURN3>"
+      },
+      {
+       "items": [],
+       "matched": [],
+       "project_id": "replay",
+       "scenes": [],
+       "session_id": "s1",
+       "shown_at": "<TIME>",
+       "status": "missing",
+       "turn": "<TURN2>"
+      }
+     ]
+    },
+    "method": "POST",
+    "path": "/usage/report",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "send",
+  "name": "memory-report-send.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": "",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.rejected": "",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "send-rejected"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "record_access": false,
+     "session_id": "s2"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "context-injected/s2": "todo-1\n",
+   "memory-report/sessions/s2": "<TURN4>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": "",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.rejected": "",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN4>.json": "{\"turn\":\"<TURN4>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "\n## 📇 記憶（この発言の印: <TURN4>）\n```\n場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない\n```\nisac-memory-report find --turn <TURN4> --scene <場面,…> '<これからする作業を 1〜2 行で>'\n（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n",
+  "step_id": "prompt-4"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": {
+     "query": "設定の 優先順位 と {波括弧} を 確かめる",
+     "scenes": [
+      "build"
+     ],
+     "session_id": "s2"
+    },
+    "method": "POST",
+    "path": "/context/replay/find",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "cli",
+  "name": "isac-memory-report",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "context-injected/s2": "todo-1\n",
+   "memory-report/sessions/s2": "<TURN4>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": "",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.rejected": "",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN4>.json": "{\"turn\":\"<TURN4>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN4>.report.json": "{\"turn\":\"<TURN4>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "関係する記憶なし。報告は要らない。このまま進めてよい\n",
+  "step_id": "find-1"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": {
+     "query": "設定の 優先順位 と {波括弧} を 確かめる",
+     "scenes": [
+      "build"
+     ],
+     "session_id": "s2"
+    },
+    "method": "POST",
+    "path": "/context/replay/find",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "cli",
+  "name": "isac-memory-report",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "context-injected/s2": "todo-1\n",
+   "memory-report/sessions/s2": "<TURN4>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": "",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.rejected": "",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN4>.json": "{\"turn\":\"<TURN4>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n",
+   "memory-seen/s2": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "## 📇 記憶の見出し\n- 設定の優先順位の決まり。設定を読む処理を書くときに要る (id: 3f9a1c2e)\n- 波括弧の扱い。テンプレートを直すときに要る (id: mem-b2) ⚠️要確認\n\n今の作業のやり方や判断が変わりそうな記憶は全文を見る: isac-curl \"http://<STUB>/memory/<ID>?turn=<TURN4>\"（複数なら URL を並べて 1 回で）\nどれを読んだかを報告する: isac-memory-report --turn <TURN4> use <ID>… skip <ID>… unread rest\n（use=全文を読んで使う・skip=全文を読んだが使わない・unread rest=残りは見出しだけで外した）\n（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）\n",
+  "step_id": "find-2"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "cli",
+  "name": "isac-memory-report",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "context-injected/s2": "todo-1\n",
+   "memory-report/sessions/s2": "<TURN4>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": "",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.rejected": "",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN4>.json": "{\"turn\":\"<TURN4>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN4>.report.json": "{\"turn\":\"<TURN4>\",\"status\":\"reported\",\"use\":[\"mem-b2\"],\"skip\":[],\"unread\":[\"3f9a1c2e\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n",
+   "memory-seen/s2": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "ok\n",
+  "step_id": "report-late"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "exclude_ids": [
+      "mem-b2",
+      "todo-1"
+     ],
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "record_access": false,
+     "session_id": "s2"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "context-injected/s2": "todo-1\nmem-b2\ntodo-1\n",
+   "memory-report/sessions/s2": "<TURN5>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": "",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.rejected": "",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN4>.done": "",
+   "memory-report/turns/<TURN4>.json": "{\"turn\":\"<TURN4>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN4>.report.json": "{\"turn\":\"<TURN4>\",\"status\":\"reported\",\"use\":[\"mem-b2\"],\"skip\":[],\"unread\":[\"3f9a1c2e\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN5>.json": "{\"turn\":\"<TURN5>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n",
+   "memory-seen/s2": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "\n## 📇 記憶（この発言の印: <TURN5>）\n```\n場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない\n```\nisac-memory-report find --turn <TURN5> --scene <場面,…> '<これからする作業を 1〜2 行で>'\n（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n",
+  "step_id": "prompt-5"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": {
+     "turns": [
+      {
+       "items": [
+        {
+         "memory_id": "mem-b2",
+         "outcome": "used"
+        }
+       ],
+       "matched": [
+        {
+         "memory_id": "3f9a1c2e",
+         "scenes": [
+          "build"
+         ]
+        },
+        {
+         "memory_id": "mem-b2",
+         "scenes": [
+          "build"
+         ]
+        }
+       ],
+       "project_id": "replay",
+       "scenes": [
+        "build"
+       ],
+       "session_id": "s2",
+       "shown_at": "<TIME>",
+       "status": "reported",
+       "turn": "<TURN4>"
+      }
+     ]
+    },
+    "method": "POST",
+    "path": "/usage/report",
+    "query": {},
+    "status": 500
+   }
+  ],
+  "kind": "send",
+  "name": "memory-report-send.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "context-injected/s2": "todo-1\nmem-b2\ntodo-1\n",
+   "memory-report/sessions/s2": "<TURN5>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": "",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.rejected": "",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN4>.done": "",
+   "memory-report/turns/<TURN4>.json": "{\"turn\":\"<TURN4>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN4>.report.json": "{\"turn\":\"<TURN4>\",\"status\":\"reported\",\"use\":[\"mem-b2\"],\"skip\":[],\"unread\":[\"3f9a1c2e\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN5>.json": "{\"turn\":\"<TURN5>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n",
+   "memory-seen/s2": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "send-500"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": {
+     "turns": [
+      {
+       "items": [
+        {
+         "memory_id": "mem-b2",
+         "outcome": "used"
+        }
+       ],
+       "matched": [
+        {
+         "memory_id": "3f9a1c2e",
+         "scenes": [
+          "build"
+         ]
+        },
+        {
+         "memory_id": "mem-b2",
+         "scenes": [
+          "build"
+         ]
+        }
+       ],
+       "project_id": "replay",
+       "scenes": [
+        "build"
+       ],
+       "session_id": "s2",
+       "shown_at": "<TIME>",
+       "status": "reported",
+       "turn": "<TURN4>"
+      }
+     ]
+    },
+    "method": "POST",
+    "path": "/usage/report",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "send",
+  "name": "memory-report-send.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\ntodo-1\ntodo-1\n",
+   "context-injected/s2": "todo-1\nmem-b2\ntodo-1\n",
+   "memory-report/sessions/s2": "<TURN5>\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN1>.sent": "",
+   "memory-report/turns/<TURN2>.blocked": "",
+   "memory-report/turns/<TURN2>.done": "",
+   "memory-report/turns/<TURN2>.json": "{\"turn\":\"<TURN2>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN2>.rejected": "",
+   "memory-report/turns/<TURN2>.report.json": "{\"turn\":\"<TURN2>\",\"status\":\"missing\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN3>.done": "",
+   "memory-report/turns/<TURN3>.json": "{\"turn\":\"<TURN3>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{},\"scenes\":[]}\n",
+   "memory-report/turns/<TURN3>.rejected": "",
+   "memory-report/turns/<TURN3>.report.json": "{\"turn\":\"<TURN3>\",\"status\":\"reported\",\"use\":[],\"skip\":[],\"unread\":[],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN4>.done": "",
+   "memory-report/turns/<TURN4>.json": "{\"turn\":\"<TURN4>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN4>.report.json": "{\"turn\":\"<TURN4>\",\"status\":\"reported\",\"use\":[\"mem-b2\"],\"skip\":[],\"unread\":[\"3f9a1c2e\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-report/turns/<TURN4>.sent": "",
+   "memory-report/turns/<TURN5>.json": "{\"turn\":\"<TURN5>\",\"session_id\":\"s2\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n",
+   "memory-seen/s2": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "send-retry"
+ }
+]

@@ -1,0 +1,163 @@
+[
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "max_tokens": 2000,
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる",
+     "record_access": false,
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n",
+   "memory-report/sessions/s1": "<TURN1>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{}}\n",
+   "memory-report/turns/<TURN1>.rejected": ""
+  },
+  "stderr": "",
+  "stdout": "\n## 📇 記憶（この発言の印: <TURN1>）\n```\n場面を選んで記憶の見出しを出し、どれを読んだかを報告するまで、返答も作業も始めない\n```\nisac-memory-report find --turn <TURN1> --scene <場面,…> '<これからする作業を 1〜2 行で>'\n（場面: design 設計・build 実装・test テスト・review PR とレビュー・release リリース・investigate 調査・operate 起動と操作。これから通りそうなものをすべて。無ければ none）\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n",
+  "step_id": "prompt-1"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": {
+     "query": "設定の 優先順位 と {波括弧} を 確かめる",
+     "scenes": [
+      "build"
+     ],
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay/find",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "cli",
+  "name": "isac-memory-report",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n",
+   "memory-report/sessions/s1": "<TURN1>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "## 📇 記憶の見出し\n- 設定の優先順位の決まり。設定を読む処理を書くときに要る (id: 3f9a1c2e)\n- 波括弧の扱い。テンプレートを直すときに要る (id: mem-b2) ⚠️要確認\n\n今の作業のやり方や判断が変わりそうな記憶は全文を見る: isac-curl \"http://<STUB>/memory/<ID>\"（複数なら URL を並べて 1 回で）\nどれを読んだかを報告する: isac-memory-report --turn <TURN1> use <ID>… skip <ID>… unread rest\n（use=全文を読んで使う・skip=全文を読んだが使わない・unread rest=残りは見出しだけで外した）\n（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）\n",
+  "step_id": "find-1"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "cli",
+  "name": "isac-memory-report",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n",
+   "memory-report/sessions/s1": "<TURN1>\n",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "ok\n",
+  "step_id": "report-1"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-stop-memory-report.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "stop-1"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh stop",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "stop-1"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "send",
+  "name": "memory-report-send.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "todo-1\n3f9a1c2e\n",
+   "memory-report/turns/<TURN1>.done": "",
+   "memory-report/turns/<TURN1>.json": "{\"turn\":\"<TURN1>\",\"session_id\":\"s1\",\"project_id\":\"replay\",\"ids\":[\"3f9a1c2e\",\"mem-b2\"],\"created_at\":\"<TIME>\",\"memory_url\":\"http://<STUB>\",\"matched\":{\"3f9a1c2e\":[\"build\"],\"mem-b2\":[\"build\"]},\"scenes\":[\"build\"]}\n",
+   "memory-report/turns/<TURN1>.rejected": "",
+   "memory-report/turns/<TURN1>.report.json": "{\"turn\":\"<TURN1>\",\"status\":\"reported\",\"use\":[\"3f9a1c2e\"],\"skip\":[],\"unread\":[\"mem-b2\"],\"reported_at\":\"<TIME>\"}\n",
+   "memory-seen/s1": "3f9a1c2e\nmem-b2\n"
+  },
+  "stderr": "",
+  "stdout": "",
+  "step_id": "send-after-skip"
+ }
+]

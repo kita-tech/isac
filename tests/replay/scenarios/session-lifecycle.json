@@ -1,0 +1,493 @@
+{
+ "name": "session-lifecycle",
+ "sandbox": {
+  "send_enabled": true
+ },
+ "stub": [
+  {
+   "method": "GET",
+   "path_prefix": "/health",
+   "status": 200,
+   "body": {
+    "status": "ok",
+    "auth_required": false
+   }
+  },
+  {
+   "method": "GET",
+   "path_prefix": "/projects/suggest",
+   "status": 200,
+   "body": {
+    "exact_match": true,
+    "project_id": "replay",
+    "suggestions": []
+   }
+  },
+  {
+   "method": "GET",
+   "path_prefix": "/auto-changes/summary",
+   "status": 200,
+   "body": {
+    "counts": {
+     "stored": 0,
+     "updated": 0,
+     "deprecated": 0,
+     "flagged": 0
+    },
+    "needs_review_total": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path_prefix": "/context/replay/find",
+   "status": 200,
+   "body": {
+    "scene": [
+     {
+      "id": "3f9a1c2e",
+      "headline": "設定の優先順位の決まり。設定を読む処理を書くときに要る",
+      "scenes": [
+       "build"
+      ]
+     },
+     {
+      "id": "mem-b2",
+      "headline": "波括弧の扱い。テンプレートを直すときに要る",
+      "scenes": [
+       "build",
+       "test"
+      ],
+      "review_flag": "needs_review"
+     }
+    ],
+    "extra": []
+   }
+  },
+  {
+   "method": "POST",
+   "path_prefix": "/context/",
+   "status": 200,
+   "body": {
+    "my_todos": [
+     {
+      "id": "todo-1",
+      "content": "設定の優先順位の試験を足す",
+      "type": "todo",
+      "importance": 0.5
+     }
+    ],
+    "project_decisions": [
+     {
+      "id": "dec-1",
+      "content": "設定は .isac.secrets.yaml を環境変数より優先する",
+      "summary": "設定の優先順位",
+      "importance": 0.9,
+      "review_flag": "needs_review",
+      "review_reason": "1 年たった"
+     }
+    ],
+    "total_tokens": 42
+   }
+  },
+  {
+   "method": "GET",
+   "path_prefix": "/memory/",
+   "status": 200,
+   "body": {
+    "id": "3f9a1c2e",
+    "content": "設定は .isac.secrets.yaml が環境変数より優先",
+    "headline": "設定の優先順位の決まり"
+   }
+  },
+  {
+   "method": "POST",
+   "path_prefix": "/store",
+   "status": 200,
+   "body": {
+    "id": "stored-1",
+    "warnings": []
+   }
+  },
+  {
+   "method": "POST",
+   "path_prefix": "/usage/report",
+   "status": 200,
+   "echo_turns": "accepted"
+  }
+ ],
+ "env": {
+  "ISAC_SKIP_BACKUP": "1"
+ },
+ "steps": [
+  {
+   "id": "startup",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "startup"
+   }
+  },
+  {
+   "id": "prompt-1",
+   "event": "UserPromptSubmit",
+   "input": {
+    "session_id": "s1",
+    "prompt": "設定の \"優先順位\" と {波括弧} を 確かめる"
+   }
+  },
+  {
+   "id": "find-1",
+   "cli": [
+    "isac-memory-report",
+    "find",
+    "--turn",
+    "$TURN",
+    "--scene",
+    "build",
+    "設定の 優先順位 と {波括弧} を 確かめる"
+   ]
+  },
+  {
+   "id": "report-1",
+   "cli": [
+    "isac-memory-report",
+    "--turn",
+    "$TURN",
+    "use",
+    "3f9a1c2e",
+    "unread",
+    "rest"
+   ]
+  },
+  {
+   "id": "stop-1",
+   "event": "Stop",
+   "input": {
+    "session_id": "s1",
+    "stop_hook_active": false,
+    "transcript_path": "$SB_HOME/.claude/projects/replay/s1.jsonl",
+    "cwd": "$SB_PROJECT"
+   }
+  },
+  {
+   "id": "send-1",
+   "send": true
+  },
+  {
+   "id": "resume",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "resume"
+   }
+  },
+  {
+   "id": "prompt-after-resume",
+   "event": "UserPromptSubmit",
+   "input": {
+    "session_id": "s1",
+    "prompt": "設定の \"優先順位\" と {波括弧} を 確かめる"
+   }
+  },
+  {
+   "id": "find-after-resume",
+   "cli": [
+    "isac-memory-report",
+    "find",
+    "--turn",
+    "$TURN",
+    "--scene",
+    "build",
+    "設定の 優先順位 と {波括弧} を 確かめる"
+   ]
+  },
+  {
+   "id": "report-after-resume",
+   "cli": [
+    "isac-memory-report",
+    "--turn",
+    "$TURN",
+    "unread",
+    "rest"
+   ]
+  },
+  {
+   "id": "stop-after-resume",
+   "event": "Stop",
+   "input": {
+    "session_id": "s1",
+    "stop_hook_active": false,
+    "transcript_path": "$SB_HOME/.claude/projects/replay/s1.jsonl",
+    "cwd": "$SB_PROJECT"
+   }
+  },
+  {
+   "id": "compact",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "compact"
+   }
+  },
+  {
+   "id": "prompt-after-compact",
+   "event": "UserPromptSubmit",
+   "input": {
+    "session_id": "s1",
+    "prompt": "設定の \"優先順位\" と {波括弧} を 確かめる"
+   }
+  },
+  {
+   "id": "find-after-compact",
+   "cli": [
+    "isac-memory-report",
+    "find",
+    "--turn",
+    "$TURN",
+    "--scene",
+    "build",
+    "設定の 優先順位 と {波括弧} を 確かめる"
+   ]
+  },
+  {
+   "id": "report-after-compact",
+   "cli": [
+    "isac-memory-report",
+    "--turn",
+    "$TURN",
+    "skip",
+    "mem-b2",
+    "unread",
+    "rest"
+   ]
+  },
+  {
+   "id": "stop-after-compact",
+   "event": "Stop",
+   "input": {
+    "session_id": "s1",
+    "stop_hook_active": false,
+    "transcript_path": "$SB_HOME/.claude/projects/replay/s1.jsonl",
+    "cwd": "$SB_PROJECT"
+   }
+  },
+  {
+   "id": "clear",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "clear"
+   }
+  },
+  {
+   "id": "prompt-after-clear",
+   "event": "UserPromptSubmit",
+   "input": {
+    "session_id": "s1",
+    "prompt": "設定の \"優先順位\" と {波括弧} を 確かめる"
+   }
+  },
+  {
+   "id": "find-after-clear",
+   "cli": [
+    "isac-memory-report",
+    "find",
+    "--turn",
+    "$TURN",
+    "--scene",
+    "build",
+    "設定の 優先順位 と {波括弧} を 確かめる"
+   ]
+  },
+  {
+   "id": "report-after-clear",
+   "cli": [
+    "isac-memory-report",
+    "--turn",
+    "$TURN",
+    "unread",
+    "rest"
+   ]
+  },
+  {
+   "id": "stop-after-clear",
+   "event": "Stop",
+   "input": {
+    "session_id": "s1",
+    "stop_hook_active": false,
+    "transcript_path": "$SB_HOME/.claude/projects/replay/s1.jsonl",
+    "cwd": "$SB_PROJECT"
+   }
+  },
+  {
+   "id": "startup-again",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "startup"
+   }
+  },
+  {
+   "id": "prompt-after-startup",
+   "event": "UserPromptSubmit",
+   "input": {
+    "session_id": "s1",
+    "prompt": "設定の \"優先順位\" と {波括弧} を 確かめる"
+   }
+  },
+  {
+   "id": "update-none",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "startup"
+   },
+   "env": {
+    "ISAC_SKIP_UPDATE_CHECK": ""
+   }
+  },
+  {
+   "id": "update-source-dir",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "startup"
+   },
+   "env": {
+    "ISAC_SKIP_UPDATE_CHECK": ""
+   },
+   "files": [
+    {
+     "op": "mkdir",
+     "path": "root:stub-repo/bin"
+    },
+    {
+     "op": "write",
+     "path": "root:stub-repo/bin/isac",
+     "content": "#!/bin/bash\nexit 0\n"
+    },
+    {
+     "op": "git_init",
+     "path": "root:stub-repo"
+    },
+    {
+     "op": "write",
+     "path": "global:.source_dir",
+     "content": "$SB_ROOT/stub-repo\n"
+    },
+    {
+     "op": "write",
+     "path": "global:.version_cache",
+     "content": "deadbee\n"
+    }
+   ]
+  },
+  {
+   "id": "update-source-bin",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "startup"
+   },
+   "env": {
+    "ISAC_SKIP_UPDATE_CHECK": ""
+   },
+   "files": [
+    {
+     "op": "remove",
+     "path": "global:.source_dir"
+    },
+    {
+     "op": "mkdir",
+     "path": "project:bin"
+    },
+    {
+     "op": "write",
+     "path": "project:bin/isac",
+     "content": "#!/bin/bash\nexit 0\n"
+    },
+    {
+     "op": "chmod",
+     "path": "project:bin/isac",
+     "mode": "755"
+    },
+    {
+     "op": "git_init",
+     "path": "project:"
+    }
+   ]
+  },
+  {
+   "id": "backup-none",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "startup"
+   },
+   "env": {
+    "ISAC_SKIP_BACKUP": ""
+   },
+   "files": [
+    {
+     "op": "remove",
+     "path": "project:bin"
+    },
+    {
+     "op": "remove",
+     "path": "project:.git"
+    },
+    {
+     "op": "remove",
+     "path": "global:.version_cache"
+    }
+   ]
+  },
+  {
+   "id": "backup-placed",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "startup"
+   },
+   "env": {
+    "ISAC_SKIP_BACKUP": ""
+   },
+   "files": [
+    {
+     "op": "write",
+     "path": "global:hooks/memory-backup.py",
+     "content": "# 再生用の置き場の印（起動は記録だけで、実行しない）\n"
+    }
+   ]
+  },
+  {
+   "id": "backup-skipped",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "startup"
+   },
+   "env": {
+    "ISAC_SKIP_BACKUP": "1"
+   }
+  },
+  {
+   "id": "backup-disabled",
+   "event": "SessionStart",
+   "input": {
+    "session_id": "s1",
+    "source": "startup"
+   },
+   "env": {
+    "ISAC_SKIP_BACKUP": ""
+   },
+   "files": [
+    {
+     "op": "write",
+     "path": "global:config.yaml",
+     "content": "memory_backup_enabled: false\n"
+    }
+   ]
+  }
+ ]
+}

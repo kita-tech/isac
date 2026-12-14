@@ -1,0 +1,115 @@
+{
+ "name": "isac-status-direct",
+ "layouts": [
+  "direct"
+ ],
+ "sandbox": {
+  "real_isac_bin": true
+ },
+ "stub": [
+  {
+   "method": "GET",
+   "path_prefix": "/health",
+   "status": 200,
+   "body": {
+    "status": "ok",
+    "auth_required": false
+   }
+  },
+  {
+   "method": "GET",
+   "path_prefix": "/projects/suggest",
+   "status": 200,
+   "body": {
+    "exact_match": true,
+    "project_id": "replay",
+    "suggestions": []
+   }
+  },
+  {
+   "method": "GET",
+   "path_prefix": "/stats/",
+   "status": 200,
+   "body": {
+    "project_id": "replay",
+    "stats": {
+     "project/decision": {
+      "count": 2,
+      "avg_importance": 0.9
+     },
+     "project/knowledge": {
+      "count": 5,
+      "avg_importance": 0.6
+     }
+    },
+    "total_memories": 7,
+    "by_type": {
+     "decision": 2,
+     "knowledge": 5
+    },
+    "by_scope": {
+     "project": 7
+    }
+   }
+  },
+  {
+   "method": "GET",
+   "path_prefix": "/search",
+   "status": 200,
+   "body": {
+    "memories": [
+     {
+      "summary": "設定の優先順位"
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path_prefix": "/context/",
+   "status": 200,
+   "body": {
+    "my_todos": [
+     {
+      "id": "todo-1",
+      "content": "設定の優先順位の試験を足す",
+      "type": "todo",
+      "importance": 0.5
+     }
+    ],
+    "project_decisions": [
+     {
+      "id": "dec-1",
+      "content": "設定は .isac.secrets.yaml を環境変数より優先する",
+      "summary": "設定の優先順位",
+      "importance": 0.9,
+      "review_flag": "needs_review",
+      "review_reason": "1 年たった"
+     }
+    ],
+    "total_tokens": 42
+   }
+  }
+ ],
+ "steps": [
+  {
+   "id": "status-index",
+   "event": "UserPromptSubmit",
+   "input": {
+    "session_id": "s1",
+    "prompt": "isac status"
+   }
+  },
+  {
+   "id": "status-summary",
+   "event": "UserPromptSubmit",
+   "input": {
+    "session_id": "s1",
+    "prompt": "isac status"
+   },
+   "env": {
+    "ISAC_CONTEXT_MODE": "summary"
+   }
+  }
+ ]
+}

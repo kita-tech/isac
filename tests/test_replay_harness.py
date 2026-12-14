@@ -349,3 +349,333 @@ def test_linked_layout_runs_hooks_through_symlinks(tmp_path, stub_echo_accepted)
 def test_hook_cannot_see_real_home(sandbox, stub):
     r = run_event(sandbox, "UserPromptSubmit", {"session_id": "s1", "prompt": "x"})
     assert str(Path.home()) not in json.dumps([x.__dict__ for x in r])
+
+
+# ---------------------------------------------------------------------------
+# 場面の台本の再生（tests/replay/run_replay.py）と基準データ（tests/replay/golden/）
+# ---------------------------------------------------------------------------
+
+SC = REPO / "tests" / "replay" / "scenarios"
+GOLDEN = REPO / "tests" / "replay" / "golden"
+
+
+def _rr():
+    """run_replay を読み込む（無ければ、その試験だけが落ちる）。"""
+    from tests.replay import run_replay as m
+    return m
+
+
+def run_scenario(path: Path, layout: str, root: Path) -> list[dict]:
+    return _rr().run_scenario(path, layout, root)
+
+
+_CACHE: dict[tuple[str, str], list[dict]] = {}
+
+
+@pytest.fixture
+def replayed(tmp_path_factory):
+    """同じ台本・配置の再生を、試験の間で使い回す（意味を見る試験は、結果を読むだけなので）。"""
+    def get(name: str, layout: str = "direct") -> list[dict]:
+        if (name, layout) not in _CACHE:
+            _CACHE[(name, layout)] = run_scenario(SC / f"{name}.json", layout, tmp_path_factory.mktemp(f"{name}-{layout}"))
+        return _CACHE[(name, layout)]
+    return get
+
+
+def steps_of(r: list[dict], sid: str) -> list[dict]:
+    out = [s for s in r if s["step_id"] == sid]
+    assert out, f"手順 {sid} が無い"
+    return out
+
+
+def step(r: list[dict], sid: str) -> dict:
+    return steps_of(r, sid)[0]
+
+
+def all_http(r: list[dict], sid: str) -> list[tuple]:
+    return [(h["method"], h["path"], h["status"]) for s in steps_of(r, sid) for h in s["http"]]
+
+
+def http_seq(r: list[dict], sid: str) -> list[tuple]:
+    return [x for x in all_http(r, sid) if x[1].startswith("/context/")]
+
+
+def count_step_spawns(s: dict | list[dict], needle: str) -> int:
+    items = s if isinstance(s, list) else [s]
+    return sum(1 for x in items for a in x["spawns"] if needle in " ".join(a))
+
+
+def block_count(stops: list[dict], turn: str) -> int:
+    return sum(1 for s in stops if '"decision":"block"' in s["stdout"] and turn in s["stdout"])
+
+
+def _report_status(state: dict, turn: str) -> str | None:
+    key = f"memory-report/turns/{turn}.report.json"
+    return json.loads(state[key])["status"] if key in state else None
+
+
+def finalized(r: list[dict], turn: str) -> str | None:
+    """最後の状態で確定（.done）していれば、その報告の status。"""
+    st = r[-1]["state"]
+    return _report_status(st, turn) if f"memory-report/turns/{turn}.done" in st else None
+
+
+def report_state(r: list[dict], turn: str, after_step: str) -> str:
+    """その手順の後の報告の status（報告が無ければ pending）。"""
+    return _report_status(steps_of(r, after_step)[-1]["state"], turn) or "pending"
+
+
+def strip_layout(results: list[dict]) -> list[dict]:
+    """配置に由来する差（Hook の実ファイルの場所）だけを消す。"""
+    t = json.dumps(results, ensure_ascii=False, sort_keys=True)
+    t = t.replace("<GLOBAL>/hooks/", "<HOOKS>/").replace("<PROJECT>/.claude/hooks/", "<HOOKS>/")
+    return json.loads(t)
+
+
+def test_replay_twice_identical(tmp_path):
+    a = run_scenario(SC / "turn-flow.json", "direct", tmp_path / "a")
+    b = run_scenario(SC / "turn-flow.json", "direct", tmp_path / "b")
+    assert a == b
+
+
+def test_every_result_has_step_id_and_no_elapsed(replayed):
+    r = replayed("turn-flow")
+    assert r and all("step_id" in s and "elapsed_ms" not in s for s in r)
+
+
+def test_golden_has_no_raw_values():
+    files = list(GOLDEN.glob("*.json"))
+    assert files
+    for f in files:
+        t = f.read_text(encoding="utf-8")
+        assert "/home/" not in t and "/tmp/" not in t, f
+        assert not re.search(r"127\.0\.0\.1:\d", t) and not re.search(r"印: [0-9a-f]{8}", t), f
+
+
+def test_golden_covers_every_scenario_layout():
+    m = _rr()
+    for sc in sorted(SC.glob("*.json")):
+        for layout in m.scenario_layouts(json.loads(sc.read_text(encoding="utf-8"))):
+            assert (GOLDEN / f"{sc.stem}.{layout}.json").is_file(), (sc.stem, layout)
+
+
+def test_update_refuses_when_nondeterministic(monkeypatch, tmp_path):
+    m = _rr()
+    calls = []
+
+    def flaky(path, layout, root):
+        calls.append(1)
+        return [{"step_id": "1-event", "n": len(calls)}]
+
+    monkeypatch.setattr(m, "run_scenario", flaky)
+    monkeypatch.setattr(m, "GOLDEN_DIR", tmp_path)
+    assert m.main(["--update", "--scenario", "turn-flow"]) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_update_refuses_on_spawn_timeout(monkeypatch, tmp_path):
+    m = _rr()
+    monkeypatch.setattr(m, "run_scenario", lambda p, l, r: [{"step_id": "1-event", "spawn_timeout": True}])
+    monkeypatch.setattr(m, "GOLDEN_DIR", tmp_path)
+    assert m.main(["--update", "--scenario", "turn-flow", "--layout", "direct"]) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.fixture
+def tmp_golden_with_one_field_changed(monkeypatch, tmp_path):
+    m = _rr()
+    for f in GOLDEN.glob("turn-flow.*.json"):
+        data = json.loads(f.read_text(encoding="utf-8"))
+        data[0]["exit"] = 99
+        (tmp_path / f.name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(m, "GOLDEN_DIR", tmp_path)
+    return tmp_path
+
+
+def test_check_reports_diff(tmp_golden_with_one_field_changed, capsys):
+    assert _rr().main(["--check", "--scenario", "turn-flow", "--layout", "direct"]) == 1
+    assert '"exit": 99' in capsys.readouterr().out
+
+
+def test_check_passes_against_golden():
+    assert _rr().main(["--check", "--scenario", "prompt-kinds", "--layout", "direct"]) == 0
+
+
+def test_check_fails_without_golden(monkeypatch, tmp_path):
+    m = _rr()
+    monkeypatch.setattr(m, "GOLDEN_DIR", tmp_path)
+    assert m.main(["--check", "--scenario", "prompt-kinds", "--layout", "direct"]) == 1
+
+
+def test_unknown_scenario_is_error():
+    assert _rr().main(["--check", "--scenario", "no-such-scenario"]) == 2
+
+
+def test_turn_flow_semantics(replayed):
+    r = replayed("turn-flow")
+    stops = [s for s in r if s["name"] == "on-stop-memory-report.sh"]
+    assert block_count(stops, "<TURN2>") == 1 and finalized(r, "<TURN2>") == "missing"
+    assert finalized(r, "<TURN1>") == "reported"
+    # none（--scene none）は空の報告で済み、Stop で reported のまま確定する
+    assert finalized(r, "<TURN3>") == "reported"
+    assert "場面なし" in step(r, "find-none")["stdout"]
+
+
+def test_turn_flow_read_goes_to_memory(replayed):
+    r = replayed("turn-flow")
+    h = step(r, "read")["http"]
+    assert [(x["method"], x["path"], x["query"]) for x in h] == [("GET", "/memory/3f9a1c2e", {"turn": "<TURN1>"})]
+
+
+def test_empty_then_hit_cancels_empty_report(replayed):
+    r = replayed("turn-flow")
+    assert report_state(r, "<TURN4>", after_step="find-1") == "reported"
+    assert report_state(r, "<TURN4>", after_step="find-2") == "pending"
+
+
+def test_late_report_finalized_at_next_prompt(replayed):
+    r = replayed("turn-flow")
+    assert report_state(r, "<TURN4>", after_step="report-late") == "reported"
+    st = steps_of(r, "report-late")[-1]["state"]
+    assert "memory-report/turns/<TURN4>.done" not in st
+    assert "memory-report/turns/<TURN4>.done" in step(r, "prompt-5")["state"]
+
+
+def test_prefix_requests_before_context(replayed):
+    r = replayed("failures")
+    for sid in ("old-summary", "old-index", "auth-summary", "auth-index"):
+        assert all_http(r, sid)[:3] == [("GET", "/health", 200), ("GET", "/health", 200), ("GET", "/projects/suggest", 200)]
+
+
+def test_old_server_post405_get200(replayed):
+    r = replayed("failures")
+    assert http_seq(r, "old-summary") == [("POST", "/context/replay", 405), ("GET", "/context/replay", 200)]
+    assert http_seq(r, "old-index") == [("POST", "/context/replay", 405)]
+    assert "todo-1" in step(r, "old-summary")["stdout"] or "タスク" in step(r, "old-summary")["stdout"]
+
+
+def test_summary_401_then_get(replayed):
+    r = replayed("failures")
+    assert http_seq(r, "auth-summary") == [("POST", "/context/replay", 401), ("GET", "/context/replay", 401)]
+    assert http_seq(r, "auth-index") == [("POST", "/context/replay", 401)]
+
+
+def test_failures_exit_zero_and_keep_state(replayed):
+    r = replayed("failures")
+    assert all(s["exit"] in (0, None) for s in r), [(s["step_id"], s["exit"]) for s in r if s["exit"] not in (0, None)]
+    slow = step(r, "slow-index")
+    assert "この発言の印: <TURN" in slow["stdout"] and http_seq(r, "slow-index") == [("POST", "/context/replay", 200)]
+    lock = step(r, "find-locked")
+    assert "記憶を出せなかった" in lock["stdout"]
+    # 書けない状態の後に戻すと、前の状態がそのまま残っている
+    before = steps_of(r, "stop-before-unwritable")[-1]["state"]
+    after = steps_of(r, "restore-writable")[-1]["state"]
+    assert {k: v for k, v in before.items() if k.startswith("memory-report/")} == \
+        {k: v for k, v in after.items() if k.startswith("memory-report/")}
+
+
+def test_send_payload_and_marks(replayed):
+    r = replayed("turn-flow")
+    s = step(r, "send-accepted")
+    assert s["http"][0]["path"] == "/usage/report" and s["http"][0]["body"]["turns"][0]["turn"] == "<TURN1>"
+    assert "memory-report/turns/<TURN1>.sent" in s["state"]
+
+
+def test_send_rejected_marks(replayed):
+    r = replayed("turn-flow")
+    s = step(r, "send-rejected")
+    assert "memory-report/turns/<TURN3>.rejected" in s["state"]
+
+
+def test_send_retry_same_body(replayed):
+    r = replayed("turn-flow")
+    a, b = step(r, "send-500"), step(r, "send-retry")
+    assert a["http"][0]["status"] == 500 and a["http"][0]["body"] == b["http"][0]["body"]
+    sent = [k for k in a["state"] if k.endswith(".sent")]
+    assert "memory-report/turns/<TURN4>.sent" not in sent
+    assert "memory-report/turns/<TURN4>.sent" in b["state"]
+
+
+def test_skip_at_issue_scenario(replayed):
+    r = replayed("turn-flow-skip")
+    s = step(r, "send-after-skip")
+    assert s["http"] == [] and "memory-report/turns/<TURN1>.rejected" in s["state"]
+
+
+def test_spawns_compared_as_multiset(replayed):
+    r = replayed("summary-and-edit")
+    assert all(s["spawns"] == sorted(s["spawns"]) and not s["spawn_timeout"] for s in r)
+
+
+def test_summary_and_edit_counts(replayed):
+    r = replayed("summary-and-edit")
+    store = [sid for sid in dict.fromkeys(s["step_id"] for s in r) if any(h["path"] == "/store" for h in sum((x["http"] for x in steps_of(r, sid)), []))]
+    assert store == ["off-edit", "off-write"]
+    assert step(r, "off-read")["name"] == "(no-match)"
+    worker = {sid: count_step_spawns(steps_of(r, sid), "auto-summary-worker.py") for sid in dict.fromkeys(s["step_id"] for s in r)}
+    assert {k for k, v in worker.items() if v} == {"on-stop", "on-precompact", "on-sessionend"}
+    assert all(v <= 1 for v in worker.values())
+    assert all(s["stdout"] == "" and s["http"] == [] and s["spawns"] == [] for s in r if s["step_id"].startswith("worker-"))
+
+
+def test_backup_only_when_placed_and_enabled(replayed):
+    r = replayed("session-lifecycle")
+    ids = ("backup-none", "backup-placed", "backup-skipped", "backup-disabled")
+    assert [count_step_spawns(steps_of(r, i), "memory-backup.py") for i in ids] == [0, 1, 0, 0]
+
+
+def test_lifecycle_seen_and_injected(replayed):
+    r = replayed("session-lifecycle")
+    keys = ("memory-seen/s1", "context-injected/s1")
+    assert all(k in step(r, "resume")["state"] for k in keys)
+    for sid in ("compact", "clear", "startup-again"):
+        assert not any(k in step(r, sid)["state"] for k in keys), sid
+
+
+def test_lifecycle_update_check(replayed):
+    r = replayed("session-lifecycle")
+    assert "Update available" in step(r, "update-source-dir")["stdout"]
+    assert "unknown" in step(r, "update-none")["stdout"]
+
+
+def test_isac_status_direct(replayed):
+    r = replayed("isac-status-direct")
+    s = step(r, "status-index")
+    assert "ISAC Status (CLI出力)" in s["stdout"]
+    paths = [h["path"] for h in s["http"]]
+    assert "/stats/replay" in paths and "/search" in paths
+
+
+def test_prompt_kinds_bodies(replayed):
+    r = replayed("prompt-kinds")
+    ctx = [h for h in step(r, "human")["http"] if h["path"] == "/context/replay"]
+    assert ctx[0]["body"]["record_access"] is False
+    assert step(r, "notification")["stdout"] == "" and step(r, "empty")["stdout"] == ""
+    s2 = [h for h in step(r, "summary-2")["http"] if h["path"] == "/context/replay"]
+    assert "record_access" not in s2[0]["body"] and "dec-1" in s2[0]["body"]["exclude_ids"]
+
+
+def test_direct_and_linked_same_except_paths(tmp_path):
+    d = run_scenario(SC / "prompt-kinds.json", "direct", tmp_path / "d")
+    l = run_scenario(SC / "prompt-kinds.json", "linked", tmp_path / "l")
+    assert strip_layout(d) == strip_layout(l)
+
+
+def test_step_env_empty_string_unsets():
+    assert _rr()._step_env({"A": "1", "B": "x"}, {"A": "", "C": "2"}) == {"A": None, "B": "x", "C": "2"}
+
+
+def test_files_path_outside_sandbox_refused(tmp_path, stub):
+    sb = make_sandbox(tmp_path / "sb", REPO, "direct", stub.url)
+    with pytest.raises(ValueError):
+        _rr()._apply_files(sb, [{"op": "write", "path": "home:../../escape", "content": "x"}])
+    with pytest.raises(ValueError):
+        _rr()._apply_files(sb, [{"op": "write", "path": "nowhere:x", "content": "x"}])
+    assert not (tmp_path / "escape").exists()
+
+
+def test_step_without_action_is_error(tmp_path):
+    sc = tmp_path / "bad.json"
+    sc.write_text(json.dumps({"name": "bad", "stub": [], "steps": [{"id": "x"}]}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        run_scenario(sc, "direct", tmp_path / "r")
