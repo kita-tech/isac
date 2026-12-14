@@ -263,7 +263,9 @@ test("replay-find-locked-chain: 書けない間（unwritable-prompt・unwritable
   chmodSync(w.paths.routes, 0o500);
   chmodSync(w.paths.sessions, 0o500);
   try {
+    const calls = w.obs.contextCalls;
     await w.run([{ event: "user_message" }, { event: "turn_ended" }]);
+    assert.equal(w.obs.contextCalls, calls, "書けない発言では /context も送らない");
   } finally {
     chmodSync(w.paths.routes, 0o700);
     chmodSync(w.paths.sessions, 0o700);
@@ -497,7 +499,7 @@ test("issue-prune-race: 正常に発行した印では、新しいプロセス�
   assert.deepEqual(await pruneReservations(pruneCtx(paths), a.pk), { removed: 0 });
 });
 
-test("issue-prune-race: 持ち主のセッションが読めない（壊れている）と予約は保留する。隔離の後の 2 回目の掃除は外す（既知の問題・検証済みにしない）", async () => {
+test("issue-prune-race: 持ち主のセッションが読めない（壊れている）と予約は保留し、隔離した後の掃除でも外さない", async () => {
   const dir = mkdir();
   const paths = statePaths(dir);
   const a = idsOf("s1");
@@ -506,12 +508,17 @@ test("issue-prune-race: 持ち主のセッションが読めない（壊れて�
   writeFileSync(join(paths.sessions, `${a.ref}.json`), '{"v":1,"sessionRef":', { mode: 0o600 });
   assert.deepEqual(await pruneReservations(pruneCtx(paths), a.pk), { removed: 0 }, "読めない持ち主の予約は外さない");
   assert.deepEqual(reserved(paths, a), { [X]: a.ref });
-  // 観測: 1 回目の掃除の読み込みでセッションが quarantine/ に移り、2 回目は「持ち主が無い」として予約を外す。
-  // 隔離したセッションに印が残っていた可能性があるので、Review Focus 3（同じ印を 2 つのセッションに残さない）には
-  // 隔離済みの持ち主を「読めない」と同じに扱う必要がある。handle.ts は変えずに、観測した結果を固定して記録する。
+  // 1 回目の読み込みでセッションは quarantine/ に移る。隔離したセッションに印があったかもしれないので、2 回目以降も外さない
+  // （予約は時間では外さないので、この持ち主の予約は残り続ける）
   assert.ok(fs.readdirSync(paths.quarantine).some((f) => f.startsWith(`session-${a.ref}.`)));
-  assert.deepEqual(await pruneReservations(pruneCtx(paths), a.pk), { removed: 1 }, "観測: 隔離の後は外れる（既知の問題）");
-  assert.deepEqual(reserved(paths, a), {});
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await pruneReservations(pruneCtx(paths), a.pk), { removed: 0 }, `隔離の後の掃除 ${i + 1} 回目`);
+  }
+  assert.deepEqual(reserved(paths, a), { [X]: a.ref });
+  // 別のセッションは同じ値の印を取らない
+  const b = idsOf("s2");
+  const rb = await handleDetailed(handleContext(paths, b, {}), simplePorts([X, Y]), event("s2", humanBody()));
+  assert.equal((rb.effect.guidance as { turn: string }).turn, Y);
 });
 
 }
