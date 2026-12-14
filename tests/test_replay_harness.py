@@ -675,6 +675,51 @@ def test_lifecycle_update_check(replayed):
     assert "unknown" in step(r, "update-none")["stdout"]
 
 
+def _recheck(tmp_path, layout, name, ids, *, summary=False, prompt=None):
+    """元の台本から追試に必要な手順だけを取り出す。基準データは更新しない。"""
+    scenario = json.loads((SC / f"{name}.json").read_text(encoding="utf-8"))
+    steps = {s["id"]: s for s in scenario["steps"]}
+    scenario["steps"] = [steps[sid] for sid in ids]
+    if summary:
+        scenario["steps"][-1].setdefault("env", {})["ISAC_CONTEXT_MODE"] = "summary"
+    if prompt is not None:
+        scenario["steps"][-1]["input"]["prompt"] = prompt
+    path = tmp_path / "probe.json"
+    path.write_text(json.dumps(scenario), encoding="utf-8")
+    results = run_scenario(path, layout, tmp_path / "sb")
+    assert all(r["exit"] == 0 and not r["spawn_timeout"] for r in results)
+    return results
+
+
+@pytest.mark.parametrize("layout", ["direct", "linked"])
+@pytest.mark.parametrize("start", ["startup-again", "clear", "compact", "resume"])
+def test_recheck_pending_turn(tmp_path, layout, start):
+    rows = _recheck(tmp_path, layout, "session-lifecycle", ["startup", "prompt-1", "find-1", start, "stop-1"])
+    key = "memory-report/sessions/s1"
+    mark = step(rows, "find-1")["state"][key]
+    assert mark.strip() == "<TURN1>"
+    assert steps_of(rows, start)[-1]["state"][key] == mark
+    decisions = [json.loads(s["stdout"]) for s in steps_of(rows, "stop-1") if s["stdout"].strip()]
+    assert [d["decision"] for d in decisions] == ["block"]
+    assert mark.strip() in decisions[0]["reason"]
+
+
+@pytest.mark.parametrize("layout", ["direct", "linked"])
+@pytest.mark.parametrize("kind", ["status", "notification"])
+def test_recheck_legacy_summary(tmp_path, layout, kind):
+    rows = _recheck(tmp_path, layout, "prompt-kinds", [kind], summary=True)
+    result = step(rows, kind)
+    assert "ISAC Status (CLI出力)" not in result["stdout"] and result["stdout"].strip()
+    assert [(h["method"], h["path"]) for h in result["http"]] == [
+        ("GET", "/health"), ("GET", "/health"), ("GET", "/projects/suggest"), ("POST", "/context/replay")]
+
+
+@pytest.mark.parametrize("prompt", ["isac statuses", "例\nisac status"])
+def test_recheck_legacy_status_prefix(tmp_path, prompt):
+    rows = _recheck(tmp_path, "direct", "isac-status-direct", ["status-index"], prompt=prompt)
+    assert "ISAC Status (CLI出力)" in step(rows, "status-index")["stdout"]
+
+
 def test_isac_status_direct(replayed):
     r = replayed("isac-status-direct")
     s = step(r, "status-index")
@@ -742,12 +787,23 @@ EXP_PATH = REPO / "tests" / "replay" / "expectations.json"
 DOC = REPO / "docs" / "superpowers" / "specs" / "2026-12-14-agent-runtime" / "replay-p03a.md"
 FIELDS = {"stdout", "http", "state", "spawns", "exit"}
 CLASSES = {"exact", "semantic", "intended"}
-# spec 3A の表の「v1 で認める差」の語句。intended の理由はこのどれかか 03-hook-typescript.md の節を引く
-ALLOWED_DIFF_PHRASES = [
-    "経路と版の固定", "状態の場所", "案内のコマンド", "発言のマスク", "通信削減",
-    "未確認の権限では summary", "JSON 応答", "セッション参照と印", "起動する入口とプロセス",
-    "失敗の保持", "案内を見送る条件とその理由",
-]
+ACCEPTANCE = DOC.with_name("verification-p03.md")
+
+
+def _allowed_differences() -> set[str]:
+    """3A の比較表の最終列を読み、理由の出典を一か所に保つ。"""
+    header = "| 再生する場面 | 比べるもの | v1 で認める差 |"
+    lines = ACCEPTANCE.read_text(encoding="utf-8").splitlines()
+    phrases = set()
+    for line in lines[lines.index(header) + 2:]:
+        if not line.startswith("|"):
+            break
+        _, _, _, allowed, _ = line.split("|")
+        phrases.update(part.strip() for part in allowed.split("、"))
+    assert phrases and "" not in phrases
+    return phrases
+
+
 DOC_ROW_RE = re.compile(r"^\| (R\d{3}) \| ([^|]+?) \| ([^|]+?) \| ([^|]+?) \| ([^|]+?) \|", re.M)
 
 
@@ -804,11 +860,38 @@ def test_worker_spawns_are_semantic():
 
 
 def test_intended_reasons_cite_spec():
+    phrases = _allowed_differences()
     for e in _exp():
         if e["class"] == "intended":
             r = e["reason"]
-            assert any(f"「{p}」" in r for p in ALLOWED_DIFF_PHRASES) or re.search(
+            assert any(f"「{p}」" in r for p in phrases) or re.search(
                 r"03-hook-typescript\.md §\d", r), e["id"]
+
+
+def test_comparison_preconditions():
+    """legacy の入力・実測、v1 の置換条件と比較対象のずれを検出する。"""
+    rows = {r["id"]: r for r in _exp()}
+    prompt = json.loads((SC / "prompt-kinds.json").read_text(encoding="utf-8"))
+    status = next(s for s in prompt["steps"] if s["id"] == "status")
+    assert status["v1"] == {"statusCli": "source-missing"}
+    assert "ソース" in rows["R112"]["reason"]
+    failures = json.loads((SC / "failures.json").read_text(encoding="utf-8"))["steps"]
+    index = next(i for i, s in enumerate(failures) if s["id"] == "find-locked")
+    assert failures[index]["v1"] == {"holdSessionLockThrough": "stop-locked"}
+    assert failures[index + 1]["id"] == "stop-locked"
+    for layout in ("direct", "linked"):
+        data = json.loads((GOLDEN / f"failures.{layout}.json").read_text(encoding="utf-8"))
+        find, = steps_of(data, "find-locked")
+        assert [(r["method"], r["path"], r["status"]) for r in find["http"]] == [
+            ("POST", "/context/replay/find", 200)]
+        assert "memory-report/sessions/s1" not in find["state"]
+        assert all(not s["stdout"] for s in steps_of(data, "stop-locked"))
+    assert any((r["step"], r["field"], r["class"]) == ("find-locked", "http", "intended")
+               for r in rows.values())
+    assert "免除" in rows["R290"]["reason"] and "排他" in rows["R290"]["reason"]
+    for i in range(318, 325):
+        assert "「startup / clear 後の停止対象」" in rows[f"R{i}"]["reason"]
+    assert "「排他の時間切れで印を変更しないこと」" in rows["R326"]["reason"]
 
 
 def test_intended_ids_listed_in_doc():

@@ -44,6 +44,8 @@ for c in cases:
     else:
         assert output["error"]["code"] in exit_codes[c["exit"]], c["name"]
         assert output["error"]["retryable"] == (c["exit"] == 4), c["name"]
+        if "reason" in output["error"]:
+            assert c["request"]["op"] in ("find", "read", "report", "none") and "turn" in c["request"]["input"], c["name"]
         if "report_required" in output["error"]:
             assert c["request"]["op"] == "find" and "turn" in c["request"]["input"], c["name"]
 by_name = {c["name"]: c["response"] for c in cases}
@@ -59,7 +61,12 @@ assert not response.is_valid({**hit, "data": {k:v for k,v in hit["data"].items()
 single = by_name["find-one"]
 assert not response.is_valid({**single, "data": {**single["data"], "seen_count": 0}})
 locked = by_name["turn-find-locked"]["error"]
-assert locked["code"] == "CONFLICT" and "report_required" not in locked
+assert locked["code"] == "CONFLICT" and locked.get("reason") == "LOCK_TIMEOUT"
+assert locked["retryable"] is False and "report_required" not in locked
+for changes in ({"code": "AUTH"}, {"reason": "unknown"}, {"retryable": True}, {"report_required": False}):
+    assert not response.is_valid({"v": 1, "ok": False, "error": {**locked, **changes}})
+for closed in ("turn-find-closed", "none-closed"):
+    assert "reason" not in by_name[closed]["error"]
 for name, recorded, pending in [
     ("none-before-find", True, False), ("none-after-find", False, True), ("none-after-report", False, False)
 ]:
@@ -107,17 +114,40 @@ scenarios = {r["name"]: r for r in runs}
 for name, calls in [("before-find", 0), ("after-find", 2), ("after-error", 1), ("then-recovered", 0)]:
     e = scenarios["locked-" + name]["expect"]
     assert e["lastError"] == "turn-find-locked" and e["findCalls"] == calls, name
+for name in ("lock-owner-crash", "lock-owner-crash-drain"):
+    r = scenarios[name]
+    assert [s["lockOwner"] for s in r["steps"] if "lockOwner" in s] == ["hold", "kill"], name
+    assert r["expect"]["lockTimeouts"] == 1 and r["expect"]["received"] == 1, name
+for reason in ("startup", "clear"):
+    reported = scenarios[reason + "-reported"]["expect"]
+    blocked = scenarios[reason + "-blocked"]
+    assert (reported["blocks"], reported["status"], reported["injected"]) == ([], "reported", [])
+    assert (blocked["expect"]["blocks"], blocked["expect"]["status"]) == (["report"], "forced")
+    assert {"flush": True, "expectReceived": 0} in blocked["steps"]
+for reason in ("compact", "resume"):
+    assert scenarios[reason + "-late-report"]["expect"]["injected"] == (["m1"] if reason == "resume" else [])
 for reason in ("startup", "clear", "compact", "resume"):
     e = scenarios[reason + "-before-stop"]["expect"]
     assert e["blocks"] == ([] if reason in ("startup", "clear") else ["report"]), reason
 for name, mode, calls in [
     ("unwritable-todos", "todos", 1), ("index-405", None, 1), ("summary-405", "summary", 2),
     ("index-401", None, 2), ("summary-403", None, 1), ("identity-unknown", None, 1),
-    ("status-index", None, 1), ("status-summary", "summary", 1), ("status-summary-unavailable", "summary", 1)
+    ("status-index", None, 1), ("status-summary", "summary", 1), ("status-summary-unavailable", "summary", 1),
+    ("status-index-no-source", None, 0), ("status-unauthorized", None, 0), ("summary-notification", None, 0)
 ]:
     e = scenarios[name]["expect"]
     assert (e["mode"], e["contextCalls"], e["blocks"], e["latest"]) == (mode, calls, [], None), name
-assert scenarios["index-review"]["expect"]["reviewCount"] == len(scenarios["summary-review"]["expect"]["reviewIds"]) == 1
+for name in ("status-index", "status-summary", "status-index-no-source", "status-unauthorized"):
+    assert scenarios[name]["expect"]["statusCalls"] == 1, name
+for name in ("status-summary-unavailable", "status-prefix", "status-multiline", "status-args", "summary-notification"):
+    assert scenarios[name]["expect"]["statusCalls"] == 0, name
+for name in ("index-401", "summary-403", "status-unauthorized"):
+    assert scenarios[name]["expect"]["identityCached"] is False, name
+index = scenarios["index-review"]["expect"]
+assert index["reviewCount"] == 1 and scenarios["summary-review"]["expect"]["reviewIds"] == ["m1"]
+assert index["seen"] == [] and index["injected"] == index["todoIds"] == ["t1"]
+assert scenarios["index-review-empty"]["expect"]["reviewCount"] == 0
+assert scenarios["index-review-unknown"]["expect"]["reviewCount"] is None
 batch = scenarios["usage-batch"]
 body = batch["expect"]["usageBody"]
 issued = [s["turn"] for s in batch["steps"] if s.get("event") == "user_message"]
@@ -158,10 +188,11 @@ PY
 - `session_started.reason` は IF-02 の開始理由。`latest` を外す操作と印の破棄を区別し、遅延報告には明示した `turn` を使う。
 - `op:find` は design を選択したときのスタブ結果。`scene` は design に一致、`extra` は場面外。`op:report` は IF-01 の報告入力に変換する。
 - `mask:"error"` はその発言のマスク失敗。`contextCalls` は発言による /context の累計、`latest` は最後に Stop が参照できる印、`mode` は最終発言の guidance の種類。印の候補を渡しても、発行条件を満たさなければ保存しない。`lastFind` は最後の成功応答の data。
-- `lockTimeout` はその手順だけで起こす排他の時間切れ。`before` は初回取得、`after` は通信後の再取得。`findCalls` は検索の HTTP 回数、`lastError` は最後の操作エラーと終了値を照合する [操作例](examples/operations-turn.json) の名前。
+- `lockTimeout` はその手順だけで起こす排他の時間切れ。`before` は初回取得、`after` は通信後の再取得。`findCalls` は先行する成功分も含むケース全体の検索 HTTP の累計、`lastError` は最後の操作エラーと終了値を照合する [操作例](examples/operations-turn.json) の名前。
+- `lockOwner:"hold"` は別プロセスが本物のセッションの排他を取得し、取得完了を通知するまで待つ。`"kill"` はその保持元だけを強制終了し、終了を待つ。`lockTimeouts` は操作単位の診断件数。`flush` の `expectReceived` はその時点での累計受理数。
 - `context` の数値は POST の HTTP 状態、`compatGet` は互換 GET の状態。未指定なら POST は正常で GET は想定しない。`identity:"unknown"` は当該発言だけ本人照合失敗（次の Stop では照合可）、`identityCached` は当該発言直後に本人情報が有効かどうか。`issueWrite:"error"` は新しい印の保存だけを失敗させる。`mode:null` は guidance なし。
-- `context:"review"` は `project_decisions` と `project_recent` に同じ要確認 m1、通常の記憶 m2、`my_todos` に要確認 t1 を返す合成応答。`todoIds` は表示した todo、`reviewCount` は index の件数（null は項目なし）、`reviewIds` は summary で要確認と表示した記憶 ID の集合。`seen, injected` は出力成功後の集合。
-- `text:"isac status"` は Adapter で `statusRequested:true` に変換する。`statusCli:"absent"` は配布入口の欠落。`statusCalls` は起動回数で、CLI 内の通信は `contextCalls` から除く。
+- `context:"review"` は `project_decisions` と `project_recent` に同じ要確認 m1、通常の記憶 m2、`my_todos` に要確認 t1 を返す合成応答。`todoIds` は表示した todo、`reviewCount` は index の件数（200 で該当なしは 0、`context:"timeout", reachable:true` なら応答が得られず null。todos モードで null の期待値は項目なしを表す）、`reviewIds` は summary で要確認と表示した記憶 ID の集合。`seen, injected` は出力成功後の集合。
+- `text:"isac status"` は Adapter で `statusRequested:true` に変換する。`statusCli:"absent"` は配布入口の欠落、`"source-missing"` は配布入口ありで status 用ソースだけ欠落、数値は CLI が受けた HTTP 状態。接頭辞一致・複数行・引数付きは通常の発言とする。`statusCalls` は status 用の配布入口を起動した累計回数で、CLI 内の通信は `contextCalls` から除く。
 - `expect.reportRequired` は find / none ごとの報告要否の順列。成功時は data、失敗時は error を読む。Stop の `turnCommands:false` はその時点で再判定した実行可否を表す。
 - `skipUsage` はその時点から送信禁止設定を切り替える。作成時から禁止の分は送信待ちに入れない。`expired` は期限で破棄した件数。
 - `op:none` は IF-01 の `none`（`{"v":1,"op":"none","input":{"turn":…}}`）に変換する。

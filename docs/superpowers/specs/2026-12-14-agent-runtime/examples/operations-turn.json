@@ -412,6 +412,7 @@
       "ok": false,
       "error": {
         "code": "CONFLICT",
+        "reason": "LOCK_TIMEOUT",
         "message": "印の状態を確認できませんでした",
         "retryable": false
       }

@@ -1293,7 +1293,8 @@
       "status": "open",
       "latest": "abcd1234",
       "findCalls": 0,
-      "lastError": "turn-find-locked"
+      "lastError": "turn-find-locked",
+      "lockTimeouts": 2
     }
   },
   {
@@ -1656,6 +1657,519 @@
     },
     "capabilities": {
       "turnCommands": false
+    }
+  },
+  {
+    "name": "startup-reported",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest",
+        "turn": "abcd1234"
+      },
+      {
+        "event": "session_started",
+        "reason": "startup"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "flush": true
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "latest": null,
+      "received": 1,
+      "injected": []
+    }
+  },
+  {
+    "name": "startup-blocked",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "event": "session_started",
+        "reason": "startup"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest",
+        "turn": "abcd1234"
+      },
+      {
+        "advanceHours": 24
+      },
+      {
+        "flush": true,
+        "expectReceived": 0
+      },
+      {
+        "advanceHours": 1
+      },
+      {
+        "flush": true
+      }
+    ],
+    "expect": {
+      "blocks": [
+        "report"
+      ],
+      "status": "forced",
+      "latest": null,
+      "received": 1,
+      "injected": []
+    }
+  },
+  {
+    "name": "clear-reported",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest",
+        "turn": "abcd1234"
+      },
+      {
+        "event": "session_started",
+        "reason": "clear"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "flush": true
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "latest": null,
+      "received": 1,
+      "injected": []
+    }
+  },
+  {
+    "name": "clear-blocked",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "event": "session_started",
+        "reason": "clear"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest",
+        "turn": "abcd1234"
+      },
+      {
+        "advanceHours": 24
+      },
+      {
+        "flush": true,
+        "expectReceived": 0
+      },
+      {
+        "advanceHours": 1
+      },
+      {
+        "flush": true
+      }
+    ],
+    "expect": {
+      "blocks": [
+        "report"
+      ],
+      "status": "forced",
+      "latest": null,
+      "received": 1,
+      "injected": []
+    }
+  },
+  {
+    "name": "compact-late-report",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "session_started",
+        "reason": "compact"
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest",
+        "turn": "abcd1234"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "latest": null,
+      "injected": []
+    }
+  },
+  {
+    "name": "resume-late-report",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "session_started",
+        "reason": "resume"
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest",
+        "turn": "abcd1234"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "latest": null,
+      "injected": [
+        "m1"
+      ]
+    }
+  },
+  {
+    "name": "lock-owner-crash",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "lockOwner": "hold"
+      },
+      {
+        "op": "find",
+        "lockTimeout": "before"
+      },
+      {
+        "lockOwner": "kill"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest",
+        "turn": "abcd1234"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "flush": true
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "received": 1,
+      "findCalls": 1,
+      "lastError": "turn-find-locked",
+      "lockTimeouts": 1
+    }
+  },
+  {
+    "name": "lock-owner-crash-drain",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "advanceHours": 25
+      },
+      {
+        "lockOwner": "hold"
+      },
+      {
+        "flush": true,
+        "expectReceived": 0
+      },
+      {
+        "lockOwner": "kill"
+      },
+      {
+        "flush": true
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "interrupted",
+      "received": 1,
+      "queue": 0,
+      "lockTimeouts": 1
+    }
+  },
+  {
+    "name": "summary-notification",
+    "steps": [
+      {
+        "event": "user_message",
+        "origin": "notification"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "mode": null,
+      "contextCalls": 0,
+      "statusCalls": 0,
+      "latest": null
+    },
+    "capabilities": {
+      "turnCommands": false
+    }
+  },
+  {
+    "name": "index-review-empty",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234",
+        "context": 200
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "mode": "index",
+      "reviewCount": 0,
+      "contextCalls": 1,
+      "latest": "abcd1234"
+    }
+  },
+  {
+    "name": "index-review-unknown",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234",
+        "context": "timeout",
+        "reachable": true
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "mode": "index",
+      "reviewCount": null,
+      "contextCalls": 1,
+      "latest": "abcd1234"
+    }
+  },
+  {
+    "name": "status-index-no-source",
+    "steps": [
+      {
+        "event": "user_message",
+        "text": "isac status",
+        "statusCli": "source-missing"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "mode": null,
+      "latest": null,
+      "statusCalls": 1,
+      "contextCalls": 0
+    }
+  },
+  {
+    "name": "status-unauthorized",
+    "steps": [
+      {
+        "event": "user_message",
+        "text": "isac status",
+        "statusCli": 401
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "mode": null,
+      "latest": null,
+      "statusCalls": 1,
+      "contextCalls": 0,
+      "identityCached": false
+    },
+    "capabilities": {
+      "turnCommands": false
+    }
+  },
+  {
+    "name": "status-prefix",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234",
+        "text": "isac statuses"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "mode": "index",
+      "latest": "abcd1234",
+      "statusCalls": 0,
+      "contextCalls": 1
+    }
+  },
+  {
+    "name": "status-multiline",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234",
+        "text": "例\nisac status"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "mode": "index",
+      "latest": "abcd1234",
+      "statusCalls": 0,
+      "contextCalls": 1
+    }
+  },
+  {
+    "name": "status-args",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234",
+        "text": "isac status --no-cache"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "mode": "index",
+      "latest": "abcd1234",
+      "statusCalls": 0,
+      "contextCalls": 1
     }
   }
 ]

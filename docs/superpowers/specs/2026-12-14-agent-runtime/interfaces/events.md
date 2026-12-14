@@ -41,7 +41,7 @@ type EventV1 = {
 
 // ContextItem は表示を許した本文、Todo は本人の関連項目。
 type Guidance =
-  | { mode: "index", sessionRef: string, turn: string, todos: Todo[], reviewCount: number }
+  | { mode: "index", sessionRef: string, turn: string, todos: Todo[], reviewCount: number | null }
   | { mode: "todos", todos: Todo[] }
   | { mode: "summary", memories: ContextItem[], todos: Todo[] }
 
@@ -90,6 +90,14 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 - 新経路での Claude の案内にはセッション参照と印を渡す。専用の `isac memory --json --session <参照> --agent claude-code` がセッションを解決し、IF-01 の `input.turn` と照合する。`--session` は Phase 3 の追加。旧 `isac-memory-report --turn` は旧状態だけを読む。両方を同じ発言に案内しない。
 - 所有者だけが読めるディレクトリ・ファイルにする。セッション単位で排他し、同じディレクトリの一時ファイルから置換。通信中はロックを放し、戻ったら確定状態を読み直して差分だけをマージする。タイムアウト・破損・書き込み失敗時は止めない。状態を永続化できなければ報告を強制しない。
 
+### 排他と異常終了からの復旧
+
+- 3B では [Node の `node:sqlite`](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html) を排他にだけ使う。各プロセスが同一のローカルファイル `state/runtime/v1/locks/<sessionRef>.sqlite` を開き、[`BEGIN IMMEDIATE`](https://www.sqlite.org/lang_transaction.html#deferred_immediate_and_exclusive_transactions) に成功してからセッションを読み直す。find・read・report・none・Stop・確定・巡回・掃除に同じ排他を使う。経路の照合も更新する場合は、経路の索引に対応する別のロックを先に取り、常に経路 → セッションの順とする。複数セッションを同時にロックしない。
+- 更新対象は引き続き JSON。印の確定と送信待ちは一つのファイルにまとめ、置換の前後で異常終了しても旧状態か新状態を読み直せるようにする。SQLite のロールバックで JSON は戻らない。通信・状態表示・子処理の起動前に `finally` で取得済みのロックを逆順に解放する（取得成功時の `ROLLBACK` と接続の close）。失敗した取得でも接続は閉じる。
+- [OS のファイルロック](https://sqlite.org/atomiccommit.html) が有効なローカル領域で使う。保持プロセスが異常終了しても、次の処理が同じファイルで取得を試みる。ファイルが残ること自体は正常。ファイルの時刻・PID による横取り、削除・置換を禁止し、8 日の状態掃除でもロック用ファイルは残す。ロック機能を使えない構成では v1 を有効にしない。
+- `SQLITE_BUSY` だけを短い間隔で待ち直す。両方のロックが要る場合にセッション側の取得が競合したら、先に取った経路のロックも解放してからやり直す。1 回の操作のロック待ちの合計は 2 秒と呼び出しの残り時間の短い方まで。巡回は 1 セッションの競合で他のセッションの処理を妨げないようにする。時間切れは CLI で [CONFLICT と LOCK_TIMEOUT](operations.md#報告要否の読み方)、Hook は停止せず終了 0、巡回は該当分を保留する。破損・読み書きの失敗を競合と混同しない。ロックを取れないときも排他なしで更新しない。
+- 失敗ごとに診断へ操作名、取得段階（通信前・再取得・Stop・巡回など）、理由、件数 1 だけを出す。最後に 1 回記録し、待機中の試行を重複計上しない。印、本人、パス、検索語を残さない。ログが書けない場合も処理結果を変えない。
+
 ### Stop が対象にできる印
 
 本人不明でも旧主体の状態を参照せずに停止を抑止できるよう、経路ごとに現在の発言を識別する値を持つ。人の発言・startup・clear のたびに本人照合より先に新しい値に替え、案内する印にもその値を保存する。compact / resume と背景通知では替えない。表示用の世代や非常停止の世代とは別に扱う。
@@ -108,10 +116,10 @@ Stop はその時点の経路・本人を照合し、値が一致する `latest`
 | きっかけ | 更新と出力 |
 |---|---|
 | `session_started` | startup / clear は直前の報告があれば通常どおり確定し、未報告なら開いたまま `latest` だけ外す。次の発言まで Stop は止めない。compact / resume は `latest` と停止済みフラグを保持し、Stop の規則を継続する。resume 以外で `seen` と `injected` をリセット。全理由で未送信分を保持し、要約は起動しない |
-| `user_message` | 背景通知は latest に触れる前に終了する。人の発言なら直前の報告があれば確定し、未報告なら開いたまま latest だけ外す。空の発言はここで終える。以降は[発言時の案内](#発言時の案内)に従う |
+| `user_message` | index / summary のどちらでも背景通知は最新の印を変えず、通信・案内なしで終了する。人の発言なら直前の報告があれば確定し、未報告なら開いたまま latest だけ外す。空の発言はここで終える。以降は[発言時の案内](#発言時の案内)に従う |
 | `find` 成功 | `scene` → `extra` の順で重複を除く。既出の見出しは非表示だが一致情報には加える。未表示分は見出し行ごとに UTF-8 合計 24,000 バイトまで。あふれた ID は次回へ残す。候補がある印で検索が成功したら、追加 0 件でも旧報告を外して `report_required:true` を返す。通信失敗時も既に提示した ID の報告は残す |
 | `find` が空 | この印に候補がなければ空報告を記録し `report_required:false`。過去の検索で候補があれば上の成功規則に従う。IF-01 の `none` 操作（旧 `--scene none` 相当）は候補がある場合に報告も含めて状態を保ち、今回空報告を記録したかを `recorded`、報告がまだ必要かを `report_required` で返す |
-| `find` の排他が時間切れ | 通信前も再取得時も状態を変えず `CONFLICT`。免除を書かず、報告要否も返さない。Stop 自身がロックを取れなければ終了 0。取得できた Stop はその時点の最新の印を通常どおり検査する |
+| `find` の排他が時間切れ | 通信前も再取得時も状態を変えず `CONFLICT` と `reason:"LOCK_TIMEOUT"`。免除を書かず、報告要否も返さない。Stop 自身がロックを取れなければ終了 0。取得できた Stop はその時点の最新の印を通常どおり検査する |
 | `find` 失敗 | 通信障害やマスク失敗は空の成功と区別する。初回で候補も報告もなければ検査・送信を免除。以前の候補や有効な報告（空報告も含む）があれば維持し、[IF-01](operations.md#報告要否の読み方) の条件で残っている報告の要否を返す |
 | `report` | 検索後かつ未確定の印にのみ記録。確定前は再提出可。新しい発言が来ていても元の印で受ける |
 | `turn_ended`、報告あり | 一度停止済みなら forced、それ以外は reported。確定して latest がこの印なら外し、送信を予約 |
@@ -124,17 +132,17 @@ Stop はその時点の経路・本人を照合し、値が一致する `latest`
 
 ### 発言時の案内
 
-1. **状態の区切り**　人の発言と startup / clear では、以前の印で新たに停止しない。未報告の印には明示した印で遅れて報告できる。確定は後の巡回で行う。`latest` に戻さない。通信中に後続の発言やリセットがあれば、古い結果で最新の印や表示用の集合を上書きしない。
-2. **状態表示**　Claude Adapter は人の `isac status` を検出して `statusRequested:true` を渡す。直前の停止対象を外した後、`handle` は排他を解いて Adapter が渡した `context.showStatus()` を残り時間内で 1 回だけ呼び、完了を待つ。引数はなく、Adapter が固定の `status` を実行し、成功時の出力を案内より先に表示する。index はこれだけで終了し、`/context`・印・停止なし。summary は状態表示の成否によらず通常のマスクと注入を続ける。[起動元と期限](../03-hook-typescript.md#状態表示の呼び出し) は Adapter が管理する。
+1. **状態の区切り**　人の発言と startup / clear では、以前の印で新たに停止しない。未報告の印には明示した印で遅れて報告できる。遅延報告の再提出を許すため、対象から外れた未確定の印は遅延報告を受けた時点では確定せず、最後の更新（報告の提出を含む）から 24 時間を超えた後の巡回で確定・送信する。ちょうど 24 時間は未確定のまま。停止済みかどうかで forced / reported を分ける。`latest` に戻さない。通信中に後続の発言やリセットがあれば、古い結果で最新の印や表示用の集合を上書きしない。
+2. **状態表示**　Claude Adapter は人の `isac status` を検出して `statusRequested:true` を渡す。直前の停止対象を外した後、`handle` は排他を解いて Adapter が渡した `context.showStatus()` を残り時間内で 1 回だけ呼び、完了を待つ。引数はなく、Adapter が固定の `status` を実行し、認証失敗がなければ成功時の出力を案内より先に表示する。index はこれだけで終了し、`/context`・印・停止なし。summary は起動先がなくても通常のマスクと注入を続ける。401 / 403 または全体の期限切れでは両方式とも出力を捨て、以後の通信を見送る。[起動元と期限](../03-hook-typescript.md#状態表示の呼び出し) は Adapter が管理する。
 3. **検索の準備**　通常の index は `record_access:false` の POST。案内する印とセッション参照は保存成功後に渡す。summary は関連記憶と本人の todo を表示し、印を作らない。下表は記憶の案内に適用する。状態表示の CLI に発言や検索語を渡さない。
-4. **要確認**　正常な `/context` の `global_knowledge, team_knowledge, project_decisions, project_recent` にある `review_flag:"needs_review"` の ID を重複なく数える。index の `reviewCount` が正なら「関連する記憶に要確認が N 件あります」と知らせる。件数だけでは本文・見出しを見せたことにせず、`seen, injected, matched` に足さない。summary は表示した項目に要確認を付ける。`my_todos` は両方式とも該当する行に表示し、記憶の件数には含めない。
+4. **要確認**　正常な `/context` の `global_knowledge, team_knowledge, project_decisions, project_recent` にある `review_flag:"needs_review"` の ID を重複なく数える。index の `reviewCount` は確認して該当なしなら 0、時間切れで確認できなければ null。正なら「関連する記憶に要確認が N 件あります」と知らせる。件数だけでは本文・見出しを見せたことにせず、`seen, injected, matched` に足さない。summary は表示した項目に要確認を付ける。`my_todos` は両方式とも該当する行に表示し、記憶の件数には含めない。
 
 | 条件 | index | summary |
 |---|---|---|
 | マスク失敗、接続不能、全体の期限切れ | 印も案内もなし | 注入なし |
 | 本人不明、`/me` または `/context` の 401 / 403 | 印・案内・停止なし | 注入なし。互換 GET も試さない |
-| `/context` の POST が 405 | GET も新しい印もなし。停止しない | マスク済みの同じ検索語で 1 回だけ GET。成功時だけ注入 |
-| `/context` だけ時間切れ | 期限内に到達と本人を確認できれば印を案内。todo・要確認の表示なし | 注入なし |
+| `/context` の POST が 405 | GET も新しい印もなし。停止しない | マスク済みの同じ検索語で [URL 上限](../03-hook-typescript.md#機密情報のマスクを-typescript-に移す)（2,048 バイト）以内なら 1 回だけ GET。成功時だけ注入 |
+| `/context` だけ時間切れ | 期限内に到達と本人を確認できれば印を案内。todo・要確認の表示なし（`reviewCount:null`） | 注入なし |
 | index の印の保存だけ失敗 | 検証済みの当該応答に本人の todo があれば `mode:"todos"` でその行だけを表示。空なら案内なし | 該当なし |
 
 - 本人の判定は [詳細設計 §4](../03-hook-typescript.md#4-発言ごとの通信と時間制限) に従う。401 / 403 は本人情報のキャッシュを捨て、未送信分を保留。匿名への切替や別の鍵での再試行はしない。405 は POST 非対応と扱い、接続失敗のキャッシュに入れない。
@@ -160,7 +168,7 @@ Stop はその時点の経路・本人を照合し、値が一致する `latest`
 | 前の find に候補あり、今回は一致なし | なし | 0 | true | false |
 | 新規 2 件のうち 1 件が予算超過、その後に既出 1 件 | 1 件 | 1 | true | true |
 
-`seen` の更新は、標準出力への書き込みを担当する CLI から Runtime に完了を通知する。`execute` の返却時点で出力成功とみなさない。通知が遅れて compact / clear 済みの集合を復元しないよう、表示時の世代が一致するときだけ反映する。世代をまたぐ遅延報告も、元の印に記録・送信し、リセット後の `injected` は更新しない。
+`seen` の更新は、標準出力への書き込みを担当する CLI から Runtime に完了を通知する。`execute` の返却時点で出力成功とみなさない。通知が遅れて compact / clear 済みの集合を復元しないよう、表示時の世代が一致するときだけ反映する。印には発行時の表示用の世代を残す。確定時の use / skip は世代が一致する場合だけ `injected` に加える。resume だけなら追加し、compact / startup / clear をまたいだら追加しない。報告自体はどの場合も元の印に残す。
 
 ## HTTP への変換
 

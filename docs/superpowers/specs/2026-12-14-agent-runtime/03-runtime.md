@@ -57,11 +57,11 @@
 | B1 開始と再開 | startup / clear で前の作業の報告を求めないよう停止対象を外す。遅れた報告は元の印で受ける。作業が続く compact / resume では停止済みかどうかも保持する | `*-before-stop` |
 | B2 既出 | ターン付き find に `seen_count` を必須で追加する。今回一致した既出の件数と、印全体の報告要否を区別できる | `seen-only`、`empty-after-hit` |
 | B3 送信 | 報告なしも計測対象。4 種の確定結果を同じ要求で送れるよう、空配列を含む送信例を固定する | `usage-batch`、`prompt-report` |
-| B4 排他 | 時間切れなら `CONFLICT`、報告要否は省略。競合相手の報告を失わないよう印を変更しない。Stop は自身で状態を確認する | `locked-*` |
+| B4 排他 | [プロセス終了で外れる排他](interfaces/events.md#排他と異常終了からの復旧) を使い、時間切れなら `CONFLICT` と `reason:"LOCK_TIMEOUT"`、報告要否は省略。競合相手の報告を失わないよう印を変更しない。Stop は自身で状態を確認する | `locked-*` |
 | B5 書き込み失敗 | 印の保存だけに失敗したら、確認済みの本人の todo だけを表示できる。実行できない検索や報告を促さない | `unwritable-todos` |
 | B6 POST 非対応 | 405 は到達済みだが、そのサーバーで検索が使える保証はない。index は印を作らず Stop でも止めない。summary だけ互換 GET を試す | `index-405`、`summary-405` |
 | B7 認証 | 401 / 403・本人不明なら案内を見送る。別の主体の状態を使わない | `index-401`、`summary-403`、`identity-unknown` |
 | B8 要確認 | index は件数、summary は表示した記憶に「要確認」と添える。件数だけで閲覧済みにしない | `index-review`、`summary-review` |
-| B9 状態表示 | Hook から固定の status を呼ぶ。index はそこで終了し、summary は通常の注入も続ける。CLI の有無で記憶の動作が変わらないようにする | `status-*` |
+| B9 状態表示 | Hook から固定の status を呼ぶ。index はそこで終了し、summary は通常の注入も続ける。認証失敗や全体の期限切れでは残りの処理を打ち切る | `status-*` |
 
 **3B の計画に含める範囲**　B1〜B4 の操作・状態・送信本文の組み立てと、B5〜B9 の入力に対する状態遷移と Effect を試験する。実際の Claude 入力、表示、通信と status の起動は 3C、送信役の動作は 3D で検証する。[受け入れ表](verification-p03.md#3bターン付き操作と状態) を参照。
