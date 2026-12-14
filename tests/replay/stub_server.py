@@ -5,8 +5,8 @@
     python3 tests/replay/stub_server.py --port 0 --routes routes.json --log log.jsonl [--context-file F]
 
 標準出力の 1 行目に、待ち受けている URL を出す。要求のたびに log へ {method, path, status} を 1 行ずつ足す（本文は残さない）。
---context-file があれば、要求を受けたときのそのファイルの JSON（読めなければ null）を context として足す
-（3A の実機の道具が obs/current を渡し、準備中と試行中の通信を分ける）。
+--context-file があれば、要求を受けたときのそのファイルの JSON（読めなければ null）を context として、受けた時刻（ナノ秒）を
+t として足す（3A の実機の道具が obs/current を渡し、準備中と試行中の通信を分け、起動の時間の中の要求かを見る）。
 """
 
 from __future__ import annotations
@@ -147,6 +147,7 @@ class StubServer:
             if self._log_path is not None:
                 line: dict[str, Any] = {"method": method, "path": parts.path, "status": record["status"]}
                 if self._context_file is not None:
+                    line["t"] = time.time_ns()
                     try:
                         line["context"] = json.loads(self._context_file.read_text(encoding="utf-8"))
                     except (OSError, ValueError):

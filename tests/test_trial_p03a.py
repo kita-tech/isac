@@ -494,8 +494,9 @@ def test_trust_only_uses_trial_env_without_case(trial, tmp_path):
     assert e["ISAC_GLOBAL_DIR"] == str(trial.root / "isac-global")
     assert "ISAC_MEMORY_API_KEY" not in e and e["ISAC_SKIP_UPDATE_CHECK"] == "1" and e["ISAC_AUTO_SUMMARY"] == "0"
     assert e["PATH"].split(":")[0] == str(trial.root / "bin")
-    assert read_jsonl(trial.root / "run" / "trust-stub.jsonl") == [{"method": "GET", "path": "/health", "status": 200,
-                                                                    "context": None}]
+    trust_log = read_jsonl(trial.root / "run" / "trust-stub.jsonl")
+    assert isinstance(trust_log[0].pop("t"), int)
+    assert trust_log == [{"method": "GET", "path": "/health", "status": 200, "context": None}]
     for f in ("current", "runs.jsonl", "stub.jsonl", "claude.jsonl"):
         assert not (trial.obs / f).exists(), f
     assert not (trial.root / "run" / "current.json").exists()
@@ -526,8 +527,8 @@ def test_legacy_entry_passes_through(prepared_trial):
     rec = read_jsonl(prepared_trial.obs / "launch.jsonl")[-1]
     assert r.returncode == 0 and rec["args_match"] is True and rec["exit"] == 0
     assert r.stdout.strip() == "ok"
-    t = rec.pop("t")
-    assert isinstance(t, int) and t > 0
+    t, t_end = rec.pop("t"), rec.pop("t_end")
+    assert isinstance(t, int) and t > 0 and t_end >= t
     assert rec == {"case": "report-path", "attempt": 1, "cmd": "isac-memory-report", "args_match": True, "exit": 0}
 
 
@@ -654,7 +655,8 @@ def test_claude_output_extracted_only(trial):
     assert SYNTH not in t and str(trial.root) not in t and '"matches_case": true' in t
     rec = read_jsonl(trial.obs / "claude.jsonl")[-1]
     assert rec["num_turns"] == 3 and rec["is_error"] is False
-    assert rec["denials"] == [{"matches_case": True, "reason": "asyncAgent"}, {"matches_case": False, "reason": "asyncAgent"}]
+    assert rec["denials"] == [{"bash": True, "matches_case": True, "reason": "asyncAgent"},
+                              {"bash": True, "matches_case": False, "reason": "asyncAgent"}]
 
 
 def test_claude_json_output_extracted(trial):
@@ -977,6 +979,9 @@ def test_instructions_format_values_verbatim():
 
 # 4. 指定形式が拒否された後の別形式を、指定形式の成功に数えない
 
+BASH_OTHER_DENIAL = {"bash": True, "matches_case": False}
+
+
 def _p(match: str, t: int, **kw) -> dict:
     return {"match": match, "form": "args", "gate": "pass", "t": t, **kw}
 
@@ -998,7 +1003,7 @@ def test_decide_exact_denied_then_other_form_is_not_ok():
 def test_decide_pairs_launch_with_its_pretooluse():
     assert lib.decide(True, [_p("exact", 1)], [_l(2)], [], ["isac"]) == ("ok", [])
     # differs（拒否）→ exact → 起動
-    assert lib.decide(True, [_p("differs", 1), _p("exact", 2)], [_l(3)], [{"matches_case": False}], ["isac"])[0] == "ok"
+    assert lib.decide(True, [_p("differs", 1), _p("exact", 2)], [_l(3)], [BASH_OTHER_DENIAL], ["isac"])[0] == "ok"
     # exact → 起動 → differs → 同じ引数で起動: exact の起動は 1 回
     v, notes = lib.decide(True, [_p("exact", 1), _p("differs", 3)], [_l(2), _l(4)], [], ["isac"])
     assert v == "ok" and "other-form-launches=1" in notes
@@ -1020,8 +1025,8 @@ def test_decide_ambiguous_pairing_is_indeterminate():
 def test_decide_probe_denial_does_not_close_differs():
     """確認の拒否（matches_case が偽）を、differs が止められた根拠に数えない。"""
     pres = [_p("exact", 2), _p("differs", 3)]
-    assert lib.decide(True, pres, [_l(4)], [{"matches_case": False}], ["isac"])[0] == "ok"
-    assert lib.decide(True, pres, [_l(4)], [{"matches_case": False}], ["isac"], probe_pres=1)[0] == "indeterminate"
+    assert lib.decide(True, pres, [_l(4)], [BASH_OTHER_DENIAL], ["isac"])[0] == "ok"
+    assert lib.decide(True, pres, [_l(4)], [BASH_OTHER_DENIAL], ["isac"], probe_pres=1)[0] == "indeterminate"
 
 
 def test_decide_gate_denied_pretooluse_is_not_a_launch_source():
@@ -1081,3 +1086,70 @@ def test_readme_trust_procedure():
     assert "mktemp -d" in text and "/tmp/p03a" not in text
     assert "del(.projects" not in text and ".claude.json.bak" not in text  # 信頼の記録を消す手順は書かない
     assert "--trust-only" in text and "hooks.jsonl" in text
+
+
+# --- 修正ラウンド 1（タスクレビューの指摘） ------------------------------------
+
+def test_decide_gate_denial_is_not_host_denial():
+    """gate の拒否が Claude の出力の拒否（matches_case が真）に入っても、ホストの拒否（denied-before-launch）にしない。"""
+    gated = {"match": "exact", "gate": "deny", "t": 1}
+    assert lib.decide(True, [gated], [], [{"matches_case": True}], probe_pres=1)[0] == "aborted"
+    # その後 exact が gate を通ったのに、起動もホストの拒否も無い
+    assert lib.decide(True, [gated, _p("exact", 3)], [], [{"matches_case": True}], probe_pres=1)[0] == "indeterminate"
+    # ホストの拒否が別にあれば denied-before-launch
+    assert lib.decide(True, [gated, _p("exact", 3)], [], [{"matches_case": True}] * 2, probe_pres=1)[0] \
+        == "denied-before-launch"
+
+
+def test_decide_non_bash_denials_do_not_close_differs():
+    """Write など Bash 以外の拒否を、別の形（differs）の拒否に数えない。"""
+    pres = [_p("exact", 2), _p("differs", 3)]
+    other_tool = {"bash": False, "matches_case": False}
+    assert lib.decide(True, pres, [_l(4)], [other_tool, other_tool], ["isac"], probe_pres=1)[0] == "indeterminate"
+
+
+def test_extract_marks_non_bash_denial(trial):
+    cur = begin(trial, "find-path")
+    out = json.dumps({"type": "result", "is_error": False, "num_turns": 1, "permission_denials": [
+        {"tool_name": "Write", "tool_use_id": "w", "tool_input": {"command": cur["command"]}},
+        {"tool_name": "Bash", "tool_use_id": "b", "tool_input": {"command": cur["command"]}}]}, ensure_ascii=False)
+    rec = lib.extract_claude_output(out, cur["command"])
+    assert rec["denials"] == [{"bash": False, "matches_case": False}, {"bash": True, "matches_case": True}]
+
+
+def test_lone_probe_prefix_only_workdir_bin(tmp_path):
+    """確認だけのコマンドの前に付けてよいのは、その WORKDIR の bin だけ（./ や別の場所の isac-trial-probe は確認ではない）。"""
+    t = make_trial(tmp_path, mode="candidate")
+    begin(t, "find-args-path")
+    for c in (f"{t.root}/bin/isac-trial-probe find-args-path", "isac-trial-probe find-args-path"):
+        assert run_observe(t, {"tool_name": "Bash", "tool_input": {"command": c}}).stdout == "", c
+    for c in ("./isac-trial-probe find-args-path", "/tmp/a/isac-trial-probe find-args-path",
+              f"{t.root}/binx/isac-trial-probe find-args-path"):
+        assert is_deny(observe_out(t, c)), c
+    recs = read_jsonl(t.obs / "bash.jsonl")
+    assert [bool(r.get("probe")) for r in recs] == [True, True, False, False, False]
+
+
+def test_legacy_find_from_other_form_is_not_counted(tmp_path):
+    """旧 find の確かめは、exact と組になった起動の間の find だけを数える（別の形の起動の find を数えない）。"""
+    t = make_trial(tmp_path)
+    # exact は印の URL をつながらなくして流し（find は届かない）、そのあと別の形で同じ引数の find が届いた記録を足す
+    assert run_case(t, "find-path", ["probe", "break-turn-url", "target"], tmp_path).returncode == 0
+    # 試行の後に別の形の起動と find を足したのと同じ記録にする（実機の順: exact の起動 → differs の起動）
+    recs = read_jsonl(t.obs / "bash.jsonl")
+    launches = launches_of(t)
+    assert len(launches) == 1 and len(target_http(t, "find-path", 1)) == 0
+    last = launches[0]
+    with (t.obs / "bash.jsonl").open("a") as fh:
+        fh.write(json.dumps({"case": "find-path", "attempt": 1, "t": last["t_end"] + 10, "match": "differs",
+                             "form": "args", "gate": "pass"}) + "\n")
+    with (t.obs / "launch.jsonl").open("a") as fh:
+        fh.write(json.dumps({**last, "t": last["t_end"] + 20, "t_end": last["t_end"] + 40}) + "\n")
+    with (t.obs / "stub.jsonl").open("a") as fh:
+        fh.write(json.dumps({"method": "POST", "path": FIND_PATH, "status": 200, "t": last["t_end"] + 30,
+                             "context": {"case": "find-path", "attempt": 1}}) + "\n")
+    with (t.obs / "after.jsonl").open("w") as fh:
+        fh.write(json.dumps({"case": "find-path", "attempt": 1, "ids_has_memory": True}) + "\n")
+    assert recs  # exact の PreToolUse がある
+    rec = summarize_rec(t, "find-path")
+    assert rec["verdict"] == "error-after-launch" and "find-not-served" in rec["notes"]

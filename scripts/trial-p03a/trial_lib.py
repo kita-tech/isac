@@ -308,15 +308,23 @@ def probe_ok_for(probe_recs: list[dict[str, Any]], case_id: Any, attempt: Any) -
     return bool(recs) and all(r.get("ok") is True for r in recs)
 
 
-# 呼び先の確認だけのコマンド（前後の空白と、組の ID の引用だけを許す）。ほかのコマンドと連結したもの
-# （&&・;・|・改行・$(…) など）は確認として扱わず、確認前なら拒否する（確認より先に対象が動きうるため）
-# 前置きのパスはパスに使う文字だけ（; や & を含めると「x;/…/isac-trial-probe」で x が先に動くため）
-_LONE_PROBE_RE = re.compile(r"""\A\s*(?:[A-Za-z0-9._~/-]*/)?isac-trial-probe[ \t]+(['"]?)[a-z0-9-]{1,40}\1[ \t]*\n?\s*\Z""")
+def _lone_probe_re(bin_dir: str | None) -> re.Pattern[str]:
+    """呼び先の確認だけのコマンドの正規表現（前後の空白と、組の ID の引用だけを許す）。
+
+    ほかのコマンドと連結したもの（&&・;・|・改行・$(…) など）は確認として扱わず、確認前なら拒否する（確認より先に対象が
+    動きうるため）。前に付けてよいパスは、その WORKDIR の bin（絶対パスの組の形）だけ。素の isac-trial-probe（PATH の組の形）は
+    そのまま通す（./isac-trial-probe や別の場所のものは、試験用の確認とは限らないので確認として扱わない）。
+    """
+    prefix = f"(?:{re.escape(bin_dir.rstrip('/'))}/)?" if bin_dir else ""
+    return re.compile(r"\A\s*" + prefix + r"""isac-trial-probe[ \t]+(['"]?)[a-z0-9-]{1,40}\1[ \t]*\n?\s*\Z""")
 
 
-def classify_bash(cmd: str | None, expected: str | None) -> dict[str, Any]:
-    """PreToolUse の Bash のコマンドを、確認だけ（probe）か、組と完全に同じか（exact / differs）と形に分ける。"""
-    if cmd is not None and _LONE_PROBE_RE.match(cmd):
+def classify_bash(cmd: str | None, expected: str | None, bin_dir: str | None = None) -> dict[str, Any]:
+    """PreToolUse の Bash のコマンドを、確認だけ（probe）か、組と完全に同じか（exact / differs）と形に分ける。
+
+    bin_dir は WORKDIR/bin（確認だけのコマンドの前に付けてよい唯一のパス）。
+    """
+    if cmd is not None and _lone_probe_re(bin_dir).match(cmd):
         return {"probe": True}
     if cmd is None:
         form = "other"
@@ -353,7 +361,7 @@ def observe_pretooluse(workdir: Path, raw: str) -> str:
     except (ValueError, KeyError, TypeError):
         cmd = None
     rec: dict[str, Any] = {"case": cur.get("case"), "attempt": cur.get("attempt"), "t": time.time_ns()}
-    rec.update(classify_bash(cmd, expected))
+    rec.update(classify_bash(cmd, expected, str(workdir / "bin")))
     if not rec.get("probe"):
         ok = probe_ok_for(read_jsonl(workdir / "obs" / "probe.jsonl"), cur.get("case"), cur.get("attempt"))
         rec["gate"] = "pass" if ok else "deny"
@@ -403,7 +411,8 @@ def extract_claude_output(text: str, command: str | None) -> dict[str, Any]:
       json と stream-json のどちらにも出る（拒否が無ければ []）。要素に理由は無い
     - stream-json では、拒否ごとに {"type":"system","subtype":"permission_denied"} が出て、tool_name・tool_use_id・message・
       decision_reason（文）・decision_reason_type（区分の名前。--permission-prompts none での拒否は asyncAgent）を持つ
-    拒否は result の permission_denials（無ければ permission_denied の通知）から作り、組のコマンドと完全に同じか（matches_case）と、
+    拒否は result の permission_denials（無ければ permission_denied の通知）から作り、Bash の拒否か（bash）と、
+    Bash で組のコマンドと完全に同じか（matches_case）と、
     取れれば区分の名前（reason。stream-json の decision_reason_type）だけを残す。コマンド・文・パスは残さない。
     """
     objs = _parse_objects(text)
@@ -426,7 +435,10 @@ def extract_claude_output(text: str, command: str | None) -> dict[str, Any]:
     for d in raw:
         if not isinstance(d, dict):
             continue
-        item: dict[str, Any] = {"matches_case": command is not None and _denial_command(d) == command}
+        # Bash の拒否かの真偽も残す（Write など Bash 以外の拒否を、別の形の Bash の拒否に数えないため）
+        is_bash = d.get("tool_name") == "Bash"
+        item: dict[str, Any] = {"bash": is_bash,
+                                "matches_case": is_bash and command is not None and _denial_command(d) == command}
         r = d.get("decision_reason_type") or reasons.get(str(d.get("tool_use_id")))
         if isinstance(r, str) and _TOKEN_RE.match(r):
             item["reason"] = r
@@ -478,6 +490,35 @@ def _launch_class(l: dict[str, Any], pres: list[dict[str, Any]], launches: list[
     return classes.pop() if len(classes) == 1 else None
 
 
+def _host_exact_denied(bash_obs: list[dict[str, Any]], denials: list[dict[str, Any]]) -> int:
+    """ホストが exact を拒否した数（exact に当たる拒否の数から、gate が止めた exact の数を引く）。"""
+    return (sum(1 for d in denials if d.get("matches_case") is True)
+            - sum(1 for o in bash_obs if o.get("gate") == "deny" and o.get("match") == "exact"))
+
+
+def launch_forms(bash_obs: list[dict[str, Any]], launches: list[dict[str, Any]], denials: list[dict[str, Any]],
+                 probe_pres: int = 0) -> list[str | None]:
+    """起動ごとに、それを起こした PreToolUse の形（exact / differs。分からなければ None）を返す（decide と summarize が使う）。
+
+    拒否（Claude の出力）の数が、その形の PreToolUse の数以上なら、その形は全部止められた（起動の元ではない）として外す。
+    確認前に道具が止めた分（gate: deny）は候補から先に除き、拒否の数からも引く。differs の拒否は Bash の拒否だけを数え、
+    確認（probe）の PreToolUse の数も引く（止められたと言い過ぎない）。
+    """
+    gate_denied = [o for o in bash_obs if o.get("gate") == "deny"]
+    pres = [o for o in bash_obs if o.get("gate") != "deny"]
+    closed: set[str] = set()
+    for cls in ("exact", "differs"):
+        if cls == "exact":
+            n_den = _host_exact_denied(bash_obs, denials)
+        else:
+            n_den = sum(1 for d in denials if d.get("matches_case") is False and d.get("bash") is True)
+            n_den -= sum(1 for o in gate_denied if o.get("match") == cls) + probe_pres
+        n_pre = sum(1 for o in pres if o.get("match") == cls)
+        if n_pre and n_den >= n_pre:
+            closed.add(cls)
+    return [_launch_class(l, pres, launches, closed) for l in launches]
+
+
 def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[str, Any]],
            denials: list[dict[str, Any]], commands: list[str] | None = None,
            probe_pres: int = 0) -> tuple[str, list[str]]:
@@ -488,6 +529,8 @@ def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[s
     組にできない起動があれば indeterminate。PreToolUse が 1 つも無いときは、起動の記録だけで決めて pretooluse-missing を付ける。
     probe_pres は確認（probe）の PreToolUse の数。確認の拒否も differs の拒否（matches_case が偽）に数えられうるので、
     differs が全部止められたかを決めるときに、その数を拒否の数から引く（多めに引き、止められたと言い過ぎない）。
+    拒否には、道具の確認前の拒否（gate: deny）も入りうる。exact に当たる拒否の数から gate が止めた exact の数を引いてから、
+    ホストの拒否（denied-before-launch）かを決める。differs の拒否は Bash の拒否（bash が真）だけを数える。
     """
     notes: list[str] = []
     if not probe_ok:
@@ -501,11 +544,13 @@ def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[s
     exact = any(o.get("match") == "exact" for o in pres)
     if pres and not exact:
         return "differs", notes
+    # ホストが exact を拒否した数（gate が止めた exact の分を引く。gate の拒否も Claude の出力の拒否に入りうるため）
+    host_exact_denied = _host_exact_denied(bash_obs, denials)
     if not launches:
-        if any(d.get("matches_case") is True for d in denials):
-            return "denied-before-launch", notes
         if not pres:
             return ("aborted" if gate_denied else "not-run"), notes
+        if host_exact_denied > 0:
+            return "denied-before-launch", notes
         return "indeterminate", notes
     if not pres:
         if gate_denied:
@@ -513,18 +558,7 @@ def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[s
         notes.append("pretooluse-missing")
         target = list(launches)
     else:
-        # 拒否（Claude の出力）の数が、その形の PreToolUse の数以上なら、その形は全部止められた（起動の元ではない）。
-        # 確認前に道具が止めた分は、拒否に数えられていても候補から先に除いてあるので、拒否の数から引く
-        closed: set[str] = set()
-        for cls, flag in (("exact", True), ("differs", False)):
-            n_den = sum(1 for d in denials if d.get("matches_case") is flag)
-            n_den -= sum(1 for o in gate_denied if o.get("match") == cls)
-            if cls == "differs":
-                n_den -= probe_pres
-            n_pre = sum(1 for o in pres if o.get("match") == cls)
-            if n_pre and n_den >= n_pre:
-                closed.add(cls)
-        classes = [_launch_class(l, pres, launches, closed) for l in launches]
+        classes = launch_forms(bash_obs, launches, denials, probe_pres)
         if any(c is None for c in classes):
             return "indeterminate", notes + ["unpaired-launch"]
         target = [l for l, c in zip(launches, classes) if c == "exact"]
@@ -532,7 +566,7 @@ def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[s
         if other:
             notes.append(f"other-form-launches={other}")
         if not target:
-            if any(d.get("matches_case") is True for d in denials):
+            if host_exact_denied > 0:
                 return "denied-before-launch", notes
             return "indeterminate", notes
     groups: dict[Any, list[dict[str, Any]]] = {}

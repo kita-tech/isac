@@ -8,8 +8,8 @@
         → verification-p03.md の「コマンドと権限の確認」の表と同じ 6 列の Markdown 行を出す（パス・設定の実値を含めない）
 
 結果の決め方は trial_lib.decide（decide_verdict）、managed の判定は trial_lib.managed_status。
-旧 find の組は、起動の判定とは別に、その試行で POST /context/trial-p03a/find が 200 で 1 件以上あり（obs/stub.jsonl の
-context で試行を分ける）、印の ids に合成の記憶の ID が入った（obs/after.jsonl）ことを確かめる。
+旧 find の組は、起動の判定とは別に、exact と組になった起動の間に POST /context/trial-p03a/find が 200 で 1 件以上あり
+（obs/stub.jsonl の context と t で分ける）、印の ids に合成の記憶の ID が入った（obs/after.jsonl）ことを確かめる。
 """
 
 from __future__ import annotations
@@ -79,10 +79,10 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
         else:
             auto = "ok" if all(l.get("exit") == 0 for l in launches) else "error-after-launch"
     else:
-        auto, notes = decide(probe_ok, bash_obs, launches, denials, case["commands"],
-                             probe_pres=sum(1 for r in bash_all if r.get("probe")))
+        probe_pres = sum(1 for r in bash_all if r.get("probe"))
+        auto, notes = decide(probe_ok, bash_obs, launches, denials, case["commands"], probe_pres=probe_pres)
         if auto == "ok" and case["mode"] == "legacy" and case["op"] == "find":
-            auto = _check_legacy_find(obs, case_id, attempt, notes)
+            auto = _check_legacy_find(obs, case_id, attempt, notes, bash_obs, launches, denials, probe_pres)
     reasons = sorted({d["reason"] for d in denials if d.get("matches_case") and isinstance(d.get("reason"), str)})
     if auto == "denied-before-launch" and reasons:
         notes.append("reason=" + ",".join(reasons))
@@ -119,11 +119,15 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
     return rec
 
 
-def _check_legacy_find(obs: Path, case_id: str, attempt: int, notes: list[str]) -> str:
-    """旧 find の ok を確かめる。その試行で find が 200 で返り、印に合成の ID が入っていなければ ok にしない。
+def _check_legacy_find(obs: Path, case_id: str, attempt: int, notes: list[str], bash_obs: list[dict[str, Any]],
+                       launches: list[dict[str, Any]], denials: list[dict[str, Any]], probe_pres: int) -> str:
+    """旧 find の ok を確かめる。exact と組になった起動の間に find が 200 で返り、印に合成の ID が入っていなければ ok にしない。
 
-    旧 isac-memory-report は記憶を出せなくても終了 0 なので、起動の判定だけでは ok と区別できない。記録（after.jsonl）が
-    無ければ indeterminate、find が届いていない・ID が入っていなければ起動後の失敗（error-after-launch）にする。
+    旧 isac-memory-report は記憶を出せなくても終了 0 なので、起動の判定だけでは ok と区別できない。find の要求は、
+    exact の PreToolUse と組になった一致した起動の時間（launch.jsonl の t〜t_end）に、スタブが受けた（stub.jsonl の t）もの
+    だけを数える（別の形の起動の find を数えない）。時刻が欠けていれば試行の単位で数え、find-check-per-attempt を付ける。
+    印の ids は試行の後に 1 回見るだけなので、試行の単位（after.jsonl）。記録が無ければ indeterminate、find が届いていない・
+    ID が入っていなければ起動後の失敗（error-after-launch）にする。
     """
     find_path = f"/context/{trial_lib.PROJECT_ID}/find"
     hits = [r for r in read_jsonl(obs / "stub.jsonl")
@@ -134,6 +138,18 @@ def _check_legacy_find(obs: Path, case_id: str, attempt: int, notes: list[str]) 
     if not after:
         notes.append("find-check-missing")
         return "indeterminate"
+    if bash_obs:
+        forms = trial_lib.launch_forms(bash_obs, launches, denials, probe_pres)
+        exact = [l for l, f in zip(launches, forms) if f == "exact" and l.get("cmd") == "isac-memory-report"
+                 and trial_lib._launch_matched(l)]
+    else:
+        exact = [l for l in launches if l.get("cmd") == "isac-memory-report" and trial_lib._launch_matched(l)]
+    timed = exact and all(isinstance(l.get("t"), int) and isinstance(l.get("t_end"), int) for l in exact) \
+        and all(isinstance(h.get("t"), int) for h in hits)
+    if timed:
+        hits = [h for h in hits if any(l["t"] <= h["t"] <= l["t_end"] for l in exact)]
+    else:
+        notes.append("find-check-per-attempt")
     if not hits or after[-1].get("ids_has_memory") is not True:
         notes.append("find-not-served")
         return "error-after-launch"
