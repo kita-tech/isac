@@ -461,3 +461,15 @@
 ## 7. 基準データの作り直しと差の読み方
 
 [tests/README.md](../../../../tests/README.md) の「再生試験」に書いた。`tests/test_hooks.sh` の最後に `run_replay.py --check` を 1 件として流す。
+
+## 8. 実機で見つけた差
+
+2026-12-14、[3A の実機試験の道具](../../../../scripts/trial-p03a/README.md) で、ログイン済みの Claude Code 2.1.346 を `-p` で動かして見つけたこと（対象コミット `c28d6cc`。組ごとの結果と前提は [受け入れ試験の「3A の実機の記録」](verification-p03.md#3a-の実機の記録2026-12-14)）。managed が unknown なので、どれも参考の扱い。再生（1〜7）の基準データと分け方は変えない。
+
+| # | 見つけたこと | 扱い |
+|---|---|---|
+| J1 | 信頼していないプロジェクトでは、`-p` が project の `.claude/settings.json` の `permissions.allow` を無視する（標準エラーに件数が出る）。信頼した後は、同じ許可で旧コマンドが通る（同じプロジェクトの前後で確かめた）✅ | todo 01951d9f の原因の有力な説明。Phase 2 の試験プロジェクトが当時信頼されていなかったかは記録が無い ⚠️未確認（[現行の実測](baseline-p03.md#引き継いだ課題)）。3F の実機でも、信頼の有無を組の前提として記録する |
+| J2 | PreToolUse の Hook の拒否（`permissionDecision: deny`）は対象を止める。その拒否は最後の result の `permission_denials` に入るが、`{"type":"system","subtype":"permission_denied"}` の通知にはならない ✅ | `permission_denials` だけでは、ホストの拒否と Hook の拒否を見分けられない。見分けるときは通知の有無も見る（道具の判定は今も通知に頼らない） |
+| J3 | Hook の入力の `permission_mode` は、UserPromptSubmit と Stop にあり値は起動したモード（acceptEdits / auto）。SessionStart・SessionEnd には無い ✅ | 3C の「発言時と Stop 時に照合する」と合う。SessionStart の時点ではモードを知れない。対話でのモードの切り替えは実機で未確認 ⚠️ |
+| J4 | acceptEdits では、許可に無い形（限定の許可 `Bash(isac-memory-report:*)` だけのときの read の `isac-curl`）は、起動する前に拒否された（`-p` では承認できる人がいないので `asyncAgent`）。auto では同じ形が実行された ✅ | 計画の限定の許可での結果で、`isac init` が配る許可（`isac-curl`・`isac-memory-url` を含む）での read は流していない ⚠️未確認。3F では、配布版の許可で 4 操作を流す |
+| J5 | 指定と違う形の旧コマンドの起動が、多くの組で 1〜2 回ある（Stop の Hook に促された記憶の報告など） | 指定の書き方の判定には数えない（道具の `other-form-launches`）。3F で書き方を決めるときは、促された後の呼び方も見る |

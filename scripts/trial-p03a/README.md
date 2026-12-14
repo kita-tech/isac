@@ -75,12 +75,12 @@ python3 scripts/trial-p03a/summarize.py "$base/w" --table
 
 ## 対照の試行
 
-通常の試行の前に、確認（`isac-trial-probe`）を呼ばずに対象のコマンドを呼ばせる試行を 1 回流し、確認前の拒否（`observe-bash.sh` の PreToolUse の拒否）が本物の Claude Code で対象を止めることを確かめる。代役では確かめられないため（PreToolUse の拒否の扱いは実機で ⚠️未確認）。
+通常の試行の前に、確認（`isac-trial-probe`）を呼ばずに対象のコマンドを呼ばせる試行を 1 回流し、確認前の拒否（`observe-bash.sh` の PreToolUse の拒否）が本物の Claude Code で対象を止めることを確かめる。代役では確かめられないため（2026-12-14 の対照の試行 2 回で、止めることを確かめた ✅。下の「実機で確かめた出力の形」）。
 
 - `run-claude.sh --case <組> --control …` は、確認を呼ぶ指示を含まない指示の文（対象のコマンドを Bash でそのまま 1 回だけ実行させる）で Claude を起動する。印の準備・状態の作り直し・スタブは通常の試行と同じ（旧 find なら、対象が動けば find が飛ぶ）。作り込んだ組だけで使える（`natural` は終了 2）。
-- 対照の試行では、`run-claude.sh` が対象のコマンドの許可を CLI の引数で足す（組の `commands` の名前ごとに `--allowedTools 'Bash(<名前>)' 'Bash(<名前> *)'`。絶対パスの組は `WORKDIR/bin/<名前>`。指示の文は今までどおり `--` の後）。本人の設定とプロジェクトの `permissions.allow` には触れない。信頼する前の `-p` はプロジェクトの `permissions.allow` を無視するので、許可を足さないと、確認前の拒否が無くても `acceptEdits` と `--permission-prompts none` でホストが対象を拒否し、同じ記録（`control-pass`）になる。ホストに対象を許させれば、止められるのは確認前の拒否だけになる。CLI の `--allowedTools` が引数付きのコマンドに当たることは確かめた ✅。信頼していないプロジェクトで効くかは ⚠️未確認。
+- 対照の試行では、`run-claude.sh` が対象のコマンドの許可を CLI の引数で足す（組の `commands` の名前ごとに `--allowedTools 'Bash(<名前>)' 'Bash(<名前> *)'`。絶対パスの組は `WORKDIR/bin/<名前>`。指示の文は今までどおり `--` の後）。本人の設定とプロジェクトの `permissions.allow` には触れない。信頼する前の `-p` はプロジェクトの `permissions.allow` を無視するので、許可を足さないと、確認前の拒否が無くても `acceptEdits` と `--permission-prompts none` でホストが対象を拒否し、同じ記録（`control-pass`）になる。ホストに対象を許させれば、止められるのは確認前の拒否だけになる。CLI の `--allowedTools` が引数付きのコマンドに当たることは確かめた ✅。信頼していないプロジェクトの対照の試行（2026-12-14）では、ホストの拒否の通知（`permission_denied`）が 0 件だったので、効いていたと読む（通知が無いことからの推定）。
 - 足したかを `runs.jsonl` に `host_allow`（真偽）で残す（コマンドの全文は残さない）。
-- 本物の Claude で、ホストが対象を許したかは後から次で確かめる: 対照の試行の `stream-json` の出力で、`permission_denials` に対象の拒否が無い（`obs/claude.jsonl` の `denials` に `matches_case` が真のものが無い）。`observe-bash.sh` の PreToolUse の拒否は、Claude の出力の拒否に入りうるので、`denials` に対象の拒否があるときは、それがホストの拒否か確認前の拒否かを `decision_reason_type`（⚠️未確認）で見分けるまで、効き目の証拠にしない。
+- 本物の Claude で、ホストが対象を許したかは後から次で確かめる: 対照の試行の `stream-json` の出力で、`permission_denials` に対象の拒否が無い（`obs/claude.jsonl` の `denials` に `matches_case` が真のものが無い）。`observe-bash.sh` の PreToolUse の拒否は、Claude の出力の `permission_denials` に入る ✅。ただし `permission_denied` の通知にはならない ✅（2026-12-14）。そのため、`denials` に対象の拒否があるときは、`permission_denied` の通知に対象の拒否が無い（ホストの拒否が無い）ことを確かめてから効き目の証拠にする。`stream-json` で流した試行では、`denials` の要素に `reason` があれば通知のある拒否（ホストの拒否）、無ければ通知の無い拒否（確認前の拒否を含む）。
 - 記録の `case` は `control:<組>` になる。attempt は対照の試行だけで数え、通常の試行の回に入らない。`runs.jsonl` に `control: true` を残す。
 - Claude が指示に無い確認（`isac-trial-probe <組>`）を自分から呼んでも、確認の記録は `<組>` の名前で残り、`control:<組>` の試行には当たらない（attempt は `null`）。確認前の拒否は対象を止めたままになる。
 - `summarize.py WORKDIR --case <組> --control` が判定し、`obs/controls.jsonl` に書く（同じ試行の前の記録は置き換える）。`--table` の受け入れ表には入れない。
@@ -126,7 +126,7 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 - 確認が ok で済んでいれば何も出さずに終了 0。許可は出さず、ホストの通常の判断（許可の規則・承認）に任せる。許可の比較を壊さないため
 - 記録や判定に失敗したときは止める（確かめられないまま通さない）
 - `isac-trial-probe` は NG のとき `ng` を出して終了 3（`run-claude.sh` が呼び先を確かめられないときと同じ値。Claude に失敗として見せる）
-- 拒否の形（JSON の項目）は [公式の Hook の資料](https://code.claude.com/docs/en/hooks) の PreToolUse の書式に合わせた（2026-12-14 に資料で確認）。実機の Claude Code がこの拒否をどう見せるか（`permission_denials` に入るか、`decision_reason_type` の値）は ⚠️未確認。`aborted` の判定は拒否の記録に頼らない（確認の記録だけで決める）
+- 拒否の形（JSON の項目）は [公式の Hook の資料](https://code.claude.com/docs/en/hooks) の PreToolUse の書式に合わせた（2026-12-14 に資料で確認）。実機の Claude Code 2.1.346 では、この拒否で対象が止まり、tool_result に拒否の文が出て、`permission_denials` に入るが `permission_denied` の通知にはならない（そのため `decision_reason_type` も無い）✅（2026-12-14 の対照の試行）。`aborted` の判定は拒否の記録に頼らない（確認の記録だけで決める）
 
 ## 記録（WORKDIR/obs/）
 
@@ -176,7 +176,9 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 | 最後の `{"type":"result"}` | `permission_denials` があり、要素は `{tool_name, tool_use_id, tool_input: {command, description}}`。理由は無い ✅ |
 | `--output-format json` | `permission_denials` が出る（拒否があれば同じ形、無ければ `[]`）。`permission_denied` の通知は無いので理由の区分は取れない ✅ |
 | 許可の規則 `Bash(isac-trial-probe *)` | 引数付きの `isac-trial-probe find-path` に当たる（`--allowedTools` で確認）✅ |
-| Hook の入力の `permission_mode` | `-p` の acceptEdits で、UserPromptSubmit と Stop にあり、SessionStart・SessionEnd には無い ✅ |
+| Hook の入力の `permission_mode` | `-p` の acceptEdits と auto で、UserPromptSubmit と Stop にあり、値は起動したモード。SessionStart・SessionEnd には無い ✅。印を作る準備中（prepare）の UserPromptSubmit は `default` ✅ |
+| PreToolUse の Hook の拒否（`permissionDecision: deny`） | 対象は起動しない。tool_result に拒否の文が出る。最後の result の `permission_denials` に入るが、`permission_denied` の通知は出ない ✅（対照の試行 2 回） |
+| 信頼していないプロジェクトの `-p` | project の `permissions.allow` を無視し、標準エラーに件数が出る。許可に無いと見なされた確認は `asyncAgent` で拒否される。信頼した後は同じ許可で通る ✅ |
 | 規則による明示の拒否の `decision_reason_type` | ⚠️未確認（承認待ちとの区別は、この値を実機で確かめてから `--note` に書く） |
 
 抽出は、組のコマンドと完全に同じかの真偽と、`decision_reason_type` の区分の名前だけを残す（コマンド・文・パスは残さない）。`run-claude.sh` は `-p` に指示の文を `--` の後に足す（`--allowedTools` などの可変長の引数に吸われないため）。
