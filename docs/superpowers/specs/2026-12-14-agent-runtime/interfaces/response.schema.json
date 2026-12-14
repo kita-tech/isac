@@ -222,6 +222,10 @@
         "truncated": {
           "type": "boolean"
         },
+        "seen_count": {
+          "type": "integer",
+          "minimum": 0
+        },
         "report_required": {
           "type": "boolean"
         }
@@ -230,6 +234,7 @@
         "scene",
         "extra",
         "truncated",
+        "seen_count",
         "report_required"
       ],
       "additionalProperties": false
@@ -261,6 +266,31 @@
         "message",
         "retryable",
         "report_required"
+      ],
+      "additionalProperties": false
+    },
+    "lockTimeout": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "const": "CONFLICT"
+        },
+        "reason": {
+          "const": "LOCK_TIMEOUT"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retryable": {
+          "const": false
+        }
+      },
+      "required": [
+        "code",
+        "reason",
+        "message",
+        "retryable"
       ],
       "additionalProperties": false
     }
@@ -441,6 +471,9 @@
             },
             {
               "$ref": "#/$defs/turnFindError"
+            },
+            {
+              "$ref": "#/$defs/lockTimeout"
             }
           ]
         }

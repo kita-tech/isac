@@ -2,7 +2,7 @@
 
 [開発目次](README.md) · [受け入れ試験](verification-p03.md#3a今の動作を再生できるようにする) · [詳細設計](03-hook-typescript.md) · [分割順](03-runtime.md) · [IF-01](interfaces/operations.md) · [IF-02](interfaces/events.md)
 
-**今の Hook（legacy）の動作を、合成した入力と HTTP スタブで再生して基準データに固めた。** この文書は、その基準データの各手順を、v1 でも同じ出力が要る（exact）、同じ意味を確かめる（semantic）、意図して変える（intended）に分ける（[受け入れ試験](verification-p03.md) 3A の 4）。再生で見つけた予想外の差と、[IF-01](interfaces/operations.md)・[IF-02](interfaces/events.md) に響くので 3B の前に反映するものも残す（[分割順](03-runtime.md) §2 の「再生で見つけた差は IF と試験例に反映してから 3B に進む」）。IF そのものはこの計画では変えない。
+**今の Hook（legacy）の動作を、合成した入力と HTTP スタブで再生して基準データに固めた。** この文書は、その基準データの各手順を、v1 でも同じ出力が要る（exact）、同じ意味を確かめる（semantic）、意図して変える（intended）に分ける（[受け入れ試験](verification-p03.md) 3A の 4）。再生で見つけた予想外の差と、[IF-01](interfaces/operations.md)・[IF-02](interfaces/events.md) に響くので 3B の前に反映するものも残す（[分割順](03-runtime.md) §2 の「再生で見つけた差は IF と試験例に反映してから 3B に進む」）。3A 統合後に [B1〜B9 の契約案](03-runtime.md#4-3a-の結果を受けた契約案) に合わせて比較条件を更新した。legacy の基準データはそのまま残した。
 
 ## 1. 対象と環境
 
@@ -53,7 +53,14 @@
 - 手順の名前は基準データの `step_id`。同じ手順で Hook が 2 本動く（例: Stop の `on-stop-memory-report.sh` と `on-auto-summary.sh stop`）ときは、両方をまとめて 1 つの手順として分ける。
 - 分けるのは direct の基準データ。linked との差は 5 に書いた 1 つだけ。
 
-合わせて 317 行（exact 115・semantic 121・intended 81）、手順は 105。
+合わせて 327 行（exact 115・semantic 118・intended 94）、手順は 105。
+
+### v1 の再生で置き換える試験条件
+
+`steps[].v1` は v1 の比較用の指示で、既存の再生処理は参照しない。3B / 3C で比較する側は、指示を再現できなければその試験を失敗にする。以下の条件と legacy の実測は `test_comparison_preconditions` で照合する。
+
+- R112　`statusCli:"source-missing"` は配布した入口と固定版を残し、status に渡すソースだけを欠落させる。途中で summary に切り替わっていないことも確かめる。
+- R287・R290　`holdSessionLockThrough:"stop-locked"` は旧 `.json.lock` を置く操作の代わりに、別プロセスで [v1 のロック](interfaces/events.md#排他と異常終了からの復旧) を取得し、取得完了を待って find を開始する。Stop が終了するまで保持し、成功・失敗とも最後に解放を確認する。Stop の前に解放する別ケースは `locked-then-recovered`。legacy の `find-locked` は POST 200 の後に失敗し、印を免除している。
 
 ## 4. 場面ごとの表
 
@@ -79,7 +86,7 @@
 | R006 | `prompt-1` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R007 | `prompt-1` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R008 | `find-1` | * | semantic | 一致した場面・ID・順（scene → extra）と、出した見出しの既出への追加を同じ意味で確かめる（3A 表 3 行目）。find の要求は scenes・query・session_id |
-| R009 | `find-1` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、report_required を足す |
+| R009 | `find-1` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、seen_count と report_required を返す |
 | R010 | `find-1` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R011 | `report-1` | * | semantic | use・unread rest で候補を覆った報告を未確定の印に記録する |
 | R012 | `report-1` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 の report は {turn, recorded:true} を返す（今は ok の 1 行） |
@@ -99,7 +106,7 @@
 | R026 | `prompt-after-resume` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R027 | `prompt-after-resume` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R028 | `find-after-resume` | * | semantic | resume の後は既出の見出しを出さず、件数だけ知らせる。unread rest は既出の ID も覆う |
-| R029 | `find-after-resume` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、report_required を足す |
+| R029 | `find-after-resume` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、seen_count と report_required を返す |
 | R030 | `find-after-resume` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R031 | `report-after-resume` | * | semantic | 既出だけの印にも unread rest で報告できる |
 | R032 | `report-after-resume` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 の report は {turn, recorded:true} を返す（今は ok の 1 行） |
@@ -116,7 +123,7 @@
 | R043 | `prompt-after-compact` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R044 | `prompt-after-compact` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R045 | `find-after-compact` | * | semantic | 初期化の後は同じ記憶の見出しをまた出す |
-| R046 | `find-after-compact` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、report_required を足す |
+| R046 | `find-after-compact` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、seen_count と report_required を返す |
 | R047 | `find-after-compact` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R048 | `report-after-compact` | * | semantic | 初期化の後の印に報告を記録する |
 | R049 | `report-after-compact` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 の report は {turn, recorded:true} を返す（今は ok の 1 行） |
@@ -133,7 +140,7 @@
 | R060 | `prompt-after-clear` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R061 | `prompt-after-clear` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R062 | `find-after-clear` | * | semantic | 初期化の後は同じ記憶の見出しをまた出す |
-| R063 | `find-after-clear` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、report_required を足す |
+| R063 | `find-after-clear` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、seen_count と report_required を返す |
 | R064 | `find-after-clear` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R065 | `report-after-clear` | * | semantic | 初期化の後の印に報告を記録する |
 | R066 | `report-after-clear` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 の report は {turn, recorded:true} を返す（今は ok の 1 行） |
@@ -142,7 +149,7 @@
 | R069 | `stop-after-clear` | * | exact | 止めない。出力も通信もしない |
 | R070 | `stop-after-clear` | spawns | semantic | 送信役を 1 回起こす。「起動する入口とプロセス」（3A 表 4 行目）は変わってよい |
 | R071 | `stop-after-clear` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。報告を reported で確定する |
-| R072 | `startup-again` | * | semantic | 2 回目の startup も 既出と注入済みを初期化する。未確定の印は最新のまま残る（予想外の差 3） |
+| R072 | `startup-again` | * | semantic | 2 回目の startup も既出と注入済みを初期化する。この手順の直前の印は確定済み。未確定の印がある startup は update-none で比較する |
 | R073 | `startup-again` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R074 | `startup-again` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R075 | `prompt-after-startup` | * | semantic | 印を 1 つ出し、前の印を同じに扱う（報告があれば確定、無ければ最新から外す）。状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。意味は同じに確かめる |
@@ -152,24 +159,31 @@
 | R079 | `update-none` | * | semantic | 更新を確かめられないときは 1 行の要約に unknown を出す |
 | R080 | `update-none` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R081 | `update-none` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
+| R318 | `update-none` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
 | R082 | `update-source-dir` | * | semantic | 更新通知（3A 表 1 行目）: .source_dir から更新があると分かれば、要約の代わりに更新通知を出す |
 | R083 | `update-source-dir` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R084 | `update-source-dir` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
+| R319 | `update-source-dir` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
 | R085 | `update-source-bin` | * | semantic | 更新通知: プロジェクトの bin/isac と .git から更新があると分かれば、更新通知を出す |
 | R086 | `update-source-bin` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R087 | `update-source-bin` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
+| R320 | `update-source-bin` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
 | R088 | `backup-none` | * | semantic | バックアップの道具が無ければバックアップを起こさない（送信役は起こす） |
 | R089 | `backup-none` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R090 | `backup-none` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
+| R321 | `backup-none` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
 | R091 | `backup-placed` | * | semantic | 道具があり 24 時間たっていればバックアップを 1 回起こす。「起動する入口とプロセス」は v1 の SessionStart に移る（03-hook-typescript.md §3 の担当表） |
 | R092 | `backup-placed` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R093 | `backup-placed` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
+| R322 | `backup-placed` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
 | R094 | `backup-skipped` | * | semantic | 前のバックアップから 24 時間たっていなければ起こさない |
 | R095 | `backup-skipped` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R096 | `backup-skipped` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
+| R323 | `backup-skipped` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
 | R097 | `backup-disabled` | * | semantic | ISAC_SKIP_BACKUP=1 なら起こさない |
 | R098 | `backup-disabled` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R099 | `backup-disabled` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
+| R324 | `backup-disabled` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
 
 ### prompt-kinds
 
@@ -187,7 +201,7 @@
 | R109 | `human-2` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R110 | `empty` | * | exact | 空の発言では何も出さず通信もしない（IF-02 遷移表 user_message） |
 | R111 | `empty` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。印を作らない |
-| R112 | `status` | * | exact | プロジェクトに bin/isac が無いと、isac status の発言では何も出さず通信もしない |
+| R112 | `status` | * | exact | index で status 用ソースだけが無い（legacy はプロジェクトの bin/isac、v1 は .source_dir が指す bin/isac）。v1 の配布入口とターン用の版はある。出力も HTTP もなし |
 | R113 | `status` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。印を作らない |
 | R114 | `summary-1` | * | semantic | 要確認・本人の todo・見出しと本文を注入し、注入した ID を覚える。読み方の案内のコマンドは変わってよい |
 | R115 | `summary-1` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の 3 で POST /context だけにする。本文の session_id・exclude_ids・max_tokens は同じ値を保つ |
@@ -215,7 +229,7 @@
 | R127 | `prompt-1` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R128 | `prompt-1` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R129 | `find-hits` | * | semantic | 一致した場面・ID・順（scene → extra）と、出した見出しの既出への追加を同じ意味で確かめる（3A 表 3 行目） |
-| R130 | `find-hits` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、report_required を足す |
+| R130 | `find-hits` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、seen_count と report_required を返す |
 | R131 | `find-hits` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R132 | `read` | * | semantic | 本文を返す |
 | R133 | `read` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 の read は id・type・content・headline などを投影して返す |
@@ -260,10 +274,10 @@
 | R172 | `prompt-4` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R173 | `prompt-4` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R174 | `find-1` | * | semantic | 一致なしでは空報告を記録し、報告を求めない |
-| R175 | `find-1` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 では report_required:false で返す |
+| R175 | `find-1` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。初回で一致なしなら seen_count が 0、report_required が false |
 | R176 | `find-1` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R177 | `find-2` | * | semantic | 0 件の後に候補が見つかると空報告を取り消す（IF-02 表示予算の表） |
-| R178 | `find-2` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、report_required を足す |
+| R178 | `find-2` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、seen_count と report_required を返す |
 | R179 | `find-2` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R180 | `report-late` | * | semantic | 最新でない未確定の印にも報告を書ける（後から報告） |
 | R181 | `report-late` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 の report は {turn, recorded:true} を返す（今は ok の 1 行） |
@@ -289,7 +303,7 @@
 | R196 | `prompt-1` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R197 | `prompt-1` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R198 | `find-1` | * | semantic | 一致した場面・ID・順を同じ意味で確かめる |
-| R199 | `find-1` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、report_required を足す |
+| R199 | `find-1` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、seen_count と report_required を返す |
 | R200 | `find-1` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R201 | `report-1` | * | semantic | skip の報告を記録する |
 | R202 | `report-1` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 の report は {turn, recorded:true} を返す（今は ok の 1 行） |
@@ -363,13 +377,14 @@
 | R257 | `old-summary` | * | semantic | 旧版のサーバー（POST が 405）でも要確認・todo・本文を注入する |
 | R258 | `old-summary` | http | intended | 「通信削減」（3A 表 2 行目）。405 を受けたときだけ互換 GET を 1 回送る（03-hook-typescript.md §4 の 4）。前の /health×2・/projects/suggest は無くなる |
 | R259 | `old-summary` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
-| R260 | `old-index` | * | semantic | 旧版のサーバー（POST が 405）でも index は互換 GET に切り替えず、印と案内を出す。v1 で案内するかは 3B の前に決める（B6）。状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。意味は同じに確かめる |
-| R261 | `old-index` | stdout | intended | 「案内のコマンド」（3A 表 2 行目）が isac memory --json --session に変わる。03-hook-typescript.md §3 の UserPromptSubmit では index でも要確認を出す。印の有無と本人の todo は同じ |
+| R260 | `old-index` | * | semantic | 405 のとき index は互換 GET に切り替えず、子処理も起動しない。印と案内の差は B6 に従う |
+| R261 | `old-index` | stdout | intended | 「案内を見送る条件とその理由」。405 では index の案内を出さない（03-hook-typescript.md §4 の 4） |
 | R262 | `old-index` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R263 | `old-index` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
+| R325 | `old-index` | state | intended | 「案内を見送る条件とその理由」。405 では新しい印を作らず、接続不能の記録も作らない（B6） |
 | R264 | `old-index-stop` | * | exact | 通信も起動もしない |
-| R265 | `old-index-stop` | stdout | semantic | 停止の理由と回数（3A 表 3 行目）: 同じ印で 1 回だけ block し、find を求める。理由の文のコマンドは変わってよい |
-| R266 | `old-index-stop` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。止めたことを印に残す |
+| R265 | `old-index-stop` | stdout | intended | 「案内を見送る条件とその理由」。405 の後で find を求めて止めない（B6） |
+| R266 | `old-index-stop` | state | intended | 「案内を見送る条件とその理由」。405 で印を作らないため、停止済みの記録もない（B6） |
 | R267 | `auth-summary` | * | exact | 401 では何も出さない |
 | R268 | `auth-summary` | http | intended | 互換 GET は 405 のときだけ（03-hook-typescript.md §4 の 4、受け入れ試験 3E）。今は 401 の後にも GET を送る |
 | R269 | `auth-summary` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。何も変えない |
@@ -390,17 +405,19 @@
 | R284 | `prompt-lock` | stdout | intended | 「案内のコマンド」（3A 表 2 行目）が isac memory --json --session に変わる。03-hook-typescript.md §3 の UserPromptSubmit では index でも要確認を出す。印の有無と本人の todo は同じ |
 | R285 | `prompt-lock` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R286 | `prompt-lock` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
-| R287 | `find-locked` | * | semantic | 排他が取れないと見出しを出さず、印を免除にして Stop で止めない。免除にするかは 3B の前に決める（B4） |
-| R288 | `find-locked` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 では排他の時間切れは CONFLICT |
+| R287 | `find-locked` | * | semantic | いずれも見出しを出さず、送信役も起動しない。legacy の排他失敗は検索の POST が成功した後。HTTP と印の扱いは R327・R326 で比較する |
+| R288 | `find-locked` | stdout | intended | 「JSON 応答」。v1 の排他の時間切れは CONFLICT と reason が LOCK_TIMEOUT。報告要否は付けない |
 | R289 | `find-locked` | exit | intended | 「JSON 応答」（3A 表 3 行目）。IF-01「失敗の契約」で CONFLICT は終了 5（今は 0） |
-| R290 | `stop-locked` | * | exact | 免除にした印では止めない |
-| R291 | `stop-locked` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。何も変えない |
+| R326 | `find-locked` | state | intended | 「排他の時間切れで印を変更しないこと」（B4）。legacy は免除する。v1 は競合相手の印を変更しない |
+| R327 | `find-locked` | http | intended | 「通信削減」（B4）。legacy は排他の前に検索 POST が 1 回。v1 は通信前から排他を取れないので 0 回。通信後の競合は locked-after-find で別に確認 |
+| R290 | `stop-locked` | * | exact | legacy は find が印を免除したため停止しない。v1 は別プロセスが Stop 終了までセッションの排他を保持する。どちらも出力・通信・起動なしで終了 0 |
+| R291 | `stop-locked` | state | intended | 「排他の時間切れで印を変更しないこと」。legacy は免除済み。v1 は未確定の印を保ち、停止済みにはしない |
 | R292 | `before-unwritable` | * | semantic | 印を 1 つ出し、前の印を同じに扱う（報告があれば確定、無ければ最新から外す）。状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。意味は同じに確かめる |
 | R293 | `before-unwritable` | stdout | intended | 「案内のコマンド」（3A 表 2 行目）が isac memory --json --session に変わる。03-hook-typescript.md §3 の UserPromptSubmit では index でも要確認を出す。印の有無と本人の todo は同じ |
 | R294 | `before-unwritable` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R295 | `before-unwritable` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R296 | `find-before-unwritable` | * | semantic | 一致した場面・ID・順を同じ意味で確かめる |
-| R297 | `find-before-unwritable` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、report_required を足す |
+| R297 | `find-before-unwritable` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 のターン付き find は見出しを JSON で返し、seen_count と report_required を返す |
 | R298 | `find-before-unwritable` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R299 | `report-before-unwritable` | * | semantic | 書けなくする前の印に報告を記録する |
 | R300 | `report-before-unwritable` | stdout | intended | 「JSON 応答」（3A 表 3 行目）。IF-01 の report は {turn, recorded:true} を返す（今は ok の 1 行） |
@@ -408,7 +425,7 @@
 | R302 | `report-before-unwritable` | exit | exact | 成功は終了 0（IF-01「失敗の契約」） |
 | R303 | `stop-before-unwritable` | * | exact | 止めない。出力も通信も起動もしない（送信を止めた設定） |
 | R304 | `stop-before-unwritable` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。報告を reported で確定する |
-| R305 | `unwritable-prompt` | * | semantic | 状態に書けないと印の案内を出さず、本人の todo は出す。todo を出すかは 3B の前に決める（B5）。状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。書けない間は変えない |
+| R305 | `unwritable-prompt` | * | semantic | 印の保存に失敗したときは本人の todo だけを出す（B5）。印・報告の指示は出さず、書けない状態を変更しない |
 | R306 | `unwritable-prompt` | http | intended | 「通信削減」（3A 表 2 行目）。03-hook-typescript.md §4 の目標どおり POST /context 1 回にする。本文の session_id・exclude_ids・max_tokens・record_access:false は同じ値を保つ |
 | R307 | `unwritable-prompt` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R308 | `unwritable-stop` | * | exact | 状態に書けないときは止めない（IF-02: 永続化できなければ報告を強制しない） |
@@ -427,12 +444,12 @@
 |---|---|---|---|
 | U1 | `summary-and-edit` の Stop・PreCompact・SessionEnd（direct と linked の差） | 要約のワーカーは、direct では `<PROJECT>/.claude/hooks/auto-summary-worker.py`、linked では `<GLOBAL>/hooks/auto-summary-worker.py` から起動する。`isac init` は `*.sh` だけをリンクし、`on-auto-summary.sh` は自分の隣にワーカーがあればそれを、無ければ `~/.isac/hooks` のものを使うため。基準データで direct と linked が違うのはこの 3 か所だけで、ほかの場面は同じ（`memory-report-send.sh` は `.sh` なのでリンク経由でもプロジェクトの場所から、`memory-backup.py` はどちらでも `<GLOBAL>/hooks` から起動する） | [詳細設計](03-hook-typescript.md) §5「ISAC 自身の checkout と worktree」の実ファイルとリンクの区別に当たる。起動先が変わってよいので R315–R317 で spawns を semantic にし、引数と回数は同じに保つ。3F で配置ごとに起動先を確かめる |
 | U2 | `session-lifecycle` の SessionStart すべて | Memory Service につながり送信を止めていなければ、未送信の報告が無くても毎回送信役（`memory-report-send.sh`）を起こす。残りがあるかは送信役が決める | 詳細設計 §3 の担当表（SessionStart に起動）と合う。v1 でも回数は同じとし semantic |
-| U3 | `startup-again` | startup・clear でも、未確定の最新の印（`memory-report/sessions/<sid>`）を消さない。消すのは既出と注入済みだけで、印は次の発言まで最新のまま残る | 6 の B1 |
+| U3 | `update-none`、下記の追試 | startup・clear でも、未確定の最新の印（`memory-report/sessions/<sid>`）を消さない。消すのは既出と注入済みだけで、印は次の発言まで最新のまま残る | 6 の B1 |
 | U4 | `find-after-resume` | resume の後の新しい印での find は、見出しを出さず「（ほか 2 件は、この会話で前に出した）」とだけ出す。`unread rest` はその既出の ID も覆う | 6 の B2 |
 | U5 | `turn-flow` の `prompt-4`〜`find-2` | 「0 件の後に候補」は、同じセッションでは見出しが既出になって確かめられないので、別のセッション（`s2`）で流した。空の find が空報告を書き、候補のある find がそれを消す | IF-02 の表どおり。差ではなく台本の都合 |
 | U6 | `send-rejected` | missing の印（`find` を呼ばず止めた後も報告が無い）も、報告の無い `status:"missing"` で送る。reported と missing の 2 発言を 1 要求で送り、断られると両方とも再送しない | 6 の B3 |
 | U7 | `update-*` | 更新の確かめ方は 3 通り。`.source_dir` があり、手元の更新の覚え書きが別のコミットなら「Update available」を出し、1 行の要約を隠す。`.source_dir` が無くても、プロジェクトに `bin/isac` と `.git` があれば同じ。どちらも無ければ要約に `unknown` を出す。キャッシュが今のコミットと同じ（最新）の場合は、コミットが前もって決まらないので流していない | 設計書は更新通知の出し分けを書いていない。v1 でも同じ 3 通りを semantic で確かめる |
-| U8 | `isac-status-direct`、`prompt-kinds` の `status` | index の `isac status` の発言は、CLI の出力を出して終わる（要求は `bin/isac` の `/health`・`/stats/replay`・`/search` だけ）。summary では CLI の後に通常の注入を続け、`/context` に `isac status` という語で問い合わせる。プロジェクトに `bin/isac` が無いと、どちらでも何も出さず送らない | 6 の B9 |
+| U8 | `isac-status-direct`、`prompt-kinds` の `status` | index の `isac status` の発言は、CLI の出力を出して終わる（要求は `bin/isac` の `/health`・`/stats/replay`・`/search` だけ）。summary では CLI の後に通常の注入を続け、`/context` に `isac status` という語で問い合わせる。プロジェクトに `bin/isac` が無いと index は何も出さず送らない。summary は CLI の出力だけを省き、注入を続ける（下記の追試） | 6 の B9 |
 | U9 | `auth-summary`・`auth-index` | summary で POST が 401 だと、互換の GET も送って 401 を受け、何も出さず標準エラーにも書かない。index では 401 でも印と案内を出し、次の Stop で止める | GET は R 表で intended（詳細設計 §4 の 4、受け入れ試験 3E で 405 のときだけ）。index の案内は intended（§4 の 5）。6 の B7 |
 | U10 | `unwritable-prompt` | `state/memory-report` に書けないと、印の案内を出さないが本人の todo は出す（todo の覚え書きは別の場所なので書ける）。Stop・SessionStart は終了 0 で、書けるように戻すと状態は前と同じ | 6 の B5 |
 | U11 | `find-locked` | 印の鍵（`turns/<印>.json.lock`）を取れないと、find は約 2 秒待って「記憶を出せなかった。このまま進めてよい」を出し終了 0。印は確定・送信しない印になり、最新から外れるので、次の Stop は何もしない。鍵のファイルは残る | 6 の B4 |
@@ -442,9 +459,29 @@
 | U15 | `off-edit`・`off-write` と index・summary の発言 | 編集の保存も発言と同じく、`/store`・`/context` の前に `/health` を 2 回と `/projects/suggest` を送る（プロジェクトの解決と疎通の確認） | 詳細設計 §4 の 1 で減らす。R 表で intended |
 | U16 | SessionStart | 送るのは `/health` と `/auto-changes/summary` だけで、`/projects/suggest` は送らない | 詳細設計 §4 の 1 は入力間違いの確認を SessionStart に移す。v1 では SessionStart の要求が増える（R 表で intended） |
 
+### 3A 統合後の追試
+
+✅ 検証済（`05194d0` の製品コード）。2026-12-15 に追試を [再現用の試験](../../../../tests/test_replay_harness.py) に追加した。この PR のルートで次を実行する。`_recheck` が一時台本を作り、試験後に破棄できるようにしている。
+
+```bash
+python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
+```
+
+`05194d0` の [再生処理](../../../../tests/replay/run_replay.py) に既存の台本から次の手順だけを渡した。direct と linked の両方で結果は同じ。基準データを上書きせず、一時 HOME とスタブを使用した。
+
+- U3 の `startup-again` と `clear` の直前はどちらも Stop 済み。基準データで未確定の印が残るのは `prompt-after-startup` の後の `update-none` 以降。別途 `session-lifecycle` の `startup → prompt-1 → find-1 → SessionStart → stop-1` を再生した。途中の SessionStart を `startup-again / clear / compact / resume` の各手順に替えると、いずれも同じ印が残り、Stop が 1 回止めた。
+- U8 の `prompt-kinds` の `status` だけを `ISAC_CONTEXT_MODE=summary` で実行。プロジェクトに `bin/isac` がなくても、`/health` 2 回、`/projects/suggest` と `/context` 各 1 回、注入の出力あり。
+
+次の 2 例は基準データにない追試。上記 14 件に含めた。v1 では [3A の差の表](verification-p03.md#3a今の動作を再生できるようにする) に従い、[イベント列](examples/turns.json) で比較する。
+
+| 追試 | legacy の結果 | v1 で意図した差 |
+|---|---|---|
+| `prompt-kinds` の `notification` だけを summary で実行（両配置） | `/context` が 1 回、注入あり | 「summary の背景通知を見送ること」。`summary-notification` は通信・注入なし。R104 は index のまま |
+| `isac-status-direct` の `status-index` に `isac statuses` と 2 行目の `isac status` を別々に入力（direct） | どちらも CLI を起動 | 「状態表示の完全一致」。`status-prefix` と `status-multiline` は CLI を起動しない |
+
 ## 6. 3B の前に反映するもの
 
-[IF-01](interfaces/operations.md)・[IF-02](interfaces/events.md) と、その試験例（`examples/`）に反映してから 3B に進む。この計画では IF を変えない。
+以下は 3A で挙げた論点。[各項目への回答と試験例](03-runtime.md#4-3a-の結果を受けた契約案) を [IF-01](interfaces/operations.md)・[IF-02](interfaces/events.md) に反映した。
 
 | # | 反映先 | 今の動作（5 の番号） | 決めること |
 |---|---|---|---|
@@ -464,7 +501,7 @@
 
 ## 8. 実機で見つけた差
 
-2026-12-14、[3A の実機試験の道具](../../../../scripts/trial-p03a/README.md) で、ログイン済みの Claude Code 2.1.346 を `-p` で動かして見つけたこと（対象コミット `c28d6cc`。組ごとの結果と前提は [受け入れ試験の「3A の実機の記録」](verification-p03.md#3a-の実機の記録2026-12-14)）。managed が unknown なので、どれも参考の扱い。再生（1〜7）の基準データと分け方は変えない。
+2026-12-14、[3A の実機試験の道具](../../../../scripts/trial-p03a/README.md) で、ログイン済みの Claude Code 2.1.346 を `-p` で動かして見つけたこと（対象コミット `c28d6cc`。組ごとの結果と前提は [受け入れ試験の「3A の実機の記録」](verification-p03.md#3a-の実機の記録2026-12-14)）。managed が unknown なので、どれも参考の扱い。実機の結果は再生（1〜7）の基準データとは分けて扱う。
 
 | # | 見つけたこと | 扱い |
 |---|---|---|

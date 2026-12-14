@@ -32,27 +32,36 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 | `--session` あり（Phase 3） | `input.turn` 必須 | `input.turn` 必須。端末内だけで完結 | `UNSUPPORTED`。単発へ転送しない |
 
 - 引数の欠落・重複・不正な参照形式は `INVALID_INPUT`。形式が正しくても経路・固定版・対応形式が使えなければ `CONFIG`。配布物の確認後、操作の提供可否、入力、セッション、印を検査する。必要な印の欠落・書式違反は `INVALID_INPUT`。
-- 接続先・鍵・プロジェクト・agent・本人の不一致は `DENIED`。照合済みセッション内で印が未発行・確定済み・免除済みなら `CONFLICT`。別の印や最新の印で補わない。排他の時間切れは `CONFLICT`、確定に必要な状態の書き込み失敗は `INTERNAL`。
-- **ターン付き find と none の成功時**は `data.report_required` を必須とする案。find では見出しを返した場合も、既出分だけが一致した場合も、候補の報告が必要なら true。候補がなく空報告を記録したときは false。再検索時は今回の件数にかかわらず更新後の印から決める。`truncated` は表示予算に収まらない新規分の有無。既出だけでは true にしない。単発の応答はそのまま。応答単体の Schema と [要求と組にした検査](../verification.md) を併用する。
-- 例として、全件が既出で利用した記憶がなければ、次の成功応答を受けて `{"v":1,"op":"report","input":{"turn":"abcd1234","use":[],"skip":[],"unread":"rest"}}` を渡せる。`none` で候補を消すことはできない。
+- 接続先・鍵・プロジェクト・agent・本人の不一致は `DENIED`。照合済みセッション内で印が未発行・確定済み・免除済みなら `CONFLICT`。別の印や最新の印で補わない。排他の時間切れは `CONFLICT` と `error.reason:"LOCK_TIMEOUT"`、確定に必要な状態の書き込み失敗は `INTERNAL`。
+- **ターン付き find の成功時だけ** `data.seen_count`（0 以上の整数）を必ず返す。今回の一致のうち、表示前に既出だった ID の数。`scene` → `extra` の重複を除き、表示予算を超えた後の既出分も数える。新しく表示した ID、予算で送らなかった新規 ID、今回一致しなかった ID は含めない。`truncated` は予算で省いた新規分の有無だけを示す。
+- **ターン付き find と none の成功時**は `data.report_required` を必須とする。要否は更新後の印全体から決める。再検索が 0 件でも以前の候補があれば `seen_count:0, report_required:true` になり得る。[IF-02 の例](events.md#表示予算と報告の有無) と [要求と組にした検査](../verification.md) を参照。単発の find には両項目を追加しない。
+- 例として、一致した 2 件が既出で、どちらも未読なら、次の成功応答を受けて `{"v":1,"op":"report","input":{"turn":"abcd1234","use":[],"skip":[],"unread":"rest"}}` を渡せる。`none` で候補を消すことはできない。
 
 ```json
-{"v":1,"ok":true,"op":"find","data":{"scene":[],"extra":[],"truncated":false,"report_required":true}}
+{"v":1,"ok":true,"op":"find","data":{"scene":[],"extra":[],"truncated":false,"seen_count":2,"report_required":true}}
 ```
 
 #### 報告要否の読み方
 
 `report_required` は「この印に今から利用報告を提出する必要があるか」を返す。`none` の `recorded` は今回空報告を書いたかを表す。以前に提出した報告もあるため、この二つは単純な反転にならない。
 
-| 直前の状態 | none 成功時の recorded | none 成功時の report_required | find が時間切れになったときの error.report_required |
+| 直前の状態 | none 成功時の recorded | none 成功時の report_required | find の HTTP が時間切れになり、状態を確認できたときの error.report_required |
 |---|---|---|---|
 | 初回で候補なし | true | false | false（免除済み） |
 | 候補あり・報告前 | false | true | true |
 | 候補あり・報告済み | false | false | false（報告を維持） |
 
 - **検索失敗時**　照合済みのターン付き find が `UNAVAILABLE / RATE_LIMITED / FILTER_FAILED / INVALID_RESPONSE` で失敗した場合は、排他下で状態を読み直す。有効な報告や免除を確認できたら `error.report_required:false`、未報告の候補が残れば true を返す。初回失敗で免除を記録できなかったときは `INTERNAL` とし、要否を推測しない。
+- **排他の時間切れ**　通信前でも通信後の再取得でも `CONFLICT`（終了 5、`retryable:false`）に `error.reason:"LOCK_TIMEOUT"` を必ず付ける。`error.report_required` を付けない。ロックを取れなかった処理は見出しを返さず、印の免除・確定・報告の変更を行わない。通信前なら検索は 0 回、通信後なら結果を捨てて再送しない。HTTP の時間切れと重なっても、状態を確認できないためこちらを優先する。
+- **再度の操作**　`LOCK_TIMEOUT` はターン付き操作のローカル排他に限る。`retryable:false` は失敗した要求をその場で繰り返さないことを示す。その後の Stop が排他下で同じ印の未確定状態を確認して find / report を求めたときは、その指示に沿って新たに操作してよい。既存の 409、未発行・免除済み・確定済みの `CONFLICT` には `reason` を付けず、同じ印で再開しない。単発操作にはこの項目を追加しない。
 - **項目がないとき**　単発、別操作の失敗、認証・照合失敗、入力不正、状態不明には付けない。省略を false と解釈しない。別の印に報告せず、前回までの有効な案内を優先する。終了値と `retryable` は従来どおり。同じ印が免除済みならその印で再試行しない。
-- 例として、前回の候補が未報告のまま再検索が時間切れになると、次の応答を返す。HTTP への再送を待たずに元の印へ report を提出できる。
+[排他の時間切れ](events.md#排他と異常終了からの復旧) の例
+
+```json
+{"v":1,"ok":false,"error":{"code":"CONFLICT","reason":"LOCK_TIMEOUT","message":"印の状態を確認できませんでした","retryable":false}}
+```
+
+前回の候補が未報告のまま再検索が時間切れになると、次の応答を返す。HTTP への再送を待たずに元の印へ report を提出できる。
 
 ```json
 {"v":1,"ok":false,"error":{"code":"UNAVAILABLE","message":"検索が時間切れになりました","retryable":true,"report_required":true}}

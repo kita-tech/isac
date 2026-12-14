@@ -689,6 +689,9 @@
   },
   {
    "id": "find-locked",
+   "v1": {
+    "holdSessionLockThrough": "stop-locked"
+   },
    "cli": [
     "isac-memory-report",
     "find",

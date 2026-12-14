@@ -147,6 +147,9 @@
   },
   {
    "id": "status",
+   "v1": {
+    "statusCli": "source-missing"
+   },
    "event": "UserPromptSubmit",
    "input": {
     "session_id": "s1",

@@ -203,6 +203,7 @@
         ],
         "extra": [],
         "truncated": false,
+        "seen_count": 0,
         "report_required": true
       }
     }
@@ -230,6 +231,7 @@
         "scene": [],
         "extra": [],
         "truncated": false,
+        "seen_count": 2,
         "report_required": true
       }
     }
@@ -258,7 +260,37 @@
         "scene": [],
         "extra": [],
         "truncated": false,
+        "seen_count": 0,
         "report_required": false
+      }
+    }
+  },
+  {
+    "name": "turn-find-empty-after-hit",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "extra": 0,
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "find",
+      "data": {
+        "scene": [],
+        "extra": [],
+        "truncated": false,
+        "seen_count": 0,
+        "report_required": true
       }
     }
   },
@@ -356,6 +388,32 @@
       "error": {
         "code": "CONFLICT",
         "message": "この印は確定済みです",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "name": "turn-find-locked",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 5,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "CONFLICT",
+        "reason": "LOCK_TIMEOUT",
+        "message": "印の状態を確認できませんでした",
         "retryable": false
       }
     }
