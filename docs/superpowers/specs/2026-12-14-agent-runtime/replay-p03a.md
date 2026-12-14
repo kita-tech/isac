@@ -436,6 +436,28 @@
 | R313 | `restore-writable` | * | exact | 止めない。出力も通信も起動もしない |
 | R314 | `restore-writable` | state | semantic | 状態の場所（3A 表 1 行目）は state/runtime/v1/ に変わる。書けるように戻した後、前の状態と同じ（3A 表 5 行目「前の状態」） |
 
+### v1 で意図した状態の差（find-locked 以降）
+
+3A の `failures` の `prompt-lock → find-locked → stop-locked → before-unwritable → find-before-unwritable → report-before-unwritable → stop-before-unwritable` を IF-02 のイベントに直した列を、[イベント列](examples/turns.json) の `replay-find-locked-chain` に置いた。legacy と同じく発言の作成時から送信を止める（`skipUsage:true`）。✅ 検証済（3B の [再生の試験](../../../../packages/test/turns-scenarios.test.ts) の `scenario:replay-find-locked-chain`。手順ごとの `latest`・印ごとの status と停止済み・送信待ちの数を `expect.states` で比べ、状態を変えない手順はファイルの中身の一致まで確かめる）。legacy の列は基準データ（`failures.direct.json`）の `state` から読んだ。印は legacy の `<TURN5>`・`<TURN6>` を、v1 では `abcd1234`・`efef1234` とする。
+
+| 手順 | legacy | v1 | 理由（3A 表の語句） |
+|---|---|---|---|
+| `prompt-lock` | `<TURN5>` を出し、最新の印にする | `abcd1234` を出し、latest にする（open・停止済みでない） | 「状態の場所」だけが違う（意味は同じ） |
+| `find-locked` | 検索の POST の後に鍵を取れず、`<TURN5>` を免除にして確定扱い（`.done`、送らない）にし、最新から外す | 通信の前に鍵を取れず、検索 0 回で `CONFLICT`・`LOCK_TIMEOUT`。状態は 1 バイトも変えない（`abcd1234` は open のまま latest） | 「排他の時間切れで印を変更しないこと」 |
+| `stop-locked` | 免除済みなので何もしない | 別プロセスが Stop の終わりまで排他を持つので、Stop は鍵を取れず、停止も確定もしない（診断 1 件）。`abcd1234` は open・latest・停止済みでないまま | 「排他の時間切れで印を変更しないこと」 |
+| `before-unwritable` | `<TURN6>` を出す。`<TURN5>` は免除済みのまま | `efef1234` を出す。`abcd1234` は報告が無いので確定せず、latest から外すだけ（open のまま残る） | 「排他の時間切れで印を変更しないこと」の続き。前の印の扱い（報告が無ければ最新から外す）は legacy と同じ |
+| `find-before-unwritable` | `<TURN6>` に候補 2 件 | `efef1234` に候補 2 件。`abcd1234` は変わらない | 「JSON 応答」。状態の差は上の行から続く `abcd1234` だけ |
+| `report-before-unwritable` | `<TURN6>` に use 1 件・unread rest | `efef1234` に同じ報告。`abcd1234` は変わらない | 「JSON 応答」 |
+| `stop-before-unwritable` | `<TURN6>` を reported で確定。送信を止めているので送らない | `efef1234` を reported で確定し、送信禁止の印なので送信待ちに入れない（`queued` 0）。latest は null。`abcd1234` は open のまま | 「失敗の保持」。legacy は `<TURN5>` を確定扱いにしたが、v1 は未確定で残す |
+
+後に続く書き込みの失敗と復旧でも、この差は残り続ける。✅ 検証済（同じ試験ファイルの、`replay-find-locked-chain` の続きを流す 2 件の試験）。
+
+- `unwritable-prompt`・`unwritable-stop`: v1 で経路とセッションに書けないときは、前の停止対象を外したと確かめられないので、印も todo も出さず、`/context` も送らない。Stop も止めない。経路は書けてセッションと予約だけに書けないときは、印の保存の失敗として本人の todo だけを出す（B5。legacy の R305 の表示はこちらに当たる）。どちらの場合も `abcd1234`・`efef1234` の記録は変わらない。
+- `restore-writable` の後: 状態は書けなくなる前と同じで、Stop も止めない。`abcd1234` は open のまま。
+- その後、最後の更新から 24 時間を超えた巡回で、`abcd1234` を `interrupted` で確定する（送信禁止の印なので送らない）。legacy の `<TURN5>` は免除のまま確定扱いで、送る対象にならない。送信を止めない設定なら、v1 は `interrupted`・`matched:[]`・`items:[]` の 1 発言を送り、legacy は送らない。
+
+3C の再生比較は、この表の差だけを認める。ほかの差は不具合として扱う。
+
 ## 5. 再生で見つけた予想外の差
 
 計画や設計書から予想した動作と、今の Hook が違った所。基準データは今の動作のまま固めた。IF に響くものは 6 の表にも載せた。
