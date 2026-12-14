@@ -3383,6 +3383,10 @@ restore_init_mjs() {
         mv -f "$INIT_MJS_BAK" "$INIT_MJS"
     fi
 }
+# 前の実行が強制終了で退避を残していたら、今の生成物を優先する（残った退避が新しい init.mjs を上書きしないように）
+if [ -f "$INIT_MJS_BAK" ]; then
+    if [ -e "$INIT_MJS" ]; then rm -f "$INIT_MJS_BAK"; else mv "$INIT_MJS_BAK" "$INIT_MJS"; fi
+fi
 trap 'restore_init_mjs; cleanup_test_home' EXIT
 trap 'restore_init_mjs; cleanup_test_home; exit 130' INT TERM
 restore_init_mjs

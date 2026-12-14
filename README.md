@@ -219,11 +219,11 @@ node ~/isac/packages/dist/init.mjs agents-md --root . --remove
 届かないとき、`isac memory` は `UNAVAILABLE` を返し、Codex は記憶を使わずに作業を続ける（`AGENTS.md` の区画にそう書いてある）。
 
 **ファイルシステム全体の読み取り（`":root" = "read"`）と、接続先を限らないネットワークを組み合わせた権限は使わない。** API キーのある `~/.isac/config.yaml` を含め、手元のどのファイルでも読めて、どこへでも送れる設定になるため。
-次のように、読むファイルと接続先を絞った名前付きの権限プロファイルを使う（Astra が 2026-12-14 に Codex の対話セッションで記憶の検索・全文取得・保存を確かめた構成。TOML の書き方は、同じ日に `codex sandbox` で確かめた）。
+次のように、読むファイルと接続先を絞った名前付きの権限プロファイルを使う（2026-12-14 の実機の試験で、Codex の対話セッションから記憶の検索・全文取得・保存を確かめた構成。TOML の書き方は、同じ日に `codex sandbox` で確かめた。記録は `docs/superpowers/specs/2026-12-14-agent-runtime/verification-p02.md` の §3.1）。
 
 ```toml
 # ~/.codex/config.toml（プロファイルの名前は自由。ここでは isac）
-default_permissions = "isac"   # 通常の codex でこのプロファイルを使う（codex sandbox では -P isac）
+default_permissions = "isac"   # 対話の codex でこのプロファイルを使う（実機の試験は起動時の -c 指定で確かめた。codex sandbox では -P isac）
 
 [features]
 network_proxy = true           # これが無いと、下の domains の制限が効かない
