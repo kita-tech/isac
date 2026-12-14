@@ -18,6 +18,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from tests.replay.harness import (  # noqa: E402
+    collect_turns,
     RegistrationMismatch,
     expand_turns,
     load_registrations,
@@ -168,11 +169,36 @@ def test_registration_mismatch_detected(tmp_repo_with_edited_settings):
 
 
 def test_normalizer_same_turn_same_symbol():
-    assert Normalizer().normalize("印: 0b8f5c0a / --turn 0b8f5c0a", {}) == "印: <TURN1> / --turn <TURN1>"
+    n = Normalizer()
+    n.add_turn("0b8f5c0a")
+    assert n.normalize("印: 0b8f5c0a / --turn 0b8f5c0a", {}) == "印: <TURN1> / --turn <TURN1>"
 
 
 def test_normalizer_two_turns_two_symbols():
-    assert Normalizer().normalize(["印: 0b8f5c0a", "印: b06780e2"], {}) == ["印: <TURN1>", "印: <TURN2>"]
+    n = Normalizer()
+    n.add_turn("0b8f5c0a")
+    n.add_turn("b06780e2")
+    assert n.normalize(["印: 0b8f5c0a", "印: b06780e2"], {}) == ["印: <TURN1>", "印: <TURN2>"]
+
+
+def test_normalizer_unknown_hex_and_numbers_untouched():
+    n = Normalizer()
+    n.add_turn("0b8f5c0a")
+    assert n.normalize("use 3f9a1c2e skip 20261214", {}) == "use 3f9a1c2e skip 20261214"
+
+
+def test_normalizer_session_key_kept_content_replaced():
+    n = Normalizer()
+    n.add_turn("b06780e2")
+    v = {"sessions/0b8f5c0a": "b06780e2\n", "r": "…（印 b06780e2）"}
+    assert n.normalize(v, {}) == {"sessions/0b8f5c0a": "<TURN1>\n", "r": "…（印 <TURN1>）"}
+
+
+def test_collect_turns_from_output_and_state():
+    class R:
+        stdout = "## 記憶（この発言の印: 0b8f5c0a）"
+        state = {"memory-report/turns/b06780e2.json": "{}", "memory-report/sessions/s1": "b06780e2\n"}
+    assert collect_turns([R()]) == ["0b8f5c0a", "b06780e2"]
 
 
 def test_normalizer_mapping_broken():
@@ -253,11 +279,38 @@ def test_wait_spawns_deadline(sandbox):
     assert wait_spawns(sandbox, deadline_ms=300)[1] is True
 
 
+def leftover_in_sessions(sids: list[int]) -> list[int]:
+    """起動した子のセッションに残っているプロセス（Hook が & で回した孫は init の子になるので、親子では見えない）。"""
+    out = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if fields[0] != "Z" and int(fields[3]) in sids:
+            out.append(int(stat.parent.name))
+    return out
+
+
 def test_no_leftover_processes(tmp_path):
     with StubServer(OK_ROUTES) as stub:
         sb = make_sandbox(tmp_path, REPO, "direct", stub.url)
         run_event(sb, "SessionStart", {"session_id": "s1", "source": "startup"})
-    assert children_of(os.getpid()) == []
+    assert sb.sessions and leftover_in_sessions(sb.sessions) == []
+
+
+def test_leftover_detector_catches_background_grandchild(tmp_path):
+    with StubServer(OK_ROUTES) as stub:
+        sb = make_sandbox(tmp_path, REPO, "direct", stub.url)
+        hook = sb.project / ".claude/hooks/on-session-start.sh"
+        first, rest = hook.read_text().split("\n", 1)
+        hook.write_text(first + "\nsleep 5 > /dev/null 2>&1 &\n" + rest)
+        try:
+            run_event(sb, "SessionStart", {"session_id": "s1", "source": "startup"})
+            assert leftover_in_sessions(sb.sessions) != []
+        finally:
+            for pid in leftover_in_sessions(sb.sessions):
+                os.kill(pid, 9)
 
 
 def test_send_runs_synchronously(tmp_path, stub_echo_accepted):

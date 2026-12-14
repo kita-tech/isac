@@ -20,10 +20,23 @@ from typing import Any, Literal
 
 from . import stub_server
 
-# 印の文脈（出力の「この発言の印: <印>」・--turn <印>・turns/<印>.…）に絞った正規表現。Normalizer(turn_re=…) に渡す
-TURN_CONTEXT_RE = (
-    r"(?:(?<=この発言の印: )|(?<=--turn )|(?<=turns/)|(?<=\"turn\":\")|(?<=\"turn\": \")|(?<=sessions/))[0-9a-f]{8}(?![0-9A-Za-z_-])"
-)
+_TURN_SHOWN_RE = re.compile(r"この発言の印: ([0-9a-f]{8})")
+_TURN_STATE_RE = re.compile(r"(?:^|/)memory-report/turns/([0-9a-f]{8})\.")
+
+
+def collect_turns(results: list[StepResult]) -> list[str]:
+    """手順の結果から印を、出てきた順に（重複なしで）集める。
+
+    (a) 出力の「この発言の印: <印>」、(b) state の memory-report/turns/<印>.* のファイル名。
+    Normalizer.add_turn に順に渡す（印は推測せず、実行中に分かった値だけを記号化する）。
+    """
+    found: list[str] = []
+    for r in results:
+        for t in [*_TURN_SHOWN_RE.findall(r.stdout), *(m.group(1) for k in sorted(r.state) if (m := _TURN_STATE_RE.search(k)))]:
+            if t not in found:
+                found.append(t)
+    return found
+
 
 _SETTINGS_PERMISSION = "Bash(isac-memory-report:*)"
 _HOOK_LINK_EXCLUDE = {"memory-backup.py"}
@@ -59,6 +72,7 @@ class Sandbox:
     stub_url: str = ""
     repo: Path = field(default_factory=Path)
     registrations: list[Registration] = field(default_factory=list)
+    sessions: list[int] = field(default_factory=list)  # 起動した子のセッション ID（pid）。残った孫の検出に使う
 
     @property
     def spawn_dir(self) -> Path:
@@ -296,6 +310,7 @@ def _run(sb: Sandbox, kind: Literal["hook", "cli", "send"], name: str, argv: lis
     t0 = time.monotonic()
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                             cwd=sb.project, text=True, encoding="utf-8", errors="replace", start_new_session=True)
+    sb.sessions.append(proc.pid)
     try:
         out, err = proc.communicate(stdin, timeout=timeout)
         code = proc.returncode

@@ -11,8 +11,6 @@ from typing import Any
 ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
 STUB_RE = re.compile(r"127\.0\.0\.1:\d+")
 EPOCH_RE = re.compile(r"(?<![0-9A-Za-z])1\d{9}(?:\d{3})?(?![0-9A-Za-z])")
-# 既定の印の形（前後が英数字・_・- でない 8 文字の小文字 16 進）。harness は、印が出る文脈に絞った正規表現を渡せる
-DEFAULT_TURN_RE = r"(?<![0-9A-Za-z_-])[0-9a-f]{8}(?![0-9A-Za-z_-])"
 
 
 class MappingBroken(Exception):
@@ -20,10 +18,12 @@ class MappingBroken(Exception):
 
 
 class Normalizer:
-    """印を出てきた順に <TURN1>・<TURN2>… に、時刻・エポック秒・パス・スタブの URL を記号に置き換える。"""
+    """実行中に分かった印の値だけを <TURN1>・<TURN2>… に、時刻・エポック秒・パス・スタブの URL を記号に置き換える。
 
-    def __init__(self, turn_re: str = DEFAULT_TURN_RE) -> None:
-        self._turn_re = re.compile(turn_re)
+    印を正規表現で推測しない（記憶の ID も 8 桁の 16 進で、8 桁の数値も当たるため）。印は add_turn で教える。
+    """
+
+    def __init__(self) -> None:
         self._by_symbol: dict[str, str] = {}
         self._by_value: dict[str, str] = {}
 
@@ -33,6 +33,12 @@ class Normalizer:
             raise MappingBroken(f"{symbol} ↔ {value} は、すでに結んだ対応と食い違う")
         self._by_symbol[symbol] = value
         self._by_value[value] = symbol
+
+    def add_turn(self, value: str) -> str:
+        """印の値を、出てきた順の次の記号（<TURN1>…）に結ぶ。すでに結んでいればその記号を返す。"""
+        if value not in self._by_value:
+            self.bind(f"<TURN{sum(1 for k in self._by_symbol if k.startswith('<TURN')) + 1}>", value)
+        return self._by_value[value]
 
     def normalize(self, value: Any, roots: dict[str, str]) -> Any:
         """値の中の文字列（辞書の鍵も）を置き換えて返す。
@@ -65,10 +71,6 @@ class Normalizer:
         s = ISO_RE.sub("<TIME>", s)
         s = STUB_RE.sub("<STUB>", s)
         s = EPOCH_RE.sub("<EPOCH>", s)
-        return self._turn_re.sub(self._turn_symbol, s)
-
-    def _turn_symbol(self, m: re.Match[str]) -> str:
-        value = m.group(0)
-        if value not in self._by_value:
-            self.bind(f"<TURN{sum(1 for k in self._by_symbol if k.startswith('<TURN')) + 1}>", value)
-        return self._by_value[value]
+        for value, symbol in sorted(self._by_value.items(), key=lambda kv: -len(kv[0])):
+            s = re.sub(r"(?<![0-9A-Za-z_-])" + re.escape(value) + r"(?![0-9A-Za-z_-])", symbol, s)
+        return s
