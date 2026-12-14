@@ -192,6 +192,27 @@ run_workflow_tests() {
     echo ""
 }
 
+# packages/（isac memory・isac init の実体）をビルドする。往復の試験が packages/dist/cli.mjs を使うので、
+# --pytest-only だけを流す CI のジョブ（クリーンなチェックアウト）でも、ここで作る。
+# Node 24 以上が無ければ失敗（SKIP にしない）。同じ実行の中では 1 回だけ流す。
+PACKAGES_BUILT=false
+ensure_packages_built() {
+    [ "$PACKAGES_BUILT" = true ] && return 0
+    local ver major
+    ver=$(node -p 'process.versions.node' 2>/dev/null || true)
+    major="${ver%%.*}"
+    if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt 24 ]; then
+        echo -e "${RED}✗ Node 24 以上が要ります（node=${ver:-見つからない}）${NC}"
+        return 1
+    fi
+    if (cd "$PROJECT_DIR/packages" && npm ci && npm run build); then
+        PACKAGES_BUILT=true
+        return 0
+    fi
+    echo -e "${RED}✗ packages のビルドに失敗しました${NC}"
+    return 1
+}
+
 # --strict のとき、SKIPPED が 1 つでもあれば失敗にする（流していないテストを成功に見せない）
 apply_strict() {
     if [ "$STRICT" = true ]; then
@@ -396,7 +417,7 @@ if [ "$RUN_API" = true ]; then
     echo ""
 
     cd "$PROJECT_DIR"
-    if ISAC_TEST_URL="$MEMORY_AUTH_URL" pytest tests/test_permission.py -v --tb=short; then
+    if ensure_packages_built && ISAC_TEST_URL="$MEMORY_AUTH_URL" pytest tests/test_permission.py tests/test_agent_roundtrip.py -v --tb=short; then
         RESULTS+=("Permission Tests: ${GREEN}PASSED${NC}")
     else
         RESULTS+=("Permission Tests: ${RED}FAILED${NC}")
