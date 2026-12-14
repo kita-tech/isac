@@ -4,7 +4,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
+  linkSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -288,10 +288,12 @@ test("writeAtomic: rename が失敗 → false、一時ファイルを消し、�
   const p = join(d, "AGENTS.md");
   writeFileSync(p, "# Team\n");
   let seen = "";
-  const ok = writeAtomic(p, "new\n", 0o644, (from) => {
-    seen = from;
-    assert.equal(readFileSync(from, "utf8"), "new\n", "一時ファイルに書いてから rename する");
-    throw new Error("rename failed");
+  const ok = writeAtomic(p, "new\n", 0o644, {
+    rename: (from) => {
+      seen = from;
+      assert.equal(readFileSync(from, "utf8"), "new\n", "一時ファイルに書いてから rename する");
+      throw new Error("rename failed");
+    },
   });
   assert.equal(ok, false);
   assert.equal(seen, join(d, `AGENTS.md.isac-tmp-${process.pid}`));
@@ -302,4 +304,52 @@ test("writeAtomic: rename が失敗 → false、一時ファイルを消し、�
   assert.equal(writeAtomic(p, "new\n", null), false);
   assert.equal(readFileSync(seen, "utf8"), "other");
   assert.equal(readFileSync(p, "utf8"), "# Team\n");
+});
+
+test("writeAtomic: 一時ファイルを作った後の書き込みが失敗（途中まで書いた）→ false、一時ファイルを消す", () => {
+  const d = dir();
+  const p = join(d, "AGENTS.md");
+  writeFileSync(p, "# Team\n");
+  let renamed = false;
+  const ok = writeAtomic(p, "new content\n", null, {
+    write: (fd, data) => {
+      writeSync(fd, data, 0, 3);
+      throw Object.assign(new Error("EFBIG"), { code: "EFBIG" });
+    },
+    rename: () => { renamed = true; },
+  });
+  assert.equal(ok, false);
+  assert.equal(renamed, false);
+  assert.equal(readFileSync(p, "utf8"), "# Team\n");
+  assert.deepEqual(readdirSync(d), ["AGENTS.md"]);
+});
+
+test("writeAtomic: 新しいファイルを作れる・既存のファイルの中身を置き換える", () => {
+  const d = dir();
+  const p = join(d, "AGENTS.md");
+  assert.equal(writeAtomic(p, "a\n", null), true);
+  assert.equal(readFileSync(p, "utf8"), "a\n");
+  assert.equal(writeAtomic(p, "b\n", 0o600), true);
+  assert.equal(readFileSync(p, "utf8"), "b\n");
+  assert.equal(statSync(p).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(d), ["AGENTS.md"]);
+});
+
+test("hardlink: AGENTS.md のリンクの数が 2 以上 → 終了 1、どちらの名前も同じ（追記・取り除き・dry-run）", async () => {
+  const d = dir();
+  const p = join(d, "AGENTS.md");
+  const other = join(d, "other.md");
+  const text = "# Team\n\n" + renderBlock("codex", "eol") + "\n";
+  writeFileSync(p, text);
+  linkSync(p, other);
+  for (const extra of [[], ["--remove"], ["--dry-run"]]) {
+    const r = await call(["agents-md", "--root", d, ...extra]);
+    assert.equal(r.code, 1);
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr.split("\n")[0], `hardlink ${p}`);
+    assert.equal(readFileSync(p, "utf8"), text);
+    assert.equal(statSync(p).nlink, 2);
+    assert.equal(statSync(p).ino, statSync(other).ino);
+  }
+  assert.deepEqual(readdirSync(d).sort(), ["AGENTS.md", "other.md"]);
 });

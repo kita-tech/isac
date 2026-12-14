@@ -23,6 +23,11 @@ const CASES: Case[] = [
   { name: "no-trailing-newline", orig: "# Team", appended: (b) => "# Team\n\n" + b("noeol") + "\n", sep: "noeol", action: "append" },
   { name: "crlf-file", orig: "# Team\r\n", appended: (b) => "# Team\r\n\r\n" + crlf(b("eol")) + "\r\n", sep: "eol", action: "append" },
   { name: "blank-lines", orig: "# Team\n\n\n", appended: (b) => "# Team\n\n\n\n" + b("eol") + "\n", sep: "eol", action: "append" },
+  // 改行の無い末尾が \r: 区切りを \r\n にして、元の \r を行の中身として残す
+  { name: "trailing-cr", orig: "# Team\r", appended: (b) => "# Team\r\r\n\r\n" + crlf(b("noeol")) + "\r\n", sep: "noeol", action: "append" },
+  { name: "lf-trailing-cr", orig: "a\nb\r", appended: (b) => "a\nb\r\r\n\r\n" + b("noeol") + "\n", sep: "noeol", action: "append" },
+  { name: "crlf-trailing-cr", orig: "a\r\nb\r", appended: (b) => "a\r\nb\r\r\n\r\n" + crlf(b("noeol")) + "\r\n", sep: "noeol", action: "append" },
+  { name: "only-cr", orig: "\r", appended: (b) => "\r\r\n\r\n" + crlf(b("noeol")) + "\r\n", sep: "noeol", action: "append" },
 ];
 
 for (const c of CASES) {
@@ -233,4 +238,20 @@ test("特殊文字を含む本文（絵文字・NUL・タブ・$&）の前後で
   const u = planAgentsMd(p.next + "後ろ $' $`\n", fakeV2);
   assert.ok(u.action === "update");
   assert.ok(u.next.endsWith("\n後ろ $' $`\n"));
+});
+
+test("BOM: created・empty の区画の前にエディタが BOM を足した → 印として数え、更新・取り除きで BOM を残す", () => {
+  for (const sep of ["created", "empty"] as const) {
+    const s = "\uFEFF" + real(sep) + "\n";
+    assert.deepEqual(planAgentsMd(s, real), { action: "unchanged", next: s }, sep);
+    assert.deepEqual(planAgentsMd(s, fakeV2), { action: "update", next: "\uFEFF" + fakeV2(sep) + "\n" }, sep);
+    // created でも BOM が残るのでファイルは消さない
+    assert.deepEqual(removeBlock(s), { action: "removed", next: "\uFEFF" }, sep);
+    assert.deepEqual(removeBlock(s + "後\n"), { action: "removed", next: "\uFEFF後\n" }, sep);
+  }
+  // BOM は先頭の 1 つだけ: 2 つ目の行の BOM・BOM 2 つは印ではない
+  const two = "\uFEFF\uFEFF" + real("created") + "\n";
+  assert.deepEqual(planAgentsMd(two, real), { action: "refuse", reason: "partial-marker" });
+  const second = "# T\n\uFEFF" + real("eol") + "\n";
+  assert.deepEqual(planAgentsMd(second, real), { action: "refuse", reason: "partial-marker" });
 });

@@ -3,7 +3,7 @@
 // 触るのは <root>/AGENTS.md だけ（子のディレクトリの AGENTS.md は見ない）。
 // 標準出力の 1 行目は `<create|append|update|unchanged|removed|absent> <path>`。unchanged・absent 以外は続けて差分を出す。
 // 断るときは標準エラーに `<理由> <path>` と説明を出して終了 1。引数の誤り・生成物とソースの不一致は終了 2。
-import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeBuildHash } from "../../cli/src/buildhash";
@@ -33,6 +33,7 @@ const REASON_TEXT: Record<string, string> = {
   "multiple-blocks": "ISAC の区画が 2 つ以上あります。1 つにしてから流し直してください",
   "hand-edited": "ISAC の区画が手で変えられています（ハッシュが合いません）。区画を消すか元に戻してから流し直してください",
   symlink: "AGENTS.md がシンボリックリンクです。リンク先は変えません",
+  hardlink: "AGENTS.md にハードリンクがあります（リンクの数が 2 以上）。置き換えるとリンクが切れるので変えません",
   "read-failed": "AGENTS.md を読めません（通常のファイルでない・権限が無い・UTF-8 でない）",
   "write-failed": "AGENTS.md を書けませんでした（元のファイルは変えていません）",
 };
@@ -128,6 +129,9 @@ function readExisting(path: string): Existing {
   }
   if (st.isSymbolicLink()) return { kind: "refuse", reason: "symlink" };
   if (!st.isFile()) return { kind: "refuse", reason: "read-failed" };
+  // 書き込みは rename での置き換えなので、ハードリンクが切れる（ほかの名前は古い中身のまま）。黙って切らずに断る。
+  // 所有者・ACL・拡張属性も引き継がない（モードだけ引き継ぐ）。これは許す（AGENTS.md は普通のリポジトリのファイルのため）。
+  if (st.nlink >= 2) return { kind: "refuse", reason: "hardlink" };
   try {
     const buf = readFileSync(path);
     // BOM は残す（ignoreBOM: true で文字列の先頭に U+FEFF のまま入る）
@@ -138,22 +142,47 @@ function readExisting(path: string): Existing {
   }
 }
 
+export type WriteOps = {
+  /** fd に data をすべて書く。 */
+  write(fd: number, data: Buffer): void;
+  rename(from: string, to: string): void;
+};
+const realOps: WriteOps = {
+  write(fd, data) {
+    let off = 0;
+    while (off < data.length) off += writeSync(fd, data, off, data.length - off);
+  },
+  rename: renameSync,
+};
+
 /**
  * 同じディレクトリの一時ファイル（AGENTS.md.isac-tmp-<pid>）に書いて rename で置き換える。
- * 失敗したら一時ファイルを消して false。rename はテストで失敗を差し込むための引数。
+ * 一時ファイルは openSync(…, "wx") で作り（既にあれば上書きせず失敗）、作れた後のどの失敗（書き込み・fsync・chmod・rename）でも消して false。
+ * ops はテストで失敗を差し込むための引数。
  */
-export function writeAtomic(
-  path: string, text: string, mode: number | null, rename: (from: string, to: string) => void = renameSync,
-): boolean {
+export function writeAtomic(path: string, text: string, mode: number | null, ops: Partial<WriteOps> = {}): boolean {
+  const { write, rename } = { ...realOps, ...ops };
   const tmp = join(dirname(path), `AGENTS.md.isac-tmp-${process.pid}`);
+  let fd: number | null = null;
   let created = false;
   try {
-    writeFileSync(tmp, text, { flag: "wx" });
+    fd = openSync(tmp, "wx", 0o666);
     created = true;
+    write(fd, Buffer.from(text, "utf8"));
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
     if (mode !== null) chmodSync(tmp, mode);
     rename(tmp, path);
     return true;
   } catch {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // 閉じられなくても消す
+      }
+    }
     if (created) {
       try {
         unlinkSync(tmp);

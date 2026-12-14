@@ -12,6 +12,7 @@ export type RemoveResult =
   | { action: "absent" }
   | { action: "refuse"; reason: RefuseReason };
 
+const BOM = "\uFEFF";
 const HASH_LINE = /^<!-- isac:memory:hash sha256:([0-9a-f]{64}) sep:(created|empty|eol|noeol) -->$/;
 
 /** 1 行。text は行末の改行（\n か \r\n）を除いた中身、eol はその改行（最後の行で改行が無ければ ""）。 */
@@ -52,8 +53,10 @@ function findBlock(lines: Line[]): Found {
   const starts: number[] = [];
   const ends: number[] = [];
   lines.forEach((l, i) => {
-    if (l.text === MARK_START) starts.push(i);
-    else if (l.text === MARK_END) ends.push(i);
+    // ファイルの先頭の BOM（U+FEFF）1 つだけは印との比較で無視する（エディタが足すことがある）
+    const t = i === 0 && l.text.startsWith(BOM) ? l.text.slice(1) : l.text;
+    if (t === MARK_START) starts.push(i);
+    else if (t === MARK_END) ends.push(i);
   });
   if (starts.length === 0 && ends.length === 0) return { kind: "none" };
   if (starts.length !== ends.length) return { kind: "refuse", reason: "partial-marker" };
@@ -68,6 +71,9 @@ function findBlock(lines: Line[]): Found {
   if (blockBodyHash(body, sep) !== m[1]) return { kind: "refuse", reason: "hand-edited" };
   return { kind: "block", start, end, sep };
 }
+
+/** 区画がファイルの先頭の行から始まり、その行が BOM 付きなら BOM（置き換え・取り除きで残すため）。 */
+const leadingBom = (lines: Line[], start: number) => (start === 0 && lines[0].text.startsWith(BOM) ? BOM : "");
 
 /** 区画の文字列（改行は \n、末尾の改行なし）を、ファイルの改行の形にする。 */
 const withEol = (block: string, eol: string) => (eol === "\n" ? block : block.split("\n").join(eol));
@@ -90,11 +96,16 @@ export function planAgentsMd(existing: string | null, render: (sep: Sep) => stri
   if (f.kind === "none") {
     if (existing === "") return { action: "append", next: render("empty") + "\n" };
     if (existing.endsWith("\n")) return { action: "append", next: existing + eol + withEol(render("eol"), eol) + eol };
-    return { action: "append", next: existing + eol + eol + withEol(render("noeol"), eol) + eol };
+    // 末尾が \r（改行なし）なら、区切りを \r\n にする。\n を足すと元の \r とつながって \r\n と読まれ、
+    // 取り除くときに元の \r まで消えてしまうため（\r\n なら元の \r は行の中身として残る）。
+    // 区画の改行は、追記の後にファイルを読んだときの形（最初の改行で決まる）に合わせる。
+    const sepEol = existing.endsWith("\r") ? "\r\n" : eol;
+    const blockEol = eolOf(existing + sepEol);
+    return { action: "append", next: existing + sepEol + sepEol + withEol(render("noeol"), blockEol) + blockEol };
   }
   const blockText = withEol(render(f.sep), eol);
   const next =
-    join(lines.slice(0, f.start)) + blockText + lines[f.end].eol + join(lines.slice(f.end + 1));
+    join(lines.slice(0, f.start)) + leadingBom(lines, f.start) + blockText + lines[f.end].eol + join(lines.slice(f.end + 1));
   return { action: next === existing ? "unchanged" : "update", next };
 }
 
@@ -105,6 +116,8 @@ export function planAgentsMd(existing: string | null, render: (sep: Sep) => stri
  *   （後ろに本文があるときは、行がつながらないように改行を残す）。
  * - empty・created: 前は何も消さない。created で区画の外が空なら next: null（ファイルを消す）。
  * 記録した区切りが見当たらない（利用者が消した）ときは、区画の外を消さない。
+ * 区画の行の先頭の BOM（ファイルの先頭）は残す（created で BOM だけが残ればファイルは消さない）。
+ * 改行の無い末尾が \r だったファイルは、追記で \r\n の区切りを足しているので、前の行の \r\n を消すと元の \r に戻る。
  */
 export function removeBlock(existing: string): RemoveResult {
   const lines = splitLines(existing);
@@ -123,7 +136,7 @@ export function removeBlock(existing: string): RemoveResult {
       }
     }
   }
-  const next = join(before) + join(after);
+  const next = leadingBom(lines, f.start) + join(before) + join(after);
   if (f.sep === "created" && next === "") return { action: "removed", next: null };
   return { action: "removed", next };
 }
