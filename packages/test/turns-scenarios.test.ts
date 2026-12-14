@@ -445,7 +445,10 @@ test("issue-prune-race: A がセッションまで保存した直後に異常終
   await priorTurn(paths, a);
   const child = childIssue({ dir, sessionId: "s1", random: [X], pause: "session", go: join(dir, "go") });
   await child.waitLine(/^paused$/);
+  // 予約の保存からセッションの保存まで鍵を放さない（間で放すと、掃除がセッションに印の無い予約を外せてしまう）
+  const principalFree = await canTake(lockFile(paths, "principal", a.pk));
   await child.kill();
+  assert.equal(principalFree, false, "セッションの保存の時点でも A は本人の鍵を持ったまま");
   assert.equal(sessionOf(paths, a)!.latest, X, "セッションには印がある");
   const route = readRoute(paths, a.route);
   assert.ok(route.kind === "ok" && route.value.stopTurn === null, "経路の最後の保存は終わっていない");
