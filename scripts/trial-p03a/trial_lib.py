@@ -479,12 +479,15 @@ def _launch_class(l: dict[str, Any], pres: list[dict[str, Any]], launches: list[
 
 
 def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[str, Any]],
-           denials: list[dict[str, Any]], commands: list[str] | None = None) -> tuple[str, list[str]]:
+           denials: list[dict[str, Any]], commands: list[str] | None = None,
+           probe_pres: int = 0) -> tuple[str, list[str]]:
     """観測から結果と注記を決める（decide_verdict の詳しい版）。
 
     bash_obs は確認（probe）を除いた PreToolUse。起動は、それを起こした PreToolUse の形と組にしてから数え、
     exact の PreToolUse と組になった起動だけで ok を決める（別の形・別の試行の起動を指定形式の成功に数えない）。
     組にできない起動があれば indeterminate。PreToolUse が 1 つも無いときは、起動の記録だけで決めて pretooluse-missing を付ける。
+    probe_pres は確認（probe）の PreToolUse の数。確認の拒否も differs の拒否（matches_case が偽）に数えられうるので、
+    differs が全部止められたかを決めるときに、その数を拒否の数から引く（多めに引き、止められたと言い過ぎない）。
     """
     notes: list[str] = []
     if not probe_ok:
@@ -516,6 +519,8 @@ def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[s
         for cls, flag in (("exact", True), ("differs", False)):
             n_den = sum(1 for d in denials if d.get("matches_case") is flag)
             n_den -= sum(1 for o in gate_denied if o.get("match") == cls)
+            if cls == "differs":
+                n_den -= probe_pres
             n_pre = sum(1 for o in pres if o.get("match") == cls)
             if n_pre and n_den >= n_pre:
                 closed.add(cls)

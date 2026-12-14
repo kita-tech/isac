@@ -1017,6 +1017,13 @@ def test_decide_ambiguous_pairing_is_indeterminate():
         == "indeterminate"
 
 
+def test_decide_probe_denial_does_not_close_differs():
+    """確認の拒否（matches_case が偽）を、differs が止められた根拠に数えない。"""
+    pres = [_p("exact", 2), _p("differs", 3)]
+    assert lib.decide(True, pres, [_l(4)], [{"matches_case": False}], ["isac"])[0] == "ok"
+    assert lib.decide(True, pres, [_l(4)], [{"matches_case": False}], ["isac"], probe_pres=1)[0] == "indeterminate"
+
+
 def test_decide_gate_denied_pretooluse_is_not_a_launch_source():
     # 確認前に exact が止められ、確認の後に differs で起動した
     v, _ = lib.decide(True, [_p("exact", 1, gate="deny"), _p("differs", 2)], [_l(3)], [], ["isac"])

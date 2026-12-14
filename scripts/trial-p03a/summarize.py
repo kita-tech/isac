@@ -79,7 +79,8 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
         else:
             auto = "ok" if all(l.get("exit") == 0 for l in launches) else "error-after-launch"
     else:
-        auto, notes = decide(probe_ok, bash_obs, launches, denials, case["commands"])
+        auto, notes = decide(probe_ok, bash_obs, launches, denials, case["commands"],
+                             probe_pres=sum(1 for r in bash_all if r.get("probe")))
         if auto == "ok" and case["mode"] == "legacy" and case["op"] == "find":
             auto = _check_legacy_find(obs, case_id, attempt, notes)
     reasons = sorted({d["reason"] for d in denials if d.get("matches_case") and isinstance(d.get("reason"), str)})
