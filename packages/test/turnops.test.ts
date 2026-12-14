@@ -310,6 +310,40 @@ test("find-locked-after: 通信の後で時間切れ → HTTP 1 回、結果を�
   assert.deepEqual(env.diags, [{ op: "find", stage: "reacquire", reason: "LOCK_TIMEOUT", count: 1 }]);
 });
 
+test("find-deadline-after-wait: 検索は期限内に戻っても、取り直しで待って全体の期限を過ぎたら LOCK_TIMEOUT。結果を当てず、報告の要否も返さない", async () => {
+  let clock = 1_000_000;
+  let h: { release(): void } | undefined;
+  let env!: Env;
+  env = mkEnv({
+    handler: () => { h = hold(env.sessionLock); return json({ scene: [M1], extra: [] }); },
+    // 待ちの間に期限を 1 ms 越え、その間に相手が鍵を放す
+    lock: { now: () => clock, pollMs: 100, sleep: async (ms) => { clock += ms + 1; h?.release(); h = undefined; } },
+    deadline: 1_000_000 + 50,
+  });
+  const before = env.raw();
+  let r: TurnResult;
+  try { r = await executeTurn(env.ctx, FIND()); } finally { h?.release(); }
+  const e = errOf(r);
+  assert.equal(e.code, "CONFLICT");
+  assert.equal(e.reason, "LOCK_TIMEOUT");
+  assert.equal("report_required" in e, false);
+  assert.equal(r.shown, undefined);
+  assert.equal(clock, 1_000_000 + 51, "試験の前提（待ってから期限の後に取れた）");
+  assert.equal(env.raw(), before, "状態を変えない");
+  assert.deepEqual(env.diags, [{ op: "find", stage: "reacquire", reason: "LOCK_TIMEOUT", count: 1 }]);
+});
+
+test("find-deadline-uncontended: 全体の期限を過ぎていても、競合の無い鍵は待たずに 1 回取れ、HTTP の時間切れを UNAVAILABLE（報告の要否つき）で返す", async () => {
+  const env = mkEnv({ handler: hang, clientDeadlineMs: 40, deadline: Date.now() - 1 });
+  const r = await executeTurn(env.ctx, FIND());
+  const e = errOf(r);
+  assert.equal(e.code, "UNAVAILABLE");
+  assert.equal(e.message, "検索が時間切れになりました");
+  assert.equal(e.report_required, false, "未検索の印の初回の失敗");
+  assert.equal(env.state()!.turns[TURN].status, "exempt", "鍵を取れて免除を保存した");
+  assert.deepEqual(env.diags, []);
+});
+
 test("find-shared-budget: 通信の前に 1,500 ms 待つと、取り直しは 500 ms で時間切れ", async () => {
   let clock = 1_000_000;
   let phase1 = true;

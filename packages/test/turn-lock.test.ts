@@ -21,6 +21,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { IsacError } from "../client/src/errors";
 import {
   LockTimeout, newLockBudget, probeLockSupport, remainingWait, withLocks,
@@ -161,6 +163,36 @@ test("lock-busy-then-free: 2 つ目は 1 つ目が終わるまで待って取れ
   assert.ok(b3.spentMs >= 150 && b3.spentMs < 400, `spent ${b3.spentMs}`);
   release();
   await holding;
+});
+
+test("lock-deadline-after-wait: 待ってから取れても全体の期限を過ぎていれば LockTimeout（fn を呼ばず鍵も放す）。待たずに取れたなら期限の後でも 1 回は取れる", async () => {
+  const p = paths();
+  const f = lockFile(p, "session", S1);
+  let clock = 1000;
+  let holder: { release(): void } | null = hold(f);
+  const diags: unknown[] = [];
+  const o: LockOptions = {
+    now: () => clock, pollMs: 20, op: "user_message", stage: "issue", diag: (d) => diags.push(d),
+    // 待ちの間に期限（1010）を 1 ms 越え、その間に相手が鍵を放す
+    sleep: async (ms) => { clock += ms + 1; holder?.release(); holder = null; },
+  };
+  let called = 0;
+  const b = newLockBudget({ deadline: 1010, maxWaitMs: 2000 });
+  await assert.rejects(withLocks({ session: f }, b, o, () => { called++; return 1; }), (e) => e instanceof LockTimeout);
+  assert.equal(called, 0, "期限の後に取れた鍵の中で状態を変えない");
+  assert.equal(clock, 1011);
+  assert.deepEqual(diags, [{ op: "user_message", stage: "issue", reason: "LOCK_TIMEOUT", count: 1 }]);
+  assert.equal(canTake(f), true, "取った鍵は放してある");
+
+  // 期限より前に取れたら通常どおり
+  clock = 1000;
+  holder = hold(f);
+  const o2: LockOptions = { ...o, sleep: async (ms) => { clock += ms - 1; holder?.release(); holder = null; } };
+  assert.equal(await withLocks({ session: f }, newLockBudget({ deadline: 1010 }), o2, () => "in"), "in");
+
+  // 期限の後でも、競合の無い鍵は待ちの予算 0 で 1 回は取れる（HTTP の時間切れの後の取り直し）
+  clock = 5000;
+  assert.equal(await withLocks({ session: f }, newLockBudget({ deadline: 1010 }), o, () => "once"), "once");
 });
 
 test("lock-shared-budget: 通信の前に 1,500 ms 待った後、取り直しで残り 500 ms / 期限まで 300 ms だけ待つ", async () => {
@@ -477,6 +509,33 @@ test("probe-cache-short-write: 判定のキャッシュも全部を書いてか�
     else assert.equal(existsSync(cacheFile), false, `${steps.join(",")}: 途中までのキャッシュを置かない`);
     assert.deepEqual(readdirSync(p.root).filter((f) => f.endsWith(".tmp")), [], "一時ファイルが残らない");
   }
+});
+
+test("probe-cache-tmp-collision: 判定のキャッシュの一時ファイルの名前がぶつかっても（EEXIST）、相手の一時ファイルを消さない", async () => {
+  const { p, cacheFile, now } = probeEnv();
+  const origOpen = fs.openSync;
+  let collided: string | null = null;
+  (fs as { openSync: unknown }).openSync = function (file: fs.PathLike, flags: unknown, ...rest: unknown[]): number {
+    if (collided === null && typeof file === "string" && /\.lock-support\..*\.tmp$/.test(file) && flags === "wx") {
+      collided = file;
+      // 同じ名前の一時ファイルを別の書き手が先に作った
+      writeFileSync(file, "other", { mode: 0o600 });
+      throw Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
+    }
+    return (origOpen as (...a: unknown[]) => number)(file, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  let r;
+  try {
+    r = await probeLockSupport(p.locks, { cacheFile, now, spawnHolder: (file) => startHolder(file) });
+  } finally {
+    (fs as { openSync: unknown }).openSync = origOpen;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(r, { ok: true }, "キャッシュを残せなくても判定は変えない");
+  assert.ok(collided !== null, "試験の前提: 一時ファイルの作成でぶつかった");
+  assert.equal(readFileSync(collided!, "utf8"), "other", "相手の一時ファイルを消さない");
+  assert.equal(existsSync(cacheFile), false);
 });
 
 test("probe-no-contention: 鍵を持たない偽の別プロセス → no-contention。子は回収される", async () => {

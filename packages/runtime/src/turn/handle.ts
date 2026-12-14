@@ -264,10 +264,13 @@ async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget,
   }), { kind: "unavailable" });
 }
 
-/** summary で注入した本文・todo を injected に足す（できなければ足さないだけ）。発言が替わっていれば stale。 */
-async function recordSummary(ctx: HandleContext, budget: LockBudget, utterance: string, b: SessionBinding, ids: string[]): Promise<"ok" | "stale"> {
+/**
+ * summary で注入した本文・todo を injected に足す（できなければ足さないだけ）。発言が替わっていれば stale、
+ * 鍵を取れず（全体の期限の後に取れた場合を含む）発言を確かめられなければ unverified（どちらも案内しない）。
+ */
+async function recordSummary(ctx: HandleContext, budget: LockBudget, utterance: string, b: SessionBinding, ids: string[]): Promise<"ok" | "stale" | "unverified"> {
   const set = { route: lockFile(ctx.paths, "route", ctx.routeIndex), session: lockFile(ctx.paths, "session", ctx.session.ref) };
-  return guarded(() => withLocks(set, budget, lockOpts(ctx, "user_message", "write"), (): "ok" | "stale" => {
+  return guarded(() => withLocks(set, budget, lockOpts(ctx, "user_message", "write"), (): "ok" | "stale" | "unverified" => {
     const route = readRoute(ctx.paths, ctx.routeIndex);
     if (route.kind !== "ok" || route.value.utterance !== utterance) return "stale";
     if (ids.length === 0) return "ok";
@@ -277,7 +280,7 @@ async function recordSummary(ctx: HandleContext, budget: LockBudget, utterance: 
     const next = addInjected(s, ids);
     if (next !== s || sr.kind === "absent") tryWrite(() => writeSession(ctx.paths, ctx.session.ref, next));
     return "ok";
-  }), "ok");
+  }), "unverified");
 }
 
 /** 呼び出しの期限を過ぎたか。期限は鍵の待ちと同じ時計（ctx.lock.now）で見る（ctx.now は状態に残す試験の時計）。 */
@@ -327,7 +330,7 @@ async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockB
     if (expired(ctx)) return none(enqueue);
     if (d.utterance !== null) {
       const ids = [...res.memories.map((m) => m.id), ...res.todos.map((t) => t.id)];
-      if ((await recordSummary(ctx, budget, d.utterance, b, ids)) === "stale") return none(enqueue);
+      if ((await recordSummary(ctx, budget, d.utterance, b, ids)) !== "ok") return none(enqueue);
     }
     return { guidance: { mode: "summary", memories: res.memories, todos: res.todos }, enqueue };
   }

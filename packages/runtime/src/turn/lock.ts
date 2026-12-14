@@ -136,6 +136,7 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
   try {
     try {
       const sqlite = await loadSqlite();
+      let waited = false;
       for (;;) {
         let busy = false;
         for (const name of names) {
@@ -144,7 +145,12 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
           held.push({ name, db: a.db });
           o.trace?.({ kind: "acquire", name });
         }
-        if (!busy) break;
+        if (!busy) {
+          // 待ってから取れたときは、状態を変える前に全体の期限を見直す（待ちの予算は待ち始めにしか効かないため）。
+          // 待たずに取れたときは見ない（期限の後でも、競合の無い鍵は待ちの予算 0 で 1 回だけ試せる）
+          if (waited && o.now() >= budget.deadline) throw new LockTimeout();
+          break;
+        }
         // 後ろの鍵が競合したら、先に取った鍵も放してから最初からやり直す
         releaseAll();
         const wait = remainingWait(budget, o.now());
@@ -152,6 +158,7 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
         const ms = Math.min(pollMs, wait);
         const before = o.now();
         await o.sleep(ms);
+        waited = true;
         budget.spentMs += Math.max(ms, o.now() - before);
       }
     } catch (e) {
@@ -241,9 +248,12 @@ function writeCache(file: string, value: Record<string, unknown>): void {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
   }
-  const tmp = join(dir, `.lock-support.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  const name = join(dir, `.lock-support.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  // 消してよいのは自分で作った一時ファイルだけ（"wx" で開けた後に決める。EEXIST なら相手のものなので消さない）
+  let tmp: string | undefined;
   try {
-    const fd = openSync(tmp, "wx", 0o600);
+    const fd = openSync(name, "wx", 0o600);
+    tmp = name;
     try {
       writeFully(fd, JSON.stringify(value));
       chmodSync(tmp, 0o600);
@@ -251,7 +261,9 @@ function writeCache(file: string, value: Record<string, unknown>): void {
     } finally { closeSync(fd); }
     renameSync(tmp, file);
   } catch (e) {
-    try { unlinkSync(tmp); } catch { /* 無くてよい */ }
+    if (tmp !== undefined) {
+      try { unlinkSync(tmp); } catch { /* 無くてよい */ }
+    }
     throw e;
   }
 }

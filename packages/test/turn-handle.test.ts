@@ -827,3 +827,30 @@ test("quarantine-recreate: 隔離した持ち主のセッションを同じ参�
   const other = mkEnv({ dir: env.dir, sessionId: "s2", ports: { random: ["aaaa0001", "cccc0003"] } });
   assert.equal(await issued(other), "cccc0003");
 });
+
+test("deadline-after-lock-wait: /context は期限内でも、保存の鍵を待って期限を過ぎたら、index は印を保存・案内せず Stop の対象にしない。summary は案内も注入もしない", async () => {
+  for (const mode of ["index", "summary"] as const) {
+    let clock = 1000;
+    let h: { release(): void } | null = null;
+    const env: Env = mkEnv({
+      mode, caps: mode === "summary" ? { turnCommands: false } : {},
+      ports: {
+        random: ["aaaa0001", "bbbb0002"],
+        // /context は期限内に戻り、その間に別の接続が保存に要る鍵（index は本人、summary はセッション）を取る
+        context: () => { h = hold(mode === "index" ? lockFile(env.paths, "principal", env.pk) : lockFile(env.paths, "session", env.ref)); return OK; },
+      },
+      ctx: { deadline: 1010 },
+    });
+    // 鍵の待ちの間に期限（1010）を 1 ms 越え、その間に相手が鍵を放す
+    env.ctx.lock = { ...env.ctx.lock, now: () => clock, pollMs: 20, sleep: async (ms) => { clock += ms + 1; h?.release(); h = null; } };
+    assert.deepEqual(await env.send(human()), { enqueue: [] }, mode);
+    assert.equal(clock, 1011, `${mode}: 試験の前提（待ってから期限の後に取れた）`);
+    assert.equal(env.state()?.latest ?? null, null, mode);
+    assert.deepEqual(Object.keys(env.state()?.turns ?? {}), [], `${mode}: 期限の後に印を保存しない`);
+    assert.deepEqual(env.state()?.injected ?? [], [], `${mode}: 注入した扱いにしない`);
+    const pr = readPrincipal(env.paths, env.pk);
+    assert.ok(pr.kind !== "ok" || Object.keys(pr.value.reserved).length === 0, `${mode}: 予約もしない`);
+    assert.deepEqual(env.diags.at(-1), { op: "user_message", stage: mode === "index" ? "issue" : "write", reason: "LOCK_TIMEOUT", count: 1 }, mode);
+    assert.deepEqual(await env.send(stop, { ctx: { deadline: 2000 } }), { enqueue: [] }, `${mode}: 次の Stop は止めない`);
+  }
+});
