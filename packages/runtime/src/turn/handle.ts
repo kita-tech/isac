@@ -318,21 +318,33 @@ async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget,
 }
 
 /**
- * summary で注入した本文・todo を injected に足す（できなければ足さないだけ）。発言が替わっていれば stale、
- * 鍵を取れず（全体の期限の後に取れた場合を含む）発言を確かめられなければ unverified（どちらも案内しない）。
+ * summary の返却の前に、発言がまだ今のものかを確かめ、注入した本文・todo を injected に足す。
+ * recorded は足せた（足すものが無い場合を含む）、unsaved は確かめられたが履歴だけを残せなかった（状態が壊れている・合わない・書けない）。
+ * 発言が替わっていれば stale、鍵を取れず（全体の期限の後に取れた場合を含む）確かめられなければ unverified（どちらも案内しない）。
  */
-async function recordSummary(ctx: HandleContext, budget: LockBudget, utterance: string, b: SessionBinding, ids: string[]): Promise<"ok" | "stale" | "unverified"> {
+type SummaryRecord = "recorded" | "unsaved" | "stale" | "unverified";
+async function recordSummary(ctx: HandleContext, budget: LockBudget, utterance: string, b: SessionBinding, ids: string[]): Promise<SummaryRecord> {
   const set = { route: lockFile(ctx.paths, "route", ctx.routeIndex), session: lockFile(ctx.paths, "session", ctx.session.ref) };
-  return guarded(() => withLocks(set, budget, lockOpts(ctx, "user_message", "write"), (): "ok" | "stale" | "unverified" => {
-    const route = readRoute(ctx.paths, ctx.routeIndex);
+  return guarded(() => withLocks(set, budget, lockOpts(ctx, "user_message", "write"), (): SummaryRecord => {
+    let route: ReturnType<typeof readRoute>;
+    try { route = readRoute(ctx.paths, ctx.routeIndex); } catch (e) {
+      if (e instanceof StoreCrash) throw e;
+      return "unverified";
+    }
     if (route.kind !== "ok" || route.value.utterance !== utterance) return "stale";
-    if (ids.length === 0) return "ok";
-    const sr = readSession(ctx.paths, ctx.session.ref);
-    if (sr.kind === "quarantined" || (sr.kind === "ok" && !sessionFits(ctx, sr.value, b))) return "ok";
-    const s = sr.kind === "ok" ? sr.value : newSession(ctx, b, ctx.now());
-    const next = addInjected(s, ids);
-    if (next !== s || sr.kind === "absent") tryWrite(() => writeSession(ctx.paths, ctx.session.ref, next));
-    return "ok";
+    if (ids.length === 0) return "recorded";
+    try {
+      const sr = readSession(ctx.paths, ctx.session.ref);
+      if (sr.kind === "quarantined" || (sr.kind === "ok" && !sessionFits(ctx, sr.value, b))) return "unsaved";
+      const s = sr.kind === "ok" ? sr.value : newSession(ctx, b, ctx.now());
+      const next = addInjected(s, ids);
+      if (next === s && sr.kind === "ok") return "recorded";
+      return tryWrite(() => writeSession(ctx.paths, ctx.session.ref, next)) ? "recorded" : "unsaved";
+    } catch (e) {
+      if (e instanceof StoreCrash) throw e;
+      if (e instanceof IsacError) return "unsaved";
+      throw e;
+    }
   }), "unverified");
 }
 
@@ -380,12 +392,17 @@ async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockB
       res = await callContext(() => get(query));
     }
     if (res.kind !== "ok") return none(enqueue);
+    // 通信の間に本人・所属・設定が変わった・分からなくなったら出さない（index と同じ再照合。通常の POST と互換 GET の両方）
+    const b2 = await currentBinding(ctx, ports, event);
+    if (!b2 || !sameBinding(b, b2)) return none(enqueue);
     // 全体の期限切れでは注入しない（events.md「発言時の案内」）
     if (expired(ctx)) return none(enqueue);
-    if (d.utterance !== null) {
-      const ids = [...res.memories.map((m) => m.id), ...res.todos.map((t) => t.id)];
-      if ((await recordSummary(ctx, budget, d.utterance, b, ids)) !== "ok") return none(enqueue);
-    }
+    // 区切りを経路に記録できず、今の発言だと確かめられなければ出さない
+    if (d.utterance === null) return none(enqueue);
+    const ids = [...res.memories.map((m) => m.id), ...res.todos.map((t) => t.id)];
+    const rec = await recordSummary(ctx, budget, d.utterance, b, ids);
+    // 照合済みで履歴だけを残せなかった（unsaved）ときは案内する。確かめられない・替わっていれば案内しない
+    if (rec !== "recorded" && rec !== "unsaved") return none(enqueue);
     return { guidance: { mode: "summary", memories: res.memories, todos: res.todos }, enqueue };
   }
 

@@ -949,3 +949,84 @@ test("boundary-route-unwritable: 経路の書き込みだけが失敗しても�
     assert.equal(env.state()!.turns[ta].blocked, false, kind);
   }
 });
+
+// ---- summary の返却前の再照合 ----
+
+test("summary-binding-recheck: /context の間に本人・所属・設定が変わる・分からなくなると、通常の POST でも 405 の後の互換 GET でも案内せず injected も変えない", async () => {
+  const changes: [string, () => SessionBinding | "unknown" | "denied"][] = [
+    ["principal", () => ({ ...BIND, principal: "user:u2" })],
+    ["team", () => ({ ...BIND, teamId: "team-b" })],
+    ["config", () => ({ ...BIND, keyFingerprint: "fp2" })],
+    ["unknown", () => "unknown"],
+    ["denied", () => "denied"],
+    ["throws", () => { throw new Error("binding failed"); }],
+  ];
+  for (const path of ["post", "compat-get"] as const) {
+    for (const [name, after] of changes) {
+      let changed = false;
+      const switchBinding = (): ContextResult => { changed = true; return OK; };
+      const env = mkEnv({
+        mode: "summary", caps: { turnCommands: false },
+        ports: {
+          binding: () => (changed ? after() : { ...BIND }),
+          context: () => (path === "post" ? switchBinding() : { kind: "http", status: 405 }),
+          compatGet: () => switchBinding(),
+        },
+      });
+      const label = `${path}/${name}`;
+      assert.deepEqual(await env.send(human()), { enqueue: [] }, label);
+      assert.ok(changed, `${label}: 試験の前提（通信の間に変わった）`);
+      assert.ok(env.calls.binding >= 2, `${label}: 返す前にもう一度照合する`);
+      assert.deepEqual(env.state()?.injected ?? [], [], `${label}: 注入した扱いにしない`);
+    }
+    // 変わらなければ通常どおり注入する
+    const env = mkEnv({
+      mode: "summary", caps: { turnCommands: false },
+      ports: { context: () => (path === "post" ? OK : { kind: "http", status: 405 }) },
+    });
+    assert.deepEqual(await env.send(human()), { guidance: { mode: "summary", memories: [M1], todos: [T1] }, enqueue: [] }, path);
+    assert.deepEqual(env.state()!.injected, ["m1", "t1"], path);
+  }
+});
+
+test("summary-utterance-unconfirmed: 発言を確かめられない（区切りの経路の鍵が取れない・/context の間に clear が来て戻りでセッションの鍵が混む）と、summary は案内も注入もしない", async () => {
+  // 区切りの経路の鍵が取れない
+  const env = mkEnv({ mode: "summary", caps: { turnCommands: false }, ctx: { maxWaitMs: 30 } });
+  const h = hold(lockFile(env.paths, "route", env.ctx.routeIndex));
+  try {
+    assert.deepEqual(await env.send(human()), { enqueue: [] });
+  } finally { h.release(); }
+  assert.deepEqual(env.state()?.injected ?? [], []);
+
+  // /context の間に clear が完了し、戻りではセッションの鍵が混む
+  let h2: { release(): void } | null = null;
+  let env2!: Env;
+  env2 = mkEnv({
+    mode: "summary", caps: { turnCommands: false }, ctx: { maxWaitMs: 30 },
+    ports: {
+      context: async () => {
+        await env2.send(started("clear"));
+        h2 = hold(lockFile(env2.paths, "session", env2.ref));
+        return OK;
+      },
+    },
+  });
+  try {
+    assert.deepEqual(await env2.send(human()), { enqueue: [] });
+  } finally { (h2 as { release(): void } | null)?.release(); }
+  assert.deepEqual(env2.state()?.injected ?? [], []);
+});
+
+test("summary-history-unsaved: 照合と発言は確かめられ、履歴（injected）の保存だけに失敗したら、案内は返す", async () => {
+  // 既存のセッションに書けない
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"] } });
+  await issued(env);
+  const before = env.state()!.injected;
+  chmodSync(env.paths.sessions, 0o500);
+  let e: Sent;
+  try {
+    e = await env.send(human(), { ctx: { mode: "summary", capabilities: { ...ALL_CAPS, turnCommands: false } } });
+  } finally { chmodSync(env.paths.sessions, 0o700); }
+  assert.deepEqual(e, { guidance: { mode: "summary", memories: [M1], todos: [T1] }, enqueue: [] });
+  assert.deepEqual(env.state()!.injected, before, "履歴は変わらない");
+});
