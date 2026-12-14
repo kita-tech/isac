@@ -116,15 +116,17 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
   // 3. 同じ予算で取り直し、照らし直してから最新の状態に当てて保存する
   return underLock(ctx, budget, "find", "reacquire", (): TurnResult => {
     const s = loadVerified(ctx);
-    checkTurn(s, turn);
     const now = ctx.now();
     if (!found.ok) {
+      // 失敗は免除済みでも CONFLICT にせず、読み直した状態から要否を決める（IF-01「検索失敗時」。
+      // 並行した失敗の片方が先に免除を保存していれば report_required:false）
       const r = applyFindFailure(s, turn, now);
-      if (r.reportRequired === null) throw conflict("この印は確定済みです");
+      if (r.reportRequired === null) throw conflict(s.turns[turn] ? "この印は確定済みです" : "この印は発行されていません");
       // 初回の失敗で免除を保存できなければ INTERNAL（要否を推測しない）
       if (r.state !== s) save(ctx, r.state);
       throw new FindFailed(found.error.code, found.error.message, r.reportRequired);
     }
+    checkTurn(s, turn);
     const r = applyFind(s, turn, { scene: found.scene, extra: found.extra }, scenes, now);
     if (r.state === s) throw conflict("この印は確定済みです");
     save(ctx, r.state);

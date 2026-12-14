@@ -636,3 +636,27 @@ test("validate-turn: input の外の turn・未知の項目・不正な型を IN
   assert.equal(code(null), "INVALID_INPUT");
   assert.equal(code(FIND({ query: "   " })), "INVALID_INPUT");
 });
+
+test("find-concurrent-failures: 新しい印で find 2 つが両方 503 → どちらも UNAVAILABLE・report_required:false、免除は 1 回だけ保存", async () => {
+  let releaseBoth!: () => void;
+  const gate = new Promise<void>((r) => { releaseBoth = r; });
+  const env = mkEnv({ handler: async () => { await gate; return json({}, 503); } });
+  const pa = executeTurn(env.ctx, FIND());
+  const pb = executeTurn(env.ctx, FIND());
+  // 両方が通信の前の照合を通ってから失敗させる
+  while (env.calls.length < 2) await new Promise((r) => setTimeout(r, 1));
+  const before = env.raw();
+  releaseBoth();
+  const [ra, rb] = await Promise.all([pa, pb]);
+  for (const r of [ra, rb]) {
+    assert.deepEqual(errOf(r), { code: "UNAVAILABLE", message: "memory service error (503)", retryable: true, report_required: false });
+    assert.equal(r.exit, 4);
+  }
+  const s = env.state()!;
+  assert.deepEqual([s.turns[TURN].status, s.turns[TURN].emptyReport], ["exempt", false]);
+  assert.notEqual(env.raw(), before);
+  // 免除済みの印への次の find は、通信の前に CONFLICT（再試行しない）
+  const again = await executeTurn(env.ctx, FIND());
+  assert.deepEqual([errOf(again).code, "report_required" in errOf(again)], ["CONFLICT", false]);
+  assert.equal(env.calls.length, 2);
+});
