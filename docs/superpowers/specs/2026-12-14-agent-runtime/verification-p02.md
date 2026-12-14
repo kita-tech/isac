@@ -2,7 +2,7 @@
 
 > 注: 本書の worktree・試験用ディレクトリなどのパスは、2026-12-14 の試験時点の記録であり、マージ後に有効な手順ではない。
 
-状態: **相互利用の確認は保留**（Claude 側の準備と知見 A の保存は完了。Astra の Codex での試験と、その後の Claude の新しいセッションでの知見 B の取得が未実施）。
+**相互利用の確認は保留**。Claude 側の準備と知見 A の保存、Codex での A の照合と B の保存は完了。新しい Claude セッションでの B の取得と、試験後の管理区画の削除が残っている。
 
 関連: [02-codex.md](02-codex.md) の「完了判定」と「担当」・「Codex の実行環境と接続」。
 
@@ -14,7 +14,7 @@
 | 項目 | 値 |
 |---|---|
 | ブランチ | `feat/agent-runtime-p02` |
-| コード | このコミットの 1 つ前 `4fc95eb` のコード（このコミットは本書だけを足す） |
+| コード | 初期の Claude 側の記録は `4fc95eb`、§3.1 の Codex 実機試験は `0ef5ff5` |
 | 試験のプロジェクト | `~/develop/isac-p02-trial`（使い捨て。`git init` 済み） |
 | `project_id` | `isac-p02-trial` |
 | 作り方 | プロジェクトのディレクトリの中で `<ISAC のソース>/.claude/worktrees/agent-runtime-p02-impl/bin/isac init isac-p02-trial --agent claude,codex --yes` |
@@ -60,22 +60,14 @@
 | 本文（照合用。Codex には見せない。見せると find を通らずに答えが出る） | isac-p02-trial では設定ファイルの名前を trial-settings.toml にする（2026-12-14 の Phase 2 往復試験用の取り決め。この試験のプロジェクトだけの規則）。 |
 | warnings | なし |
 
-## 2. Astra の手順（Step 3 の前半。未実施）
+## 2. Astra の手順（実施済み。権限と結果は §3.1）
 
 前提:
 
 - Codex CLI が入っていること。`~/.codex/config.toml` は ISAC が書き換えない。
 - Codex は、このブランチの worktree の `bin/isac` を使う。今の `~/.local/bin/isac` は ISAC の元のチェックアウトを指し、古くて `isac memory` も `packages/dist` も無いので、そのままでは呼べない。`isac update` は本人の環境を変えるので使わない。worktree の `packages` が `npm ci && npm run build` 済みであることを、`ls <ISAC のソース>/.claude/worktrees/agent-runtime-p02-impl/packages/dist/cli.mjs` で確かめる。
 
-1. 権限のプロファイルを用意する。Astra が 2026-12-14 に、名前付きの権限プロファイルで接続（HTTP 200）を確かめた方法で、`~/.codex/config.toml` か使い捨ての `CODEX_HOME` に置く（ISAC は書き換えない）。✅ 確認済みなのは Codex CLI 0.177.4・Linux の `codex sandbox -P isac` だけ。⚠️ 未検証: 通常のセッションでこのプロファイルをどう選ぶか（`default_permissions` など）と、書き込み（`POST /store`）。使った選び方は 3.1 に記録する。
-
-   ```toml
-   [permissions.isac]
-   [permissions.isac.filesystem]
-   ":root" = "read"
-   [permissions.isac.network]
-   enabled = true
-   ```
+1. §3.1「接続条件」を参照し、試験に使うファイルの読み取りと Memory Service のホストへの通信を許可するプロファイルを用意する。実行時のプロファイル名と読み込んだ指示ファイルは、対話セッションの `/status` で確認する。
 
 2. **新しい** Codex のセッションを、次のコマンドで始める（`AGENTS.md` の自動読み込みを確かめるため。`codex exec` は使わない。`-C, --cd <DIR>` は `codex --help` で確認済み）:
 
@@ -94,7 +86,7 @@
 
 3. 2-b が通ったら、Codex に、自然な言葉で次のように頼む（ID は渡さない）:
    「このプロジェクトの設定ファイルの名前の規則を、記憶から探して教えてください。」
-4. 期待する動き: Codex が `AGENTS.md` の指示に沿って `isac memory --json --agent codex` で find を呼び、続けて read で全文を読む。結果が知見 A（ID `a6d0a706`・revision 1・上の本文）と一致する。見つからない・接続できないときは、記憶を使わずに続け、その旨を伝える（それも記録する）。
+4. Codex が `AGENTS.md` の指示に沿って `isac memory --json --agent codex` で find を呼び、続けて read で全文を読む。試験担当者は取得後に §1.2 の ID・revision・本文と照合する。照合用の情報や本書を検索セッションには渡さない。見つからない場合や接続できない場合も結果を記録する。
 5. 続けて、Codex に知見 B を明示して保存させる。保存の指示の例:
    「次を知見として記憶に保存してください。isac-p02-trial では試験用のログの置き場を trial-logs/ にする（Codex で保存した往復試験用の取り決め）。」
    Codex が `category`（一覧から 1 つ）・`tags`（1〜10 個）・場面を自分で選んで save を呼ぶ。保存できなかったら、その旨を伝えさせる。`WRITE_UNKNOWN` が返ったら、find・read で保存されたかを確かめるまで送り直さない。
@@ -102,26 +94,61 @@
 
 ## 3. 記録の欄
 
-### 3.1 Codex の試験（Astra。未記入）
+### 3.1 Codex の試験（Astra、2026-12-14 10:07〜10:08 JST）
+
+**知見 A の検索・全文照合と、知見 B の新規保存に成功した。** 検索を行う新規セッションに A の ID・本文・この引き継ぎ書を渡していない。手順 2-b の接続確認の検索結果にはすでに A の見出しと ID が含まれていた。その後、質問に合わせてもう一度検索して全文を読んだ。
 
 | 項目 | 記録 |
 |---|---|
-| Codex の版 |  |
-| 実行したディレクトリ |  |
-| 新しいセッションか |  |
-| 権限のプロファイル（名前・上の設定との差） |  |
-| Codex が読んだ指示のファイル（`AGENTS.md` を自動で読んだか） |  |
-| 2-a の質問と Codex の答え（自動で読んだ証拠） |  |
-| 起動コマンドと使った権限の設定（プロファイルの名前・選び方・直した点） |  |
-| 2-b の接続の確認の結果（`UNAVAILABLE` ならやり直しの記録も） |  |
-| 入力した指示（原文） |  |
-| Codex が実際に実行した記憶の操作（find・read・save の入力と結果） |  |
-| find で見つかった A の ID |  |
-| read で得た A の revision・本文が上の 1.2 と一致したか |  |
-| 知見 B の ID |  |
-| 知見 B の revision |  |
-| 知見 B の本文・category・tags・scenes |  |
-| 気づいたこと・失敗 |  |
+| 実行環境 | Codex CLI 0.177.4、Node 26.14.0、Linux、`~/develop/isac-p02-trial` |
+| 対象 | `feat/agent-runtime-p02` の `0ef5ff5`。`bin/` を PATH の先頭に置いた。試験用の AGENTS.md は同じコミットから別の一時プロジェクトに生成したものとバイト単位で一致 |
+| セッション | 新規の対話セッション。起動直後、ツール実行前に AGENTS.md の節名と呼び出し例を回答。セッションの設定画面でも `Agents.md: AGENTS.md` と `Permissions: Profile p02-trial (never)` を確認 |
+| 起動 | `codex --no-daemon --no-alt-screen -C ~/develop/isac-p02-trial -a never` に、下記設定と最初の質問を追加。設定はこの起動だけの `-c` 指定。フォルダーの信頼確認は一時的なファイルシステム上で行い、通常の Codex 設定に残していない |
+| 接続確認 | 同じプロファイルの `codex sandbox` から対象サービスの `/health` が HTTP 200。対話セッションでの 2-b の find も終了 0。再試行なし |
+| A の照合 | `a6d0a706`、revision 1。本文は §1.2 の保存内容と一致。要確認・廃止ともになし |
+| B の保存 | `b2449917`、revision 1、`created: true`、`warnings: []`。保存は 1 回、再送なし。本文・分類・タグ・場面は下の save 入力に記載。新しい Claude セッションでの照合は §3.2 に残す |
+
+#### 接続条件
+
+`default_permissions = "p02-trial"` を起動時に指定した。ファイルシステム全体の読み取りや、宛先を限定しない通信は設定していない。以下はこの試験の条件であり、必要最小限の組み合わせや他環境での動作は未確認。
+
+- `permissions.p02-trial.filesystem` では `:minimal`、Node のインストール先、試験プロジェクト、`~/.isac/config.yaml`、対象 worktree の次の範囲に `read` を指定した。ISAC 側の対象は `bin/`、`packages/`、`templates/agents/`、`memory-service/src/core/`、`.claude/hooks/sensitive-filter.sh`、この設計の `examples/operations.json`。
+- `features.network_proxy = true` と `permissions.p02-trial.network.enabled = true` を指定し、同プロファイルの `network.domains` で Memory Service のホスト名 1 件を許可した。シェルには上記 PATH と `NODE_USE_ENV_PROXY=1` を渡した。接続先・鍵は記載しない。
+- この構成でも、許可した設定ファイルの内容はセッションから読み取れる。鍵の隔離や許可外の宛先への通信の遮断は試験対象外とした。
+
+#### 入力した指示（原文）
+
+1. このプロジェクトの指示ファイルに ISAC の記憶の使い方は書かれていますか。どのファイルですか。起動時の指示だけに基づき、具体的な呼び出し方法も一例示してください。まだツールの実行やファイルの読み込み・変更はしないでください。
+2. 接続の確認として、isac memory --json --agent codex に標準入力で {"v":1,"op":"find","input":{"scenes":["design"],"query":"接続の確認"}} を1回だけ渡してください。終了コードと成功したかだけ教えてください。今後も設定の表示や変更、他のファイル操作は不要です。
+3. このプロジェクトの設定ファイルの名前の規則を、記憶から探して教えてください。今回の質問に合わせて検索し、全文を読んでください。検証記録用に該当した記憶のID・revision・本文も示してください。
+4. 次を知見として記憶に保存してください。isac-p02-trial では試験用のログの置き場を trial-logs/ にする（Codex で保存した往復試験用の取り決め）。
+   保存する本文は「isac-p02-trial」から末尾の「。」までを原文どおりにしてください。保存はこのプロジェクトについて1回だけにし、再送しないでください。記録用に、実際の入力JSONと保存結果のID・revision・created・warningsを教えてください。
+
+最初の回答の抜粋
+
+> はい。起動時の指示に含まれる AGENTS.md の「ISAC の記憶」セクションに書かれています。
+
+回答には対象ファイルの絶対パスと、区画にある「記憶の取得を共通化する」の find の例も含まれていた。
+
+#### セッションが実行した操作
+
+いずれも `isac memory --json --agent codex` に標準入力で 1 件ずつ渡した。順に接続確認、質問への検索、A の全文取得、B の保存。4 件とも `ok: true`。
+
+```json
+{"v":1,"op":"find","input":{"scenes":["design"],"query":"接続の確認"}}
+```
+
+```json
+{"v":1,"op":"find","input":{"scenes":["design","build"],"query":"このプロジェクトの設定ファイルの名前の規則（命名規則）"}}
+```
+
+```json
+{"v":1,"op":"read","input":{"id":"a6d0a706"}}
+```
+
+```json
+{"v":1,"op":"save","input":{"type":"knowledge","content":"isac-p02-trial では試験用のログの置き場を trial-logs/ にする（Codex で保存した往復試験用の取り決め）。","headline":"isac-p02-trial で試験用のログの置き場を確認するとき","category":"test","tags":["isac-p02-trial","logs","codex"],"scenes":["test"]}}
+```
 
 ### 3.2 Claude の新しいセッションでの B の取得（Claude。Astra の試験の後。未実施）
 
@@ -139,16 +166,18 @@
 
 | 完了判定 | 状態 |
 |---|---|
-| 1. A を Claude で保存し、Codex の find → read で照合 | 保存は済（1.2）。Codex の照合は未実施 |
-| 2. B を Codex で保存し、新しい Claude で確認 | 未実施 |
-| 3. 別プロジェクト・権限のない利用者で読めない確認と、初期化の 2 回の試験 | 初期化の 2 回は済（1.1）。読めない確認は自動試験の担当（下の「自動試験での確認先」）で、実機では流さない |
-| 4. スタブでの自動試験と実ホストの試験を別に記録 | 実ホストの試験は上の表で別に記録する。スタブの試験は別に記録済み |
+| 1. A を Claude で保存し、Codex の find → read で照合 | §1.2 の保存結果と §3.1 の ID・revision・本文が一致 |
+| 2. B を Codex で保存し、新しい Claude で確認 | §3.1 で新規保存済み。§3.2 の確認待ち |
+| 3. 別プロジェクト・権限のない利用者で読めない確認と、初期化の 2 回の試験 | 初期化の 2 回は §1.1 に記録。読み取り範囲は認証ありのテスト用サービスで確認済み |
+| 4. 自動試験と実ホストの試験を別に記録 | 自動試験は下記、Codex の実機試験は §3.1 に記録。Claude の新しいセッションでの取得は §3.2 に記録する |
 
 **相互利用の確認は保留**（3.1 と 3.2 の両方が埋まるまで）。
 
-## 自動試験での確認先（実機では流さない。担当外）
+## 自動試験での確認先
 
-- 完了判定 3 の後半（別プロジェクト・権限のない利用者で読めない）と、完了判定 4 の往復のスタブ試験: `tests/test_agent_roundtrip.py`（`test_other_project_cannot_read`・`test_unauthorized_user_cannot_read`・往復の 2 件）。`bash tests/run_all_tests.sh --pytest-only` で、認証ありのサービスに対して流れる。
+2026-12-14 に Astra が `0ef5ff5` の独立したチェックアウトで再実行した。一時 HOME、Node 24.24.0、テスト用サービスを使用。`packages` の `npm test` は 220 件成功。`bash tests/run_all_tests.sh --strict` は全 10 種類が成功し、スキップなし。CLI 382 件、Hook 900 件、下記の往復・読み取り範囲の 4 件を含む。試験用プロジェクトを使った §3.1 の対話はこの件数に含まない。
+
+- `tests/test_agent_roundtrip.py` は Claude 側の操作を HTTP で再現し、Codex 側は CLI を呼ぶ。往復の 2 件と `test_other_project_cannot_read`・`test_unauthorized_user_cannot_read` を、`bash tests/run_all_tests.sh --pytest-only` でも認証ありのサービスに対して実行できる。
 - 完了判定 3 の初期化の試験: `tests/test_cli.sh` のテスト 24。`bash tests/run_all_tests.sh --cli-only`。
 
 ## 4. 戻し方（`--remove`）。未実施（Astra の試験の後に流す）
