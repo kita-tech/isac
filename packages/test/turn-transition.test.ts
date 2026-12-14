@@ -219,6 +219,16 @@ test("report-validation", () => {
   assert.equal(err(applyReport(closed, "aaaaaaaa", rep(["m1"]), T0 + 4)), "CLOSED");
   // 免除済み
   assert.equal(err(applyReport(found([]).state, "aaaaaaaa", rep([]), T0 + 4)), "CLOSED");
+  // 過去の発言で提示済み（seen）で今回の候補でない ID は use / skip に使える
+  const sp = { ...s, seen: ["old1", "old2"] };
+  const okUse = ok(applyReport(sp, "aaaaaaaa", rep(["old1", "m1"], ["old2"]), T0 + 2));
+  assert.deepEqual(okUse.state.turns.aaaaaaaa.report?.use, ["old1", "m1"]);
+  assert.deepEqual(okUse.state.turns.aaaaaaaa.report?.skip, ["old2"]);
+  assert.equal(err(applyReport(sp, "aaaaaaaa", rep(["m1"], ["old1"], ["m2", "m3"]), T0 + 2)), "OK");
+  // 候補でも seen でもない ID、seen だけの ID を unread に書く、は UNKNOWN_ID
+  assert.equal(err(applyReport(sp, "aaaaaaaa", rep(["nope"]), T0 + 2)), "UNKNOWN_ID");
+  assert.equal(err(applyReport(sp, "aaaaaaaa", rep(["m1"], [], ["old1", "m2", "m3"]), T0 + 2)), "UNKNOWN_ID");
+  assert.equal(err(applyReport(sp, "aaaaaaaa", rep(["old1"], ["old2"], ["m1", "m2"]), T0 + 2)), "UNCOVERED");
   // 入力は書き換えない
   assert.equal(s.turns.aaaaaaaa.report, null);
   // 提出済みでも確定前は再提出できる
@@ -440,8 +450,23 @@ test("sweep-expire", () => {
   // latest の印が期限切れなら latest も外す
   const l = sweep(s, Date.parse(s.turns.aaaaaaaa.updatedAt) + EXPIRE_MS);
   assert.equal(l.state.latest, null);
-  // 確定済みの印も期限が来れば消える。入力は書き換えない
-  assert.ok(s.turns.aaaaaaaa);
+  // 確定しても保管期限は延びない（開始・発言・Stop のどれで確定しても）
+  const DAY = 86_400_000;
+  const reportedAt = ok(applyReport(found(["m1"]).state, "aaaaaaaa", rep(["m1"]), T0 + 2)).state;
+  const t = Date.parse(reportedAt.turns.aaaaaaaa.updatedAt);
+  const viaClear = startSession(reportedAt, "clear", t + 7 * DAY);
+  assert.equal(viaClear.turns.aaaaaaaa.status, "reported");
+  assert.equal(viaClear.turns.aaaaaaaa.updatedAt, reportedAt.turns.aaaaaaaa.updatedAt);
+  assert.equal(sweep(viaClear, t + 8 * DAY).expired, 1);
+  const viaHuman = beginHumanUtterance(reportedAt, t + 7 * DAY);
+  assert.equal(sweep(viaHuman, t + 8 * DAY).expired, 1);
+  const viaStop = onStop(reportedAt, STOP, t + 7 * DAY).state;
+  assert.equal(viaStop.turns.aaaaaaaa.status, "reported");
+  assert.equal(sweep(viaStop, t + 8 * DAY).expired, 1);
+  // Stop の block（blocked の保存）も延ばさない
+  const blk = onStop(found(["m1"]).state, STOP, t + 7 * DAY).state;
+  assert.equal(blk.turns.aaaaaaaa.blocked, true);
+  assert.equal(blk.turns.aaaaaaaa.updatedAt, found(["m1"]).state.turns.aaaaaaaa.updatedAt);
 });
 
 test("prune-reservation", () => {

@@ -30,14 +30,13 @@ function withTurn(s: SessionState, t: TurnRecord, extra: Partial<SessionState>):
 }
 
 /** 報告のある（または無い）印を確定する。use/skip は発行時の世代が今と同じときだけ injected に足す。 */
-function finalize(s: SessionState, t: TurnRecord, now: number, touch: boolean, kind: "report" | "missing" | "interrupted"): SessionState {
+function finalize(s: SessionState, t: TurnRecord, now: number, kind: "report" | "missing" | "interrupted"): SessionState {
   const status = kind === "report" ? (t.blocked ? "forced" : "reported") : kind;
   const next: TurnRecord = {
     ...t,
     status,
     finalizedAt: iso(now),
-    updatedAt: touch ? iso(now) : t.updatedAt,
-    send: t.skipUsage ? "skip" : "queued",
+        send: t.skipUsage ? "skip" : "queued",
   };
   let injected = s.injected;
   if (kind === "report" && t.report && t.displayGen === s.displayGen) {
@@ -52,7 +51,7 @@ function detachLatest(s: SessionState, now: number): SessionState {
   if (s.latest === null) return s;
   const t = s.turns[s.latest];
   let r = s;
-  if (t && t.status === "open" && t.report) r = finalize(s, t, now, true, "report");
+  if (t && t.status === "open" && t.report) r = finalize(s, t, now, "report");
   return { ...r, latest: null };
 }
 
@@ -209,10 +208,13 @@ export function applyReport(
   if (!t || t.status !== "open") return { error: "CLOSED" };
   if (!t.searched) return { error: "NOT_SEARCHED" };
   const cand = new Set(t.candidates);
-  const listed = [...r.use, ...r.skip, ...(r.unread === "rest" ? [] : r.unread)];
-  if (listed.some((id) => !cand.has(id))) return { error: "UNKNOWN_ID" };
+  const seen = new Set(s.seen);
+  const unread = r.unread === "rest" ? [] : r.unread;
+  // use/skip は過去の発言で提示済みの ID も使える。unread は今回の候補だけ。
+  if ([...r.use, ...r.skip].some((id) => !cand.has(id) && !seen.has(id)) || unread.some((id) => !cand.has(id))) return { error: "UNKNOWN_ID" };
+  const listed = [...r.use, ...r.skip, ...unread];
   if (new Set(listed).size !== listed.length) return { error: "OVERLAP" };
-  if (r.unread !== "rest" && listed.length !== cand.size) return { error: "UNCOVERED" };
+  if (r.unread !== "rest" && t.candidates.some((id) => !listed.includes(id))) return { error: "UNCOVERED" };
   const report: TurnReport = { use: [...r.use], skip: [...r.skip], unread: r.unread === "rest" ? "rest" : [...r.unread], at: iso(now) };
   return { state: withTurn(s, { ...t, report, updatedAt: iso(now) }, { updatedAt: iso(now) }) };
 }
@@ -249,12 +251,12 @@ export function onStop(
   if (!a.utteranceOk || s.latest === null || a.routeStopTurn !== s.latest) return { state: s };
   const t = s.turns[s.latest];
   if (!t || t.status !== "open") return { state: s };
-  if (t.report) return { state: { ...finalize(s, t, now, true, "report"), latest: null, updatedAt: iso(now) } };
+  if (t.report) return { state: { ...finalize(s, t, now, "report"), latest: null } };
   if (a.canBlock && a.turnCommands && !t.blocked) {
-    const blocked: TurnRecord = { ...t, blocked: true, updatedAt: iso(now) };
-    return { state: withTurn(s, blocked, { updatedAt: iso(now) }), block: { turn: t.turn, reason: t.searched ? "report" : "find" } };
+    const blocked: TurnRecord = { ...t, blocked: true };
+    return { state: withTurn(s, blocked, {}), block: { turn: t.turn, reason: t.searched ? "report" : "find" } };
   }
-  return { state: { ...finalize(s, t, now, true, "missing"), latest: null, updatedAt: iso(now) } };
+  return { state: { ...finalize(s, t, now, "missing"), latest: null } };
 }
 
 /** 巡回。8 日以上の印を消し、24 時間を超えて未確定の印を確定する。更新日時は延ばさない。 */
@@ -269,7 +271,7 @@ export function sweep(s: SessionState, now: number): { state: SessionState; inte
       st = { ...st, turns: rest, latest: st.latest === t.turn ? null : st.latest };
       expired++;
     } else if (t.status === "open" && age > DELAY_MS) {
-      st = finalize(st, t, now, false, t.report ? "report" : "interrupted");
+      st = finalize(st, t, now, t.report ? "report" : "interrupted");
       if (st.latest === t.turn) st = { ...st, latest: null };
       if (!t.report) interrupted++;
     }
