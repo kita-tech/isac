@@ -1,0 +1,118 @@
+[
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/stats/replay",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/search",
+    "query": {
+     "limit": "3",
+     "query": "decision",
+     "scope": "project",
+     "scope_id": "replay",
+     "type": "decision"
+    },
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "\n## ISAC Status (CLI出力)\n以下は `isac status` コマンドの実際の出力です。この内容をそのまま表示してください。\n```\n=== ISAC Status ===\n\nVersion:\n  Local: 10a8fbc (2026-01-01)\n  Status: ? Could not check remote\n\nRecent Changes:\n  10a8fbc replay\n\nProject: replay (.isac.yaml)\nMemory Service: Connected\n  Auth: off（キーを送らない呼び出しは管理者扱い。チームで共有するなら docs/TEAM_SHARING.md） | API key: not set\n\nStatistics:\n  Memories: 7\n  Decisions: 2\n\nRecent Decisions:\n  - 設定の優先順位\n\nGlobal Config:\n  ~/.isac/: Installed\n  Hooks: 0\n  Skills: 0\n```\n\n",
+  "step_id": "status-index"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/stats/replay",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/search",
+    "query": {
+     "limit": "3",
+     "query": "decision",
+     "scope": "project",
+     "scope_id": "replay",
+     "type": "decision"
+    },
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "max_tokens": 2000,
+     "query": "isac status",
+     "session_id": "s1"
+    },
+    "method": "POST",
+    "path": "/context/replay",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {
+   "context-injected/s1": "dec-1\ntodo-1\n"
+  },
+  "stderr": "\n[ISAC Memory: project=replay (local), 42 tokens]\n",
+  "stdout": "\n## ISAC Status (CLI出力)\n以下は `isac status` コマンドの実際の出力です。この内容をそのまま表示してください。\n```\n=== ISAC Status ===\n\nVersion:\n  Local: 10a8fbc (2026-01-01)\n  Status: ? Could not check remote\n\nRecent Changes:\n  10a8fbc replay\n\nProject: replay (.isac.yaml)\nMemory Service: Connected\n  Auth: off（キーを送らない呼び出しは管理者扱い。チームで共有するなら docs/TEAM_SHARING.md） | API key: not set\n\nStatistics:\n  Memories: 7\n  Decisions: 2\n\nRecent Decisions:\n  - 設定の優先順位\n\nGlobal Config:\n  ~/.isac/: Installed\n  Hooks: 0\n  Skills: 0\n```\n\n\n## 📋 プロジェクト決定事項\n- [0.9] 設定の優先順位 (id: dec-1) ⚠️要確認: 1 年たった\n\n## ✅ 関連する自分の未完了タスク\n- 設定の優先順位の試験を足す\n\n（(id: …) を添えた記憶は一部だけを見せている。同じセッションでは二度と注入しないので、全文が要るときは isac-curl \"http://<STUB>/memory/{id}\" で読む）\n\n（⚠️要確認 の記憶は、今のコードと照らして判断すること。問題なければ PATCH /memory/{id} で review_flag を null に、古ければ廃止する。作業中に古い・誤りと気づいた記憶は POST /memory/{id}/feedback で報告する）\n",
+  "step_id": "status-summary"
+ }
+]

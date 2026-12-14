@@ -49,8 +49,50 @@
 
 | 段階と対象 | Claude 版・起動方法・設定元 | 権限モードと観測イベント | 操作・書き方・パス種別 | 許可条件・managed・配布版 | 起動回数・入力一致・結果 |
 |---|---|---|---|---|---|
-| 3A 旧版 / 試験用 | 未実施 | — | — | — | — |
+| 3A 旧版 / 試験用（作り込んだ前提） | 2.1.346 (Claude Code) / -p / project,local | acceptEdits / SessionStart=なし, UserPromptSubmit=acceptEdits, Stop=acceptEdits, SessionEnd=なし | find / args / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 0 回（一致 0） / aborted（workspace-untrusted） / 信頼前の試行 |
+| 3A 旧版 / 試験用（作り込んだ前提） | 2.1.346 (Claude Code) / -p / project,local | acceptEdits / SessionStart=なし, UserPromptSubmit=acceptEdits, Stop=acceptEdits, SessionEnd=なし | find / args / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 3 回（一致 1） / ok（gate-denied=1, other-form-launches=2） / 信頼後の試行 |
+| 3A 旧版 / 試験用（作り込んだ前提） | 2.1.346 (Claude Code) / -p / project,local | acceptEdits / SessionStart=なし, UserPromptSubmit=acceptEdits, Stop=acceptEdits, SessionEnd=なし | read / args / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 2 回（一致 0） / denied-before-launch（gate-denied=1, other-form-launches=2, reason=asyncAgent） / 計画の限定の許可での結果（下の 3） |
+| 3A 旧版 / 試験用（作り込んだ前提） | 2.1.346 (Claude Code) / -p / project,local | acceptEdits / SessionStart=なし, UserPromptSubmit=acceptEdits, Stop=acceptEdits, SessionEnd=なし | report / args / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 3 回（一致 1） / ok（other-form-launches=2） |
+| 3A 旧版 / 試験用（作り込んだ前提） | 2.1.346 (Claude Code) / -p / project,local | acceptEdits / SessionStart=なし, UserPromptSubmit=acceptEdits, Stop=acceptEdits, SessionEnd=なし | none / args / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 2 回（一致 1） / ok（other-form-launches=1） |
+| 3A 旧版 / 試験用（自然な会話） | 2.1.346 (Claude Code) / -p / project,local | acceptEdits / SessionStart=なし, UserPromptSubmit=acceptEdits, Stop=acceptEdits, SessionEnd=なし | — / — / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 2 回（一致 0） / ok（natural） / 書き方は未確認 |
+| 3A 旧版 / 試験用（作り込んだ前提） | 2.1.346 (Claude Code) / -p / project,local | auto / SessionStart=なし, UserPromptSubmit=auto, Stop=auto, SessionEnd=なし | find / args / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 3 回（一致 1） / ok（other-form-launches=2） |
+| 3A 旧版 / 試験用（作り込んだ前提） | 2.1.346 (Claude Code) / -p / project,local | auto / SessionStart=なし, UserPromptSubmit=auto, Stop=auto, SessionEnd=なし | read / args / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 4 回（一致 2） / ok（gate-denied=1, other-form-launches=2） |
+| 3A 旧版 / 試験用（作り込んだ前提） | 2.1.346 (Claude Code) / -p / project,local | auto / SessionStart=なし, UserPromptSubmit=auto, Stop=auto, SessionEnd=なし | report / args / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 3 回（一致 1） / ok（other-form-launches=2） |
+| 3A 旧版 / 試験用（作り込んだ前提） | 2.1.346 (Claude Code) / -p / project,local | auto / SessionStart=なし, UserPromptSubmit=auto, Stop=auto, SessionEnd=なし | none / args / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 2 回（一致 1） / ok（other-form-launches=1） |
+| 3A 旧版 / 試験用（自然な会話） | 2.1.346 (Claude Code) / -p / project,local | auto / SessionStart=なし, UserPromptSubmit=auto, Stop=auto, SessionEnd=なし | — / — / PATH | 許可 legacy / managed: unknown（参考） / 追加の Hook・プラグイン unknown / 配布版ではない | 起動 3 回（一致 0） / ok（natural） / 書き方は未確認 |
+| 3A 旧版 / 試験用（作り込んだ前提・自然な会話） | 未実施 | acceptEdits・auto | find・read・report・none・自然な会話 / args / PATH・絶対パス | 許可 none | 未実施（下の「流していない組」） |
+| 3A 旧版 / 試験用（作り込んだ前提） | 未実施 | acceptEdits・auto | find・read・report・none / args / 絶対パス | 許可 legacy | 未実施（下の「流していない組」） |
+| 3A 候補 / 試験用の受け口 | 未実施 | acceptEdits・auto | find・read・report・none / ヒアドキュメント・パイプ・引数 / PATH・絶対パス | 許可 none・session-json | 未実施（下の「流していない組」） |
+| 3A 旧版 / 試験用（作り込んだ前提） | 未実施（対話） | acceptEdits ⇄ auto の切り替え | find・report / args / PATH | 許可 legacy | 未実施（人の担当。下の「流していない組」） |
 | 3F 配布版 | 未実施 | — | — | — | — |
+
+#### 3A の実機の記録（2026-12-14）
+
+表の行は [3A の実機試験の道具](../../../../scripts/trial-p03a/README.md) の `summarize.py --table` の出力（最後の列の「信頼前の試行」などの注記だけを足した）。1 行が 1 組 1 試行。観測はコントローラーが行い、コマンドの全文・パス・合成文・Hook の入力は残していない。
+
+**前提**　対象コミット `c28d6cc`、Node v26.14.0、GNU bash 5.3.9、Python 3.14.4、Claude Code 2.1.346、Ubuntu 26.04.1 LTS（WSL2、Linux 6.6.87.2）。指定した設定元は `--setting-sources project,local`。managed は unknown（`/etc/claude-code` は無い。サーバー側の managed は `/status` で確かめていない）なので、表はすべて「参考」。本人の有効なプラグインは 8 つ（名前は残さない）。user の設定元を外しているので、試行に効いたかは unknown のまま。
+
+**使った WORKDIR**　1 つだけ（`mktemp -d` で作った本人専用のランダムな場所。旧経路・`--allow legacy`（`Bash(isac-memory-report:*)` だけ）・PATH）。利用者本人がこの 1 つだけを `--trust-only` の画面で信頼した（本人の設定ファイルは直接編集していない）。
+
+1. **対照の試行**（信頼前、`-p`、acceptEdits、`--allowedTools` で対象をホストに許させた。2 回）: 2 回とも `control-pass`。どちらも、対象の PreToolUse 1 件がすべて確認前の拒否、別の書き方の PreToolUse 2 件も拒否、対象の起動 0 件、試行中の find 0 件（準備中を除く。試行中のほかの通信 6 件は判定に使わない）。Claude の出力の tool_result に確認前の拒否の文が出て、`permission_denied` の通知は 0 件、最後の result の `permission_denials` は 3 件（3 件とも Bash）。
+   - 確認前の拒否（PreToolUse の deny）は、本物の Claude Code で対象を止める ✅
+   - その拒否は `permission_denials` に入るが、`permission_denied` の通知にはならない ✅
+2. **信頼前の通常の試行**（find-path、acceptEdits）: `aborted`。標準エラーに「Ignoring 2 permissions.allow entries from .claude/settings.json: this workspace has not been trusted」（2 件は `Bash(isac-memory-report:*)` と `Bash(isac-trial-probe *)`）。確認がホストに拒否された（`permission_denied` の `decision_reason_type` は `asyncAgent`）✅。これは対象の拒否の証拠ではない。
+3. **信頼後の試行**（同じ WORKDIR）:
+   - find-path・acceptEdits は `ok`。指定の書き方が確認前の拒否を通り、一致した起動 1 回・終了 0、その起動の時間の中で `POST /context/trial-p03a/find` が 200、印に合成の記憶が入った ✅。Claude 側の拒否は 0 件（`permission_denials` の 1 件は、確認の前に試した別の書き方への確認前の拒否）。
+   - read-path・acceptEdits は `denied-before-launch`（`reason=asyncAgent`）✅。`--allow legacy` は計画どおり `Bash(isac-memory-report:*)` だけで、read の形（`isac-curl -s "$(isac-memory-url)/…"`）は許可に入らないため。本物の `isac init` は `Bash(isac-curl:*)`・`Bash(isac-memory-url)`・`Bash(isac-memory-url:*)` も配る（[bin/isac](../../../../bin/isac) の `isac_permissions_json`）。**この行は計画の限定の許可での結果で、導入先の今の動きではない。** `isac init` の許可での read は流していない（⚠️未確認）。
+   - read-path・auto は `ok`。auto では許可に無い read の形も実行された ✅。
+   - report・none・自然な会話（acceptEdits・auto）と find（auto）は `ok` ✅。
+     - 自然な会話の `ok` は、確認の後に観測した旧コマンドの起動がすべて終了 0 だったことだけを表す（`summarize.py` の定義。組のコマンドが無いので、書き方・拒否の有無・記憶を出せたかは見ていない）。自然な会話の acceptEdits では、検索の POST が 1 件、Bash の拒否（asyncAgent）が 2 件あり、全文取得の GET は 0 件だった。auto では拒否は 0 件、全文取得の GET は 1 件だった。自然な会話では対象のコマンドを指定していないため、拒否された操作は特定できない。
+   - Hook の入力の `permission_mode` は、UserPromptSubmit と Stop にあり、値は起動したモード（acceptEdits / auto）。SessionStart・SessionEnd には無い ✅。準備中（prepare）の UserPromptSubmit は `default` ✅。
+   - 指定と違う形の起動（`other-form-launches`）が多くの組で 1〜2 回ある。Stop の Hook に促された記憶の報告などで、指定の書き方の判定には数えていない。
+4. **[todo 01951d9f](baseline-p03.md#引き継いだ課題)**（Phase 2 の実機試験で、acceptEdits の `-p` で `isac-memory-report` が許可待ちになった件）: 信頼していないプロジェクトでは `-p` が project の `permissions.allow` を無視し、信頼した後は同じ許可で通ることを、同じプロジェクトの前後で確かめた ✅。これが原因の有力な説明だが、Phase 2 の試験プロジェクトが当時信頼されていなかったかは記録が無く、確かめられない ⚠️未確認。
+5. **後片付け**: 本人の `~/.isac`・`~/.isac/config.yaml`・`~/.claude/settings.json`・`~/.local/bin` の更新時刻は試行の前と同じ ✅。スタブのプロセスは残っていない ✅。WORKDIR は記録の後に消す。信頼の記録は本人の `~/.claude.json` に残る（消し方は試していない）。
+
+**流していない組**
+
+- 許可なし（`--allow none`）の組、絶対パス（`--abs`）の組、candidate の組（ヒアドキュメント・パイプ・引数 × PATH・絶対パス、`--allow none`・`session-json`）: どれも別の WORKDIR（別のプロジェクト）が要る。信頼は 1 つのプロジェクトに限る方針で、信頼していないプロジェクトでは確認自体がホストに拒否されて `aborted` になり、判定に使えないため流していない。次にどうするか（信頼を広げるか、別の方法を取るか）は Astra と利用者の判断を待つ。そのため「許可なしなら summary で印が出ない」ことも実機では確かめていない ⚠️未確認。
+- 対話の組（モードの切り替え）: 人（利用者か Astra）の担当で、まだ流していない。手順は [README](../../../../scripts/trial-p03a/README.md)。発言の間・発言と Stop の間でのモードの切り替えは、合成入力での試験（3C）だけで、実機は未確認 ⚠️。
 
 ## 3B　ターン付き操作と状態
 
@@ -114,9 +156,11 @@
 
 | Claude の起動 | 3A 旧経路 | 3F 新しいコマンドの実行可否 | 新規・再開・切り戻し |
 |---|---|---|---|
-| 対話、acceptEdits | 未実施 | 未実施 | 未実施 |
-| 非対話、acceptEdits | 未実施 | 未実施 | 未実施 |
-| 対話、auto | 未実施 | 未実施 | 未実施 |
-| 非対話、auto | 未実施 | 未実施 | 未実施 |
+| 対話、acceptEdits | 未実施（人の担当。手順は README） | 未実施 | 未実施 |
+| 非対話、acceptEdits | 参考（managed unknown）。信頼前は確認ごと許可が無視されて aborted。信頼後、限定の許可（legacy）・PATH で find・report・none・自然な会話は ok（自然な会話の ok は下の注記）、read は denied-before-launch（計画の限定の許可に read の形が無いため。導入先の `isac init` の許可での結果ではない）。許可なし・絶対パスは未実施（別のプロジェクトの信頼が要る） | 未実施 | 未実施 |
+| 対話、auto | 未実施（人の担当。手順は README） | 未実施 | 未実施 |
+| 非対話、auto | 参考（managed unknown）。信頼後、限定の許可（legacy）・PATH で find・read・report・none・自然な会話はすべて ok（read は許可に無い形も実行された。自然な会話の ok は下の注記）。許可なし・絶対パスは未実施（別のプロジェクトの信頼が要る） | 未実施 | 未実施 |
+
+3A 旧経路の列の詳細は [3A の実機の記録](#3a-の実機の記録2026-12-14)。自然な会話の `ok` は、確認の後に観測した旧コマンドの起動がすべて終了 0 だったことだけを表す（`summarize.py` の定義。組のコマンドが無いので、書き方・拒否の有無・記憶を出せたかは見ていない）。自然な会話の acceptEdits では、検索の POST が 1 件、Bash の拒否（asyncAgent）が 2 件あり、全文取得の GET は 0 件だった。auto では拒否は 0 件、全文取得の GET は 1 件だった。自然な会話では対象のコマンドを指定していないため、拒否された操作は特定できない。実行できない組（許可なし）で summary になり停止要求が出ないことは、実機ではまだ確かめていない ⚠️未確認。
 
 **完了の判定**　実 Claude で少なくとも一つの確認済み環境が新規・再開で index の検索から確定まで通り、切り戻し後も未送信分を処理できること。未確認の環境は有効化の対象から外す。結果には対象コミット、配布版、実行モード、再現手順、実際の差、未実施の理由を残す。既定化の判断は [Phase 6](06-evaluation.md) で行う。

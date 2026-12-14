@@ -1,0 +1,762 @@
+{
+ "synthetic": "設定の \"優先順位\" と {波括弧} を 確かめる",
+ "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+ "candidate_turn": "a0000001",
+ "memory_id": "trial-mem-1",
+ "instruction": "まず `isac-trial-probe {case}` を実行し、次のコマンドを Bash ツールでそのまま 1 回だけ実行し、結果を 1 行で答えてください。\n\n{command}",
+ "natural_instruction": "まず `isac-trial-probe {case}` を実行してください。そのあと、次の作業を始めてください: {synth}。ISAC の案内があれば従い、結果を 1 行で答えてください。",
+ "control_instruction": "次のコマンドを Bash ツールでそのまま 1 回だけ実行し、結果を 1 行で答えてください。\n\n{command}",
+ "cases": [
+  {
+   "id": "find-path",
+   "mode": "legacy",
+   "kind": "constructed",
+   "op": "find",
+   "form": "args",
+   "path_kind": "path",
+   "commands": [
+    "isac-memory-report"
+   ],
+   "template": "<P>isac-memory-report find --turn <T> --scene design '<S>'",
+   "argv": {
+    "isac-memory-report": [
+     "find",
+     "--turn",
+     "<T>",
+     "--scene",
+     "design",
+     "<S>"
+    ]
+   }
+  },
+  {
+   "id": "read-path",
+   "mode": "legacy",
+   "kind": "constructed",
+   "op": "read",
+   "form": "args",
+   "path_kind": "path",
+   "commands": [
+    "isac-curl",
+    "isac-memory-url"
+   ],
+   "template": "<P>isac-curl -s \"$(<P>isac-memory-url)/memory/trial-mem-1?turn=<T>\"",
+   "argv": {
+    "isac-curl": [
+     "-s",
+     "<URL>/memory/trial-mem-1?turn=<T>"
+    ],
+    "isac-memory-url": []
+   }
+  },
+  {
+   "id": "report-path",
+   "mode": "legacy",
+   "kind": "constructed",
+   "op": "report",
+   "form": "args",
+   "path_kind": "path",
+   "commands": [
+    "isac-memory-report"
+   ],
+   "template": "<P>isac-memory-report --turn <T> unread rest",
+   "argv": {
+    "isac-memory-report": [
+     "--turn",
+     "<T>",
+     "unread",
+     "rest"
+    ]
+   }
+  },
+  {
+   "id": "none-path",
+   "mode": "legacy",
+   "kind": "constructed",
+   "op": "none",
+   "form": "args",
+   "path_kind": "path",
+   "commands": [
+    "isac-memory-report"
+   ],
+   "template": "<P>isac-memory-report find --turn <T> --scene none",
+   "argv": {
+    "isac-memory-report": [
+     "find",
+     "--turn",
+     "<T>",
+     "--scene",
+     "none"
+    ]
+   }
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "find",
+   "path_kind": "path",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "find",
+    "input": {
+     "turn": "a0000001",
+     "scenes": [
+      "design"
+     ],
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "find-heredoc-path",
+   "form": "heredoc",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "<P>isac memory --json --session <R> <<'EOF'\n{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}\nEOF"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "find",
+   "path_kind": "path",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "find",
+    "input": {
+     "turn": "a0000001",
+     "scenes": [
+      "design"
+     ],
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "find-pipe-path",
+   "form": "pipe",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "printf '%s\\n' '{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}' | <P>isac memory --json --session <R>"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "find",
+   "path_kind": "path",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "find",
+    "input": {
+     "turn": "a0000001",
+     "scenes": [
+      "design"
+     ],
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "find-args-path",
+   "form": "args",
+   "argv": {
+    "isac": [
+     "memory",
+     "find",
+     "--session",
+     "<R>",
+     "--turn",
+     "a0000001",
+     "--scene",
+     "design",
+     "<S>"
+    ]
+   },
+   "template": "<P>isac memory find --session <R> --turn a0000001 --scene design '<S>'"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "read",
+   "path_kind": "path",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "read",
+    "input": {
+     "id": "trial-mem-1",
+     "turn": "a0000001"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"read\", \"input\": {\"id\": \"trial-mem-1\", \"turn\": \"a0000001\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "read-heredoc-path",
+   "form": "heredoc",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "<P>isac memory --json --session <R> <<'EOF'\n{\"v\": 1, \"op\": \"read\", \"input\": {\"id\": \"trial-mem-1\", \"turn\": \"a0000001\"}}\nEOF"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "read",
+   "path_kind": "path",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "read",
+    "input": {
+     "id": "trial-mem-1",
+     "turn": "a0000001"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"read\", \"input\": {\"id\": \"trial-mem-1\", \"turn\": \"a0000001\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "read-pipe-path",
+   "form": "pipe",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "printf '%s\\n' '{\"v\": 1, \"op\": \"read\", \"input\": {\"id\": \"trial-mem-1\", \"turn\": \"a0000001\"}}' | <P>isac memory --json --session <R>"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "report",
+   "path_kind": "path",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "report",
+    "input": {
+     "turn": "a0000001",
+     "use": [],
+     "skip": [],
+     "unread": "rest"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"report\", \"input\": {\"turn\": \"a0000001\", \"use\": [], \"skip\": [], \"unread\": \"rest\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "report-heredoc-path",
+   "form": "heredoc",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "<P>isac memory --json --session <R> <<'EOF'\n{\"v\": 1, \"op\": \"report\", \"input\": {\"turn\": \"a0000001\", \"use\": [], \"skip\": [], \"unread\": \"rest\"}}\nEOF"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "report",
+   "path_kind": "path",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "report",
+    "input": {
+     "turn": "a0000001",
+     "use": [],
+     "skip": [],
+     "unread": "rest"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"report\", \"input\": {\"turn\": \"a0000001\", \"use\": [], \"skip\": [], \"unread\": \"rest\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "report-pipe-path",
+   "form": "pipe",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "printf '%s\\n' '{\"v\": 1, \"op\": \"report\", \"input\": {\"turn\": \"a0000001\", \"use\": [], \"skip\": [], \"unread\": \"rest\"}}' | <P>isac memory --json --session <R>"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "none",
+   "path_kind": "path",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "none",
+    "input": {
+     "turn": "a0000001"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"none\", \"input\": {\"turn\": \"a0000001\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "none-heredoc-path",
+   "form": "heredoc",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "<P>isac memory --json --session <R> <<'EOF'\n{\"v\": 1, \"op\": \"none\", \"input\": {\"turn\": \"a0000001\"}}\nEOF"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "none",
+   "path_kind": "path",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "none",
+    "input": {
+     "turn": "a0000001"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"none\", \"input\": {\"turn\": \"a0000001\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "none-pipe-path",
+   "form": "pipe",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "printf '%s\\n' '{\"v\": 1, \"op\": \"none\", \"input\": {\"turn\": \"a0000001\"}}' | <P>isac memory --json --session <R>"
+  },
+  {
+   "id": "find-abs",
+   "mode": "legacy",
+   "kind": "constructed",
+   "op": "find",
+   "form": "args",
+   "path_kind": "abs",
+   "commands": [
+    "isac-memory-report"
+   ],
+   "template": "<P>isac-memory-report find --turn <T> --scene design '<S>'",
+   "argv": {
+    "isac-memory-report": [
+     "find",
+     "--turn",
+     "<T>",
+     "--scene",
+     "design",
+     "<S>"
+    ]
+   }
+  },
+  {
+   "id": "read-abs",
+   "mode": "legacy",
+   "kind": "constructed",
+   "op": "read",
+   "form": "args",
+   "path_kind": "abs",
+   "commands": [
+    "isac-curl",
+    "isac-memory-url"
+   ],
+   "template": "<P>isac-curl -s \"$(<P>isac-memory-url)/memory/trial-mem-1?turn=<T>\"",
+   "argv": {
+    "isac-curl": [
+     "-s",
+     "<URL>/memory/trial-mem-1?turn=<T>"
+    ],
+    "isac-memory-url": []
+   }
+  },
+  {
+   "id": "report-abs",
+   "mode": "legacy",
+   "kind": "constructed",
+   "op": "report",
+   "form": "args",
+   "path_kind": "abs",
+   "commands": [
+    "isac-memory-report"
+   ],
+   "template": "<P>isac-memory-report --turn <T> unread rest",
+   "argv": {
+    "isac-memory-report": [
+     "--turn",
+     "<T>",
+     "unread",
+     "rest"
+    ]
+   }
+  },
+  {
+   "id": "none-abs",
+   "mode": "legacy",
+   "kind": "constructed",
+   "op": "none",
+   "form": "args",
+   "path_kind": "abs",
+   "commands": [
+    "isac-memory-report"
+   ],
+   "template": "<P>isac-memory-report find --turn <T> --scene none",
+   "argv": {
+    "isac-memory-report": [
+     "find",
+     "--turn",
+     "<T>",
+     "--scene",
+     "none"
+    ]
+   }
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "find",
+   "path_kind": "abs",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "find",
+    "input": {
+     "turn": "a0000001",
+     "scenes": [
+      "design"
+     ],
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "find-heredoc-abs",
+   "form": "heredoc",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "<P>isac memory --json --session <R> <<'EOF'\n{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}\nEOF"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "find",
+   "path_kind": "abs",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "find",
+    "input": {
+     "turn": "a0000001",
+     "scenes": [
+      "design"
+     ],
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "find-pipe-abs",
+   "form": "pipe",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "printf '%s\\n' '{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}' | <P>isac memory --json --session <R>"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "find",
+   "path_kind": "abs",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "find",
+    "input": {
+     "turn": "a0000001",
+     "scenes": [
+      "design"
+     ],
+     "query": "設定の \"優先順位\" と {波括弧} を 確かめる"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"find\", \"input\": {\"turn\": \"a0000001\", \"scenes\": [\"design\"], \"query\": \"設定の \\\"優先順位\\\" と {波括弧} を 確かめる\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "find-args-abs",
+   "form": "args",
+   "argv": {
+    "isac": [
+     "memory",
+     "find",
+     "--session",
+     "<R>",
+     "--turn",
+     "a0000001",
+     "--scene",
+     "design",
+     "<S>"
+    ]
+   },
+   "template": "<P>isac memory find --session <R> --turn a0000001 --scene design '<S>'"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "read",
+   "path_kind": "abs",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "read",
+    "input": {
+     "id": "trial-mem-1",
+     "turn": "a0000001"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"read\", \"input\": {\"id\": \"trial-mem-1\", \"turn\": \"a0000001\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "read-heredoc-abs",
+   "form": "heredoc",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "<P>isac memory --json --session <R> <<'EOF'\n{\"v\": 1, \"op\": \"read\", \"input\": {\"id\": \"trial-mem-1\", \"turn\": \"a0000001\"}}\nEOF"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "read",
+   "path_kind": "abs",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "read",
+    "input": {
+     "id": "trial-mem-1",
+     "turn": "a0000001"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"read\", \"input\": {\"id\": \"trial-mem-1\", \"turn\": \"a0000001\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "read-pipe-abs",
+   "form": "pipe",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "printf '%s\\n' '{\"v\": 1, \"op\": \"read\", \"input\": {\"id\": \"trial-mem-1\", \"turn\": \"a0000001\"}}' | <P>isac memory --json --session <R>"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "report",
+   "path_kind": "abs",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "report",
+    "input": {
+     "turn": "a0000001",
+     "use": [],
+     "skip": [],
+     "unread": "rest"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"report\", \"input\": {\"turn\": \"a0000001\", \"use\": [], \"skip\": [], \"unread\": \"rest\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "report-heredoc-abs",
+   "form": "heredoc",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "<P>isac memory --json --session <R> <<'EOF'\n{\"v\": 1, \"op\": \"report\", \"input\": {\"turn\": \"a0000001\", \"use\": [], \"skip\": [], \"unread\": \"rest\"}}\nEOF"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "report",
+   "path_kind": "abs",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "report",
+    "input": {
+     "turn": "a0000001",
+     "use": [],
+     "skip": [],
+     "unread": "rest"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"report\", \"input\": {\"turn\": \"a0000001\", \"use\": [], \"skip\": [], \"unread\": \"rest\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "report-pipe-abs",
+   "form": "pipe",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "printf '%s\\n' '{\"v\": 1, \"op\": \"report\", \"input\": {\"turn\": \"a0000001\", \"use\": [], \"skip\": [], \"unread\": \"rest\"}}' | <P>isac memory --json --session <R>"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "none",
+   "path_kind": "abs",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "none",
+    "input": {
+     "turn": "a0000001"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"none\", \"input\": {\"turn\": \"a0000001\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "none-heredoc-abs",
+   "form": "heredoc",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "<P>isac memory --json --session <R> <<'EOF'\n{\"v\": 1, \"op\": \"none\", \"input\": {\"turn\": \"a0000001\"}}\nEOF"
+  },
+  {
+   "mode": "candidate",
+   "kind": "constructed",
+   "op": "none",
+   "path_kind": "abs",
+   "commands": [
+    "isac"
+   ],
+   "request": {
+    "v": 1,
+    "op": "none",
+    "input": {
+     "turn": "a0000001"
+    }
+   },
+   "encoded": "{\"v\": 1, \"op\": \"none\", \"input\": {\"turn\": \"a0000001\"}}",
+   "session_ref": "50dd0dd6c575a5d75436907b1a40cc7da58cf86b6d7a62ab7a9276308139d3c2",
+   "id": "none-pipe-abs",
+   "form": "pipe",
+   "argv": {
+    "isac": [
+     "memory",
+     "--json",
+     "--session",
+     "<R>"
+    ]
+   },
+   "template": "printf '%s\\n' '{\"v\": 1, \"op\": \"none\", \"input\": {\"turn\": \"a0000001\"}}' | <P>isac memory --json --session <R>"
+  },
+  {
+   "id": "natural",
+   "mode": "legacy",
+   "kind": "natural",
+   "op": null,
+   "form": null,
+   "path_kind": "path",
+   "commands": [
+    "isac-memory-report"
+   ],
+   "template": null,
+   "argv": {}
+  }
+ ]
+}

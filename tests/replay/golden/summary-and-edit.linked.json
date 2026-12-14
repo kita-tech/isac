@@ -1,0 +1,441 @@
+[
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "category": "backend",
+     "content": "Python: settings.py を編集",
+     "headline": "「settings.py」の編集の記録。このファイルの変更の経緯を追うときに要る",
+     "importance": 0.3,
+     "metadata": {
+      "action": "edit",
+      "directory": "<FIXED_PROJECT>/src",
+      "extension": "py",
+      "file": "<FIXED_PROJECT>/src/settings.py",
+      "filename": "settings.py",
+      "team_id": "",
+      "user": "unknown"
+     },
+     "scenes": [
+      "build"
+     ],
+     "scope": "project",
+     "scope_id": "replay",
+     "session_id": "s1",
+     "source": "hook:post-edit",
+     "tags": [
+      "python"
+     ],
+     "type": "work"
+    },
+    "method": "POST",
+    "path": "/store",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "post-edit.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "off-edit"
+ },
+ {
+  "exit": 0,
+  "http": [
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/health",
+    "query": {},
+    "status": 200
+   },
+   {
+    "body": null,
+    "method": "GET",
+    "path": "/projects/suggest",
+    "query": {
+     "name": "replay"
+    },
+    "status": 200
+   },
+   {
+    "body": {
+     "category": "docs",
+     "content": "ドキュメント: 設定 の {説明}.md を編集",
+     "headline": "「設定 の {説明}.md」の編集の記録。このファイルの変更の経緯を追うときに要る",
+     "importance": 0.3,
+     "metadata": {
+      "action": "edit",
+      "directory": "<FIXED_PROJECT>/docs",
+      "extension": "md",
+      "file": "<FIXED_PROJECT>/docs/設定 の {説明}.md",
+      "filename": "設定 の {説明}.md",
+      "team_id": "",
+      "user": "unknown"
+     },
+     "scenes": [
+      "build"
+     ],
+     "scope": "project",
+     "scope_id": "replay",
+     "session_id": "s1",
+     "source": "hook:post-edit",
+     "tags": [
+      "markdown"
+     ],
+     "type": "work"
+    },
+    "method": "POST",
+    "path": "/store",
+    "query": {},
+    "status": 200
+   }
+  ],
+  "kind": "hook",
+  "name": "post-edit.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "off-write"
+ },
+ {
+  "exit": null,
+  "http": [],
+  "kind": "hook",
+  "name": "(no-match)",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "off-read"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-stop-memory-report.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "off-stop"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh stop",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "off-stop"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh pre-compact",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "off-precompact"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh session-end",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "off-sessionend"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "post-edit.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "on-edit"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "post-edit.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "on-write"
+ },
+ {
+  "exit": null,
+  "http": [],
+  "kind": "hook",
+  "name": "(no-match)",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "on-read"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-stop-memory-report.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "on-stop"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh stop",
+  "spawn_timeout": false,
+  "spawns": [
+   [
+    "python3",
+    "<GLOBAL>/hooks/auto-summary-worker.py",
+    "--event",
+    "stop",
+    "--session-id",
+    "s1",
+    "--transcript",
+    "<HOME>/.claude/projects/replay/s1.jsonl",
+    "--project-dir",
+    "<PROJECT>"
+   ]
+  ],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "on-stop"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-stop-memory-report.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "on-stop-active"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh stop",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "on-stop-active"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh pre-compact",
+  "spawn_timeout": false,
+  "spawns": [
+   [
+    "python3",
+    "<GLOBAL>/hooks/auto-summary-worker.py",
+    "--event",
+    "pre-compact",
+    "--session-id",
+    "s1",
+    "--transcript",
+    "<HOME>/.claude/projects/replay/s1.jsonl",
+    "--project-dir",
+    "<PROJECT>"
+   ]
+  ],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "on-precompact"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh session-end",
+  "spawn_timeout": false,
+  "spawns": [
+   [
+    "python3",
+    "<GLOBAL>/hooks/auto-summary-worker.py",
+    "--event",
+    "session-end",
+    "--session-id",
+    "s1",
+    "--transcript",
+    "<HOME>/.claude/projects/replay/s1.jsonl",
+    "--project-dir",
+    "<PROJECT>"
+   ]
+  ],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "on-sessionend"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-prompt.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "worker-prompt"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "post-edit.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "worker-edit"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-stop-memory-report.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "worker-stop"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh stop",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "worker-stop"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh pre-compact",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "worker-precompact"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh session-end",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "worker-sessionend"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-session-start.sh",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "worker-start"
+ },
+ {
+  "exit": 0,
+  "http": [],
+  "kind": "hook",
+  "name": "on-auto-summary.sh session-start",
+  "spawn_timeout": false,
+  "spawns": [],
+  "state": {},
+  "stderr": "",
+  "stdout": "",
+  "step_id": "worker-start"
+ }
+]

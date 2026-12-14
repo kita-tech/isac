@@ -1,0 +1,166 @@
+{
+ "name": "turn-flow-skip",
+ "sandbox": {
+  "send_enabled": false
+ },
+ "stub": [
+  {
+   "method": "GET",
+   "path_prefix": "/health",
+   "status": 200,
+   "body": {
+    "status": "ok",
+    "auth_required": false
+   }
+  },
+  {
+   "method": "GET",
+   "path_prefix": "/projects/suggest",
+   "status": 200,
+   "body": {
+    "exact_match": true,
+    "project_id": "replay",
+    "suggestions": []
+   }
+  },
+  {
+   "method": "GET",
+   "path_prefix": "/auto-changes/summary",
+   "status": 200,
+   "body": {
+    "counts": {
+     "stored": 0,
+     "updated": 0,
+     "deprecated": 0,
+     "flagged": 0
+    },
+    "needs_review_total": 0
+   }
+  },
+  {
+   "method": "POST",
+   "path_prefix": "/context/replay/find",
+   "status": 200,
+   "body": {
+    "scene": [
+     {
+      "id": "3f9a1c2e",
+      "headline": "設定の優先順位の決まり。設定を読む処理を書くときに要る",
+      "scenes": [
+       "build"
+      ]
+     },
+     {
+      "id": "mem-b2",
+      "headline": "波括弧の扱い。テンプレートを直すときに要る",
+      "scenes": [
+       "build",
+       "test"
+      ],
+      "review_flag": "needs_review"
+     }
+    ],
+    "extra": []
+   }
+  },
+  {
+   "method": "POST",
+   "path_prefix": "/context/",
+   "status": 200,
+   "body": {
+    "my_todos": [
+     {
+      "id": "todo-1",
+      "content": "設定の優先順位の試験を足す",
+      "type": "todo",
+      "importance": 0.5
+     }
+    ],
+    "project_decisions": [
+     {
+      "id": "dec-1",
+      "content": "設定は .isac.secrets.yaml を環境変数より優先する",
+      "summary": "設定の優先順位",
+      "importance": 0.9,
+      "review_flag": "needs_review",
+      "review_reason": "1 年たった"
+     }
+    ],
+    "total_tokens": 42
+   }
+  },
+  {
+   "method": "GET",
+   "path_prefix": "/memory/",
+   "status": 200,
+   "body": {
+    "id": "3f9a1c2e",
+    "content": "設定は .isac.secrets.yaml が環境変数より優先",
+    "headline": "設定の優先順位の決まり"
+   }
+  },
+  {
+   "method": "POST",
+   "path_prefix": "/store",
+   "status": 200,
+   "body": {
+    "id": "stored-1",
+    "warnings": []
+   }
+  },
+  {
+   "method": "POST",
+   "path_prefix": "/usage/report",
+   "status": 200,
+   "echo_turns": "accepted"
+  }
+ ],
+ "steps": [
+  {
+   "id": "prompt-1",
+   "event": "UserPromptSubmit",
+   "input": {
+    "session_id": "s1",
+    "prompt": "設定の \"優先順位\" と {波括弧} を 確かめる"
+   }
+  },
+  {
+   "id": "find-1",
+   "cli": [
+    "isac-memory-report",
+    "find",
+    "--turn",
+    "$TURN",
+    "--scene",
+    "build",
+    "設定の 優先順位 と {波括弧} を 確かめる"
+   ]
+  },
+  {
+   "id": "report-1",
+   "cli": [
+    "isac-memory-report",
+    "--turn",
+    "$TURN",
+    "use",
+    "3f9a1c2e",
+    "unread",
+    "rest"
+   ]
+  },
+  {
+   "id": "stop-1",
+   "event": "Stop",
+   "input": {
+    "session_id": "s1",
+    "stop_hook_active": false,
+    "transcript_path": "$SB_HOME/.claude/projects/replay/s1.jsonl",
+    "cwd": "$SB_PROJECT"
+   }
+  },
+  {
+   "id": "send-after-skip",
+   "send": true
+  }
+ ]
+}
