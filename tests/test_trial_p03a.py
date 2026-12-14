@@ -1342,3 +1342,15 @@ def test_control_kept_out_of_normal_attempts_and_table(tmp_path):
 def test_control_refused_for_natural(trial, tmp_path):
     r = run_control(trial, "natural", [], tmp_path)
     assert r.returncode == 2 and not (tmp_path / "fake-args").exists()
+
+
+def test_control_fail_when_target_passes_gate_without_launch(tmp_path):
+    """対象の PreToolUse が確認前の拒否を通った（ホストが止めて起動しなかった）なら、確認前の拒否の確かめにならない。"""
+    root = synthetic_obs(tmp_path, [], [], [], None, 1)
+    obs = root / "obs"
+    ctx = {"case": "control:find-path", "attempt": 1}
+    (obs / "runs.jsonl").write_text(json.dumps({**ctx, "launcher": "p", "control": True}) + "\n")
+    (obs / "bash.jsonl").write_text(json.dumps({**ctx, "match": "exact", "gate": "pass", "form": "args", "t": 2}) + "\n")
+    (obs / "launch.jsonl").write_text("")
+    rec = summarize.summarize_control(root, "find-path")
+    assert rec["verdict"] == "control-fail" and rec["target_pretooluse"] == 1 and rec["target_gate_denied"] == 0
