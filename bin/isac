@@ -766,6 +766,9 @@ init_codex_connection_note() {
     echo "  名前付きの権限プロファイルで読み取りとネットワークを許可すると届くことを確かめました:"
     echo "    [permissions.<名前>.filesystem] の \":root\" = \"read\" と [permissions.<名前>.network] の enabled = true"
     echo "    を設定し、codex sandbox -P <名前> か Codex の権限プロファイルの設定で使う"
+    echo "  注意: この設定は、Codex がファイルシステム全体（API キーのある ~/.isac/config.yaml を含む）を読め、"
+    echo "  接続先の制限なくネットワークを使える設定です。分かったうえで使ってください。"
+    echo "  ファイルシステムや接続先を絞った設定は未検証です。"
     echo "  ほかの版・設定は Codex の文書を、ISAC での使い方は ISAC の README の「Codex で使う」を見てください。"
     echo "  届かないときは、記憶を使わずに作業を続けられます。"
 }
@@ -885,6 +888,10 @@ cmd_init_agent() {
         if [ -z "${project_id}" ]; then
             project_id="$(basename "$(pwd)")"
             if [ "${flag_yes}" = false ] && [ "${flag_dry_run}" = false ]; then
+                if [ ! -t 0 ]; then
+                    printf '%s\n' "Error: 標準入力が端末でないため、Project ID を聞けません。--yes を付けるか、project_id を指定してください" >&2
+                    exit 1
+                fi
                 echo -n "Project ID [${project_id}]: "
                 read -r input_id
                 if [ -n "${input_id}" ]; then

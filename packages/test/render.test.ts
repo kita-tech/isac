@@ -55,8 +55,9 @@ test("呼び方が入り、前提にしない物が入らない", () => {
 
 test("標準入力で渡す具体例（echo は使わない）", () => {
   const b = renderBlock("codex", "created");
-  assert.ok(b.includes("printf '%s\\n' '"));
-  assert.ok(/\| isac memory --json --agent codex/.test(b));
+  assert.ok(b.includes("isac memory --json --agent codex <<'EOF'\n"));
+  assert.ok(/\n\{[^\n]*\}\nEOF\n/.test(b));
+  assert.ok(!b.includes("printf"));
   assert.ok(!/echo [^\n]*\| *isac/.test(b));
 });
 
@@ -73,7 +74,9 @@ test("接続の案内は確かめた内容だけ", () => {
   assert.ok(b.includes('":root" = "read"'));
   assert.ok(b.includes("enabled = true"));
   assert.ok(b.includes("codex sandbox -P"));
-  assert.ok(b.includes("0.177.4"));
+  assert.ok(!b.includes("0.177.4"), "版の番号は区画に入れない");
+  assert.ok(b.includes("ファイルシステム全体"));
+  assert.ok(b.includes("未検証"));
 });
 
 test("同じ入力は同じ文字列・改行は \\n だけ", () => {

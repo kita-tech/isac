@@ -45,6 +45,7 @@ Codex の実行環境によって、Memory Service に届くかが違う（Astra
 enabled = true
 ```
 
+- ⚠️ 危険の明示: この設定は、Codex がファイルシステム全体（API キーのある `~/.isac/config.yaml` を含む）を読め、接続先の制限なくネットワークを使える設定である。分かったうえで使うこと。ファイルシステムや接続先を絞った設定は未検証。
 - この 4 項目だけで、上の 3 つの接続先が 200 になった。`mode = "full"`・`allow_local_binding = true`・`[permissions.isac.network.domains]` の許可は、127.0.0.1 では足さなくても 200 だった（足しても 200）。接続先が https の Memory Service も、ドメインの許可なしで 200 だった。
 - ⚠️ 未検証: 書き込み（`POST /store` など）、`filesystem` を `:root = "read"` より絞った設定、ドメインを絞ったときの動き、通常の `codex`（`codex sandbox` 以外）で `default_permissions` を使う場合、Codex の別の版・macOS・Windows。
 - 従来の設定（`-c sandbox_workspace_write.network_access=true`）は上の表のとおり通らなかった。同じ版で、既定の `codex sandbox` は、127.0.0.1 でも終了 7 だった（名前解決の終了 6 は、ホスト名を指したときの結果）。

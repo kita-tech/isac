@@ -3440,6 +3440,15 @@ else
 fi
 INIT_CODEX_OUT="$INIT_OUT"
 
+# 24.13 --yes なしで標準入力が端末でないとき、理由を出して終了 1・何も書かない
+P13=$(init_new_dir)
+run_init "$P13" --agent codex
+if [ "$INIT_CODE" -eq 1 ] && printf '%s\n' "$INIT_ERR" | grep -qF -- '--yes' && [ -z "$(ls -A "$P13")" ]; then
+    test_pass "24.13 --yes なし・端末なしの --agent codex は理由を出して終了 1、何も書かない"
+else
+    test_fail "24.13 端末なしの確認" "code=$INIT_CODE err=$INIT_ERR files=$(ls -A "$P13")"
+fi
+
 # 24.12 接続の案内があり、権限の昇格を求めない
 if printf '%s\n' "$INIT_CODEX_OUT" | grep -qF '~/.codex/config.toml' \
     && printf '%s\n' "$INIT_CODEX_OUT" | grep -qF 'enabled = true' \

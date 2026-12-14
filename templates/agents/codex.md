@@ -6,15 +6,18 @@
 isac memory --json --agent codex
 ```
 
-`echo` は使わず、`printf` で渡す。
+`echo` は使わず、引用符つきのヒアドキュメントで渡す（JSON の中に `'` があっても壊れない）。
 
 ```sh
-printf '%s\n' '{{FIND_EXAMPLE}}' | isac memory --json --agent codex
+isac memory --json --agent codex <<'EOF'
+{{FIND_EXAMPLE}}
+EOF
 ```
 
 ### 接続について
 
 - ISAC は Codex の設定（`~/.codex/config.toml`）を自動では変えない。
-- Codex の実行環境（sandbox）によっては、Memory Service に接続できないことがある。Codex CLI 0.177.4 では、名前付きの権限プロファイルで読み取りとネットワークを許可すると接続できることを確かめた。
+- Codex の実行環境（sandbox）によっては、Memory Service に接続できないことがある。名前付きの権限プロファイルで読み取りとネットワークを許可すると接続できることを確かめた。
   `[permissions.<名前>.filesystem]` の `":root" = "read"` と、`[permissions.<名前>.network]` の `enabled = true` を設定し、`codex sandbox -P <名前>` か Codex の権限プロファイルの設定で使う。
-- 上の確認は 0.177.4 だけのもの。ほかの版や設定は Codex の文書を見る。
+- 注意: この確かめた設定は、Codex がファイルシステム全体（API キーのある `~/.isac/config.yaml` を含む）を読め、接続先の制限なくネットワークを使える設定である。分かったうえで使うこと。ファイルシステムや接続先を絞った設定は未検証。
+- 確認した版・条件は ISAC の README の「Codex で使う」を見る。ほかの版や設定は Codex の文書を見る。

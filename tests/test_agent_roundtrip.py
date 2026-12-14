@@ -137,5 +137,5 @@ def test_unauthorized_user_cannot_read(user_a_client, codex_env, test_users):
     home_b = _make_home(test_users["user_b"].api_key)
     code, body, raw = run_isac_memory(home_b, project_dir, {"v": 1, "op": "read", "input": {"id": mem_id}})
     assert code == 3, raw
-    assert body["ok"] is False and body["error"]["code"] in ("DENIED", "NOT_FOUND", "AUTH")
+    assert body["ok"] is False and body["error"]["code"] in ("DENIED", "NOT_FOUND")
     assert content not in raw

@@ -225,6 +225,7 @@ node ~/isac/packages/dist/init.mjs agents-md --root . --remove
 enabled = true
 ```
 
+- 注意: この設定は、Codex がファイルシステム全体（API キーのある `~/.isac/config.yaml` を含む）を読め、接続先の制限なくネットワークを使える設定である。分かったうえで使うこと。ファイルシステムや接続先を絞った設定は未検証。
 - 従来の設定（`-c sandbox_workspace_write.network_access=true`）だけでは、`codex sandbox` では届かなかった。
 - 未検証: 書き込み（保存）の確認、`filesystem` をもっと絞った設定、ドメインを絞った動き、通常の `codex`（`codex sandbox` 以外）での使い方、ほかの版・macOS・Windows。詳しくは [docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md](docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「Codex の実行環境と接続」。
 - 接続できないときは、記憶を使わずに作業を続ける。保存できなかったときは、その旨が伝わる。保存の結果が分からない（`WRITE_UNKNOWN`）ときは、find・read で確かめるまで送り直さない。
