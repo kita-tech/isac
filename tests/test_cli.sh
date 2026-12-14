@@ -3363,6 +3363,395 @@ rm -rf "$MEM_TMP"
 echo ""
 
 # ========================================
+# テスト24: isac init --agent（明示の経路）と --dry-run
+# ========================================
+# 設計: docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md（初期化とファイルの所有範囲）
+# 一時 HOME・一時プロジェクトで流す。claude・npx・curl は、呼ばれたら呼び出しをファイルに書くスタブにする
+echo -e "${BLUE}テスト24: isac init --agent${NC}"
+echo "----------------------------------------"
+
+INIT_TMP=$(mktemp -d)
+INIT_HOME="$INIT_TMP/home"
+INIT_STUB="$INIT_TMP/stub-bin"
+INIT_LOG="$INIT_TMP/stub.log"
+INIT_MJS="$SCRIPT_DIR/packages/dist/init.mjs"
+INIT_MJS_BAK="$SCRIPT_DIR/packages/dist/init.mjs.moved-by-test-cli"
+mkdir -p "$INIT_HOME" "$INIT_STUB"
+# 24.10 で init.mjs を退避する。落ちても途中で止められても、必ず元に戻す
+restore_init_mjs() {
+    if [ -f "$INIT_MJS_BAK" ] && [ ! -e "$INIT_MJS" ]; then
+        mv "$INIT_MJS_BAK" "$INIT_MJS"
+    fi
+}
+trap 'restore_init_mjs; cleanup_test_home' EXIT
+trap 'restore_init_mjs; cleanup_test_home; exit 130' INT TERM
+restore_init_mjs
+HOME="$INIT_HOME" "$ISAC_CMD" install > /dev/null 2>&1
+for _t in claude npx curl; do
+    cat > "$INIT_STUB/$_t" <<STUB
+#!/bin/bash
+printf '%s\n' "$_t \$*" >> "$INIT_LOG"
+exit 1
+STUB
+    chmod +x "$INIT_STUB/$_t"
+done
+INIT_REAL_NODE=$(command -v node || true)
+# 版を名乗る node（--version にだけ答え、それ以外は本物の node に渡す。呼ばれたら記録する）
+init_fake_node() {  # init_fake_node <dir> <--version の出力>
+    mkdir -p "$1"
+    printf '#!/bin/bash\nprintf "%%s\\n" "node $*" >> %q\nif [ "$1" = "--version" ]; then echo %s; exit 0; fi\nexec %q "$@"\n' \
+        "$INIT_LOG" "$2" "$INIT_REAL_NODE" > "$1/node"
+    chmod +x "$1/node"
+}
+
+# $1: 実行するディレクトリ。残りは isac init の引数。INIT_PATH（既定はスタブを先頭にした PATH）で走らせる
+run_init() {
+    local dir="$1"
+    shift
+    INIT_CODE=0
+    INIT_OUT=$(cd "$dir" && HOME="$INIT_HOME" PATH="${INIT_PATH:-$INIT_STUB:$PATH}" "$ISAC_CMD" init "$@" 2>"$INIT_TMP/stderr" < /dev/null) || INIT_CODE=$?
+    INIT_ERR=$(cat "$INIT_TMP/stderr")
+}
+# ディレクトリと一時 HOME の全体（名前・種類・リンク先・大きさ・更新時刻・中身のハッシュ）
+init_snap() {
+    find "$1" "$INIT_HOME" -printf '%p %y %l %s %T@\n' 2>/dev/null | sort
+    find "$1" -type f -exec sha256sum {} + 2>/dev/null | sort
+}
+init_blocks() { grep -c '^<!-- isac:memory:start v1 -->$' "$1/AGENTS.md" 2>/dev/null || true; }
+init_new_dir() { mktemp -d "$INIT_TMP/proj-XXXXXX"; }
+init_log_empty() { [ ! -s "$INIT_LOG" ]; }
+# .claude/ の中（リンクはリンク先、ファイルは中身）
+init_claude_snap() { (cd "$1" && find .claude -printf '%p %y %l\n' | sort && find .claude -type f -exec sha256sum {} + | sort) 2>/dev/null; }
+
+# 24.1 --agent codex --yes
+: > "$INIT_LOG"
+P1=$(init_new_dir)
+run_init "$P1" --agent codex --yes
+if [ "$INIT_CODE" -eq 0 ] && [ "$(init_blocks "$P1")" = "1" ] && [ -f "$P1/.isac.yaml" ] \
+    && grep -qx "project_id: $(basename "$P1")" "$P1/.isac.yaml" && [ ! -e "$P1/.claude" ]; then
+    test_pass "24.1 --agent codex で AGENTS.md の区画が 1 つ・.isac.yaml ができ、.claude/ はできない"
+else
+    test_fail "24.1 --agent codex" "code=$INIT_CODE blocks=$(init_blocks "$P1") err=$INIT_ERR files=$(ls -A "$P1")"
+fi
+if init_log_empty && [ ! -e "$INIT_HOME/.claude.json" ] && [ ! -e "$INIT_HOME/.codex" ] && [ ! -e "$P1/.isac.secrets.yaml.example" ]; then
+    test_pass "24.1 claude・npx・curl を呼ばず、~/.claude.json・~/.codex を作らない"
+else
+    test_fail "24.1 外部への呼び出し" "log=$(cat "$INIT_LOG" 2>/dev/null) home=$(ls -A "$INIT_HOME")"
+fi
+INIT_CODEX_OUT="$INIT_OUT"
+
+# 24.12 接続の案内があり、権限の昇格を求めない
+if printf '%s\n' "$INIT_CODEX_OUT" | grep -qF '~/.codex/config.toml' \
+    && printf '%s\n' "$INIT_CODEX_OUT" | grep -qF 'enabled = true' \
+    && printf '%s\n' "$INIT_CODEX_OUT" | grep -qF 'codex sandbox -P' \
+    && ! printf '%s\n' "$INIT_CODEX_OUT" | grep -qiE '昇格|escalat|approval|承認'; then
+    test_pass "24.12 --agent codex の出力に接続の設定の案内があり、権限の昇格を求めない"
+else
+    test_fail "24.12 接続の案内" "$INIT_CODEX_OUT"
+fi
+
+# 24.2 2 回目は区画が 1 つ・バイト列が同じ
+P1_SUM=$(sha256sum < "$P1/AGENTS.md")
+P1_YAML=$(sha256sum < "$P1/.isac.yaml")
+run_init "$P1" --agent codex --yes
+if [ "$INIT_CODE" -eq 0 ] && [ "$(init_blocks "$P1")" = "1" ] && [ "$(sha256sum < "$P1/AGENTS.md")" = "$P1_SUM" ] \
+    && [ "$(sha256sum < "$P1/.isac.yaml")" = "$P1_YAML" ] && printf '%s\n' "$INIT_OUT" | grep -q '^unchanged '; then
+    test_pass "24.2 2 回目の --agent codex は区画が 1 つで、AGENTS.md・.isac.yaml のバイト列が同じ"
+else
+    test_fail "24.2 2 回目" "code=$INIT_CODE blocks=$(init_blocks "$P1") out=$INIT_OUT"
+fi
+
+# 24.3 素の isac init を済ませたプロジェクトで --agent codex → .claude/ と .isac.yaml が同じ
+P3=$(init_new_dir)
+run_init "$P3" --yes
+P3_CLAUDE=$(init_claude_snap "$P3")
+P3_YAML=$(sha256sum < "$P3/.isac.yaml")
+run_init "$P3" --agent codex --yes
+if [ "$INIT_CODE" -eq 0 ] && [ -f "$P3/.claude/settings.json" ] && [ "$(init_claude_snap "$P3")" = "$P3_CLAUDE" ] \
+    && [ "$(sha256sum < "$P3/.isac.yaml")" = "$P3_YAML" ] && [ "$(init_blocks "$P3")" = "1" ]; then
+    test_pass "24.3 素の isac init の後の --agent codex は .claude/ と .isac.yaml を変えない"
+else
+    test_fail "24.3 素の init の後の codex" "code=$INIT_CODE err=$INIT_ERR"
+fi
+
+# 24.4 claude,codex → 両方。続けて codex だけ → .claude/ は同じ。続けて claude だけ → AGENTS.md は同じ
+P4=$(init_new_dir)
+run_init "$P4" --agent claude,codex --yes
+if [ "$INIT_CODE" -eq 0 ] && [ -f "$P4/.claude/settings.json" ] && [ -L "$P4/.claude/hooks/on-prompt.sh" ] \
+    && [ "$(init_blocks "$P4")" = "1" ] && [ -f "$P4/.isac.yaml" ] && [ -f "$P4/.isac.secrets.yaml.example" ]; then
+    test_pass "24.4 --agent claude,codex で .claude/ と AGENTS.md の両方ができる"
+else
+    test_fail "24.4 claude,codex" "code=$INIT_CODE err=$INIT_ERR files=$(ls -A "$P4")"
+fi
+P4_CLAUDE=$(init_claude_snap "$P4")
+run_init "$P4" --agent=codex --yes
+if [ "$INIT_CODE" -eq 0 ] && [ "$(init_claude_snap "$P4")" = "$P4_CLAUDE" ]; then
+    test_pass "24.4 続けて --agent=codex だけ → .claude/ は同じ"
+else
+    test_fail "24.4 codex だけ" "code=$INIT_CODE err=$INIT_ERR"
+fi
+P4_AGENTS=$(sha256sum < "$P4/AGENTS.md")
+run_init "$P4" --agent claude --yes
+if [ "$INIT_CODE" -eq 0 ] && [ "$(sha256sum < "$P4/AGENTS.md")" = "$P4_AGENTS" ]; then
+    test_pass "24.4 続けて --agent claude だけ → AGENTS.md は同じ"
+else
+    test_fail "24.4 claude だけ" "code=$INIT_CODE err=$INIT_ERR"
+fi
+# --agent claude の作るものは、素の isac init と同じ（.isac.yaml を含む）
+P4A=$(init_new_dir); P4B=$(init_new_dir)
+run_init "$P4A" same-id --yes
+run_init "$P4B" same-id --agent claude --yes
+if [ "$INIT_CODE" -eq 0 ] && [ "$(init_claude_snap "$P4A")" = "$(init_claude_snap "$P4B")" ] \
+    && [ "$(cd "$P4A" && find . -type f -exec sha256sum {} + | sort)" = "$(cd "$P4B" && find . -type f -exec sha256sum {} + | sort)" ]; then
+    test_pass "24.4 .isac.yaml が無い所の --agent claude は、素の isac init と同じファイルを作る"
+else
+    test_fail "24.4 素の init と同じ" "code=$INIT_CODE err=$INIT_ERR"
+fi
+
+# 24.5 --dry-run はファイルを変えず、スタブを呼ばず、対象のパスを出す
+for _agent in codex claude claude,codex; do
+    for _where in fresh existing; do
+        P5=$(init_new_dir)
+        if [ "$_where" = existing ]; then
+            run_init "$P5" --agent claude,codex --yes
+        fi
+        : > "$INIT_LOG"
+        _before=$(init_snap "$P5")
+        touch "$INIT_TMP/newer-marker"
+        run_init "$P5" --agent "$_agent" --dry-run --yes
+        _after=$(init_snap "$P5")
+        _newer=$(find "$P5" "$INIT_HOME" -newer "$INIT_TMP/newer-marker" 2>/dev/null)
+        _ok=true
+        case "$_agent" in
+            *codex*) printf '%s\n' "$INIT_OUT" | grep -qE "^(create|append|update|unchanged) $P5/AGENTS.md$" || _ok=false ;;
+        esac
+        if [ "$_where" = fresh ]; then
+            printf '%s\n' "$INIT_OUT" | grep -qF '.isac.yaml: 作る' || _ok=false
+            case "$_agent" in
+                *codex*) printf '%s\n' "$INIT_OUT" | grep -qxF '+<!-- isac:memory:start v1 -->' || _ok=false ;;
+            esac
+            case "$_agent" in
+                *claude*) printf '%s\n' "$INIT_OUT" | grep -qF '作る: .claude/settings.json' || _ok=false
+                          printf '%s\n' "$INIT_OUT" | grep -qF '.claude/hooks/on-prompt.sh' || _ok=false ;;
+            esac
+        else
+            printf '%s\n' "$INIT_OUT" | grep -qF '.isac.yaml: 変えない' || _ok=false
+            case "$_agent" in
+                *claude*) printf '%s\n' "$INIT_OUT" | grep -qF '変える: .claude/settings.json' || _ok=false ;;
+            esac
+        fi
+        if [ "$INIT_CODE" -eq 0 ] && [ "$_before" = "$_after" ] && [ -z "$_newer" ] && init_log_empty && [ "$_ok" = true ]; then
+            test_pass "24.5 --agent $_agent --dry-run（$_where）: 何も変えず、スタブを呼ばず、対象のパスを出す"
+        else
+            test_fail "24.5 --agent $_agent --dry-run（$_where）" "code=$INIT_CODE ok=$_ok newer=$_newer log=$(cat "$INIT_LOG") out=$INIT_OUT err=$INIT_ERR"
+        fi
+    done
+done
+
+# 24.6 既存の .isac.yaml（コメント・引用符・未知の項目）を書き直さない。違う ID は断る
+P6=$(init_new_dir)
+printf '# team setting\nproject_id: "demo"\nteam_id: t\n' > "$P6/.isac.yaml"
+P6_YAML=$(sha256sum < "$P6/.isac.yaml")
+run_init "$P6" demo --agent codex --yes
+if [ "$INIT_CODE" -eq 0 ] && [ "$(sha256sum < "$P6/.isac.yaml")" = "$P6_YAML" ] && [ "$(init_blocks "$P6")" = "1" ]; then
+    test_pass "24.6 isac init demo --agent codex は既存の .isac.yaml のバイト列を保つ"
+else
+    test_fail "24.6 同じ ID" "code=$INIT_CODE err=$INIT_ERR"
+fi
+_before=$(init_snap "$P6")
+run_init "$P6" other --agent codex --yes
+if [ "$INIT_CODE" -eq 1 ] && [ "$(init_snap "$P6")" = "$_before" ] && printf '%s\n' "$INIT_ERR" | grep -q 'other'; then
+    test_pass "24.6 .isac.yaml と違う ID の --agent codex → 終了 1、何も書かない"
+else
+    test_fail "24.6 違う ID" "code=$INIT_CODE err=$INIT_ERR"
+fi
+
+# 24.7 行末コメント付きの project_id は CONFIG で断る
+P7=$(init_new_dir)
+printf 'project_id: demo # c\n' > "$P7/.isac.yaml"
+: > "$INIT_LOG"
+_before=$(init_snap "$P7")
+run_init "$P7" --agent codex --yes
+if [ "$INIT_CODE" -eq 1 ] && printf '%s\n' "$INIT_ERR" | grep -q '^CONFIG ' && [ "$(init_snap "$P7")" = "$_before" ] && [ ! -e "$P7/AGENTS.md" ]; then
+    test_pass "24.7 project_id: demo # c → 終了 1、理由に CONFIG、何も書かない"
+else
+    test_fail "24.7 行末コメント" "code=$INIT_CODE err=$INIT_ERR"
+fi
+
+# 24.8 --agent claude も既存の .isac.yaml を書き直さない（素の isac init --yes は今どおり書き直す）
+P8=$(init_new_dir)
+printf '# team setting\nproject_id: "demo"\nteam_id: t\n' > "$P8/.isac.yaml"
+P8_YAML=$(sha256sum < "$P8/.isac.yaml")
+run_init "$P8" --agent claude --yes
+if [ "$INIT_CODE" -eq 0 ] && [ "$(sha256sum < "$P8/.isac.yaml")" = "$P8_YAML" ] && [ -f "$P8/.claude/settings.json" ]; then
+    test_pass "24.8 --agent claude --yes は既存の .isac.yaml のバイト列を保つ"
+else
+    test_fail "24.8 claude と .isac.yaml" "code=$INIT_CODE err=$INIT_ERR"
+fi
+run_init "$P8" --yes
+if [ "$INIT_CODE" -eq 0 ] && [ "$(sha256sum < "$P8/.isac.yaml")" != "$P8_YAML" ] && grep -qx 'project_id: demo' "$P8/.isac.yaml"; then
+    test_pass "24.8 素の isac init --yes は今どおり .isac.yaml を書き直す"
+else
+    test_fail "24.8 素の init" "code=$INIT_CODE yaml=$(cat "$P8/.isac.yaml")"
+fi
+
+# 24.9 断る引数（終了 1、何も書かない）
+P9=$(init_new_dir)
+: > "$INIT_LOG"
+_before=$(init_snap "$P9")
+# --yes を付ける（付けないと、ID の確認の入力が無くて止まり、断る理由を確かめられないため）
+for _args in "--agent gemini --yes" "--agent codex,codex --yes" "--agent codex --agent claude --yes" "--agent= --yes" "--dry-run" "--dry-run --yes" \
+    "--agent codex --force --yes" "--agent claude -f --yes" "--agent claude,codex --force --dry-run --yes" "--agent codex, --yes" \
+    "--agent ,codex --yes" "--agent claude,,codex --yes" "--agent Codex --yes" "--agent=codex --agent=codex --yes" "a b --agent codex --yes" \
+    "--yes --agent"; do
+    # shellcheck disable=SC2086
+    run_init "$P9" $_args
+    if [ "$INIT_CODE" -eq 1 ] && [ "$(init_snap "$P9")" = "$_before" ] && [ -n "$INIT_ERR$INIT_OUT" ]; then
+        test_pass "24.9 isac init $_args → 終了 1、何も書かない"
+    else
+        test_fail "24.9 isac init $_args" "code=$INIT_CODE out=$INIT_OUT err=$INIT_ERR"
+    fi
+done
+run_init "$P9" --agent "" --yes
+if [ "$INIT_CODE" -eq 1 ] && [ "$(init_snap "$P9")" = "$_before" ]; then
+    test_pass "24.9 isac init --agent \"\" → 終了 1、何も書かない"
+else
+    test_fail "24.9 --agent \"\"" "code=$INIT_CODE err=$INIT_ERR"
+fi
+for _bad in 'a"b' "a'b"; do
+    run_init "$P9" "$_bad" --agent codex --yes
+    if [ "$INIT_CODE" -eq 1 ] && [ "$(init_snap "$P9")" = "$_before" ]; then
+        test_pass "24.9 引用符を含む ID（$_bad）の --agent codex → 終了 1、何も書かない"
+    else
+        test_fail "24.9 引用符の ID $_bad" "code=$INIT_CODE err=$INIT_ERR"
+    fi
+done
+if init_log_empty; then
+    test_pass "24.9 断る引数ではスタブを呼ばない"
+else
+    test_fail "24.9 スタブ" "$(cat "$INIT_LOG")"
+fi
+
+# 24.10 Node 24 未満・生成物が無い → --agent codex は終了 2、何も書かない。素の isac init は Node を探さない
+init_fake_node "$INIT_TMP/node-v23" v23.11.0
+P10=$(init_new_dir)
+_before=$(init_snap "$P10")
+INIT_PATH="$INIT_TMP/node-v23:$INIT_STUB:$PATH" run_init "$P10" --agent codex --yes
+if [ "$INIT_CODE" -eq 2 ] && [ "$(init_snap "$P10")" = "$_before" ] && printf '%s\n' "$INIT_ERR" | grep -q 'Node 24'; then
+    test_pass "24.10 Node 23 で --agent codex → 終了 2、何も書かない"
+else
+    test_fail "24.10 Node 23" "code=$INIT_CODE err=$INIT_ERR"
+fi
+if [ -f "$INIT_MJS" ] && mv "$INIT_MJS" "$INIT_MJS_BAK"; then
+    run_init "$P10" --agent codex --yes
+    restore_init_mjs
+    if [ "$INIT_CODE" -eq 2 ] && [ "$(init_snap "$P10")" = "$_before" ] && printf '%s\n' "$INIT_ERR" | grep -q '生成物'; then
+        test_pass "24.10 packages/dist/init.mjs が無い → 終了 2、何も書かない"
+    else
+        test_fail "24.10 生成物なし" "code=$INIT_CODE err=$INIT_ERR"
+    fi
+else
+    test_fail "24.10 生成物なし" "packages/dist/init.mjs が無いか、退避できない"
+fi
+if [ -f "$INIT_MJS" ] && [ ! -e "$INIT_MJS_BAK" ]; then
+    test_pass "24.10 退避した init.mjs は元に戻っている"
+else
+    test_fail "24.10 init.mjs の復元" "$(ls "$SCRIPT_DIR/packages/dist" 2>&1)"
+fi
+: > "$INIT_LOG"
+INIT_PATH="$INIT_TMP/node-v23:$INIT_STUB:$PATH" run_init "$P10" --yes
+if [ "$INIT_CODE" -eq 0 ] && [ -f "$P10/.claude/settings.json" ] && ! grep -q '^node ' "$INIT_LOG"; then
+    test_pass "24.10 素の isac init --yes は Node を呼ばずに通る"
+else
+    test_fail "24.10 素の init と Node" "code=$INIT_CODE log=$(cat "$INIT_LOG") err=$INIT_ERR"
+fi
+
+# 24.11 区画を手で変えた後の --agent claude,codex → 終了 1、hand-edited、Claude 側も何も変えない
+P11=$(init_new_dir)
+run_init "$P11" --agent codex --yes
+sed -i 's/^## ISAC の記憶$/## ISAC の記憶（手で変えた）/' "$P11/AGENTS.md"
+: > "$INIT_LOG"
+_before=$(init_snap "$P11")
+run_init "$P11" --agent claude,codex --yes
+if [ "$INIT_CODE" -eq 1 ] && printf '%s\n' "$INIT_ERR" | grep -q '^hand-edited ' && [ "$(init_snap "$P11")" = "$_before" ] \
+    && [ ! -e "$P11/.claude" ] && init_log_empty; then
+    test_pass "24.11 手で変えた区画で --agent claude,codex → 終了 1・hand-edited、.claude/ を作らず、スタブを呼ばない"
+else
+    test_fail "24.11 hand-edited" "code=$INIT_CODE err=$INIT_ERR log=$(cat "$INIT_LOG") files=$(ls -A "$P11")"
+fi
+
+# 24.13 親の .isac.yaml の ID を引き継がない
+P13=$(init_new_dir)
+printf 'project_id: parent\n' > "$P13/.isac.yaml"
+P13_YAML=$(sha256sum < "$P13/.isac.yaml")
+mkdir -p "$P13/child" "$P13/kid"
+run_init "$P13/child" child --agent codex --yes
+if [ "$INIT_CODE" -eq 0 ] && grep -qx 'project_id: child' "$P13/child/.isac.yaml" && [ "$(sha256sum < "$P13/.isac.yaml")" = "$P13_YAML" ]; then
+    test_pass "24.13 子のディレクトリで isac init child --agent codex → 子に project_id: child、親は同じ"
+else
+    test_fail "24.13 子に ID" "code=$INIT_CODE err=$INIT_ERR"
+fi
+run_init "$P13/kid" --agent codex --yes
+if [ "$INIT_CODE" -eq 0 ] && grep -qx 'project_id: kid' "$P13/kid/.isac.yaml" && [ "$(sha256sum < "$P13/.isac.yaml")" = "$P13_YAML" ] \
+    && [ ! -e "$P13/AGENTS.md" ]; then
+    test_pass "24.13 引数なしは子のディレクトリ名（親の ID を使わない）、親の AGENTS.md も作らない"
+else
+    test_fail "24.13 引数なし" "code=$INIT_CODE err=$INIT_ERR yaml=$(cat "$P13/kid/.isac.yaml" 2>&1)"
+fi
+
+# 24.14 実行したディレクトリの .isac.yaml に project_id が無い → 終了 1、何も書かない
+for _agent in codex claude; do
+    P14=$(init_new_dir)
+    printf 'team_id: t\n' > "$P14/.isac.yaml"
+    _before=$(init_snap "$P14")
+    run_init "$P14" --agent "$_agent" --yes
+    if [ "$INIT_CODE" -eq 1 ] && printf '%s\n' "$INIT_ERR" | grep -q 'project_id' && [ "$(init_snap "$P14")" = "$_before" ]; then
+        test_pass "24.14 project_id の無い .isac.yaml で --agent $_agent → 終了 1、何も書かない"
+    else
+        test_fail "24.14 --agent $_agent" "code=$INIT_CODE err=$INIT_ERR"
+    fi
+done
+
+# 24.15 Node 24 未満: .isac.yaml がある所の --agent claude は終了 2。無い所と素の isac init は Node なしで通る
+P15=$(init_new_dir)
+printf 'project_id: p15\n' > "$P15/.isac.yaml"
+_before=$(init_snap "$P15")
+INIT_PATH="$INIT_TMP/node-v23:$INIT_STUB:$PATH" run_init "$P15" --agent claude --yes
+if [ "$INIT_CODE" -eq 2 ] && [ "$(init_snap "$P15")" = "$_before" ]; then
+    test_pass "24.15 Node 23 で .isac.yaml がある所の --agent claude → 終了 2、何も書かない"
+else
+    test_fail "24.15 .isac.yaml あり" "code=$INIT_CODE err=$INIT_ERR"
+fi
+P15B=$(init_new_dir)
+: > "$INIT_LOG"
+INIT_PATH="$INIT_TMP/node-v23:$INIT_STUB:$PATH" run_init "$P15B" --agent claude --yes
+if [ "$INIT_CODE" -eq 0 ] && [ -f "$P15B/.claude/settings.json" ] && ! grep -q '^node ' "$INIT_LOG"; then
+    test_pass "24.15 .isac.yaml が無い所の --agent claude は Node を呼ばずに通る"
+else
+    test_fail "24.15 .isac.yaml なし" "code=$INIT_CODE err=$INIT_ERR log=$(cat "$INIT_LOG")"
+fi
+: > "$INIT_LOG"
+INIT_PATH="$INIT_TMP/node-v23:$INIT_STUB:$PATH" run_init "$P15" --yes
+if [ "$INIT_CODE" -eq 0 ] && ! grep -q '^node ' "$INIT_LOG"; then
+    test_pass "24.15 素の isac init --yes は .isac.yaml があっても Node を呼ばずに通る"
+else
+    test_fail "24.15 素の init" "code=$INIT_CODE err=$INIT_ERR log=$(cat "$INIT_LOG")"
+fi
+
+# 24.16 isac help に --agent と --dry-run が出る
+if "$ISAC_CMD" help 2>&1 | grep -q -- '--agent' && "$ISAC_CMD" help 2>&1 | grep -q -- '--dry-run'; then
+    test_pass "24.16 isac help に --agent と --dry-run が出る"
+else
+    test_fail "24.16 isac help" "$("$ISAC_CMD" help 2>&1)"
+fi
+
+restore_init_mjs
+trap cleanup_test_home EXIT
+trap - INT TERM
+rm -rf "$INIT_TMP"
+echo ""
+
+# ========================================
 # テスト21: 実 HOME の隔離確認
 # ========================================
 echo -e "${BLUE}テスト21: 実 HOME の隔離確認${NC}"

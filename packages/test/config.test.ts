@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveConfig, validateProjectId } from "../runtime/src/config";
+import { parseProjectId, resolveConfig, validateProjectId } from "../runtime/src/config";
 import { IsacError } from "../client/src/errors";
 
 /** 値が null のファイルは「あるが読めない」。odd は「何かあるが普通のファイルではない」（リンク切れ・ディレクトリ）。 */
@@ -76,6 +76,44 @@ test("yaml-variants", () => {
   assert.equal(code(() => ok("project_id: a/b")), "CONFIG");
   assert.equal(code(() => ok("project_id: " + "a".repeat(65))), "CONFIG");
   assert.equal(ok("project_id: " + "a".repeat(64)), "a".repeat(64));
+});
+
+test("parseProjectId: the shared reading of .isac.yaml (same results as resolveConfig)", () => {
+  assert.equal(parseProjectId('project_id: "demo"\n'), "demo");
+  assert.equal(parseProjectId("project_id: 'demo'\n"), "demo");
+  assert.equal(parseProjectId("project_id: demo\r\n"), "demo");
+  assert.equal(parseProjectId('# team setting\nproject_id: "demo"\nteam_id: t\n'), "demo");
+  assert.equal(parseProjectId("team_id: t\n"), null);
+  assert.equal(parseProjectId(""), null);
+  // 行頭でない project_id は数えない（コメントアウト・字下げ）
+  assert.equal(parseProjectId("# project_id: x\n  project_id: y\n"), null);
+  // 最初の行だけを読む
+  assert.equal(parseProjectId("project_id: a\nproject_id: b\n"), "a");
+  assert.equal(code(() => parseProjectId("project_id: demo # c\n")), "CONFIG");
+  assert.equal(code(() => parseProjectId('project_id: "demo" # c\n')), "CONFIG");
+  assert.equal(code(() => parseProjectId("project_id:\n")), "CONFIG");
+  assert.equal(code(() => parseProjectId("project_id: -demo\n")), "CONFIG");
+  assert.equal(code(() => parseProjectId("project_id: a/b\n")), "CONFIG");
+  assert.equal(code(() => parseProjectId("project_id: " + "a".repeat(65))), "CONFIG");
+  assert.equal(parseProjectId("project_id: " + "a".repeat(64)), "a".repeat(64));
+  // resolveConfig と同じ結果になる（同じ関数を通る）
+  for (const l of ['project_id: "demo"', "project_id: 'demo'", "project_id: demo\r\n", "project_id: demo # c", "project_id: -demo"]) {
+    const viaParse = (() => {
+      try {
+        return parseProjectId(l);
+      } catch (e) {
+        return (e as IsacError).code;
+      }
+    })();
+    const viaResolve = (() => {
+      try {
+        return resolveConfig(env(), "/w", mkfs(proj(l))).projectId;
+      } catch (e) {
+        return (e as IsacError).code;
+      }
+    })();
+    assert.equal(viaParse, viaResolve, l);
+  }
 });
 
 test("invalid local project_id does not fall through to default_project", () => {

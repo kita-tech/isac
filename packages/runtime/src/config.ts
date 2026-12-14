@@ -80,6 +80,20 @@ function findIsacYaml(cwd: string, fs: ConfigFs): string | null {
   return null;
 }
 
+/**
+ * `.isac.yaml` の本文から project_id を読む（resolveConfig と isac init の明示の経路が共有する、ただ 1 つの読み方）。
+ * `project_id:` で始まる最初の行の値から引用符を除く。行が無ければ null。
+ * 値が不正（行末コメント付きを含む。` # c` が値に残り、空白で断られる）なら CONFIG を投げる。
+ * 読み方を広げるときは、この関数と config.test.ts を一緒に変える。
+ */
+export function parseProjectId(yaml: string): string | null {
+  const local = lineValue(yaml, "project_id", false);
+  if (local === null) return null;
+  const id = noQuotes(local);
+  if (!validateProjectId(id)) fail("プロジェクト ID が不正です");
+  return id;
+}
+
 /** 接続先・鍵・プロジェクトを決める。失敗は CONFIG。 */
 export function resolveConfig(
   env: Record<string, string | undefined>,
@@ -116,17 +130,17 @@ export function resolveConfig(
   let projectId: string;
   let projectSource: "local" | "global";
   const yaml = findIsacYaml(cwd, fs);
-  const local = lineValue(yaml, "project_id", false);
+  const local = yaml === null ? null : parseProjectId(yaml);
   if (local !== null) {
-    projectId = noQuotes(local);
+    projectId = local;
     projectSource = "local";
   } else {
     const def = lineValue(cfg(), "default_project", true);
     if (def === null) return fail("プロジェクトを決められません。.isac.yaml の project_id か default_project を設定してください");
     projectId = def.replace(/"/g, "");
     projectSource = "global";
+    if (!validateProjectId(projectId)) fail("プロジェクト ID が不正です");
   }
-  if (!validateProjectId(projectId)) fail("プロジェクト ID が不正です");
 
   return { baseUrl: url, apiKey: key || null, projectId, projectSource, globalDir };
 }

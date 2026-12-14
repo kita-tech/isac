@@ -353,3 +353,79 @@ test("hardlink: AGENTS.md のリンクの数が 2 以上 → 終了 1、どち�
   }
   assert.deepEqual(readdirSync(d).sort(), ["AGENTS.md", "other.md"]);
 });
+
+test("project-id: <root>/.isac.yaml の project_id を出す（無ければ空・行が無ければ終了 1・不正なら CONFIG で終了 2）", async () => {
+  const d = dir();
+  // ファイルが無い → 空・終了 0
+  assert.deepEqual(await call(["project-id", "--root", d]), { code: 0, stdout: "", stderr: "" });
+  const y = join(d, ".isac.yaml");
+  writeFileSync(y, '# team setting\nproject_id: "demo"\nteam_id: t\n');
+  assert.deepEqual(await call(["project-id", "--root", d]), { code: 0, stdout: "demo\n", stderr: "" });
+  writeFileSync(y, "project_id: demo\r\n");
+  assert.deepEqual(await call(["project-id", "--root", d]), { code: 0, stdout: "demo\n", stderr: "" });
+  // 行が無い → 終了 1
+  writeFileSync(y, "team_id: t\n");
+  const miss = await call(["project-id", "--root", d]);
+  assert.equal(miss.code, 1);
+  assert.equal(miss.stdout, "");
+  assert.equal(miss.stderr.split("\n")[0], `missing-project-id ${y}`);
+  assert.match(miss.stderr, /project_id/);
+  // 行末コメント・不正な値 → CONFIG・終了 2
+  for (const body of ["project_id: demo # c\n", "project_id: -demo\n", "project_id:\n"]) {
+    writeFileSync(y, body);
+    const r = await call(["project-id", "--root", d]);
+    assert.equal(r.code, 2, body);
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr.split("\n")[0], `CONFIG ${y}`);
+  }
+  // 中身はどれも変えない
+  assert.equal(readFileSync(y, "utf8"), "project_id:\n");
+});
+
+test("project-id: 親のディレクトリの .isac.yaml は見ない", async () => {
+  const d = dir();
+  writeFileSync(join(d, ".isac.yaml"), "project_id: parent\n");
+  const child = join(d, "child");
+  mkdirSync(child);
+  assert.deepEqual(await call(["project-id", "--root", child]), { code: 0, stdout: "", stderr: "" });
+});
+
+test("project-id: リンク切れ・ディレクトリの .isac.yaml → CONFIG・終了 2。普通のファイルへのリンクは読む", async () => {
+  const d1 = dir();
+  symlinkSync(join(d1, "missing.yaml"), join(d1, ".isac.yaml"));
+  const r1 = await call(["project-id", "--root", d1]);
+  assert.equal(r1.code, 2);
+  assert.equal(r1.stderr.split("\n")[0], `CONFIG ${join(d1, ".isac.yaml")}`);
+  const d2 = dir();
+  mkdirSync(join(d2, ".isac.yaml"));
+  assert.equal((await call(["project-id", "--root", d2])).code, 2);
+  const d3 = dir();
+  writeFileSync(join(d3, "real.yaml"), "project_id: linked\n");
+  symlinkSync(join(d3, "real.yaml"), join(d3, ".isac.yaml"));
+  assert.deepEqual(await call(["project-id", "--root", d3]), { code: 0, stdout: "linked\n", stderr: "" });
+});
+
+test("project-id: 引数の誤り → 終了 2", async () => {
+  const d = dir();
+  for (const argv of [
+    ["project-id"],
+    ["project-id", "--root"],
+    ["project-id", "--root", ""],
+    ["project-id", "--root", d, "--root", d],
+    ["project-id", "--root", d, "--dry-run"],
+    ["project-id", "--root", join(d, "missing")],
+  ]) {
+    const r = await call(argv);
+    assert.equal(r.code, 2, JSON.stringify(argv));
+    assert.equal(r.stdout, "");
+  }
+});
+
+test("生成物 dist/init.mjs: project-id を子プロセスで呼べる", () => {
+  const d = dir();
+  writeFileSync(join(d, ".isac.yaml"), "project_id: 'demo'\n");
+  const env = { PATH: process.env.PATH, HOME: d, LANG: "C.UTF-8" };
+  const r = spawnSync(process.execPath, [INIT, "project-id", "--root", d], { encoding: "utf8", env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "demo\n");
+});

@@ -1,12 +1,18 @@
 // isac init の Node 側の入口（packages/dist/init.mjs）。
 //   node packages/dist/init.mjs agents-md --root <dir> [--dry-run] [--remove]
+//   node packages/dist/init.mjs project-id --root <dir>
 // 触るのは <root>/AGENTS.md だけ（子のディレクトリの AGENTS.md は見ない）。
 // 標準出力の 1 行目は `<create|append|update|unchanged|removed|absent> <path>`。unchanged・absent 以外は続けて差分を出す。
 // 断るときは標準エラーに `<理由> <path>` と説明を出して終了 1。引数の誤り・生成物とソースの不一致は終了 2。
+// project-id は <root>/.isac.yaml だけを読み（親は探さない）、ID を標準出力に出す。ファイルが無ければ空で終了 0、
+// project_id の行が無ければ `missing-project-id <path>` で終了 1、値が不正・行末コメント付き・通常のファイルでない・
+// 読めないときは `CONFIG <path>` で終了 2（読み方は Phase 1 の resolveConfig と同じ parseProjectId）。
 import { chmodSync, closeSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeBuildHash } from "../../cli/src/buildhash";
+import { IsacError } from "../../client/src/errors";
+import { parseProjectId } from "../../runtime/src/config";
 import { planAgentsMd, removeBlock } from "./agentsmd";
 import { renderBlock } from "./render";
 
@@ -41,6 +47,73 @@ const REASON_TEXT: Record<string, string> = {
 function refuse(io: InitIo, reason: string, path: string): number {
   io.stderr(`${reason} ${path}\n${REASON_TEXT[reason] ?? ""}\n`);
   return 1;
+}
+
+/** --root <dir> だけを受ける（project-id）。 */
+function parseRootOnly(argv: string[]): string {
+  let root: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--root") {
+      if (root !== null) throw new UsageError("--root が重なっています");
+      if (i + 1 >= argv.length || argv[i + 1] === "") throw new UsageError("--root の値がありません");
+      root = argv[++i];
+    } else {
+      throw new UsageError(`知らない引数です: ${a}`);
+    }
+  }
+  if (root === null) throw new UsageError("--root が必要です");
+  return root;
+}
+
+function rootDir(arg: string): string {
+  const root = resolve(arg);
+  try {
+    if (!statSync(root).isDirectory()) throw new Error();
+  } catch {
+    throw new UsageError(`--root がディレクトリではありません: ${root}`);
+  }
+  return root;
+}
+
+/**
+ * <root>/.isac.yaml の project_id を出す（親のディレクトリは探さない。isac init の対象は実行したディレクトリだけのため）。
+ * 「無い」（ENOENT）ときだけ空。リンク切れ・ディレクトリ・読めないファイルは resolveConfig と同じく CONFIG。
+ */
+function projectIdCmd(argRoot: string, io: InitIo): number {
+  const path = join(rootDir(argRoot), ".isac.yaml");
+  const config = (msg: string): number => {
+    io.stderr(`CONFIG ${path}\n${msg}\n`);
+    return 2;
+  };
+  try {
+    lstatSync(path);
+  } catch (e) {
+    if ((e as { code?: unknown }).code === "ENOENT") return 0;
+    return config(".isac.yaml を確かめられません");
+  }
+  let text: string;
+  try {
+    if (!statSync(path).isFile()) return config(".isac.yaml が通常のファイルではありません（リンク切れ・ディレクトリなど）");
+    text = readFileSync(path, "utf8");
+  } catch {
+    return config(".isac.yaml が通常のファイルではないか、読めません（リンク切れ・権限など）");
+  }
+  let id: string | null;
+  try {
+    id = parseProjectId(text);
+  } catch (e) {
+    if (e instanceof IsacError) {
+      return config(`.isac.yaml の project_id が不正です（${e.message}）。行末コメントは付けられません。直してから流し直してください`);
+    }
+    throw e;
+  }
+  if (id === null) {
+    io.stderr(`missing-project-id ${path}\n.isac.yaml に project_id の行がありません。project_id: <ID> を書いてから流し直してください\n`);
+    return 1;
+  }
+  io.stdout(`${id}\n`);
+  return 0;
 }
 
 type AgentsMdArgs = { root: string; dryRun: boolean; remove: boolean };
@@ -195,12 +268,7 @@ export function writeAtomic(path: string, text: string, mode: number | null, ops
 }
 
 function agentsMd(args: AgentsMdArgs, io: InitIo): number {
-  const root = resolve(args.root);
-  try {
-    if (!statSync(root).isDirectory()) throw new Error();
-  } catch {
-    throw new UsageError(`--root がディレクトリではありません: ${root}`);
-  }
+  const root = rootDir(args.root);
   const path = join(root, "AGENTS.md");
   const ex = readExisting(path);
   if (ex.kind === "refuse") return refuse(io, ex.reason, path);
@@ -258,7 +326,7 @@ export async function run(
   env: Record<string, string | undefined>,
   io: InitIo = processIo,
 ): Promise<number> {
-  void env; // 今は使わない（project-id などの後の副コマンドのため）
+  void env; // 今は使わない
   try {
     // 何かを読む・書く前に生成物を確かめる（古い生成物の古い区画を書かないため）
     const isacDir = io.isacDir ?? realIsacDir();
@@ -269,7 +337,8 @@ export async function run(
     }
     const [cmd, ...rest] = argv;
     if (cmd === "agents-md") return agentsMd(parseAgentsMdArgs(rest), io);
-    throw new UsageError("使い方: init.mjs agents-md --root <dir> [--dry-run] [--remove]");
+    if (cmd === "project-id") return projectIdCmd(parseRootOnly(rest), io);
+    throw new UsageError("使い方: init.mjs agents-md --root <dir> [--dry-run] [--remove] | init.mjs project-id --root <dir>");
   } catch (e) {
     if (e instanceof UsageError) {
       io.stderr(`${e.message}\n`);
