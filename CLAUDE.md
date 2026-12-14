@@ -169,7 +169,7 @@ isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh
 isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
 ```
 
-`isac memory` だけは、ホストの Node 24 以上と、`packages/` のビルドが要る（ほかのコマンドは Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
+`isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` とほかのコマンドは Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
 
 ```bash
 cd packages && npm ci && npm run build   # packages/dist/cli.mjs と init.mjs を作る（npm test で型検査とテスト）

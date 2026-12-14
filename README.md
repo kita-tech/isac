@@ -200,6 +200,7 @@ isac init --agent claude,codex      # Claude 向けの設定と、AGENTS.md の�
 ```
 
 - `--agent` を付けた init は、`claude` だけでも（`--dry-run` でも）Node 24 以上とビルド済みの `packages/dist/init.mjs` が要る（新しく作る `.isac.yaml` の ID を `isac memory` と同じ検査に通し、既存の `.isac.yaml` を同じ読み方で読むため）。Node が無い・古い、生成物が無い、生成物がソースと合わない（ISAC を更新した後にビルドしていない）ときは、何も書かずに終了 2。素の `isac init` は Node を要さない。
+- `--dry-run` は、Claude 向けに作るディレクトリ・張るリンク・消す ISAC の古いリンク（`~/.isac/` の中の、もう無い項目を指すリンク切れ）も出す。決め方は実行と同じで、ISAC の外を指す利用者のリンクは消さない。
 - 書く前に、Claude 向けに作るディレクトリ（`.claude` と `hooks`・`skills`・`agents`・`workflows`）と書くファイル（設定・`.isac.secrets.yaml.example` など）が使えるか（ディレクトリが通常のファイルになっていないか、書けるか）を確かめ、使えなければパスと理由を出して何も書かずに終了 1（`--dry-run` でも同じ）。
 - `.isac.yaml` が無ければ作り、あれば書き直さない。ID は実行したディレクトリの `.isac.yaml` の `project_id` を使う（親のディレクトリのものは使わない。`isac init <ID> --agent codex` で ID を渡したときは、`.isac.yaml` の ID と同じであること）。
 - `--agent codex` だけなら、`.claude/`・`~/.claude.json`・`~/.codex/` には触れない。
