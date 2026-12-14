@@ -32,8 +32,7 @@
 - 指示は、利用報告の印・Claude のスキル・Codex の Hook・会話ログ・MCP・Stop・権限の昇格を前提にしない。
 - `.isac.yaml` の `project_id` の行の解析は Phase 1 の `resolveConfig` と共通（`packages/runtime/src/config.ts`）。行末コメント付きは `CONFIG` で、明示の init も断る。読み方を広げるときは共通の処理と `config.test.ts` を一緒に変える（この計画では広げない）。
 - init の対象は実行したディレクトリだけ。親のディレクトリの `.isac.yaml` は探さず、その ID を新しいプロジェクトに引き継がない（親の探索は `isac memory` の `resolveConfig` に残す）。実行したディレクトリの `.isac.yaml` に `project_id` が無ければ、何も書かずに理由を出して終了 1。
-- 明示の経路（`--agent` あり）は、`--agent codex` を含むとき、または実行したディレクトリに `.isac.yaml` があるとき（`--agent claude` だけでも）、Node 24 以上とビルド済みの `packages/dist/init.mjs` が要る（ID を共通の解析で読むため）。足りなければ何も書かずに終了 2。素の `isac init` は Node を探さない。
-- `--agent codex` の経路は Node 24 以上とビルド済みの `packages/dist/init.mjs` が要る。足りなければ理由を出して終了 2（`cmd_memory` と同じ判定を共有する）。素の `isac init` は Node を探さない。
+- 明示の経路（`--agent` あり）は、`--agent` の値によらず（`--agent claude` だけでも、新規・既存・`--dry-run` のどれでも）Node 24 以上と、ソースと合うビルド済みの `packages/dist/init.mjs` が要る（既存の ID を共通の解析で読み、新しく作る ID を `init.mjs project-id --check` で `isac memory` と同じ検査に通すため）。Node が無い・古い、生成物が無い・古い（ハッシュが合わない）ときは、ファイルを変える前に理由を出して終了 2（`cmd_memory` と同じ判定 `require_node_runtime` を共有する）。素の `isac init` は Node を探さない（2026-12-14 に改めた。当初は `--agent claude` だけで `.isac.yaml` が無いときは Node を要さなかった。02-codex.md）。
 - 各タスクの終わりで `cd packages && npm test` と、そのタスクが触るテストの組が単独で通る。
 - テストは一時 HOME と `tests/_isolate.sh`、接続先は `ISAC_TEST_URL` かスタブ。本人の設定・普段使いの記憶・`~/.codex` に触れない。
 - Bash は `set -e`・`"${VAR}"`・`printf '%s\n' | jq`（`echo | jq` 禁止）。
@@ -120,7 +119,7 @@
 ### Task 3: `isac init` の経路を分ける
 
 **Files:**
-- Modify: `packages/runtime/src/config.ts`（`localProjectId` を export）・`packages/init/src/main.ts`（`project-id` の下位コマンド）
+- Modify: `packages/runtime/src/config.ts`（`parseProjectId` を export）・`packages/init/src/main.ts`（`project-id` の下位コマンド）
 - Modify: `bin/isac`（`cmd_init` の引数の解析、Node の確認を `require_node_runtime` に切り出して `cmd_memory` と共有、`setup_claude_directory` と設定のマージに dry-run の表示、`isac help` の init の行）
 - Test: `packages/test/config.test.ts`（足す）・`tests/test_cli.sh`（テスト 24）
 
@@ -137,19 +136,27 @@
   - 24.2 2 回目 → 区画が 1 つ、`AGENTS.md` のバイト列が同じ。
   - 24.3 先に `isac init --yes` を済ませたプロジェクトで `--agent codex` → `.claude/` の下と `.isac.yaml` のバイト列が前後で同じ（`find .claude -type f -exec sha256sum {} +` の比較）。
   - 24.4 `--agent claude,codex` → 両方ができる。続けて `--agent codex` だけ → `.claude/` は同じ。続けて `--agent claude` だけ → `AGENTS.md` は同じ。
-  - 24.5 `--dry-run` を `--agent codex`・`--agent claude`・`--agent claude,codex` で → どれもファイルが 1 つも増えず変わらない（プロジェクトと HOME の `find -newer` が空）、スタブが 1 回も呼ばれない、標準出力に対象のパスが出る（`codex` は区画の差分、`claude` は `.isac.yaml`・`.claude/` の作る・変えるパス）。
+  - 24.5 `--dry-run` を `--agent codex`・`--agent claude`・`--agent claude,codex` で → どれもファイルが 1 つも増えず変わらない（プロジェクトと HOME の `find -newer` が空）、スタブが 1 回も呼ばれない、標準出力に対象のパスが出る（`codex` は区画の差分、`claude` は `.isac.yaml`・`.claude/` の作る・変えるパス・作るディレクトリ・消す ISAC の古いリンク。24.23）。
   - 24.6 `.isac.yaml` が `# team setting\nproject_id: "demo"\nteam_id: t\n` で `isac init demo --agent codex --yes` → 通り、`.isac.yaml` のバイト列が同じ。`isac init other --agent codex --yes` → 終了 1、何も書かない。
   - 24.7 `.isac.yaml` が `project_id: demo # c` で `--agent codex --yes` → 終了 1、理由に `CONFIG` の旨、何も書かない（init に通って `isac memory` が失敗する状態を作らない）。
   - 24.8 24.6 と同じ `.isac.yaml` で `isac init --agent claude --yes` → `.isac.yaml` のバイト列が同じ（素の `isac init --yes` は今どおり書き直す。その挙動もテスト 12.5 のまま）。
   - 24.9 断る引数（どれも終了 1、何も書かない）: `--agent gemini`、`--agent codex,codex`、`--agent codex --agent claude`、`--agent ""`、`--dry-run` だけ（`--agent` なし）、`--agent codex --force`。
-  - 24.10 Node 24 未満のスタブ（テスト 23.3 の `fake_node`）で `--agent codex` → 終了 2、何も書かない。素の `isac init --yes` は Node が無くても通る。
+  - 24.10 Node 24 未満のスタブ（テスト 23.3 の `fake_node`）・`init.mjs` が無いときに `--agent codex` → 終了 2、何も書かない。素の `isac init --yes` は Node が無くても通る。
   - 24.11 `AGENTS.md` の区画を手で変えた後に `--agent claude,codex --yes` → 終了 1、理由に `hand-edited`、`AGENTS.md`・`.isac.yaml` が同じで `.claude/` ができない、スタブが呼ばれない。
+  - 24.12 `--agent codex` の出力に接続の設定の案内（Task 0 で決めた文）があり、権限の昇格を求める文が無い。
   - 24.13 親のディレクトリに `.isac.yaml`（`project_id: parent`）があり、子のディレクトリ（`.isac.yaml` なし）で `isac init child --agent codex --yes` → 子に `project_id: child` の `.isac.yaml` ができ、親の ID を使わない。引数なし・`--yes` なら子のディレクトリ名になる。親の `.isac.yaml` は同じ。
   - 24.14 実行したディレクトリの `.isac.yaml` が `team_id: t` だけ（`project_id` なし）で `--agent codex --yes`・`--agent claude --yes` → どちらも終了 1、理由に `project_id` の欠落、何も書かない。
-  - 24.15 Node 24 未満のスタブで、`.isac.yaml` がある所で `--agent claude --yes` → 終了 2、何も書かない。`.isac.yaml` が無い所で `--agent claude --yes` → Node なしで通る。素の `isac init --yes` は `.isac.yaml` があっても Node なしで通る。
-  - 24.12 `--agent codex` の出力に接続の設定の案内（Task 0 で決めた文）があり、権限の昇格を求める文が無い。
+  - 24.15 Node 24 未満のスタブで、`.isac.yaml` がある所で `--agent claude --yes` → 終了 2、何も書かない。素の `isac init --yes` は `.isac.yaml` があっても Node なしで通る（`.isac.yaml` が無い所の `--agent claude` は 24.21）。
+  - 24.16 `isac help` に `--agent` と `--dry-run` が出て、`--agent` に Node 24 以上が要ることが書いてある。
+  - 24.17 新しく作る ID も `isac memory` と同じ読み方（`init.mjs project-id --check`）で確かめる（bash の `[[:space:]]` に当たらない NBSP を断る）。
+  - 24.18 書き込みの途中で止まったら、済んだもの・残りを正しく出す（`AGENTS.md` で止まる・`.claude/` の作成を断った・Claude 側で止まる）。
+  - 24.19 `--yes` なしで標準入力が端末でないとき、理由を出して終了 1、何も書かない。
+  - 24.20 `--agent claude` だけでも、新しく作る ID を `isac memory` と同じ読み方で確かめる（NBSP を含む ID を断る）。
+  - 24.21 Node 24 未満・`init.mjs` が無い・古い `init.mjs`（ハッシュが合わない）のとき、`--agent claude`（新規・既存）と `--agent codex --dry-run` のどれも終了 2、何も書かない、スタブを呼ばない。
+  - 24.22 Claude の手順が使うディレクトリが通常のファイル・書く設定のファイルがディレクトリ・`.claude` がファイルへのリンク → `--dry-run` も実行も、パスと理由を出して終了 1、何も書かない。素の `isac init` は事前の検査をしない。
+  - 24.23 `--dry-run` は、実行で消す ISAC の古いリンク（ISAC の項目が無くなったリンク切れ）と、作るディレクトリも出し、何も変えない。利用者のリンク（ISAC の外を指す。`isac-` で始まる名前も）は一覧に入れず、実行でも残す。実行で消えたリンク・できたディレクトリが `--dry-run` の一覧と同じ。
 - [ ] **Step 3:** `bash tests/run_all_tests.sh --cli-only` → テスト 24 が落ちる。
-- [ ] **Step 4:** 実装する。`cmd_init` の先頭で引数をすべて検査し、`--agent` が無ければ今の処理をそのまま流す。`--agent` があれば: `codex` を含むか実行したディレクトリに `.isac.yaml` があれば `require_node_runtime` → `init.mjs project-id --root "$(pwd)"` で既存の ID を読む（`project_id` が無ければ中断、引数と違えば中断。親は探さない）→ ID が無ければ引数か `basename "$(pwd)"` を `validate_project_id` に通す → 事前の検査（`codex` があれば `init.mjs agents-md --dry-run`、`claude` があれば書き込み先が書けるか）をすべて済ませる → `--dry-run` ならここで終わる → `.isac.yaml` が無ければ作る → `claude` があれば今の Claude の処理（`.isac.yaml` を書く部分を除く）→ `codex` があれば `init.mjs agents-md` → 接続の案内を出す。途中で失敗したら、変えたパスと残りを出す。
+- [ ] **Step 4:** 実装する。`cmd_init` の先頭で引数をすべて検査し、`--agent` が無ければ今の処理をそのまま流す。`--agent` があれば: 値によらず `require_node_runtime`（Node 24 以上と、ハッシュの合う `init.mjs`。足りなければ終了 2）→ 実行したディレクトリに `.isac.yaml` があれば `init.mjs project-id --root "$(pwd)"` で既存の ID を読む（`project_id` が無ければ中断、引数と違えば中断。親は探さない）→ ID が無ければ引数か `basename "$(pwd)"` を `validate_project_id` と `init.mjs project-id --check` に通す → 事前の検査（`codex` があれば `init.mjs agents-md --dry-run`、`claude` があれば書き込み先が書けるか）をすべて済ませる → `--dry-run` ならここで終わる（リンクの足す・消すとディレクトリの作成は、実行と同じ `isac_link_plan`・`ISAC_CLAUDE_DIRS` で決めて出す） → `.isac.yaml` が無ければ作る → `claude` があれば今の Claude の処理（`.isac.yaml` を書く部分を除く）→ `codex` があれば `init.mjs agents-md` → 接続の案内を出す。途中で失敗したら、変えたパスと残りを出す。
 - [ ] **Step 5:** `npm test` と `--cli-only` が通る（テスト 12 系も含めて）。
 - [ ] **Step 6:** コミット `実装: isac init --agent codex|claude|claude,codex と --dry-run（.isac.yaml を保つ）`
 

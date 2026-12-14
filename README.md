@@ -61,7 +61,7 @@ cd ~/isac/memory-service
 docker compose up -d
 ```
 
-> **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない。ホストの Node 24 以上が要るのは `isac memory` だけ）。ISAC を更新（`git pull`）した後は、
+> **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない。ホストの Node 24 以上が要るのは `isac memory` と `isac init --agent` だけ）。ISAC を更新（`git pull`）した後は、
 > **先に `isac update`**（フックを新しくする。古いフックのままだと、新しいコンテナで自動バックアップが取れない）、次に
 > `docker compose up -d --build` でイメージを作り直す。データ（Docker ボリューム `isac-memory-data`）はそのまま引き継がれ、
 > Python 版だった頃のデータベースも、初回の起動時に自動で移行して開く。
@@ -95,6 +95,7 @@ claude
 | `isac init` | プロジェクト初期化。既存プロジェクトで再実行すると、足りないリンクの追加と、許可設定・フック登録のマージだけを行う（非破壊） | 新しいプロジェクトを始めるとき／ISAC に新しいスキル等が増えたとき |
 | `isac init --yes` | 確認なしで初期化（CI/CD向け） | 自動化スクリプトで使う |
 | `isac init --force` | `settings.json` を作り直して再初期化（既存は `settings.json.isac-bak` に退避）。別の場所を指すリンクも張り替える | 設定をリセットしたいとき |
+| `isac init --agent claude\|codex\|claude,codex` | 対象を選んで初期化。`codex` はプロジェクトの `AGENTS.md` に ISAC の区画を入れる（Claude の設定は触らない）。既存の `.isac.yaml` は書き直さない。`--dry-run` で何も書かずに差分だけ見られる（下の「Codex で使う」） | Codex でも同じ記憶を使いたいとき |
 | `isac status` | 現在のプロジェクト情報・Memory Service接続状況・バージョン情報を表示 | 状態確認したいとき |
 | `isac status --no-cache` | リモート更新チェックのキャッシュを無視して最新取得 | 更新直後に最新状態を確認したいとき |
 | `isac projects` | 登録済みの全プロジェクト一覧を表示 | どんなプロジェクトがあるか確認 |
@@ -178,6 +179,81 @@ printf '%s\n' '{"v":1,"op":"save","input":{"type":"knowledge","content":"…","h
 終了値は 0（成功）、2（入力・設定の誤り・未提供の操作）、3（認証・権限・見つからない）、4（つながらない・回数制限。やり直してよい）、5（そのほかの失敗。
 保存の結果が分からない `WRITE_UNKNOWN` は、検索で確かめるまで送り直さない）。`--agent` は記録用（既定 `cli`）。要求と応答の形は
 [docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md](docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md)。
+
+### Codex で使う（isac init --agent codex）
+
+Codex でも、Claude Code と同じプロジェクトの記憶を引いて、知見を保存できる。Codex は `AGENTS.md` を読むので、そこに ISAC の指示（`isac memory --json --agent codex` の使い方）を入れる。
+Claude のスキルが保存した記憶を Codex が読み、Codex が保存した記憶を Claude のスキルが読める（同じ Memory Service・同じプロジェクト ID を使うため）。
+
+**準備**: Node 24 以上を入れ、ISAC のソースでビルドする（上の「isac memory」と同じ。`packages/dist/init.mjs` もここで作られる）。
+
+```bash
+cd ~/isac/packages && npm ci && npm run build
+```
+
+**使い方**: Codex で使いたいプロジェクトのディレクトリで流す。
+
+```bash
+isac init --agent codex --dry-run   # 先に、書くパスと AGENTS.md の差分だけを見る（何も書かず、外部と通信しない）
+isac init --agent codex             # AGENTS.md に区画を入れる
+isac init --agent claude,codex      # Claude 向けの設定と、AGENTS.md の両方
+```
+
+- `--agent` を付けた init は、`claude` だけでも（`--dry-run` でも）Node 24 以上とビルド済みの `packages/dist/init.mjs` が要る（新しく作る `.isac.yaml` の ID を `isac memory` と同じ検査に通し、既存の `.isac.yaml` を同じ読み方で読むため）。Node が無い・古い、生成物が無い、生成物がソースと合わない（ISAC を更新した後にビルドしていない）ときは、何も書かずに終了 2。素の `isac init` は Node を要さない。
+- `--dry-run` は、Claude 向けに作るディレクトリ・張るリンク・消す ISAC の古いリンク（`~/.isac/` の中の、もう無い項目を指すリンク切れ）も出す。決め方は実行と同じで、ISAC の外を指す利用者のリンクは消さない。
+- 書く前に、Claude 向けに作るディレクトリ（`.claude` と `hooks`・`skills`・`agents`・`workflows`）と書くファイル（設定・`.isac.secrets.yaml.example` など）が使えるか（ディレクトリが通常のファイルになっていないか、書けるか）を確かめ、使えなければパスと理由を出して何も書かずに終了 1（`--dry-run` でも同じ）。
+- `.isac.yaml` が無ければ作り、あれば書き直さない。ID は実行したディレクトリの `.isac.yaml` の `project_id` を使う（親のディレクトリのものは使わない。`isac init <ID> --agent codex` で ID を渡したときは、`.isac.yaml` の ID と同じであること）。
+- `--agent codex` だけなら、`.claude/`・`~/.claude.json`・`~/.codex/` には触れない。
+- 管理するのは `AGENTS.md` の行頭の `<!-- isac:memory:start v1 -->` から `<!-- isac:memory:end -->` までだけ。区画の外は 1 バイトも変えない。2 回目以降は差分が出ないか、区画だけが更新される。
+- 次のときは、何も書かずに理由を出して終了する: 片側だけの印・区画が 2 つ以上・区画が手で編集されている・`AGENTS.md` がシンボリックリンクやハードリンク。子ディレクトリの `AGENTS.md`（例 `web/AGENTS.md`）には触れない。
+- 区画に入れる指示は、場面（7 つ）と分類の一覧、保存の例を含む。接続先の URL・鍵・ユーザー固有のパスは入れない。
+
+**戻し方**: 区画が手で編集されていなければ、区画と、追記で足した区切りだけを取り除く。区画の後ろに何も足されていなければ、元のバイト列に戻る（元が無かったファイルは消える）。
+
+```bash
+node ~/isac/packages/dist/init.mjs agents-md --root . --remove
+```
+
+`init.mjs` は、生成物とソースのハッシュが合わないと終了 2 になる（ISAC を更新した後など）。そのときは `~/isac/packages` で `npm run build` を流し直す。
+
+**Codex から Memory Service への接続**: `isac init` は `~/.codex/config.toml` を書き換えない。Codex の sandbox からは Memory Service に届かないことがあるので、接続の設定は各自で行う。
+届かないとき、`isac memory` は `UNAVAILABLE` を返し、Codex は記憶を使わずに作業を続ける（`AGENTS.md` の区画にそう書いてある）。
+
+**ファイルシステム全体の読み取り（`":root" = "read"`）と、接続先を限らないネットワークを組み合わせた権限は使わない。** API キーのある `~/.isac/config.yaml` を含め、手元のどのファイルでも読めて、どこへでも送れる設定になるため。
+次のように、読むファイルと接続先を絞った名前付きの権限プロファイルを使う（2026-12-14 の実機の試験で、Codex の対話セッションから記憶の検索・全文取得・保存を確かめた構成。TOML の書き方は、同じ日に `codex sandbox` で確かめた。記録は `docs/superpowers/specs/2026-12-14-agent-runtime/verification-p02.md` の §3.1）。
+
+```toml
+# ~/.codex/config.toml（プロファイルの名前は自由。ここでは isac）
+default_permissions = "isac"   # 対話の codex でこのプロファイルを使う（実機の試験は起動時の -c 指定で確かめた。codex sandbox では -P isac）
+
+[features]
+network_proxy = true           # これが無いと、下の domains の制限が効かない
+
+[permissions.isac.filesystem]
+":minimal" = "read"
+"<Node のインストール先>" = "read"                     # 例: nvm なら ~/.nvm/versions/node/<版>
+"<プロジェクトのディレクトリ>" = "read"                 # Codex にファイルを書かせるなら "write"
+"~/.isac/config.yaml" = "read"
+"<ISAC のソース>/bin" = "read"
+"<ISAC のソース>/packages" = "read"
+"<ISAC のソース>/templates/agents" = "read"
+"<ISAC のソース>/memory-service/src/core" = "read"
+"<ISAC のソース>/.claude/hooks/sensitive-filter.sh" = "read"
+"<ISAC のソース>/docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json" = "read"
+
+[permissions.isac.network]
+enabled = true
+
+[permissions.isac.network.domains]
+"<Memory Service のホスト名>" = "allow"    # 許可するのはこの 1 件だけ
+```
+
+- Codex のシェルの `PATH` に、`<ISAC のソース>/bin` と Node の `bin` を入れる。`NODE_USE_ENV_PROXY=1`（Node がプロキシを通って接続する）も要る（`codex sandbox` では Codex が自分で付けていた）。
+- 注意: このプロファイルでも、許可した `~/.isac/config.yaml`（API キーを含む）は Codex から読める。鍵を Codex から隠す設定ではない。
+- 確かめたのは Codex CLI 0.177.4・Linux だけ。`codex sandbox` では、許可したホストの `/health` が 200、許可していないホストは届かない（プロキシが 403 を返すか、接続できない）こと、`features.network_proxy` を外すと許可していないホストにも届くこと、許可していないファイルが読めないこと、`~` が展開されることを確かめた。
+- ⚠️ 未検証: これより少ない許可で足りるか、macOS・Windows、Codex のほかの版。
+- 従来の設定（`-c sandbox_workspace_write.network_access=true`）だけでは、`codex sandbox` では届かなかった。経緯は [docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md](docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「Codex の実行環境と接続」。
+- 接続できないときは、記憶を使わずに作業を続ける。保存できなかったときは、その旨が伝わる。保存の結果が分からない（`WRITE_UNKNOWN`）ときは、find・read で確かめるまで送り直さない。
 
 ### 使用例
 

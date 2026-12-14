@@ -133,8 +133,26 @@ bash tests/test_web.sh
 `isac-memory-url` と同じに読む（`isac-memory-url` の出した URL で偽の Memory Service を立て、`isac memory` の要求がちょうどそこに 1 回だけ届くことで比べる。パスは要求行のままを記録する。
 Python 3.12 以降の `http.server` は先頭の `//` を 1 つにまとめるため）、`isac help` に `memory` が出る、を確かめる。
 
+テスト24は、`isac init --agent codex|claude|claude,codex` と `--dry-run`（Phase 2）を確かめる。`claude`・`npx`・`curl` はスタブにして呼ばれたかを記録し、一時 HOME で流す。
+Codex だけのときに `.claude/`・`~/.claude.json`・`~/.codex` を作らない、2 回目で区画が 1 つのまま差分が 0、素の `isac init` を済ませたプロジェクトの `.claude/` と `.isac.yaml` が変わらない、
+`--dry-run` が何も書かず外部のスタブを呼ばない、既存の `.isac.yaml` を書き直さない・違う ID や行末コメント付きの ID を断る、`init.mjs` が無い・Node が古いときは何も書かずに終了 2、
+複合指定で `AGENTS.md` の事前検査だけが失敗しても Claude 側も何も変えずに終了 1、接続の案内が README の「Codex で使う」を指し、`:root` などの権限の設定を書かず、権限の昇格を求めない、を見る（`init.mjs` を一時的に退避するときは `trap` で必ず戻す）。
+続く 24.13〜24.18 は、親のディレクトリの `.isac.yaml` の ID を引き継がない、`project_id` が無い `.isac.yaml` は終了 1、Node 24 未満では `.isac.yaml` がある所の `--agent claude` も終了 2（素の `isac init` は Node なしで通る。`.isac.yaml` が無い所の `--agent claude` も Node が要ることは 24.21）、NBSP などの空白の類を含む ID を断る、書き込みの途中で止まったときに済んだものと残りを正しく出す、`isac help` に `--agent`・`--dry-run` が出る、を見る。24.19 は `--yes` なしで標準入力が端末でないとき、理由を出して終了 1・何も書かないことを見る。
+24.20 は `--agent claude` だけでも NBSP を含む新しい ID を断る（終了 1・何も書かない・スタブを呼ばない）。24.21 は、Node 24 未満・`init.mjs` が無い・古い `init.mjs`（埋めたハッシュを書き換える）それぞれで、`--agent claude` の新規・既存と `--agent codex --dry-run` が終了 2・何も書かない・`claude`・`npx`・`curl` を呼ばないことを見る（`init.mjs` は `trap` で必ず戻す）。
+24.22 は、`.claude`・`.claude/hooks` が通常のファイル、`.claude/settings.json` がディレクトリ、`.claude` が通常のファイルへのリンクのとき、`--agent claude`・`claude,codex`（`--dry-run` と実行の両方）がパスと理由を出して終了 1・何も書かないこと、素の `isac init` は今までどおり事前の検査をしないことを見る。
+24.23 は、`--dry-run` が実行で消す ISAC の古いリンク（`~/.isac/` の中の無くなった項目を指すリンク切れ）と作るディレクトリを出して何も変えないこと、利用者のリンク（ISAC の外を指す。リンク切れ・`isac-` で始まる名前・ISAC の項目と同名のものも）を一覧に入れず実行でも残すこと、実行で消えたリンクとできたディレクトリが `--dry-run` の一覧と同じことを見る。
+24.18 の Claude 側の途中で止まる場合は、設定を作る `jq` を失敗させるスタブで起こす（`.claude` を通常のファイルにすると、24.22 の事前の検査で止まるため）。
+
 - テストに `$HOME` を使う処理を足すときは、一時 HOME を前提に書くこと（実 HOME が必要なら `REAL_HOME` を使い、書き込まない）
 - 一時 HOME には `~/.gitconfig` が無いため、git の作者情報は `GIT_AUTHOR_*` / `GIT_COMMITTER_*` で与えている
+
+### Claude のスキルと Codex の CLI の往復のテスト (`test_agent_roundtrip.py`)
+
+認証ありのテスト用サービス（8201。`REQUIRE_AUTH=true`）に向けて流す pytest。接続設定は一時 HOME に置き、本人の設定・普段使いの記憶には触れない。
+`isac memory --json --agent codex`（Codex 側の使い方）と、Claude のスキルが使う保存の形で、知見 A（Claude 側で保存）を Codex 側が find → read で同じ ID・本文・revision として読めること、
+知見 B（Codex 側で保存）を Claude 側が読めること、別のプロジェクトや権限のない利用者には読めないことを確かめる。`packages/dist/cli.mjs`（ビルド済み）と Node 24 以上が要る。
+`--pytest-only` は、先に `packages/` をビルドしてから流す（`tests/run_all_tests.sh` の `ensure_packages_built`）ので、このオプション単独でも通る。
+実機の Codex での確認（`AGENTS.md` の自動読み込みなど）は、このテストの外（[02-codex.md](../docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「完了判定」）。
 
 ### 統合テスト (`test_integration.sh`)
 
@@ -401,7 +419,7 @@ bash tests/run_all_tests.sh --help
 # 利用可能なオプション
 --quick        # Hook + 統合テスト + Todoテストのみ（pytest不要）
 --api-only     # APIテスト・権限テストと、単体・Cloudflare 版・管理画面のテスト（Hook・統合・Todo・CLI・Workflow 以外）
---pytest-only  # APIテストと権限テスト（pytest）のみ。単体・Cloudflare 版・管理画面は流さない（CI でジョブを分けるのに使う）
+--pytest-only  # APIテストと権限テスト（pytest。`test_agent_roundtrip.py` を含む。先に `packages/` をビルドする）のみ。単体・Cloudflare 版・管理画面は流さない（CI でジョブを分けるのに使う）
 --hooks-only   # Hookテストのみ
 --integration  # 統合テストのみ
 --todo-only    # Todoテストのみ

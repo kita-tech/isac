@@ -1,4 +1,4 @@
-// dist/cli.mjs を作る。ソースとロックファイルのハッシュを __ISAC_BUILD_HASH__ に埋める
+// dist/cli.mjs と dist/init.mjs を作る。ソースとロックファイルのハッシュを __ISAC_BUILD_HASH__ に埋める
 // （計算は cli/src/buildhash.ts の 1 か所。CLI が起動時に同じ関数で確かめる）。
 import { build } from "esbuild";
 import { dirname, resolve } from "node:path";
@@ -29,5 +29,17 @@ await build({
   format: "esm",
   outfile: resolve(pkgDir, "dist/cli.mjs"),
   define: { __ISAC_BUILD_HASH__: JSON.stringify(hash) },
+  logLevel: "warning",
+});
+
+// isac init の Node 側（AGENTS.md の区画）。雛形の Markdown を文字列として取り込む
+await build({
+  entryPoints: [resolve(pkgDir, "init/src/main.ts")],
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  outfile: resolve(pkgDir, "dist/init.mjs"),
+  define: { __ISAC_BUILD_HASH__: JSON.stringify(hash) },
+  loader: { ".md": "text" },
   logLevel: "warning",
 });

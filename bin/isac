@@ -28,7 +28,7 @@ show_help() {
     echo -e "${YELLOW}Commands:${NC}"
     echo "  install       グローバルインストール (~/.isac/)"
     echo "  update        グローバル設定を最新に更新"
-    echo "  init          現在のディレクトリでプロジェクト初期化"
+    echo "  init          現在のディレクトリでプロジェクト初期化（--agent claude|codex|claude,codex で対象を選ぶ）"
     echo "  status        現在のプロジェクト状態とバージョン情報を表示"
     echo "  projects      登録済みプロジェクト一覧"
     echo "  backup        Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧）"
@@ -39,7 +39,9 @@ show_help() {
     echo ""
     echo -e "${YELLOW}Init Options:${NC}"
     echo "  -y, --yes     確認プロンプトをスキップ（すべてYesで回答）"
-    echo "  -f, --force   既存ファイルを強制上書き"
+    echo "  -f, --force   既存ファイルを強制上書き（--agent とは一緒に使えない）"
+    echo "  --agent LIST  対象を選ぶ（claude・codex・claude,codex）。既存の .isac.yaml は書き直さない。claude だけでも Node 24 以上と packages のビルドが要る"
+    echo "  --dry-run     --agent と一緒に、作る・変えるパス（ディレクトリ・リンク・消す ISAC の古いリンクを含む）と AGENTS.md の差分だけを出す（何も書かない）"
     echo ""
     echo -e "${YELLOW}Status Options:${NC}"
     echo "  --no-cache    キャッシュを使わずリモートを確認"
@@ -53,6 +55,7 @@ show_help() {
     echo "  isac init my-project      # プロジェクト名を指定して初期化"
     echo "  isac init --yes           # 確認なしで初期化（CI/CD向け）"
     echo "  isac init --force         # 既存設定を上書きして再初期化"
+    echo "  isac init --agent codex   # Codex 向けに AGENTS.md へ ISAC の区画を入れる（Claude の設定は触らない）"
     echo "  isac status               # 状態確認（キャッシュ使用）"
     echo "  isac web local            # 管理画面を手元で起動（手元の Docker 版につなぐ）"
     echo "  isac status --no-cache    # 最新情報を取得"
@@ -383,8 +386,12 @@ cmd_init() {
     local project_id=""
     local flag_yes=false
     local flag_force=false
+    local flag_dry_run=false
+    local agent_given=false
+    local agent_list=""
+    local positional_count=0
 
-    # オプション解析
+    # オプション解析（何かを書く前に、引数をすべて確かめる）
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --yes|-y)
@@ -395,16 +402,53 @@ cmd_init() {
                 flag_force=true
                 shift
                 ;;
+            --dry-run)
+                flag_dry_run=true
+                shift
+                ;;
+            --agent|--agent=*)
+                if [ "${agent_given}" = true ]; then
+                    init_usage_error "--agent は 1 回だけ指定してください（複数は --agent claude,codex の形）"
+                fi
+                agent_given=true
+                if [ "$1" = "--agent" ]; then
+                    if [ $# -lt 2 ]; then
+                        init_usage_error "--agent の値がありません（claude・codex・claude,codex）"
+                    fi
+                    agent_list="$2"
+                    shift 2
+                else
+                    agent_list="${1#--agent=}"
+                    shift
+                fi
+                ;;
             -*)
                 echo -e "${RED}Unknown option: $1${NC}"
                 exit 1
                 ;;
             *)
                 project_id="$1"
+                positional_count=$((positional_count + 1))
                 shift
                 ;;
         esac
     done
+
+    # --agent なし: 今の isac init のまま（Node を探さない）
+    if [ "${agent_given}" = false ]; then
+        if [ "${flag_dry_run}" = true ]; then
+            init_usage_error "--dry-run は --agent と一緒に使ってください（例: isac init --agent codex --dry-run）"
+        fi
+    else
+        if [ "${flag_force}" = true ]; then
+            init_usage_error "--force は --agent と一緒に使えません（--agent の経路は既存の .isac.yaml を書き直しません）"
+        fi
+        if [ "${positional_count}" -gt 1 ]; then
+            init_usage_error "プロジェクト ID は 1 つだけ指定してください"
+        fi
+        cmd_init_agent "${project_id}" "${agent_list}" "${flag_yes}" "${flag_dry_run}"
+        return
+    fi
 
     echo -e "${BLUE}=== ISAC Project Init ===${NC}"
     echo ""
@@ -446,15 +490,21 @@ cmd_init() {
         fi
     fi
 
-    cat > ".isac.yaml" << EOF
-# ISAC Project Configuration
-project_id: ${project_id}
-
-# Team ID (optional, for team knowledge sharing)
-# team_id: my-team
-EOF
+    write_isac_yaml "${project_id}"
 
     echo -e "${GREEN}✓ Created .isac.yaml${NC}"
+
+    init_claude_steps "${project_id}" "${flag_yes}" "${flag_force}"
+}
+
+# .isac.yaml を書いた後の、今の isac init の残り（.isac.secrets.yaml.example・secrets を git から外す・.claude/・
+# MCP の登録・Superpowers の確認・Memory Service への接続確認・案内）。素の isac init と isac init --agent claude が
+# 同じものを呼ぶ（--agent claude の作るファイルを素の isac init と同じにするため）。
+# 引数: project_id flag_yes flag_force
+init_claude_steps() {
+    local project_id="$1"
+    local flag_yes="$2"
+    local flag_force="$3"
 
     # ========================================
     # .isac.secrets.yaml.example の生成
@@ -477,6 +527,7 @@ EOF
 # CONTEXT7_API_KEY: YOUR_CONTEXT7_API_KEY_HERE
 SECRETS_EOF
         echo -e "${GREEN}✓ Created .isac.secrets.yaml.example${NC}"
+        init_agent_done ".isac.secrets.yaml.example"
     fi
 
     # ========================================
@@ -485,10 +536,8 @@ SECRETS_EOF
     # .gitignore が git で管理されている（チームで共有）なら、チームのファイルは変えず、本人の手元だけに効く
     # .git/info/exclude に書く（isac init のたびに共有のファイルが未コミットの変更として残らないように）。
     # .gitignore が無い git のリポジトリでも、.isac.secrets.yaml を git から外す
-    local secrets_exclude=""
-    if git ls-files --error-unmatch .gitignore > /dev/null 2>&1 || { [ ! -f ".gitignore" ] && git rev-parse --git-dir > /dev/null 2>&1; }; then
-        secrets_exclude=$(git rev-parse --git-path info/exclude 2>/dev/null || true)
-    fi
+    local secrets_exclude
+    secrets_exclude=$(isac_secrets_exclude_path)
     if git check-ignore -q .isac.secrets.yaml 2>/dev/null; then
         :   # すでに git から外れている
     elif [ -n "${secrets_exclude}" ]; then
@@ -536,6 +585,7 @@ SECRETS_EOF
 
     if [ "${create_claude_dir}" = true ]; then
         setup_claude_directory "${flag_force}"
+        init_agent_done ".claude/"
         # .isac.secrets.yaml が存在する場合は force=true で MCP サーバーを再登録
         if [ -f ".isac.secrets.yaml" ]; then
             setup_mcp_servers true
@@ -545,6 +595,7 @@ SECRETS_EOF
         check_superpowers
     elif [ "${resync_claude_dir}" = true ]; then
         setup_claude_directory false
+        init_agent_done ".claude/"
         check_superpowers
     fi
 
@@ -601,6 +652,439 @@ SECRETS_EOF
     echo ""
     echo -e "${GREEN}✅ Project initialized!${NC}"
     echo "Run 'claude' to start developing with ISAC."
+}
+
+# .isac.yaml を書く（素の isac init と、--agent の経路で .isac.yaml が無いとき）
+write_isac_yaml() {
+    cat > ".isac.yaml" << EOF
+# ISAC Project Configuration
+project_id: ${1}
+
+# Team ID (optional, for team knowledge sharing)
+# team_id: my-team
+EOF
+}
+
+# .isac.secrets.yaml を git から外すときに書く .git/info/exclude のパス（.gitignore に書くときは空）。
+# .gitignore が git で管理されている（チームで共有）か、.gitignore が無い git のリポジトリなら、本人の手元だけに効く exclude に書く
+isac_secrets_exclude_path() {
+    if git ls-files --error-unmatch .gitignore > /dev/null 2>&1 || { [ ! -f ".gitignore" ] && git rev-parse --git-dir > /dev/null 2>&1; }; then
+        git rev-parse --git-path info/exclude 2>/dev/null || true
+    fi
+}
+
+# isac init の引数の誤り。何も書かずに理由を標準エラーに出して終了 1
+init_usage_error() {
+    printf '%s\n' "Error: ${1}" >&2
+    exit 1
+}
+
+# isac init --agent の経路で、init.mjs の結果を受ける。標準エラーの理由はそのまま出す。
+# init.mjs の終了 2 は、生成物がソースと合わない・引数の誤り（終了 2）と、.isac.yaml の CONFIG（終了 1 にする。
+# 利用者が直す設定の誤りで、明示の init は書かずに断るだけのため）を標準エラーの 1 行目で分ける
+init_mjs_fail() {
+    local rc="$1" errfile="$2"
+    cat "${errfile}" >&2
+    if [ "${rc}" -eq 2 ] && head -n 1 "${errfile}" | grep -q '^CONFIG '; then
+        exit 1
+    fi
+    exit "${rc}"
+}
+
+# --agent の経路の事前の検査で、使えないパスを見つけたとき。理由とパスを標準エラーに出して終了 1（何も書かない）
+init_precheck_fail() {
+    printf '%s\n' "Error: ${2}: ${1}（isac init は何も書いていません）" >&2
+    exit 1
+}
+
+# パスの一番近くにある既存の祖先（パス自身は含めない）が、書けるディレクトリかを確かめる（無いディレクトリを作れるか）
+init_precheck_ancestor() {
+    local p="$1" a
+    a=$(dirname "${p}")
+    while [ ! -e "${a}" ] && [ ! -L "${a}" ]; do
+        a=$(dirname "${a}")
+    done
+    if [ -L "${a}" ] && [ ! -e "${a}" ]; then
+        init_precheck_fail "${a}" "リンク切れのため ${p} を作れません"
+    fi
+    if [ ! -d "${a}" ]; then
+        init_precheck_fail "${a}" "ディレクトリではないため ${p} を作れません"
+    fi
+    if [ ! -w "${a}" ] || [ ! -x "${a}" ]; then
+        init_precheck_fail "${a}" "書けないため ${p} を作れません"
+    fi
+}
+
+# 使うディレクトリ: 無くて作れる（祖先が書けるディレクトリ）か、本物のディレクトリ（ディレクトリへのリンクを含む）で書けること
+init_precheck_dir() {
+    local p="$1"
+    if [ -L "${p}" ] && [ ! -e "${p}" ]; then
+        init_precheck_fail "${p}" "リンク切れです（ディレクトリが要ります）"
+    elif [ -e "${p}" ]; then
+        if [ ! -d "${p}" ]; then
+            init_precheck_fail "${p}" "ディレクトリではありません（通常のファイルなど）"
+        fi
+        if [ ! -w "${p}" ] || [ ! -x "${p}" ]; then
+            init_precheck_fail "${p}" "書けません"
+        fi
+    else
+        init_precheck_ancestor "${p}"
+    fi
+}
+
+# 書くファイル: 無くて作れるか、通常のファイル（通常のファイルへのリンクを含む）で書けること
+init_precheck_file() {
+    local p="$1"
+    if [ -L "${p}" ] && [ ! -e "${p}" ]; then
+        init_precheck_fail "${p}" "リンク切れです（通常のファイルが要ります）"
+    elif [ -e "${p}" ]; then
+        if [ ! -f "${p}" ]; then
+            init_precheck_fail "${p}" "通常のファイルではありません（ディレクトリなど）"
+        fi
+        if [ ! -w "${p}" ]; then
+            init_precheck_fail "${p}" "書けません"
+        fi
+    else
+        init_precheck_ancestor "${p}"
+    fi
+}
+
+# --agent claude の事前の検査（--dry-run でも同じ）。init_claude_steps と setup_claude_directory が作る・書くパスのうち、
+# この実行で書くものの種類と書けるかを、書く前に確かめる（途中まで書いて止まらないように）。素の isac init は呼ばない
+init_claude_precheck() {
+    local d secrets_exclude target exclude
+    # .isac.secrets.yaml.example は、通常のファイルが無いときだけ書く
+    if [ ! -f ".isac.secrets.yaml.example" ]; then
+        init_precheck_file ".isac.secrets.yaml.example"
+    fi
+    # .isac.secrets.yaml を git から外す（.git/info/exclude か .gitignore に追記する）
+    if ! git check-ignore -q .isac.secrets.yaml 2>/dev/null; then
+        secrets_exclude=$(isac_secrets_exclude_path)
+        if [ -n "${secrets_exclude}" ]; then
+            init_precheck_dir "$(dirname "${secrets_exclude}")"
+            init_precheck_file "${secrets_exclude}"
+        elif [ -f ".gitignore" ] && ! grep -q '\.isac\.secrets\.yaml$' ".gitignore"; then
+            init_precheck_file ".gitignore"
+        fi
+    fi
+    # setup_claude_directory が作るディレクトリ（mkdir -p）。リンクはこの中に張る
+    for d in .claude "${ISAC_CLAUDE_DIRS[@]}"; do
+        init_precheck_dir "${d}"
+    done
+    # ISAC の許可とフックを書く設定のファイル
+    target=$(isac_settings_target)
+    init_precheck_file "${target}"
+    if [ "${target}" = ".claude/settings.local.json" ] && ! git check-ignore -q .claude/settings.local.json 2>/dev/null; then
+        exclude=$(git rev-parse --git-path info/exclude 2>/dev/null || true)
+        if [ -n "${exclude}" ]; then
+            init_precheck_dir "$(dirname "${exclude}")"
+            init_precheck_file "${exclude}"
+        fi
+    fi
+}
+
+# --agent claude の --dry-run: sync_isac_links が消す・張るリンクを出す（決めるのは実行と同じ isac_link_plan）
+init_dry_run_links() {
+    local src="$1" dest="$2" kind="$3" glob="$4"
+    local action path extra
+    [ -d "${src}" ] || return 0
+    while IFS= read -r -d '' action && IFS= read -r -d '' path && IFS= read -r -d '' extra; do
+        case "${action}" in
+            remove) echo "  リンクを消す: ${path} -> ${extra}（ISAC の項目が無くなったリンク切れ）" ;;
+            add) echo "  リンクを作る: ${path} -> ${extra}" ;;
+            relink) echo "  リンクを張り直す: ${path} -> ${extra}" ;;
+        esac
+    done < <(isac_link_plan "${src}" "${dest}" "${kind}" "${glob}" false)
+}
+
+# --agent claude の --dry-run: init_claude_steps が作る・変えるパスを出す（何も書かず、claude・npx・curl を呼ばない）
+init_claude_dry_run() {
+    local flag_yes="$1"
+    local secrets_exclude target made_dir=""
+    echo "Claude Code（--agent claude）:"
+    if [ ! -f ".isac.secrets.yaml.example" ]; then
+        echo "  作る: .isac.secrets.yaml.example"
+    fi
+    if ! git check-ignore -q .isac.secrets.yaml 2>/dev/null; then
+        secrets_exclude=$(isac_secrets_exclude_path)
+        if [ -n "${secrets_exclude}" ]; then
+            if [ ! -d "$(dirname "${secrets_exclude}")" ]; then
+                made_dir=$(dirname "${secrets_exclude}")
+                echo "  ディレクトリを作る: ${made_dir}/"
+            fi
+            echo "  追記する: ${secrets_exclude}（.isac.secrets.yaml を git から外す）"
+        elif [ -f ".gitignore" ] && ! grep -q '\.isac\.secrets\.yaml$' ".gitignore"; then
+            echo "  追記する: .gitignore（.isac.secrets.yaml を git から外す）"
+        fi
+    fi
+    if [ ! -d ".claude" ] && [ "${flag_yes}" = false ]; then
+        echo "  （.claude/ を作るかは、実行するときに確かめます。以下は作る場合）"
+    fi
+    local d
+    while IFS= read -r d; do
+        echo "  ディレクトリを作る: ${d}/"
+    done < <(isac_missing_claude_dirs)
+    target=$(isac_settings_target)
+    if [ "${target}" = ".claude/settings.local.json" ] && ! git check-ignore -q .claude/settings.local.json 2>/dev/null; then
+        local local_exclude
+        local_exclude=$(git rev-parse --git-path info/exclude 2>/dev/null || true)
+        if [ -n "${local_exclude}" ] && [ ! -d "$(dirname "${local_exclude}")" ] && [ "$(dirname "${local_exclude}")" != "${made_dir}" ]; then
+            echo "  ディレクトリを作る: $(dirname "${local_exclude}")/"
+        fi
+        echo "  追記する: ${local_exclude}（.claude/settings.local.json を git から外す）"
+    fi
+    if [ ! -f "${target}" ]; then
+        echo "  作る: ${target}（ISAC の許可とフック）"
+    else
+        echo "  変える: ${target}（足りない ISAC の許可とフックだけを足す。足りていれば変えない）"
+    fi
+    init_dry_run_links "${ISAC_GLOBAL_DIR}/hooks" ".claude/hooks" "file" "*.sh"
+    if ! git ls-files --error-unmatch .claude/skills/ >/dev/null 2>&1; then
+        init_dry_run_links "${ISAC_GLOBAL_DIR}/skills" ".claude/skills" "dir" "*"
+    fi
+    init_dry_run_links "${ISAC_GLOBAL_DIR}/agents" ".claude/agents" "file" "*.md"
+    if ! git ls-files --error-unmatch .claude/workflows/ >/dev/null 2>&1; then
+        init_dry_run_links "${ISAC_GLOBAL_DIR}/workflows" ".claude/workflows" "file" "*.js"
+    fi
+    if [ ! -d ".claude" ]; then
+        echo "  外部（--dry-run では呼ばない）: claude mcp add（~/.claude.json に MCP サーバーを登録）・claude plugin list（Superpowers の確認）"
+    else
+        echo "  外部（--dry-run では呼ばない）: claude plugin list（Superpowers の確認）"
+    fi
+    echo "  外部（--dry-run では呼ばない）: Memory Service への接続確認"
+}
+
+# --agent codex の後に出す、Codex から Memory Service への接続の案内（短くし、設定のしかたは README の「Codex で使う」に任せる。
+# Codex の設定は変えない。権限の昇格は求めない。広い権限のプロファイルを勧めない）
+init_codex_connection_note() {
+    echo ""
+    echo "Codex から Memory Service への接続:"
+    echo "  ISAC は Codex の設定（~/.codex/config.toml）を変えません。"
+    echo "  Codex の sandbox から Memory Service に届くようにする設定のしかたは、ISAC の README の「Codex で使う」を見てください。"
+    echo "  届かないときは、記憶を使わずに作業を続けられます。"
+}
+
+# 途中で止まったときに、変えたパスと残りを出す（--agent の経路の書き込み中だけ）
+# INIT_AGENT_PLAN は書く予定のもの、INIT_AGENT_DONE は書き終えたもの（どちらも「 項目」を並べた文字列）。
+# 残りは、予定のうち済んでいないもの。素の isac init では INIT_AGENT_WRITING が false のままなので、何も記録しない
+INIT_AGENT_WRITING=false
+INIT_AGENT_PLAN=""
+INIT_AGENT_DONE=""
+INIT_AGENT_ERRFILE=""
+init_agent_done() {
+    if [ "${INIT_AGENT_WRITING}" = true ]; then
+        case "${INIT_AGENT_DONE} " in
+            *" ${1} "*) ;;
+            *) INIT_AGENT_DONE="${INIT_AGENT_DONE} ${1}" ;;
+        esac
+    fi
+    return 0
+}
+init_agent_left() {
+    local item left=""
+    for item in ${INIT_AGENT_PLAN}; do
+        case "${INIT_AGENT_DONE} " in
+            *" ${item} "*) ;;
+            *) left="${left} ${item}" ;;
+        esac
+    done
+    printf '%s\n' "${left}"
+}
+init_agent_on_exit() {
+    local rc=$?
+    [ -n "${INIT_AGENT_ERRFILE}" ] && rm -f "${INIT_AGENT_ERRFILE}"
+    if [ "${INIT_AGENT_WRITING}" = true ] && [ "${rc}" -ne 0 ]; then
+        local left
+        left=$(init_agent_left)
+        {
+            echo ""
+            echo "isac init が途中で止まりました（終了 ${rc}）。"
+            echo "  済んだもの:${INIT_AGENT_DONE:- なし}"
+            echo "  残り:${left:- なし}"
+            echo "  原因を直してから同じコマンドを流し直してください（済んだものは重ねて書きません）。"
+        } >&2
+    fi
+}
+
+# isac init --agent <list> [--dry-run]: 明示の経路。既存の .isac.yaml は書き直さない。
+# 引数: project_id（空なら既存の .isac.yaml かディレクトリ名）agent_list flag_yes flag_dry_run
+cmd_init_agent() {
+    local project_id="$1" agent_list="$2" flag_yes="$3" flag_dry_run="$4"
+    local want_claude=false want_codex=false
+    local item seen=""
+    local init_mjs="${ISAC_SOURCE_DIR}/packages/dist/init.mjs"
+
+    # エージェントの一覧: claude・codex を , で区切る（順不同・重複なし・空の要素なし）
+    if [ -z "${agent_list}" ]; then
+        init_usage_error "--agent の値が空です（claude・codex・claude,codex）"
+    fi
+    if ! [[ "${agent_list}" =~ ^[a-z,]+$ ]]; then
+        init_usage_error "知らないエージェントです: ${agent_list}（claude・codex・claude,codex）"
+    fi
+    case "${agent_list}" in
+        ,*|*,|*,,*) init_usage_error "--agent の値に空の要素があります: ${agent_list}" ;;
+    esac
+    local -a agents
+    IFS=',' read -r -a agents <<< "${agent_list}"
+    for item in "${agents[@]}"; do
+        case "${item}" in
+            claude|codex) ;;
+            *) init_usage_error "知らないエージェントです: ${item}（claude・codex・claude,codex）" ;;
+        esac
+        case ",${seen}," in
+            *",${item},"*) init_usage_error "--agent に同じエージェントが重なっています: ${item}" ;;
+        esac
+        seen="${seen:+${seen},}${item}"
+        [ "${item}" = "claude" ] && want_claude=true
+        [ "${item}" = "codex" ] && want_codex=true
+    done
+
+    local title_suffix=""
+    if [ "${flag_dry_run}" = true ]; then title_suffix=" --dry-run"; fi
+    echo -e "${BLUE}=== ISAC Project Init (--agent ${agent_list}${title_suffix}) ===${NC}"
+    echo ""
+
+    # 実行したディレクトリの .isac.yaml だけを見る（親は探さない）。リンク切れも「ある」として init.mjs に任せる
+    local yaml_exists=false
+    if [ -e ".isac.yaml" ] || [ -L ".isac.yaml" ]; then
+        yaml_exists=true
+    fi
+
+    # ID を isac memory と同じ読み方で読む・確かめるため、--agent の値によらず（claude だけでも）Node 24 以上と生成物が要る
+    # （素の isac init は Node を要さない）
+    require_node_runtime init "${init_mjs}"
+
+    local errfile rc existing_id
+    errfile=$(mktemp)
+    INIT_AGENT_ERRFILE="${errfile}"
+    trap init_agent_on_exit EXIT
+
+    if [ "${yaml_exists}" = true ]; then
+        rc=0
+        existing_id=$(node "${init_mjs}" project-id --root "$(pwd)" 2>"${errfile}") || rc=$?
+        if [ "${rc}" -ne 0 ]; then
+            init_mjs_fail "${rc}" "${errfile}"
+        fi
+        if [ -z "${existing_id}" ]; then
+            printf '%s\n' "Error: .isac.yaml を読めませんでした" >&2
+            exit 1
+        fi
+        if [ -n "${project_id}" ] && [ "${project_id}" != "${existing_id}" ]; then
+            printf '%s\n' "Error: 指定した ID（${project_id}）が .isac.yaml の project_id（${existing_id}）と違います。--agent の経路は .isac.yaml を書き直しません" >&2
+            exit 1
+        fi
+        project_id="${existing_id}"
+    else
+        if [ -z "${project_id}" ]; then
+            project_id="$(basename "$(pwd)")"
+            if [ "${flag_yes}" = false ] && [ "${flag_dry_run}" = false ]; then
+                if [ ! -t 0 ]; then
+                    printf '%s\n' "Error: 標準入力が端末でないため、Project ID を聞けません。--yes を付けるか、project_id を指定してください" >&2
+                    exit 1
+                fi
+                echo -n "Project ID [${project_id}]: "
+                read -r input_id
+                if [ -n "${input_id}" ]; then
+                    project_id="${input_id}"
+                fi
+            fi
+        fi
+        if ! validate_project_id "${project_id}" >&2; then
+            exit 1
+        fi
+        # 書いた .isac.yaml を isac memory が同じ ID で読めるように、引用符と制御文字も断る（読むときに引用符を外すため）
+        if [[ "${project_id}" =~ [\"\'[:cntrl:]] ]]; then
+            printf '%s\n' "Error: Project ID cannot contain quotes or control characters" >&2
+            exit 1
+        fi
+        # 書く .isac.yaml を isac memory と同じ読み方（parseProjectId）で読み戻して同じ ID になるかを確かめる
+        # （bash の [[:space:]] は NBSP などに当たらず、TypeScript の \s は当たるため。--agent claude だけでも同じ）
+        rc=0
+        node "${init_mjs}" project-id --check "${project_id}" > /dev/null 2>"${errfile}" || rc=$?
+        if [ "${rc}" -ne 0 ]; then
+            init_mjs_fail "${rc}" "${errfile}"
+        fi
+    fi
+
+    # 事前の検査（すべて済ませてから書く。片方だけ書いて止まらないように）
+    if [ ! -w "." ]; then
+        printf '%s\n' "Error: 実行したディレクトリに書けません: $(pwd)" >&2
+        exit 1
+    fi
+    local codex_plan=""
+    if [ "${want_codex}" = true ]; then
+        rc=0
+        codex_plan=$(node "${init_mjs}" agents-md --root "$(pwd)" --dry-run 2>"${errfile}") || rc=$?
+        if [ "${rc}" -ne 0 ]; then
+            init_mjs_fail "${rc}" "${errfile}"
+        fi
+    fi
+    if [ "${want_claude}" = true ]; then
+        init_claude_precheck
+    fi
+
+    if [ "${flag_dry_run}" = true ]; then
+        echo "--dry-run: 何も書きません。外部（Memory Service・claude・npx）も呼びません。"
+        echo ""
+        if [ "${yaml_exists}" = true ]; then
+            echo ".isac.yaml: 変えない（project_id: ${project_id}）"
+        else
+            echo ".isac.yaml: 作る（project_id: ${project_id}）"
+        fi
+        if [ "${want_claude}" = true ]; then
+            echo ""
+            init_claude_dry_run "${flag_yes}"
+        fi
+        if [ "${want_codex}" = true ]; then
+            echo ""
+            echo "Codex（--agent codex）:"
+            printf '%s\n' "${codex_plan}"
+        fi
+        return 0
+    fi
+
+    INIT_AGENT_WRITING=true
+    INIT_AGENT_PLAN=""
+    if [ "${yaml_exists}" = false ]; then INIT_AGENT_PLAN="${INIT_AGENT_PLAN} .isac.yaml"; fi
+    if [ "${want_claude}" = true ]; then
+        if [ ! -f ".isac.secrets.yaml.example" ]; then INIT_AGENT_PLAN="${INIT_AGENT_PLAN} .isac.secrets.yaml.example"; fi
+        INIT_AGENT_PLAN="${INIT_AGENT_PLAN} .claude/"
+    fi
+    if [ "${want_codex}" = true ]; then INIT_AGENT_PLAN="${INIT_AGENT_PLAN} AGENTS.md"; fi
+    if [ "${yaml_exists}" = false ]; then
+        write_isac_yaml "${project_id}"
+        echo -e "${GREEN}✓ Created .isac.yaml${NC}"
+        init_agent_done ".isac.yaml"
+    else
+        echo ".isac.yaml: そのまま使います（project_id: ${project_id}）"
+    fi
+
+    if [ "${want_claude}" = true ]; then
+        init_claude_steps "${project_id}" "${flag_yes}" false
+        # .claude/ の作成を断られた（--yes なしで n）ときは、済んだものにも残りにも数えない
+        INIT_AGENT_PLAN="${INIT_AGENT_PLAN/ .claude\//}"
+        case "${INIT_AGENT_DONE} " in
+            *" .claude/ "*) INIT_AGENT_PLAN="${INIT_AGENT_PLAN} .claude/" ;;
+        esac
+    fi
+
+    if [ "${want_codex}" = true ]; then
+        local out
+        rc=0
+        out=$(node "${init_mjs}" agents-md --root "$(pwd)" 2>"${errfile}") || rc=$?
+        if [ "${rc}" -ne 0 ]; then
+            init_mjs_fail "${rc}" "${errfile}"
+        fi
+        echo ""
+        echo "Codex（AGENTS.md）:"
+        printf '%s\n' "${out}"
+        init_agent_done "AGENTS.md"
+        init_codex_connection_note
+    fi
+    INIT_AGENT_WRITING=false
+
+    echo ""
+    echo -e "Project ID: ${CYAN}${project_id}${NC}"
 }
 
 # 許可するシークレットキーのホワイトリスト
@@ -996,22 +1480,23 @@ exclude_local_settings_from_git() {
 }
 
 
-# ~/.isac/ の項目へのシンボリックリンクを、プロジェクトの .claude/<種類>/ に非破壊で同期する
-# 引数: label src_dir dest_dir kind(file|dir) glob force
-#   - src にあって dest に無い項目 → リンクを追加
-#   - dest のリンクが src の同名項目を指している → そのまま
-#   - dest のリンクが src 内の消えた項目を指している（リンク切れ）→ 削除（ISAC が張ったリンクの後始末）
-#   - dest のリンクが別の場所を指している → 既定は残して警告、--force 時は張り替え（リンクのみで実体は消えない）
-#   - dest に同名の実ファイル/ディレクトリがある → --force でも削除せず警告（プロジェクト独自のものを守る）
-#   - src に無いリンク以外の項目（独自スキル等）→ 触らない
-sync_isac_links() {
-    local label="$1" src="$2" dest="$3" kind="$4" glob="$5" force="$6"
-    local added=0 linked=0 relinked=0 removed=0 skipped=0
-    local entry target item name path
+# sync_isac_links が何をするか（足す・消す・張り替える・残す）を決めて出す。実行（sync_isac_links）と
+# isac init --agent claude --dry-run（init_dry_run_links）が同じものを使う（決め方を 2 か所に書かず、ずれないように）。
+# 何も変えない。1 件を NUL 区切りの 3 つの欄（動作・パス・補足）で出す。動作は次のどれか:
+#   remove     … dest のリンク切れで、リンク先が src の中（ISAC が張ったリンクの後始末）。補足はリンク先
+#   keep       … src の同名項目を指している。補足は空
+#   relink     … 別の場所を指していて --force。補足は張り直すリンク先
+#   skip-link  … 別の場所を指していて --force なし（残して警告）。補足は今のリンク先
+#   skip-other … リンクではない同名の項目がある（残して警告）。補足は空
+#   add        … 無いので張る。補足はリンク先
+# リンク先が src の外のリンク（利用者が自分で張ったリンクなど）と、リンクでない項目は、消す側に入れない
+# 引数: src dest kind(file|dir) glob force
+isac_link_plan() {
+    local src="$1" dest="$2" kind="$3" glob="$4" force="$5"
+    local entry target item name path r gone
+    local -a removed=()
 
-    mkdir -p "${dest}"
-
-    # 1. src 内の消えた項目を指すリンク切れを掃除する
+    # 1. src 内の消えた項目を指すリンク切れを消す
     for entry in "${dest}"/* "${dest}"/.[!.]*; do
         [ -L "${entry}" ] || continue
         [ -e "${entry}" ] && continue
@@ -1019,13 +1504,13 @@ sync_isac_links() {
         target="${target%/}"
         case "${target}" in
             "${src}"/*)
-                rm -f "${entry}"
-                removed=$((removed + 1))
+                removed+=("${entry}")
+                printf '%s\0%s\0%s\0' remove "${entry}" "${target}"
                 ;;
         esac
     done
 
-    # 2. src の各項目へのリンクを張る
+    # 2. src の各項目へのリンク（1 で消すリンクは、無いものとして扱う）
     for item in "${src}"/${glob}; do
         if [ "${kind}" = "dir" ]; then
             [ -d "${item}" ] || continue
@@ -1034,30 +1519,89 @@ sync_isac_links() {
         fi
         name=$(basename "${item}")
         path="${dest}/${name}"
+        gone=false
+        for r in ${removed[@]+"${removed[@]}"}; do
+            if [ "${r}" = "${path}" ]; then gone=true; break; fi
+        done
 
-        if [ -L "${path}" ]; then
+        if [ "${gone}" = false ] && [ -L "${path}" ]; then
             target=$(readlink "${path}")
             target="${target%/}"
             if [ "${target}" = "${item}" ]; then
-                linked=$((linked + 1))
+                printf '%s\0%s\0%s\0' keep "${path}" ""
             elif [ "${force}" = true ]; then
-                rm -f "${path}"
-                ln -s "${item}" "${path}"
-                relinked=$((relinked + 1))
+                printf '%s\0%s\0%s\0' relink "${path}" "${item}"
             else
-                echo -e "  ${YELLOW}⚠${NC} ${label}/${name}: 別の場所へのリンクのため残しました（${target}）。張り替えるには --force"
-                skipped=$((skipped + 1))
+                printf '%s\0%s\0%s\0' skip-link "${path}" "${target}"
             fi
-        elif [ -e "${path}" ]; then
-            echo -e "  ${YELLOW}⚠${NC} ${label}/${name}: リンクではない同名の項目があるため残しました。ISAC 版を使うには手動で移動・削除してください"
-            skipped=$((skipped + 1))
+        elif [ "${gone}" = false ] && [ -e "${path}" ]; then
+            printf '%s\0%s\0%s\0' skip-other "${path}" ""
         else
-            ln -s "${item}" "${path}"
-            added=$((added + 1))
+            printf '%s\0%s\0%s\0' add "${path}" "${item}"
         fi
     done
+}
+
+# ~/.isac/ の項目へのシンボリックリンクを、プロジェクトの .claude/<種類>/ に非破壊で同期する
+# 引数: label src_dir dest_dir kind(file|dir) glob force
+#   - src にあって dest に無い項目 → リンクを追加
+#   - dest のリンクが src の同名項目を指している → そのまま
+#   - dest のリンクが src 内の消えた項目を指している（リンク切れ）→ 削除（ISAC が張ったリンクの後始末）
+#   - dest のリンクが別の場所を指している → 既定は残して警告、--force 時は張り替え（リンクのみで実体は消えない）
+#   - dest に同名の実ファイル/ディレクトリがある → --force でも削除せず警告（プロジェクト独自のものを守る）
+#   - src に無いリンク以外の項目（独自スキル等）→ 触らない
+# 何をするかは isac_link_plan が決める（--dry-run と同じ決め方）。ここはその通りに実行して数える
+sync_isac_links() {
+    local label="$1" src="$2" dest="$3" kind="$4" glob="$5" force="$6"
+    local added=0 linked=0 relinked=0 removed=0 skipped=0
+    local action path extra name
+
+    mkdir -p "${dest}"
+
+    while IFS= read -r -d '' action && IFS= read -r -d '' path && IFS= read -r -d '' extra; do
+        name=$(basename "${path}")
+        case "${action}" in
+            remove)
+                rm -f "${path}"
+                removed=$((removed + 1))
+                ;;
+            keep)
+                linked=$((linked + 1))
+                ;;
+            relink)
+                rm -f "${path}"
+                ln -s "${extra}" "${path}"
+                relinked=$((relinked + 1))
+                ;;
+            skip-link)
+                echo -e "  ${YELLOW}⚠${NC} ${label}/${name}: 別の場所へのリンクのため残しました（${extra}）。張り替えるには --force"
+                skipped=$((skipped + 1))
+                ;;
+            skip-other)
+                echo -e "  ${YELLOW}⚠${NC} ${label}/${name}: リンクではない同名の項目があるため残しました。ISAC 版を使うには手動で移動・削除してください"
+                skipped=$((skipped + 1))
+                ;;
+            add)
+                ln -s "${extra}" "${path}"
+                added=$((added + 1))
+                ;;
+        esac
+    done < <(isac_link_plan "${src}" "${dest}" "${kind}" "${glob}" "${force}")
 
     echo -e "  ${GREEN}✓${NC} ${label}: ${added} added, $((linked + relinked)) up to date$([ "${relinked}" -gt 0 ] && echo " (${relinked} relinked)"), ${removed} stale removed, ${skipped} skipped"
+}
+
+# setup_claude_directory が作るディレクトリ（mkdir -p。リンクはこの中に張る）。
+# 実行・事前の検査・--dry-run（isac_missing_claude_dirs）が同じ一覧を使う
+ISAC_CLAUDE_DIRS=(.claude/hooks .claude/skills .claude/agents .claude/workflows)
+
+# ISAC_CLAUDE_DIRS を作るときに新しくできるディレクトリ（.claude 自身を含む）を 1 行ずつ出す。何も変えない
+isac_missing_claude_dirs() {
+    local d
+    [ -d ".claude" ] || echo ".claude"
+    for d in "${ISAC_CLAUDE_DIRS[@]}"; do
+        [ -d "${d}" ] || echo "${d}"
+    done
 }
 
 # .claude/ ディレクトリのセットアップ
@@ -1067,8 +1611,8 @@ setup_claude_directory() {
     echo ""
     echo -e "${GREEN}Setting up .claude/ directory...${NC}"
 
-    # ディレクトリ作成
-    mkdir -p .claude/hooks .claude/skills .claude/agents .claude/workflows
+    # ディレクトリ作成（一覧は ISAC_CLAUDE_DIRS。--dry-run も同じ一覧で出す）
+    mkdir -p "${ISAC_CLAUDE_DIRS[@]}"
 
     # ========================================
     # settings.json の作成
@@ -1450,23 +1994,36 @@ memory_config_error() {
     exit 2
 }
 
-cmd_memory() {
-    local cli="${ISAC_SOURCE_DIR}/packages/dist/cli.mjs"
-    local version major
+# Node 24 以上と packages の生成物があるかを確かめる（isac memory と isac init --agent が共有する）。
+# 足りなければ、固定の文で終了 2。memory は cli.mjs と同じ応答の形（CONFIG の JSON）、init は標準エラーに理由を出す。
+# 引数: memory|init 生成物のパス
+require_node_runtime() {
+    local kind="$1" dist="$2"
+    local version major reason=""
     if ! command -v node >/dev/null 2>&1; then
-        memory_config_error "node が見つかりません。Node 24 以上を入れてください"
+        reason="node が見つかりません。Node 24 以上を入れてください"
+    else
+        # node --version は "v26.14.0" の形（Node 本体を初期化しないので、node -p より速い）。先頭の v を外して読む
+        version="$(node --version 2>/dev/null || true)"
+        version="${version#v}"
+        major="${version%%.*}"
+        if ! [[ "${major}" =~ ^[0-9]+$ ]] || [ "${major}" -lt 24 ]; then
+            reason="Node 24 以上が必要です"
+        elif [ ! -f "${dist}" ]; then
+            reason="isac ${kind} の生成物がありません。ISAC のソースの packages で npm ci && npm run build を実行してください"
+        fi
     fi
-    # node --version は "v26.14.0" の形（Node 本体を初期化しないので、node -p より速い）。先頭の v を外して読む
-    version="$(node --version 2>/dev/null || true)"
-    version="${version#v}"
-    major="${version%%.*}"
-    if ! [[ "${major}" =~ ^[0-9]+$ ]] || [ "${major}" -lt 24 ]; then
-        memory_config_error "Node 24 以上が必要です"
+    [ -z "${reason}" ] && return 0
+    if [ "${kind}" = "memory" ]; then
+        memory_config_error "${reason}"
     fi
-    if [ ! -f "${cli}" ]; then
-        memory_config_error "isac memory の生成物がありません。ISAC のソースの packages で npm ci && npm run build を実行してください"
-    fi
-    exec node "${cli}" "$@"
+    printf '%s\n' "Error: ${reason}（isac init --agent は、Project ID を isac memory と同じ読み方で読み・確かめ、AGENTS.md を書くのに使います）" >&2
+    exit 2
+}
+
+cmd_memory() {
+    require_node_runtime memory "${ISAC_SOURCE_DIR}/packages/dist/cli.mjs"
+    exec node "${ISAC_SOURCE_DIR}/packages/dist/cli.mjs" "$@"
 }
 
 # メイン

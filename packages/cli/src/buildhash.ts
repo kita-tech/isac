@@ -1,13 +1,21 @@
 // 生成物のハッシュ。scripts/build.mjs（ビルド時に埋める）と CLI（起動時に確かめる）が同じこの関数を使う。
-// 対象: packages/{client,runtime,cli}/src の *.ts すべて・packages/package-lock.json・
+// 対象: packages/{client,runtime,cli,init}/src の *.ts すべて・templates/agents の *.md・packages/package-lock.json・
 // packages/package.json・packages/tsconfig.json・packages/scripts/build.mjs・
-// 取り込む memory-service/src/core/{constants,py,text_match}.ts。
+// 取り込む memory-service/src/core/{constants,py,text_match}.ts・
+// 取り込む docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json。
 // ISAC のソースからの相対パス（/ 区切り）の順に並べ、各ファイルの「パス + NUL + 中身」を SHA-256 に流す。
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const SRC_DIRS = ["packages/client/src", "packages/runtime/src", "packages/cli/src"];
+// ディレクトリと拡張子の組（下の階層も見る）。
+const SRC_DIRS: Array<[string, string]> = [
+  ["packages/client/src", ".ts"],
+  ["packages/runtime/src", ".ts"],
+  ["packages/cli/src", ".ts"],
+  ["packages/init/src", ".ts"],
+  ["templates/agents", ".md"],
+];
 const FIXED = [
   "packages/package-lock.json",
   "packages/package.json",
@@ -16,20 +24,21 @@ const FIXED = [
   "memory-service/src/core/constants.ts",
   "memory-service/src/core/py.ts",
   "memory-service/src/core/text_match.ts",
+  "docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json",
 ];
 
-function walkTs(isacDir: string, rel: string, out: string[]): void {
+function walk(isacDir: string, rel: string, ext: string, out: string[]): void {
   for (const e of readdirSync(join(isacDir, rel), { withFileTypes: true })) {
     const r = `${rel}/${e.name}`;
-    if (e.isDirectory()) walkTs(isacDir, r, out);
-    else if (e.isFile() && e.name.endsWith(".ts")) out.push(r);
+    if (e.isDirectory()) walk(isacDir, r, ext, out);
+    else if (e.isFile() && e.name.endsWith(ext)) out.push(r);
   }
 }
 
 /** ハッシュの対象のファイル（ISAC のソースからの相対パス、並べた順）。 */
 export function buildHashFiles(isacDir: string): string[] {
   const files: string[] = [...FIXED];
-  for (const d of SRC_DIRS) walkTs(isacDir, d, files);
+  for (const [d, ext] of SRC_DIRS) walk(isacDir, d, ext, files);
   return files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 

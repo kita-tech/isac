@@ -132,9 +132,9 @@ isac/
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-pr-review-issues.js）
 ├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
 ├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）・dev.sh（手元での起動。isac web から呼ばれる）・envs/（local のつなぐ先の値。git の管理外）・scripts/（練習用の Memory Service に見本を入れる seed-dev.ts）。起動・デプロイは web/README.md
-├── packages/              # Claude 以外からも記憶を使う共通の部品（TypeScript。isac memory --json の中身）。client/（HTTP と失敗の変換）・runtime/（要求の検証・接続設定・マスク・execute）・cli/（標準入出力と終了値）・test/（node:test）。依存とロックファイルは packages/ の中で閉じ、esbuild で dist/cli.mjs 1 本にまとめる（dist/ は git の管理外。Node 24 以上。設計は docs/superpowers/specs/2026-12-14-agent-runtime/）
+├── packages/              # Claude 以外からも記憶を使う共通の部品（TypeScript。isac memory --json の中身）。client/（HTTP と失敗の変換）・runtime/（要求の検証・接続設定・マスク・execute）・cli/（標準入出力と終了値）・init/（isac init --agent codex の中身。AGENTS.md の管理区画の生成・判定・書き込み・取り除き）・test/（node:test）。依存とロックファイルは packages/ の中で閉じ、esbuild で dist/cli.mjs と dist/init.mjs にまとめる（dist/ は git の管理外。Node 24 以上。設計は docs/superpowers/specs/2026-12-14-agent-runtime/）
 ├── .github/workflows/     # GitHub Actions（test.yml: PR と main への push でテストを流す。deploy.yml: v* のタグで Cloudflare に本番をデプロイ。docs/TEAM_SHARING.md 6.8）
-├── templates/             # プロジェクトテンプレート
+├── templates/             # プロジェクトテンプレート。agents/（AGENTS.md の管理区画に入れる指示の雛形。memory-common.md・codex.md。場面・分類の一覧と保存の例はビルド時に差し込む）
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
 ├── tests/                 # テストスイート
 └── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、記憶の注入を「見出し＋ID の索引」にする使い捨ての試作（記憶の見出しを作る trial-memory-headlines.py・版ごとに claude -p で流して集計する trial-memory-index.py。結果は docs/superpowers/specs/2026-12-06-memory-index-trial-design.md）、記憶の報告の強制の文を claude -p で確かめる使い捨ての試作（trial-memory-report.py。結果は docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md の末尾）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、既存の記憶に見出しを付ける（backfill-headlines.py。案を作る plan と反映する apply の 2 段階。docs/MEMORY_SERVICE.md）、既存の記憶に場面を付ける（backfill-scenes.py。同じく plan と apply。docs/MEMORY_SERVICE.md）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）
@@ -160,6 +160,7 @@ isac/
 isac install            # グローバルインストール
 isac update             # グローバル設定を更新（~/.local/bin に isac・isac-curl・isac-memory-url・isac-memory-report へのリンクも置く。Claude Code の Bash ツールから見えるように。プロジェクトの settings は変えないので、記憶を場面で引く形を使うには各プロジェクトで isac init を流し直すよう知らせる）
 isac init               # プロジェクト初期化（既存プロジェクトで再実行すると、増えたスキル等のリンク追加と許可設定のマージだけを非破壊で行う）
+isac init [project_id] --agent claude|codex|claude,codex [--dry-run] [--yes]  # 対象を選んで初期化（既存の .isac.yaml は書き直さない。codex は AGENTS.md の管理区画だけを入れ、Claude の設定・~/.codex には触れない。--dry-run は何も書かず外部と通信せず、パスと差分だけを出す。--agent の値によらず（claude だけでも、--dry-run でも）Node 24 以上とビルド済みの packages/dist/init.mjs が要り（無い・古いときは何も書かずに終了 2）、新しい ID は isac memory と同じ検査に通す。書く前に、作るディレクトリ・書くファイルの種類と書けるかを確かめ、通らなければ何も書かない。--force とは一緒に使えない）
 isac status             # 状態表示（バージョン情報含む）
 isac status --no-cache  # キャッシュを使わず最新情報を取得
 isac projects           # プロジェクト一覧
@@ -168,11 +169,13 @@ isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh
 isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
 ```
 
-`isac memory` だけは、ホストの Node 24 以上と、`packages/` のビルドが要る（ほかのコマンドは Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
+`isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` とほかのコマンドは Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
 
 ```bash
-cd packages && npm ci && npm run build   # packages/dist/cli.mjs を作る（npm test で型検査とテスト）
+cd packages && npm ci && npm run build   # packages/dist/cli.mjs と init.mjs を作る（npm test で型検査とテスト）
 ```
+
+`isac init --agent codex` は、プロジェクトの `AGENTS.md` の行頭の `<!-- isac:memory:start v1 -->` から `<!-- isac:memory:end -->` までだけを管理する（区画の外は 1 バイトも変えない）。手で編集された区画・片側だけの印・区画が複数・シンボリックリンク・ハードリンクでは、書かずに理由を出して終了 1。取り除くときは `node <ISAC のソース>/packages/dist/init.mjs agents-md --root <プロジェクト> --remove`（後ろに何も足されていなければ元のバイト列に戻る）。`~/.codex/config.toml` は書き換えず、接続の設定を案内するだけ（使い方は README.md の「Codex で使う」）。
 
 ### バージョン確認
 
