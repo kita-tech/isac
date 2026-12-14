@@ -7,7 +7,7 @@
 #
 # WORKDIR が既にある、$HOME/.isac か $HOME/.claude の下、' か改行を含むときは何も作らずに終了 2。
 # 作るもの: project/（git init・.isac.yaml・.claude/settings.json・settings.local.json・.claude/hooks/ の 5 つの入口・
-# .claude/trial/observe-bash.sh）、hook-home/（空。Hook の実行時だけの HOME と CLAUDE_CONFIG_DIR）、isac-global/、bin/、
+# .claude/trial/observe-bash.sh）、tools/（jq・python3・curl へのリンク）、hook-home/（空。Hook の実行時だけの HOME と CLAUDE_CONFIG_DIR）、isac-global/、bin/、
 # obs/、run/、run-claude.sh、cases.json、trial.json、stub-routes.json。手順は README.md。
 set -e
 
@@ -69,18 +69,16 @@ for guard in "${HOME}/.isac" "${HOME}/.claude" "${home_real}/.isac" "${home_real
     esac
 done
 
-# jq・python3・curl の場所（/usr/bin・/bin 以外）。Hook の PATH に足す
-TOOL_PATH=""
+mkdir -p "${WORKDIR}/project/.claude/hooks" "${WORKDIR}/project/.claude/trial" "${WORKDIR}/hook-home" \
+    "${WORKDIR}/isac-global" "${WORKDIR}/bin" "${WORKDIR}/obs" "${WORKDIR}/run" "${WORKDIR}/tools"
+
+# jq・python3・curl へのリンクだけを WORKDIR/tools/ に置き、Hook の PATH にはその場所だけを足す
+# （ツールのある場所を丸ごと足すと、そこが ~/.local/bin なら本人の isac-memory-report なども Hook から見えてしまう）
 for t in jq python3 curl; do
     p="$(command -v "${t}" || true)"
-    [ -n "${p}" ] || continue
-    d="$(dirname "${p}")"
-    case ":${TOOL_PATH}:/usr/bin:/bin:" in *":${d}:"*) continue ;; esac
-    TOOL_PATH="${TOOL_PATH:+${TOOL_PATH}:}${d}"
+    case "${p}" in /*) ln -s "${p}" "${WORKDIR}/tools/${t}" ;; esac
 done
-
-mkdir -p "${WORKDIR}/project/.claude/hooks" "${WORKDIR}/project/.claude/trial" "${WORKDIR}/hook-home" \
-    "${WORKDIR}/isac-global" "${WORKDIR}/bin" "${WORKDIR}/obs" "${WORKDIR}/run"
+TOOL_PATH="${WORKDIR}/tools"
 
 # 雛形の @…@ を埋めて置く（値に | や & があっても崩れないよう python で置き換える）
 install_tpl() {

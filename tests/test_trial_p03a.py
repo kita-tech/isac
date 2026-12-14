@@ -313,6 +313,33 @@ def test_command_only_in_mock_user_bin_is_summary(trial_without_bin_cmd):
     assert context_mode_via_entry(trial_without_bin_cmd)[0] == "summary"
 
 
+def test_tools_in_user_local_bin_do_not_expose_legacy_commands(tmp_path):
+    """jq・python3・curl が本人の ~/.local/bin にあっても、そこにある旧コマンドは Hook の PATH から見えない。"""
+    mock = tmp_path / "mock-home"
+    local_bin = mock / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    (mock / ".claude").mkdir()
+    for tool in ("jq", "python3", "curl"):
+        real = shutil.which(tool, path=SYSTEM_PATH)
+        if real:
+            (local_bin / tool).symlink_to(real)
+    for c in ("isac", "isac-memory-report", "isac-curl", "isac-memory-url"):
+        install_exec(local_bin / c)
+    root = tmp_path / "w"
+    r = run_setup(root, env=_base_env(mock, PATH=f"{local_bin}:{SYSTEM_PATH}"), mode="candidate", allow="legacy")
+    assert r.returncode == 0, r.stderr
+    t = Trial(root=root.resolve(), mock_home=mock)
+    tool_path = json.loads((t.root / "trial.json").read_text(encoding="utf-8"))["tool_path"]
+    for d in tool_path.split(":"):
+        for c in ("isac", "isac-memory-report", "isac-curl", "isac-memory-url"):
+            assert not (Path(d) / c).exists(), (d, c)
+    hook_path = ":".join([str(t.root / "bin"), tool_path, "/usr/bin", "/bin"])
+    assert shutil.which("isac-memory-report", path=hook_path) is None
+    assert shutil.which("jq", path=hook_path) and shutil.which("python3", path=hook_path)
+    # 旧版の判定も、本人の ~/.local/bin の旧コマンドを見つけずに summary になる
+    assert context_mode_via_entry(t)[0] == "summary"
+
+
 def test_project_ready_is_index(ready_trial):
     assert context_mode_via_entry(ready_trial) == ("index", "ready")
 
