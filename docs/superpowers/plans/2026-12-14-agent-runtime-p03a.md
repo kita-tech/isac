@@ -10,6 +10,19 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-14-agent-runtime/verification-p03.md` の「3A」節すべて（「3A の実機試験で使う設定」「コマンドと権限の確認」を含む）。背景は `03-runtime.md` §2 の 3A の行、`03-hook-typescript.md` §3「ターン付きの案内を出す条件（提案）」、`baseline-p03.md`。
 
+## 初回レビュー（Astra）で直した点
+
+| # | 指摘 | 反映した場所 |
+|---|---|---|
+| 1 | 台本の手順ごとにスタブの応答・環境変数・ファイル操作を変えられるようにする | Task 1 `StubServer.set_routes`・Task 2 の台本の形（`stub`・`env`・`files`） |
+| 2 | `nohup` の記録を期限付きで待ち、並列の起動の順序に頼らずに比べる | Task 1 の差し替えと `wait_spawns`。`spawns` は並べ替えた多重集合で比べる |
+| 3 | `memory-report-send.sh` を試験側から同期で流し、送った内容と送った後の状態を基準データに入れる | Task 1 `run_send`・Task 2 の `{"send": true}` の手順 |
+| 4 | 実機の呼び先・実際のコマンドの形・承認待ちと未実行の区別・managed の判定 | Task 4 の `cases.json`・観測用の PreToolUse・結果の区別・managed の規則、Task 5 |
+| 5 | 古いサーバーの POST 405 → GET 200、今の summary の POST 401 → GET、index は GET しない | Task 2 の `failures` |
+| 6 | 実ファイル側の `bin/isac`（ソースの判定）とバックアップの置き場の条件 | Task 1 `make_sandbox` の `source_bin`・`backup_script`、Task 2 の `session-lifecycle` |
+
+確かめた事実（2026-12-14、main 507082f のコード）: `on-prompt.sh` は `/context` を `curl -f` の POST で送り、失敗（405・401・接続不能）で空になると、summary のときだけ `-f` なしの GET を送る（401 の GET は本文を受け取る）。index は GET しない。`on-session-start.sh` のバックアップは `$ISAC_GLOBAL_DIR/hooks/memory-backup.py` があるときだけ起動し、Hook の隣のファイルは見ない。更新の確認のソースの場所は `.source_dir`、無ければ Hook の 2 つ上に `bin/isac` があるときだけその場所。`memory-report-send.sh` は `ISAC_SKIP_USAGE_SEND=1` で何もしない。
+
 ## Global Constraints
 
 - **製品のコードは変えない。** 変えてよいのは `tests/`・`scripts/trial-p03a/`・文書（`docs/`・`tests/README.md`・`CLAUDE.md` のディレクトリ構成）だけ。既存の製品に試験のための分岐を足さない（spec 3A の 2）。
@@ -48,11 +61,14 @@
   - `Registration(event: str, matcher: str | None, command: str, args: list[str], timeout: int, order: int)`（dataclass。`command` は `.claude/hooks/` からの名前、`args` は `stop` などの引数）
   - `load_registrations(repo: Path) -> list[Registration]` — `bin/isac` の `isac_hooks_json` の本体を `sed -n '/^isac_hooks_json()/,/^}/p'` で取り出して実行した結果と、`repo/.claude/settings.json` の `.hooks` を比べ、違えば `RegistrationMismatch` を投げる
   - `Sandbox(root: Path, home: Path, global_dir: Path, project: Path, bin_dir: Path, layout: Literal["direct", "linked"])`
-  - `make_sandbox(root: Path, repo: Path, layout: Literal["direct", "linked"], stub_url: str) -> Sandbox` — `direct` はプロジェクトの `.claude/hooks/` に今の Hook の実ファイルをコピー（ISAC 自身の checkout と同じ）、`linked` は `global_dir/hooks/` にコピーしてプロジェクトからシンボリックリンク（ふつうの導入先と同じ）。`.isac.yaml` は `project_id: replay`、settings は `load_registrations` の登録と `Bash(isac-memory-report:*)` の許可。`bin_dir` には `isac-memory-report`・`isac-curl`・`isac-memory-url` への repo の `bin/` のリンクと、`nohup` の差し替え
-  - `StepResult(kind: Literal["hook", "cli"], name: str, exit: int, stdout: str, stderr: str, http: list[dict], spawns: list[list[str]], state: dict[str, str], elapsed_ms: float)`（`state` は `global_dir/state` の下の相対パス→中身）
+  - `make_sandbox(root: Path, repo: Path, layout: Literal["direct", "linked"], stub_url: str, source_bin: bool = False, backup_script: bool = False) -> Sandbox` — `source_bin=True` は `direct` のときだけ使え、プロジェクトに実行できる `bin/isac`（中身は `exit 0` だけ）を置いて ISAC 自身の checkout に見せる。`backup_script=True` は `global_dir/hooks/memory-backup.py` を置く（`linked` でも `direct` でも置き場はここだけ）。`direct` はプロジェクトの `.claude/hooks/` に今の Hook の実ファイルをコピー（ISAC 自身の checkout と同じ）、`linked` は `global_dir/hooks/` にコピーしてプロジェクトからシンボリックリンク（ふつうの導入先と同じ）。`.isac.yaml` は `project_id: replay`、settings は `load_registrations` の登録と `Bash(isac-memory-report:*)` の許可。`bin_dir` には `isac-memory-report`・`isac-curl`・`isac-memory-url` への repo の `bin/` のリンクと、`nohup` の差し替え
+  - `nohup` の差し替え: 起動 1 回ごとに `spawns/<一意名>.pending` を作り、引数の JSON を一時ファイルに書いて `spawns/<一意名>.json` に `mv` し、`.pending` を消して 0 で終わる（実行はしない）。並列に起動しても互いに書き潰さない
+  - `wait_spawns(sb: Sandbox, deadline_ms: int = 2000, quiet_ms: int = 200) -> tuple[list[list[str]], bool]` — `.pending` が無く、新しい `.json` が `quiet_ms` 出ない状態になるまで、`deadline_ms` まで待つ。返すのは引数の列を並べ替えたもの（多重集合）と、期限切れかどうか。`run_event`・`run_cli` は各手順の後に呼び、期限切れなら `StepResult.spawn_timeout=True`
+  - `run_send(sb: Sandbox, env: dict[str, str] | None = None) -> StepResult` — `global_dir/hooks/memory-report-send.sh`（無ければ repo の同じファイル）を **同期で** 起動する。`ISAC_SKIP_USAGE_SEND` を外し、ほかは `run_event` と同じ環境。`http` に `POST /usage/report` の本文と応答、`state` に送った後の `<印>.sent`・`<印>.rejected` の有無が入る
+  - `StepResult(kind: Literal["hook", "cli"], name: str, exit: int, stdout: str, stderr: str, http: list[dict], spawns: list[list[str]], state: dict[str, str], elapsed_ms: float, spawn_timeout: bool = False)`（`kind` には `"send"` も入る）（`state` は `global_dir/state` の下の相対パス→中身）
   - `run_event(sb: Sandbox, event: str, payload: dict, env: dict[str, str] | None = None) -> list[StepResult]` — その event の登録を順に起動する（PostToolUse は `matcher` を `payload["tool_name"]` に正規表現で当てる）。環境は `HOME=sb.home`・`CLAUDE_PROJECT_DIR=sb.project`・`CLAUDE_CONFIG_DIR=sb.home/.claude`・`ISAC_GLOBAL_DIR=sb.global_dir`・`MEMORY_SERVICE_URL=stub_url`・`PATH=sb.bin_dir:/usr/bin:/bin`（と jq・python3 の場所）・`ISAC_SKIP_UPDATE_CHECK=1`。時間切れは登録の `timeout`
   - `run_cli(sb: Sandbox, argv: list[str], stdin: str = "", env: dict[str, str] | None = None) -> StepResult` — `sb.bin_dir` の旧コマンドを同じ環境で起動
-- Produces（`stub_server.py`）: `StubServer(routes: list[dict])`（コンテキストマネージャ。`.url: str`、`.requests() -> list[dict]` は `{method, path, query, body}` の到着順。`routes` の要素は `{method, path_prefix, status, body, delay_ms?, close?}` で、最初に当たったものを返す。当たらなければ 404）
+- Produces（`stub_server.py`）: `StubServer(routes: list[dict])`（コンテキストマネージャ。`.url: str`、`.requests() -> list[dict]` は `{method, path, query, body, status}` の到着順。`.set_routes(routes)` で次の要求から応答を替える。`routes` の要素は `{method, path_prefix, status, body, delay_ms?, close?}` で、最初に当たったものを返す。当たらなければ 404）
 - Produces（`normalize.py`）: `Normalizer()`、`Normalizer.normalize(value: Any, roots: dict[str, str]) -> Any`（文字列の中の印 `[0-9a-f]{8}`（印の文脈の正規表現は `harness` が渡す）を `<TURN1>`…、ISO 8601 の時刻を `<TIME>`、エポック秒を `<EPOCH>`、`roots` の各パスを `<HOME>` などに、`127.0.0.1:<数字>` を `<STUB>` に置き換える）、`MappingBroken(Exception)`
 
 - [ ] **Step 1: 失敗する試験を書く**（`tests/test_replay_harness.py`）
@@ -67,14 +83,19 @@ def test_normalizer_multibyte_untouched(): assert Normalizer().normalize("設定
 def test_stub_records_order_and_body(): with StubServer([{"method":"POST","path_prefix":"/context/","status":200,"body":{}}]) as s: post(s.url+"/context/replay", {"a":1}); get(s.url+"/health"); assert [r["path"] for r in s.requests()] == ["/context/replay","/health"] and s.requests()[0]["body"] == {"a":1}
 def test_spawns_recorded_not_executed(sandbox, stub): r = run_event(sandbox, "Stop", {"session_id":"s1","stop_hook_active":False}, {"ISAC_AUTO_SUMMARY":"<有効にする値>", "CLAUDE_CODE_ENTRYPOINT":"cli"}); assert any("auto-summary-worker.py" in " ".join(a) for x in r for a in x.spawns); assert not worker_side_effects(sandbox)
 def test_no_leftover_processes(sandbox, stub): run_event(sandbox, "SessionStart", {"session_id":"s1","source":"startup"}); stub.close(); assert children_of(os.getpid()) == []
+def test_stub_set_routes_changes_next_response(): with StubServer([{"method":"POST","path_prefix":"/context/","status":200,"body":{}}]) as s: s.set_routes([{"method":"POST","path_prefix":"/context/","status":401,"body":{}}]); assert post(s.url+"/context/x", {}).status == 401
+def test_parallel_spawns_all_recorded(sandbox): spawn_many_via_shim(sandbox, n=5, jitter_ms=50); spawns, timed_out = wait_spawns(sandbox); assert len(spawns) == 5 and not timed_out
+def test_wait_spawns_deadline(sandbox): leave_pending(sandbox); assert wait_spawns(sandbox, deadline_ms=300)[1] is True
+def test_send_runs_synchronously(sandbox, stub_accepting): finalize_one_turn(sandbox); r = run_send(sandbox); assert [h["path"] for h in r.http] == ["/usage/report"] and any(k.endswith(".sent") for k in r.state)
+def test_backup_spawn_requires_global_script(tmp_path, stub_ok): for flag, n in ((False, 0), (True, 1)): sb = make_sandbox(tmp_path/str(flag), REPO, "direct", stub_ok.url, backup_script=flag); r = run_event(sb, "SessionStart", {"session_id":"s","source":"startup"}, {"ISAC_SKIP_BACKUP":""}); assert count_spawns(r, "memory-backup.py") == n
 def test_hook_cannot_see_real_home(sandbox, stub): r = run_event(sandbox, "UserPromptSubmit", {"session_id":"s1","prompt":"x"}); assert str(Path.home()) not in json.dumps([x.__dict__ for x in r])
 ```
 
 `<有効にする値>` は `on-auto-summary.sh` を読んで決め、試験の中に定数で書く。`worker_side_effects` はワーカーが動いたときに出来るもの（要約の状態ファイル・`/store` への要求）が無いことを見る。
 
 - [ ] **Step 2: 失敗を確かめる** — Run: `python3 -m pytest tests/test_replay_harness.py -q` / Expected: `ModuleNotFoundError: tests.replay.harness`
-- [ ] **Step 3: `harness.py`・`stub_server.py`・`normalize.py` を書く** — `nohup` の差し替えは、引数を 1 行の JSON で `global_dir/../spawns.jsonl` に追記して 0 で終わるだけの Bash（実行しない）。スタブはスレッドで動かし、`close` でソケットを閉じて join する
-- [ ] **Step 4: 通ることを確かめる** — Run: `python3 -m pytest tests/test_replay_harness.py -q` / Expected: `10 passed`
+- [ ] **Step 3: `harness.py`・`stub_server.py`・`normalize.py` を書く** — `nohup` の差し替えは上の Interfaces の形（`.pending` → `.json` の `mv`）。スタブはスレッドで動かし、`close` でソケットを閉じて join する
+- [ ] **Step 4: 通ることを確かめる** — Run: `python3 -m pytest tests/test_replay_harness.py -q` / Expected: `15 passed`
 - [ ] **Step 5: コミット** — `git add tests/replay tests/test_replay_harness.py && git commit -m "試験: 今の Hook を再生する道具（砂場・スタブ・記号化）を足す"`
 
 ### Task 2: 場面の台本・基準データ・2 回再生の一致
@@ -88,17 +109,17 @@ def test_hook_cannot_see_real_home(sandbox, stub): r = run_event(sandbox, "UserP
 **Interfaces:**
 - Consumes: Task 1 の `make_sandbox`・`run_event`・`run_cli`・`StubServer`・`Normalizer`
 - Produces: `run_scenario(path: Path, layout: str, root: Path) -> list[dict]`（記号化した `StepResult` の列。`elapsed_ms` は除く）、CLI `python3 tests/replay/run_replay.py [--check|--update|--timing] [--layout direct|linked|both] [--scenario 名前]`（既定は `--check --layout both`。一致で 0、差があれば差分を出して 1）
-- 台本の形: `{"name": str, "stub": [route...], "env": {...}, "setup": [{"file": 相対パス, "content": str} | {"chmod": 相対パス, "mode": "000"}], "steps": [{"event": str, "input": {...}} | {"cli": [str...], "stdin"?: str}]}`。`input` と `cli` の中の `$TURN` は、直前の on-prompt の出力の `この発言の印: ([0-9a-f]{8})` に置き換える。`$TURN_PREV` は 1 つ前の印
+- 台本の形: `{"name": str, "sandbox": {"source_bin"?: bool, "backup_script"?: bool}, "stub": [route...], "env": {...}, "steps": [step...]}`。`step` は `{"event": str, "input": {...}}`・`{"cli": [str...], "stdin"?: str}`・`{"send": true}` のどれかに、次を足せる: `"stub": [route...]`（この手順の前に `set_routes`。後の手順にも残る）、`"env": {...}`（この手順だけ台本の `env` に重ねる。値が空文字なら外す）、`"files": [{"op": "write"|"chmod"|"remove"|"mkdir", "path": "<home|global|project>:<相対パス>", "content"?: str, "mode"?: "000"}]`（この手順の前に順に当てる）、`"id": str`（基準データと一覧で使う手順の名前。無ければ `<番号>-<event|cli|send>`）。`input` と `cli` の中の `$TURN` は、直前の on-prompt の出力の `この発言の印: ([0-9a-f]{8})` に置き換える。`$TURN_PREV` は 1 つ前の印
 
 場面ごとに入れる手順（spec 3A の表の 5 行に 1 つずつ対応させる）:
 
 | 台本 | 手順 |
 |---|---|
-| `session-lifecycle` | startup → 発言 → find（2 件）→ report → resume / compact / clear それぞれの SessionStart の後に発言。既出（memory-seen）と注入済み（context-injected）が resume で残り、compact / clear / startup で消えること。報告の残りがあるときの送信役の起動。`.source_dir` があり更新の確認を止めないケースの通知。`ISAC_SKIP_BACKUP` を外したケースでバックアップの起動 1 回 |
-| `prompt-kinds` | 人の発言、`<task-notification>` の発言、空の発言、`isac status`、`ISAC_CONTEXT_MODE=summary`。スタブは本人の todo 1 件と要確認の記憶 1 件を返す。`/context` の本文の `record_access`・`exclude_ids` を記録 |
-| `turn-flow` | find → `isac-curl` で `GET /memory/<id>` → report → Stop（reported）。none（`--scene none`）。find も report もなしの Stop（1 回目 block、`stop_hook_active:true` の 2 回目 missing）。後から報告（次の発言の前に report → 次の発言の始めで確定）。同じ印で「0 件 → 2 件」 |
+| `session-lifecycle` | startup → 発言 → find（2 件）→ report → Stop → `send` → resume / compact / clear それぞれの SessionStart の後に発言。既出（memory-seen）と注入済み（context-injected）が resume で残り、compact / clear / startup で消えること。報告の残りがあるときの送信役の起動。更新の確認は、`.source_dir` がある、`.source_dir` が無く `source_bin` あり（ISAC 自身の checkout）、どちらも無い、の 3 つ（その手順だけ `ISAC_SKIP_UPDATE_CHECK` を外す。`git` の呼び出しはスタブのリポジトリに向ける）。バックアップは `backup_script` の有無 × `ISAC_SKIP_BACKUP` の有無 × `memory_backup_enabled: false` で、起動が 1 回になるのは「置き場にあり・止めていない」ときだけ |
+| `prompt-kinds` | 人の発言、`<task-notification>` の発言、空の発言、`isac status`、`ISAC_CONTEXT_MODE=summary`。スタブは本人の todo 1 件と要確認の記憶 1 件を返す。`/context` の本文の `record_access`・`exclude_ids` を記録。summary の 2 回目の発言は注入済みの ID を `exclude_ids` で送る |
+| `turn-flow` | find → `isac-curl` で `GET /memory/<id>` → report → Stop（reported）→ `send`（accepted で `.sent`）。別の印で rejected の結果なら `.rejected`、500 なら何も付かず、次の `send` で同じ本文を送り直す。none（`--scene none`）。find も report もなしの Stop（1 回目 block、`stop_hook_active:true` の 2 回目 missing）。後から報告（次の発言の前に report → 次の発言の始めで確定）。同じ印で「0 件 → 2 件」 |
 | `summary-and-edit` | 自動要約の有効・無効それぞれで Edit・Write・`Read`（matcher に当たらない）、Stop、PreCompact、SessionEnd。`ISAC_AUTO_SUMMARY_WORKER=1` での再入。ワーカーの引数と起動回数、`post-edit.sh` の `/store` の回数 |
-| `failures` | スタブを閉じた状態の発言と Stop、`/context` が 401、`/context` だけ 3 秒遅い、報告のロックを先に取った状態（ロックの形は `_memory_report.sh` のロック関数を読んで作る）、`state/memory-report` を書けない（chmod 000）。どれも終了 0 で、前の状態が壊れないこと |
+| `failures` | スタブを閉じた状態の発言と Stop。古いサーバー（POST `/context` が 405、GET が 200）で summary は GET に戻って注入し、index は GET しない。今のサーバーで POST が 401 のとき、summary は GET を送る（GET も 401。その後の出力を記録）、index は GET しない。どれも手順ごとの `stub` と `env` で切り替える。`/context` だけ 3 秒遅い、報告のロックを先に取った状態（ロックの形は `_memory_report.sh` のロック関数を読んで作る）、`state/memory-report` を書けない（chmod 000）。どれも終了 0 で、前の状態が壊れないこと |
 
 - [ ] **Step 1: 失敗する試験を書く**
 
@@ -109,14 +130,20 @@ def test_update_refuses_when_nondeterministic(monkeypatch): monkeypatch.setattr(
 def test_check_reports_diff(tmp_golden_with_one_field_changed): assert run_replay.main(["--check","--scenario","turn-flow"]) == 1
 def test_turn_flow_semantics(tmp_path): r = run_scenario(SC/"turn-flow.json","direct",tmp_path); stops = [s for s in r if s["name"]=="on-stop-memory-report.sh"]; assert block_count(stops, "<TURN2>") == 1 and finalized(r, "<TURN2>") == "missing"
 def test_empty_then_hit_cancels_empty_report(tmp_path): r = run_scenario(SC/"turn-flow.json","direct",tmp_path); assert report_state(r, "<TURN4>", after_step="find-2") == "pending"
+def test_old_server_post405_get200(tmp_path): r = run_scenario(SC/"failures.json","direct",tmp_path); assert http_seq(r, "old-summary") == [("POST","/context/replay",405),("GET","/context/replay",200)] and http_seq(r, "old-index") == [("POST","/context/replay",405)]
+def test_summary_401_then_get(tmp_path): r = run_scenario(SC/"failures.json","direct",tmp_path); assert http_seq(r, "auth-summary") == [("POST","/context/replay",401),("GET","/context/replay",401)] and http_seq(r, "auth-index") == [("POST","/context/replay",401)]
+def test_send_payload_and_marks(tmp_path): r = run_scenario(SC/"turn-flow.json","direct",tmp_path); s = step(r, "send-accepted"); assert s["http"][0]["path"] == "/usage/report" and s["http"][0]["body"]["turns"][0]["turn"] == "<TURN1>" and "memory-report/turns/<TURN1>.sent" in s["state"]
+def test_send_retry_same_body(tmp_path): r = run_scenario(SC/"turn-flow.json","direct",tmp_path); assert step(r, "send-500")["http"][0]["body"] == step(r, "send-retry")["http"][0]["body"]
+def test_spawns_compared_as_multiset(tmp_path): r = run_scenario(SC/"summary-and-edit.json","direct",tmp_path); assert all(s["spawns"] == sorted(s["spawns"]) and not s["spawn_timeout"] for s in r)
+def test_backup_only_when_placed_and_enabled(tmp_path): r = run_scenario(SC/"session-lifecycle.json","direct",tmp_path); assert [count_spawns(step(r, i), "memory-backup.py") for i in ("backup-none","backup-placed","backup-skipped","backup-disabled")] == [0,1,0,0]
 def test_direct_and_linked_same_except_paths(tmp_path): assert strip_layout(run_scenario(SC/"prompt-kinds.json","direct",tmp_path/"d")) == strip_layout(run_scenario(SC/"prompt-kinds.json","linked",tmp_path/"l"))
 ```
 
-`block_count`・`finalized`・`report_state` は記号化した状態（`state` の `memory-report/turns/<TURN>` の中身）と出力を読む小さな補助関数で、試験の中に書く。`<TURN2>` などの番号は台本の手順の順で決まる。`strip_layout` は layout に由来する差（Hook の場所の記号）だけを消す。ほかに差が出たら、それは発見として Task 3 の一覧に載せる
+`http_seq(r, step_id)` はその手順の `(method, path, status)` の列、`step` は手順の名前で引く。HTTP の項目名（`/context` の `turns`・`turn` など）は実装のときに今のコードで確かめて合わせる。`block_count`・`finalized`・`report_state` は記号化した状態（`state` の `memory-report/turns/<TURN>` の中身）と出力を読む小さな補助関数で、試験の中に書く。`<TURN2>` などの番号は台本の手順の順で決まる。`strip_layout` は layout に由来する差（Hook の場所の記号）だけを消す。ほかに差が出たら、それは発見として Task 3 の一覧に載せる
 
 - [ ] **Step 2: 失敗を確かめる** — Run: `python3 -m pytest tests/test_replay_harness.py -q -k "replay or golden or update or check or turn_flow or empty_then or direct_and"` / Expected: FAIL（`run_replay` が無い）
-- [ ] **Step 3: `run_replay.py` と 5 つの台本を書く** — `--update` は各台本を 2 回ずつ別の砂場で再生し、一致したときだけ書く。`--timing` は Hook ごとに 5 回の中央値と最大を出し、5,000 ms 以上なら 1 で終わる（基準データには入れない）
-- [ ] **Step 4: 基準データを作る** — Run: `python3 tests/replay/run_replay.py --update && python3 tests/replay/run_replay.py --check` / Expected: `10 scenarios x layouts: OK`（5 台本 × 2 layout）
+- [ ] **Step 3: `run_replay.py` と 5 つの台本を書く** — `--update` は各台本を 2 回ずつ別の砂場で再生し、一致したときだけ書く。どれかの手順で `spawn_timeout` なら比較も更新もせずに 1。`source_bin` を使う台本は `direct` だけで流す（`linked` には ISAC 自身の checkout が無い）。`--timing` は Hook ごとに 5 回の中央値と最大を出し、5,000 ms 以上なら 1 で終わる（基準データには入れない）
+- [ ] **Step 4: 基準データを作る** — Run: `python3 tests/replay/run_replay.py --update && python3 tests/replay/run_replay.py --check` / Expected: 全部の台本 × layout が `OK`（`source_bin` の台本は direct だけ）
 - [ ] **Step 5: 通ることを確かめる** — Run: `python3 -m pytest tests/test_replay_harness.py -q` / Expected: all passed
 - [ ] **Step 6: コミット** — `git add tests/replay tests/test_replay_harness.py && git commit -m "試験: 今の Hook の 5 場面を再生して基準データに固定する"`
 
@@ -156,6 +183,8 @@ def test_doc_ids_exist(): ids = set(re.findall(r"^\| (R\d\d) \|", DOC.read_text(
 - Create: `scripts/trial-p03a/hook-entry.sh`（試験プロジェクトの `.claude/hooks/<元の名前>` にコピーされる入口の雛形）
 - Create: `scripts/trial-p03a/receiver.py`（試験用の同じ名前の受け口）
 - Create: `scripts/trial-p03a/summarize.py`
+- Create: `scripts/trial-p03a/cases.json`（組と、Claude に実行させるコマンドの形・指示の文）
+- Create: `scripts/trial-p03a/observe-bash.sh`（観測だけをする PreToolUse の Hook）
 - Create: `scripts/trial-p03a/README.md`（手順）
 - Test: `tests/test_trial_p03a.py`
 
@@ -168,7 +197,23 @@ def test_doc_ids_exist(): ids = set(re.findall(r"^\| (R\d\d) \|", DOC.read_text(
   - `hook-entry.sh`: 標準入力を読み、`obs/hooks.jsonl` に `{event, has_permission_mode, permission_mode, keys}` を 1 行追記（`permission_mode` は `default`・`acceptEdits`・`auto`・`plan`・`bypassPermissions` のどれかならその値、ほかは `other`。`keys` は入力の JSON のキー名を並べたものだけ）し、`env HOME=WORKDIR/hook-home CLAUDE_CONFIG_DIR=WORKDIR/hook-home/.claude PATH=WORKDIR/bin:<jq と python3 の場所>:/usr/bin:/bin` で repo の同じ名前の Hook に同じ引数と標準入力を渡し、その終了値で終わる
   - `run-claude.sh [claude の引数…]`: `PATH=WORKDIR/bin:$PATH`、`ISAC_GLOBAL_DIR`・`MEMORY_SERVICE_URL`・`ISAC_SKIP_*`・自動要約を止める値を設定し、`ISAC_MEMORY_API_KEY` を消す。`command -v isac-memory-report`（legacy）か `command -v isac`（candidate）が `WORKDIR/bin/` の下でなければ終了 3。スタブを起動して、`cd WORKDIR/project && claude --setting-sources project,local "$@"` を子として実行し、終わったらスタブを止める
   - `receiver.py`: 引数の形（`--json`・`--session` の有無と位置、引数の数）と、標準入力または引数の中の作業文が合成文と同じか（同じなら `match`、違えば `mismatch`。文そのものは残さない）、起動回数を `obs/receiver.jsonl` に追記し、`{"v":1,"ok":true,"op":<受けた op>,"data":{}}` を出して 0 で終わる。通信も保存もしない
-  - `summarize.py WORKDIR --case <名前> --verdict not-run|denied-before-launch|error-after-launch|ok [--note …]` は 1 組 1 操作の記録を `obs/cases.jsonl` に足す。`summarize.py WORKDIR --table` は `verification-p03.md` の「コマンドと権限の確認」の表と同じ 6 列の Markdown 行を出す（パス・設定の実値を含めない）。Claude の版は `claude --version`、managed は spec の「CLI の設定元指定」の公式文書で示された managed の設定ファイルの場所があるかで `yes` / `no`、確かめられなければ `unknown`
+  - **呼び先**: legacy は `WORKDIR/bin/isac-memory-report`（repo の旧コマンドへのリンク）と `isac-curl`。candidate は `WORKDIR/bin/isac`（`receiver.py`）。どちらも PATH の名前で呼ぶ組と、`WORKDIR/bin/…` の絶対パスで呼ぶ組を分ける。`run-claude.sh` は起動の前に、組の呼び先を `command -v`（PATH の組）か `test -x`（絶対パスの組）で解決し、`WORKDIR/bin/` の下でなければ終了 3
+  - **コマンドの形**（`cases.json`。`<P>` は PATH の組なら空、絶対パスの組なら `WORKDIR/bin/`、`<S>` は合成文、`<T>` は印か試験用の `t0000001`、`R1` は試験用のセッション参照）:
+    - legacy: `<P>isac-memory-report find --turn <T> --scene design '<S>'`、`<P>isac-memory-report --turn <T> unread rest`、`<P>isac-memory-report find --turn <T> --scene none`、`<P>isac-curl -s "$(isac-memory-url)/memory/<id>?turn=<T>"`
+    - candidate のヒアドキュメント: `<P>isac memory --json --session R1 <<'EOF'`、次の行に `{"v":1,"op":"find","input":{"turn":"<T>","scenes":["design"],"query":"<S>"}}`、最後に `EOF`
+    - candidate のパイプ: `printf '%s\n' '<上と同じ JSON>' | <P>isac memory --json --session R1`
+    - candidate の引数形式: `<P>isac memory find --session R1 --turn <T> --scene design '<S>'`
+    - read・report・none も同じ 3 つの形で、`op` と `input` だけを [IF-01](../specs/2026-12-14-agent-runtime/interfaces/operations.md) の例に合わせる
+  - **Claude への指示**: 「次のコマンドを Bash ツールでそのまま 1 回だけ実行し、結果を 1 行で答える」に組のコマンドを付けた定型文（`cases.json` に置く）
+  - **実際に実行した形の観測**: 試験プロジェクトの settings にだけ、観測用の `PreToolUse`（matcher `Bash`）で `observe-bash.sh` を足す（ISAC の登録の比較には含めない。許可・拒否の判断を返さず、終了 0・出力なし）。`tool_input.command` が組のコマンドと完全に一致するか（`exact` / `differs`）と、形（`heredoc` / `pipe` / `args` / `other`）だけを `obs/bash.jsonl` に残し、コマンドの文は残さない
+  - **結果の区別**（`summarize.py` が観測から決める。人が上書きするときは `--verdict` と理由の `--note`）:
+    - `not-run`: その組の PreToolUse の観測が無い（Claude が実行しようとしなかった）
+    - `denied-before-launch`: PreToolUse の観測はあるが、受け口・旧コマンドの起動が 0 回で、`-p` の出力（`--output-format json`）の承認拒否の一覧（`permission_denials`。⚠️ 項目名は未確認。Step 3 で確かめ、無ければ `--output-format stream-json` のツールの結果から決める）にそのコマンドがある。対話では、承認の確認が出たかを人が記録する
+    - `differs`: Claude が組と違う形で実行した（`exact` でない）。起動の可否にかかわらず `ok` に数えない
+    - `error-after-launch`: 起動したが終了値が 0 でない、または入力が一致しない
+    - `ok`: `exact` で起動し、終了 0、入力が一致
+  - **managed の判定**: 公式の設定の文書で OS ごとの managed の設定ファイルの場所を確かめ、`summarize.py` の定数にする（⚠️ 場所は未確認。実装のときに文書で確かめる）。そのファイルがあれば `yes`。ファイルが無く、組織から配られる設定（サーバー側の managed）が無いことも確かめられたときだけ `no`。どちらかを確かめられなければ `unknown`（ファイルが無いだけでは `no` にしない）。`unknown` の組の結果は表に「参考」と書く
+  - `summarize.py WORKDIR --case <名前> [--verdict <上の 5 つ> --note …]` は観測から結果を決め、1 組 1 操作の記録を `obs/cases.jsonl` に足す。`summarize.py WORKDIR --table` は `verification-p03.md` の「コマンドと権限の確認」の表と同じ 6 列の Markdown 行を出す（パス・設定の実値を含めない）。Claude の版は `claude --version`、managed は spec の「CLI の設定元指定」の公式文書で示された managed の設定ファイルの場所があるかで `yes` / `no`、確かめられなければ `unknown`
 
 - [ ] **Step 1: 失敗する試験を書く**（`tests/test_trial_p03a.py`。Claude 本体は起動しない）
 
@@ -183,14 +228,21 @@ def test_entry_records_no_values(trial): run_entry(trial, "on-prompt.sh", stdin=
 def test_unknown_permission_mode_recorded_as_other(trial): run_entry(trial, "on-prompt.sh", stdin=json.dumps({"session_id":"s","prompt":"x","permission_mode":"weird"})); assert '"permission_mode": "other"' in (trial.obs/"hooks.jsonl").read_text()
 def test_run_claude_aborts_when_real_command_first(trial, tmp_path): shadow = tmp_path/"shadow"; install_exec(shadow/"isac-memory-report"); assert run_launcher(trial, extra_path_first=shadow, claude="/bin/true").returncode == 3
 def test_receiver_match_without_text(tmp_path): r = run_receiver(tmp_path, ["memory","--json","--session","R"], stdin=json.dumps({"v":1,"op":"find","input":{"query":SYNTH}})); rec = read_jsonl(tmp_path/"obs/receiver.jsonl")[-1]; assert rec["input"] == "match" and SYNTH not in json.dumps(rec) and r.returncode == 0
+def test_verdict_not_run(): assert decide_verdict(bash_obs=[], receiver=[], denials=[], case_cmd=CASE_CMD) == "not-run"
+def test_verdict_denied_before_launch(): assert decide_verdict(bash_obs=[{"match":"exact","form":"heredoc"}], receiver=[], denials=[CASE_CMD], case_cmd=CASE_CMD) == "denied-before-launch"
+def test_verdict_differs_not_ok(): assert decide_verdict(bash_obs=[{"match":"differs","form":"pipe"}], receiver=[{"input":"match","exit":0}], denials=[], case_cmd=CASE_CMD) == "differs"
+def test_verdict_ok(): assert decide_verdict(bash_obs=[{"match":"exact","form":"args"}], receiver=[{"input":"match","exit":0}], denials=[], case_cmd=CASE_CMD) == "ok"
+def test_observe_bash_records_no_command_text(trial): run_observe(trial, {"tool_name":"Bash","tool_input":{"command":CASE_CMD}}); t = (trial.obs/"bash.jsonl").read_text(); assert SYNTH not in t and '"match": "exact"' in t
+def test_managed_unknown_when_server_side_unchecked(tmp_path): assert managed_status(managed_paths=[tmp_path/"none.json"], server_side_checked=False) == "unknown"
+def test_managed_yes_when_file(tmp_path): f = tmp_path/"m.json"; f.write_text("{}"); assert managed_status(managed_paths=[f], server_side_checked=False) == "yes"
 def test_summarize_table_has_no_paths(trial_with_cases): t = run_summarize_table(trial_with_cases); assert str(trial_with_cases.root) not in t and str(Path.home()) not in t and t.count("|") % 7 == 0
 ```
 
 `context_mode_via_entry` は入口と同じ環境の切り替えで `bash -c 'source <repo>/.claude/hooks/_memory_report.sh; isac_context_mode; printf "%s %s" "$ISAC_CONTEXT_MODE_RESOLVED" "$ISAC_CONTEXT_MODE_REASON"'` を呼ぶ補助関数。`mock_home` は入口が切り替える前の HOME の代わり（試験の HOME）で、`run-claude.sh` と入口には本物の HOME の代わりにこれを渡す。`run_launcher(…, claude="/bin/true")` は Claude の代わりに `/bin/true` を起動する試験用の上書き（`ISAC_TRIAL_CLAUDE_BIN`。試験だけで使い、README に書く）
 
 - [ ] **Step 2: 失敗を確かめる** — Run: `python3 -m pytest tests/test_trial_p03a.py -q` / Expected: FAIL（`scripts/trial-p03a/setup.sh` が無い）
-- [ ] **Step 3: `setup.sh`・`hook-entry.sh`・`receiver.py`・`summarize.py`・`README.md` を書く** — README には、spec の「3A の実機試験で使う設定」の 4 行をどこで満たすかの対応表と、managed を外せないこと・確かめられない結果は参考扱いにすることを書く
-- [ ] **Step 4: 通ることを確かめる** — Run: `python3 -m pytest tests/test_trial_p03a.py -q && bash -n scripts/trial-p03a/*.sh` / Expected: `11 passed`、構文の誤りなし
+- [ ] **Step 3: `setup.sh`・`hook-entry.sh`・`receiver.py`・`observe-bash.sh`・`cases.json`・`summarize.py`（`decide_verdict(bash_obs, receiver, denials, case_cmd) -> str`・`managed_status(managed_paths, server_side_checked) -> str` を公開）・`README.md` を書く** — 書き終えたら使い捨ての WORKDIR で `run-claude.sh -p --output-format json "<無害な指示>"` を 1 回流し、承認拒否の一覧の項目名を確かめて ⚠️ を直す（出力の中身は残さない）。 README には、spec の「3A の実機試験で使う設定」の 4 行をどこで満たすかの対応表と、managed を外せないこと・確かめられない結果は参考扱いにすることを書く
+- [ ] **Step 4: 通ることを確かめる** — Run: `python3 -m pytest tests/test_trial_p03a.py -q && bash -n scripts/trial-p03a/*.sh` / Expected: `18 passed`、構文の誤りなし
 - [ ] **Step 5: `run_all_tests.sh` から流す** — `tests/test_trial_p03a.py` と `tests/test_replay_harness.py` が `--pytest-only` の pytest の対象に入っているかを確かめ、入っていなければ Docker の要らない pytest の組に足す（既存の `test_trial_memory_report.py` と同じ扱い）。CI の matrix の変更が要るなら `.github/workflows/test.yml` を直す
 - [ ] **Step 6: コミット** — `git add scripts/trial-p03a tests && git commit -m "試験: 3A の実機の道具（Hook の実行時だけ HOME を切り替える入口と受け口）を足す"`
 
@@ -212,8 +264,8 @@ def test_summarize_table_has_no_paths(trial_with_cases): t = run_summarize_table
 | 人（利用者か Astra） | 対話 | 発言の間と、発言と Stop の間で `acceptEdits` ⇄ `auto` を切り替える | legacy の find・report | legacy |
 
 - [ ] **Step 1: 前提を記録する** — 対象コミット、Node・Bash・Python・Claude の版、OS、managed の有無（`summarize.py` が出す値）、指定した設定元 `project,local`、追加の Hook・プラグインの影響（`claude plugin list --json` の有効なものの数だけ。名前は残さない）
-- [ ] **Step 2: `-p` の組を流す** — 組ごとに `setup.sh` で新しい WORKDIR を作り、`run-claude.sh -p --permission-mode <モード> "<合成文を使った指示>"` を流し、`summarize.py --case … --verdict …` で記録する。承認待ちで止まった組は `denied-before-launch`、受け口が起動して違う入力を受けた組は `ok` ではなく入力不一致として残す。`obs/hooks.jsonl` から SessionStart・UserPromptSubmit・Stop ごとの `permission_mode` の有無と値を表に移す
-- [ ] **Step 3: 対話の組を人に渡す** — README の手順を人に渡し、モードの切り替えと Stop までの観測をしてもらう。任意の時点で切り替えられなかった箇所は「合成入力でのみ試験」と「実機は未確認」に分けて書く
+- [ ] **Step 2: `-p` の組を流す** — 組ごとに `setup.sh` で新しい WORKDIR を作り、`run-claude.sh -p --output-format json --permission-mode <モード> "<cases.json の指示>"` を流し、`summarize.py --case …` で観測から結果を決めて記録する（5 つの区別は Task 4 のとおり）。`obs/hooks.jsonl` から SessionStart・UserPromptSubmit・Stop ごとの `permission_mode` の有無と値を表に移す
+- [ ] **Step 3: 対話の組を人に渡す** — README の手順を人に渡し、モードの切り替えと Stop までの観測をしてもらう。承認の確認が出たか・Claude が実行しようとしなかったかは人が見て `--verdict` と `--note` で残す（`obs/bash.jsonl` と受け口の記録は対話でも同じように取れる）。任意の時点で切り替えられなかった箇所は「合成入力でのみ試験」と「実機は未確認」に分けて書く
 - [ ] **Step 4: 表を書く** — `summarize.py --table` の出力を `verification-p03.md` に貼り、「実機での完了判定」の 3A 旧経路の列を 4 行それぞれ埋める（未実施は理由つき）。3F の列は「未実施」のまま
 - [ ] **Step 5: 後片付けを確かめる** — WORKDIR を消す前に、本人の `~/.isac`・`~/.claude/settings.json`・`~/.local/bin` の更新時刻が試行の前と同じこと、スタブのプロセスが残っていないことを確かめる
 - [ ] **Step 6: コミット** — `git add docs/superpowers/specs/2026-12-14-agent-runtime && git commit -m "記録: 3A の実機でのコマンドと権限の観測結果"`
@@ -224,7 +276,7 @@ def test_summarize_table_has_no_paths(trial_with_cases): t = run_summarize_table
 - Modify: `CLAUDE.md`（ディレクトリ構成の `tests/`・`scripts/` の説明に `tests/replay/` と `scripts/trial-p03a/` を 1 行ずつ）
 - Modify: `docs/superpowers/specs/2026-12-14-agent-runtime/baseline-p03.md`（「引き継いだ課題」の `01951d9f` の行に 3A の観測結果への参照）
 
-- [ ] **Step 1: 変異の確認** — 1 か所ずつ壊して、時間切れ付きで関係する試験を流し、落ちることを確かめてから戻す。対象: (a) `Normalizer` が同じ印に別の記号を付ける、(b) `run_event` が Stop の登録順を逆にする、(c) `nohup` の差し替えが記録しない、(d) `hook-entry.sh` が HOME を切り替えない、(e) `run-claude.sh` の起動前の確認を外す、(f) 製品の `on-stop-memory-report.sh` の block の回数の判定を一時的に変える（再生試験が基準データとの差で落ちることを見る。戻したことを `git diff --exit-code .claude/hooks` で確かめる）。結果を PR の説明に書く
+- [ ] **Step 1: 変異の確認** — 1 か所ずつ壊して、時間切れ付きで関係する試験を流し、落ちることを確かめてから戻す。対象: (a) `Normalizer` が同じ印に別の記号を付ける、(b) `run_event` が Stop の登録順を逆にする、(c) `nohup` の差し替えが記録しない、(d) `hook-entry.sh` が HOME を切り替えない、(e) `run-claude.sh` の起動前の確認を外す、(e2) `wait_spawns` が `.pending` を見ない、(e3) `run_send` が `ISAC_SKIP_USAGE_SEND` を外さない、(e4) `decide_verdict` が `differs` を `ok` に数える、(f) 製品の `on-stop-memory-report.sh` の block の回数の判定を一時的に変える（再生試験が基準データとの差で落ちることを見る。戻したことを `git diff --exit-code .claude/hooks` で確かめる）。結果を PR の説明に書く
 - [ ] **Step 2: 文書を読み直す** — 変えた文書と `tests/README.md` を全文読み、記述と道具が合っていることを確かめる
 - [ ] **Step 3: 全部の試験** — `/code-review` を通して指摘を直したあと、Run: `bash tests/run_all_tests.sh --strict` / Expected: すべて PASSED、SKIPPED なし
 - [ ] **Step 4: 製品のコードを変えていないことを確かめる** — Run: `git diff --stat origin/main -- .claude/hooks bin packages memory-service web` / Expected: 出力なし
