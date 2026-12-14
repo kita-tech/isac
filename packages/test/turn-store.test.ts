@@ -1,18 +1,40 @@
 // 状態の永続化（packages/runtime/src/turn/store.ts）。往復・隔離・異常終了の点・塩の同時作成・鍵のパスを確かめる。
 // 子プロセスとして起動されたとき（ISAC_SALT_CHILD）は、本物の fingerprintSalt を呼んで値を出すだけで終わる。
-import { fingerprintSalt, statePaths } from "../runtime/src/turn/store";
+// ISAC_FSIZE_CHILD のときは、ファイルの大きさの上限（prlimit --fsize）の下で小さい状態を書いた後に大きい状態を上書きし、結果を出す。
+import { fingerprintSalt, readSession as readS, statePaths, writeSession as writeS } from "../runtime/src/turn/store";
 if (process.env.ISAC_SALT_CHILD) {
   process.stdout.write(fingerprintSalt(statePaths(process.env.ISAC_SALT_CHILD)).toString("hex"));
+  process.exit(0);
+}
+if (process.env.ISAC_FSIZE_CHILD) {
+  const p = statePaths(process.env.ISAC_FSIZE_CHILD);
+  const ref = "d".repeat(64);
+  const small = {
+    v: 1 as const, sessionRef: ref,
+    binding: { url: "http://x", keyFingerprint: "fp", originHash: "oh", agent: "codex", projectId: "p", principal: "anonymous", teamId: null },
+    httpSessionId: "h", latest: null, displayGen: 0, seen: [] as string[], injected: [] as string[], turns: {}, updatedAt: "2026-12-15T00:00:00Z",
+  };
+  writeS(p, ref, small);
+  const before = readS(p, ref).kind;
+  const big = { ...small, seen: Array.from({ length: 900 }, (_, i) => `memory${i}`) };
+  let outcome = "returned";
+  try { writeS(p, ref, big); } catch (e) { outcome = (e as { code?: string }).code ?? (e as Error).name; }
+  const after = readS(p, ref);
+  process.stdout.write(JSON.stringify({
+    before, requested: Buffer.byteLength(JSON.stringify(big)), outcome, read: after.kind,
+    seen: after.kind === "ok" ? after.value.seen.length : null,
+  }));
   process.exit(0);
 }
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withWriteFaults } from "./fixtures/write-faults";
 import { IsacError } from "../client/src/errors";
 import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "../runtime/src/turn/model";
 import {
@@ -129,6 +151,74 @@ test("store-no-secrets: 書いたファイルに試験の秘密の文字列が�
   assert.equal(mode(p.secret), 0o700);
   assert.equal(salt.length, 32);
   assert.ok(fingerprintSalt(p).equals(salt), "2 回目も同じ");
+});
+
+test("store-short-write-resume: 短い書き込みの後に続きが書ければ、全部を書いてから置換し、読み直せる", async () => {
+  const p = statePaths(tmp());
+  writeSession(p, REF, session());
+  const big = session({ seen: Array.from({ length: 900 }, (_, i) => `memory${i}`) });
+  const r = await withWriteFaults(["short", "short"], () => writeSession(p, REF, big));
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.log.steps.slice(0, 3), ["short", "short", "pass"], "残りを書き足す");
+  assert.deepEqual(readSession(p, REF), { kind: "ok", value: big });
+  assert.deepEqual(readdirSync(p.sessions), [`${REF}.json`], "一時ファイルが残らない");
+  // 経路・予約も同じ書き方
+  const r2 = await withWriteFaults(["short"], () => { writeRoute(p, "r1", route); writePrincipal(p, "pk1", principal); });
+  assert.equal(r2.error, undefined);
+  assert.deepEqual(readRoute(p, "r1"), { kind: "ok", value: route });
+  assert.deepEqual(readPrincipal(p, "pk1"), { kind: "ok", value: principal });
+});
+
+test("store-short-write-stuck: 残りが書けない（0 バイト・EFBIG）と置換せず、前の状態を残し、一時ファイルを消して INTERNAL", async () => {
+  for (const tail of ["zero", "efbig"] as const) {
+    const p = statePaths(tmp());
+    writeSession(p, REF, session());
+    const before = readFileSync(join(p.sessions, `${REF}.json`), "utf8");
+    const r = await withWriteFaults(["short", tail], () => writeSession(p, REF, session({ latest: null, seen: ["m1", "m2"] })));
+    assert.ok(r.error instanceof IsacError && r.error.code === "INTERNAL", `${tail}: ${String(r.error)}`);
+    assert.equal(readFileSync(join(p.sessions, `${REF}.json`), "utf8"), before, tail);
+    assert.deepEqual(readSession(p, REF), { kind: "ok", value: session() }, tail);
+    assert.deepEqual(readdirSync(p.sessions), [`${REF}.json`], `${tail}: 一時ファイルを消す`);
+  }
+});
+
+test("salt-short-write: 塩も全部を書いてから公開する。残りが書けなければ塩を置かず INTERNAL、次の呼び出しで作り直せる", async () => {
+  const p = statePaths(tmp());
+  const ok = await withWriteFaults(["short"], () => fingerprintSalt(p), () => true);
+  assert.equal(ok.error, undefined, String(ok.error));
+  assert.deepEqual(ok.log.steps.slice(0, 2), ["short", "pass"]);
+  assert.equal(ok.value!.length, 32);
+  assert.ok(readFileSync(join(p.secret, "fingerprint-salt")).equals(ok.value!));
+  assert.deepEqual(readdirSync(p.secret), ["fingerprint-salt"]);
+
+  for (const tail of ["zero", "efbig"] as const) {
+    const q = statePaths(tmp());
+    const r = await withWriteFaults(["short", tail], () => fingerprintSalt(q), () => true);
+    assert.ok(r.error instanceof IsacError && r.error.code === "INTERNAL", `${tail}: ${String(r.error)}`);
+    assert.deepEqual(readdirSync(q.secret), [], `${tail}: 途中の塩も一時ファイルも置かない`);
+    const again = fingerprintSalt(q);
+    assert.equal(again.length, 32, `${tail}: 次は作れる`);
+  }
+});
+
+test("store-real-fsize: ファイルの大きさの上限（RLIMIT_FSIZE 4096）で途中までしか書けない上書きは INTERNAL で、前の状態を読める", (t) => {
+  const which = spawnSync("prlimit", ["--version"], { encoding: "utf8" });
+  if (which.error || which.status !== 0) {
+    t.skip("prlimit が無いので、本物のファイルの大きさの上限の試験は流せない（模擬の store-short-write-* は流れる）");
+    return;
+  }
+  const dir = tmp();
+  const self = fileURLToPath(import.meta.url);
+  // --core=0: 子が SIGXFSZ で落ちてもコアファイルを残さない。cwd も一時ディレクトリにする
+  const r = spawnSync("prlimit", ["--fsize=4096:4096", "--core=0", process.execPath, self], {
+    cwd: dir, env: { ...process.env, ISAC_FSIZE_CHILD: dir }, encoding: "utf8", timeout: 20_000,
+  });
+  assert.equal(r.status, 0, `${r.status} ${r.signal} ${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.ok(out.requested > 4096, "上限を超える大きさを書く");
+  assert.deepEqual(out, { before: "ok", requested: out.requested, outcome: "INTERNAL", read: "ok", seen: 0 });
+  assert.deepEqual(readdirSync(join(statePaths(dir).sessions)), [`${"d".repeat(64)}.json`], "一時ファイルが残らない");
+  assert.equal(existsSync(join(dir, "core")), false, "コアファイルを残さない");
 });
 
 test("salt-concurrent: 4 つの子プロセスが同時に呼んでも全員が同じ 32 バイトを返す", async () => {

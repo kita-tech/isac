@@ -19,6 +19,7 @@ import {
   StoreCrash, lockFile, readPrincipal, readRoute, readSession, statePaths, writeRoute, writeSession, type StatePaths,
 } from "../runtime/src/turn/store";
 import { applyFind, applyReport } from "../runtime/src/turn/transition";
+import { withWriteFaults } from "./fixtures/write-faults";
 
 const T0 = Date.parse("2026-12-15T00:00:00Z");
 const BIND: SessionBinding = {
@@ -233,6 +234,25 @@ test("unwritable-todos（経路の最後の保存だけ失敗）: 印は todo �
   assert.ok(route.kind === "ok" && route.value.stopTurn === null);
   assert.deepEqual(await env.send(stop), { enqueue: [] });
   assert.equal(env.state()!.turns.abcd1234.blocked, false);
+});
+
+test("issue-short-write: 印の保存が途中までしか書けなければ印を案内せず Stop も止めない。続きが書ければ通常どおり発行する", async () => {
+  const sessionJson = (b: Buffer) => b.subarray(0, 20).toString() === '{"v":1,"sessionRef":';
+  for (const tail of ["zero", "efbig"] as const) {
+    const env = mkEnv();
+    const r = await withWriteFaults(["short", tail], () => env.send(human()), sessionJson);
+    assert.equal(r.error, undefined, String(r.error));
+    assert.deepEqual(r.value, { guidance: { mode: "todos", todos: [T1] }, enqueue: [] }, `${tail}: 印を案内しない`);
+    assert.ok(r.log.targeted >= 2, tail);
+    assert.equal(env.state(), null, `${tail}: 途中までのセッションを置かない`);
+    assert.deepEqual(readdirSync(env.paths.sessions), [], `${tail}: 一時ファイルも残さない`);
+    assert.deepEqual(await env.send(stop), { enqueue: [] }, `${tail}: Stop は止めない`);
+  }
+  const env = mkEnv();
+  const r = await withWriteFaults(["short"], () => env.send(human()), sessionJson);
+  assert.equal((r.value as Sent).guidance?.mode, "index");
+  assert.equal(env.state()!.latest, "abcd1234");
+  assert.deepEqual(await env.send(stop), { block: { turn: "abcd1234", reason: "find" }, enqueue: [] });
 });
 
 test("発行の途中の異常終了（セッションの保存の直後・経路の置換の直前）: Stop は止めない", async () => {

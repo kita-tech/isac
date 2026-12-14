@@ -23,6 +23,7 @@ import {
 import { commitShown, executeTurn, type TurnContext, type TurnResult } from "../runtime/src/turn/turnops";
 import { validateTurnRequest } from "../runtime/src/turn/validate-turn";
 import { checkResponse, operationCases, turnOperationCases } from "./schema-check";
+import { withWriteFaults } from "./fixtures/write-faults";
 
 const T0 = Date.parse("2026-12-15T00:00:00Z");
 const SREF = "c".repeat(64);
@@ -599,6 +600,24 @@ test("report-none-offline: 本人情報の期限が切れていても report・n
   assert.deepEqual(env.state()!.turns[TURN].report?.use, ["m1"]);
   assert.equal(env.calls.length, 0);
   assert.equal(env.meCalls(), 0);
+});
+
+test("report-short-write: 報告の保存が途中までしか書けなければ INTERNAL で、前の状態を残す。続きが書ければ記録する", async () => {
+  for (const tail of ["zero", "efbig"] as const) {
+    const env = mkEnv({ state: stateOf("shownM1") });
+    const before = env.raw();
+    const r = await withWriteFaults(["short", tail], () => executeTurn(env.ctx, REPORT()));
+    assert.equal(r.error, undefined, String(r.error));
+    const e = errOf(r.value!);
+    assert.deepEqual([e.code, r.value!.exit], ["INTERNAL", 5], tail);
+    assert.ok(r.log.targeted >= 2, tail);
+    assert.equal(env.raw(), before, `${tail}: 前の状態のまま`);
+    assert.equal(env.state()!.turns[TURN].report, null, `${tail}: 報告済みにしない`);
+  }
+  const env = mkEnv({ state: stateOf("shownM1") });
+  const r = await withWriteFaults(["short"], () => executeTurn(env.ctx, REPORT()));
+  assert.deepEqual(dataOf(r.value!), { turn: TURN, recorded: true });
+  assert.deepEqual(env.state()!.turns[TURN].report?.use, ["m1"]);
 });
 
 test("report: 未知の ID・未分類・検索前は状態を変えず断る", async () => {

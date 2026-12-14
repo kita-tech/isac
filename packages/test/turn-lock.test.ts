@@ -17,7 +17,7 @@ if (process.env.ISAC_WARN_CHILD) {
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,7 @@ import {
   type LockOptions, type LockStage,
 } from "../runtime/src/turn/lock";
 import { lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
+import { withWriteFaults } from "./fixtures/write-faults";
 
 // node:sqlite は警告の抑止を入れてから読む（子の試験の標準エラーを汚さないため、静的には読まない）
 const { DatabaseSync } = process.env.ISAC_WARN_CHILD ? ({} as typeof import("node:sqlite")) : (installSqliteWarningFilter(), await import("node:sqlite"));
@@ -463,6 +464,19 @@ test("probe-ok: 本物の別プロセスで競合と復旧を確かめ、キャ�
   assert.equal(c.ok, true);
   assert.equal(c.at, "2026-12-15T00:00:00.000Z");
   assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
+});
+
+test("probe-cache-short-write: 判定のキャッシュも全部を書いてから置換する。残りが書けなければ置かず、判定は変えない", async () => {
+  const cacheJson = (b: Buffer) => b.subarray(0, 12).toString() === '{"realpath":';
+  for (const [steps, kept] of [[["short"], true], [["short", "zero"], false], [["short", "efbig"], false]] as const) {
+    const { p, cacheFile, now } = probeEnv();
+    const r = await withWriteFaults([...steps], () => probeLockSupport(p.locks, { cacheFile, now, spawnHolder: (file) => startHolder(file) }), cacheJson);
+    assert.deepEqual(r.value, { ok: true }, steps.join(","));
+    assert.ok(r.log.targeted >= 2, steps.join(","));
+    if (kept) assert.equal(readCache(cacheFile).ok, true);
+    else assert.equal(existsSync(cacheFile), false, `${steps.join(",")}: 途中までのキャッシュを置かない`);
+    assert.deepEqual(readdirSync(p.root).filter((f) => f.endsWith(".tmp")), [], "一時ファイルが残らない");
+  }
 });
 
 test("probe-no-contention: 鍵を持たない偽の別プロセス → no-contention。子は回収される", async () => {

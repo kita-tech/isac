@@ -86,24 +86,44 @@ function sweepTemp(dir: string, name: string): void {
   }
 }
 
+/**
+ * data を fd に最後まで書く。writeSync が要求より短く書いたら残りを書き足す。
+ * 書き込みが失敗するか 1 バイトも進まなければ投げる（呼び出し側は置換せず、一時ファイルを消す）。
+ */
+export function writeFully(fd: number, data: string | Uint8Array): void {
+  const buf = typeof data === "string" ? Buffer.from(data, "utf8") : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  let off = 0;
+  while (off < buf.length) {
+    const n = writeSync(fd, buf, off, buf.length - off);
+    if (!(n > 0)) throw Object.assign(new Error("short write"), { code: "ESHORTWRITE" });
+    off += n;
+  }
+}
+
 function writeJson(dir: string, name: string, value: unknown, f?: StoreFaults): void {
+  let tmp: string | undefined;
   try {
     if (f?.failWrite) throw Object.assign(new Error("injected"), { code: "EINJECTED" });
     ensureDir(dir);
     sweepTemp(dir, name);
-    const tmp = join(dir, `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
-    const fd = openSync(tmp, "wx", FILE_MODE);
+    const path = join(dir, `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+    const fd = openSync(path, "wx", FILE_MODE);
+    tmp = path;
     try {
-      writeSync(fd, JSON.stringify(value));
-      fchmodSafe(tmp);
+      writeFully(fd, JSON.stringify(value));
+      fchmodSafe(path);
       fsyncSync(fd);
     } finally { closeSync(fd); }
     if (f?.crashBeforeRename) throw new StoreCrash("before-rename");
-    renameSync(tmp, join(dir, name));
+    renameSync(path, join(dir, name));
+    tmp = undefined;
     if (f?.crashAfterRename) throw new StoreCrash("after-rename");
     fsyncDirBestEffort(dir);
   } catch (e) {
+    // 異常終了の模擬では一時ファイルを残す（次の書き込みの sweepTemp が片付ける）
     if (e instanceof StoreCrash) throw e;
+    // 書き切れなかった一時ファイルは置換せずに消す（前の状態をそのまま残す）
+    if (tmp !== undefined) { try { unlinkSync(tmp); } catch { /* 無くてよい */ } }
     throw internal("書き込み", e);
   }
 }
@@ -255,10 +275,16 @@ export function fingerprintSalt(p: StatePaths): Buffer {
     const tmp = join(p.secret, `.fingerprint-salt.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
     const fd = openSync(tmp, "wx", FILE_MODE);
     try {
-      writeSync(fd, randomBytes(32));
-      chmodSync(tmp, FILE_MODE);
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
+      try {
+        writeFully(fd, randomBytes(32));
+        chmodSync(tmp, FILE_MODE);
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+    } catch (e) {
+      // 書き切れなかった塩は公開しない
+      try { unlinkSync(tmp); } catch { /* 無くてよい */ }
+      throw e;
+    }
     try {
       linkSync(tmp, file);
     } catch (e) {

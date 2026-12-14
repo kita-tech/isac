@@ -3,13 +3,13 @@
 // 取った鍵は finally で逆順に放す（ROLLBACK と close）。保持プロセスが異常終了すると OS が鍵を返す。
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, realpathSync, renameSync, statSync, unlinkSync, writeSync,
+  chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, realpathSync, renameSync, statSync, unlinkSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { IsacError } from "../../../client/src/errors";
-import { lockFile, statePaths } from "./store";
+import { lockFile, statePaths, writeFully } from "./store";
 
 export type LockStage = "before-request" | "reacquire" | "stop" | "sweep" | "issue" | "write";
 type LockName = "route" | "principal" | "session";
@@ -245,7 +245,7 @@ function writeCache(file: string, value: Record<string, unknown>): void {
   try {
     const fd = openSync(tmp, "wx", 0o600);
     try {
-      writeSync(fd, JSON.stringify(value));
+      writeFully(fd, JSON.stringify(value));
       chmodSync(tmp, 0o600);
       fsyncSync(fd);
     } finally { closeSync(fd); }
