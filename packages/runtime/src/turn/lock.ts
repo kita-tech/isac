@@ -53,11 +53,10 @@ export type LockOptions = {
 export type LockSet = { route?: string; principal?: string; session?: string };
 
 const ORDER: readonly LockName[] = ["route", "principal", "session"];
-const RANK: Record<LockName, number> = { route: 0, principal: 1, session: 2 };
 const SQLITE_BUSY = 5;
 
-/** 今の非同期の流れで持っている鍵のうち、順序の最も後ろのもの（入れ子の withLocks の検査用）。 */
-const heldRank = new AsyncLocalStorage<number>();
+/** 今の非同期の流れで withLocks の鍵を持っているか（入れ子の withLocks の検査用）。 */
+const holding = new AsyncLocalStorage<true>();
 
 let sqliteMod: Promise<typeof import("node:sqlite")> | undefined;
 function loadSqlite(): Promise<typeof import("node:sqlite")> {
@@ -109,10 +108,10 @@ function emit(o: LockOptions, reason: "LOCK_TIMEOUT" | "LOCK_ERROR"): void {
 /** 鍵を経路 → 本人 → セッションの順で取り、fn を実行して、逆順に放す。待ちきれなければ LockTimeout。 */
 export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOptions, fn: () => Promise<T> | T): Promise<T> {
   const names = ORDER.filter((n) => set[n] !== undefined);
-  const outer = heldRank.getStore();
-  // 入れ子の呼び出しは、外で持っている鍵より後ろの種類だけを取れる（セッションの鍵を 2 つ持たない・順序を逆にしない）
-  if (outer !== undefined && names.some((n) => RANK[n] <= outer)) {
-    throw new IsacError("INTERNAL", "鍵の取り方が不正です（順序の逆、または 2 つ目のセッションの鍵）");
+  // 鍵は 1 回の呼び出しで組ごと順に取る。入れ子で鍵を足すと、競合したときに外の鍵を放してやり直せず、
+  // 順序の逆や 2 つ目のセッションの鍵も起こりうるので断る
+  if (names.length > 0 && holding.getStore()) {
+    throw new IsacError("INTERNAL", "鍵の取り方が不正です（鍵を持ったまま別の鍵を取ろうとした）");
   }
   const pollMs = o.pollMs ?? 20;
   const held: { name: LockName; db: DatabaseSync }[] = [];
@@ -153,8 +152,7 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
       emit(o, "LOCK_ERROR");
       throw new IsacError("INTERNAL", "鍵を取れませんでした");
     }
-    const rank = names.length > 0 ? RANK[names[names.length - 1]] : (outer ?? -1);
-    return await heldRank.run(rank, fn);
+    return names.length > 0 ? await holding.run(true, fn) : await fn();
   } finally {
     releaseAll();
   }
@@ -182,9 +180,11 @@ export function installSqliteWarningFilter(): void {
   process.emitWarning = filtered as typeof process.emitWarning;
 }
 
+export type LockHolder = { pid: number; kill(): Promise<void>; ready: Promise<void> };
 export type ProbeResult = { ok: boolean; reason?: "no-contention" | "no-recovery" | "error" };
 export type ProbeOptions = {
-  spawnHolder: (file: string) => Promise<{ pid: number; kill(): Promise<void> }>;
+  /** 鍵を持つ別プロセスを起動する。handle はすぐ返し、ready は鍵を取れたら解決する。kill は止めて exit を待つ */
+  spawnHolder: (file: string) => LockHolder;
   cacheFile: string;
   now: () => number;
   timeoutMs?: number; // 既定 2000（段階ごと）
@@ -253,8 +253,7 @@ function writeCache(file: string, value: Record<string, unknown>): void {
 export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promise<ProbeResult> {
   const timeoutMs = o.timeoutMs ?? 2000;
   let result: ProbeResult = { ok: false, reason: "error" };
-  let holder: { pid: number; kill(): Promise<void> } | undefined;
-  let pending: Promise<{ pid: number; kill(): Promise<void> }> | undefined;
+  let holder: LockHolder | undefined;
   try {
     if (!existsSync(locksDir)) {
       mkdirSync(locksDir, { recursive: true, mode: 0o700 });
@@ -263,8 +262,8 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
     const sqlite = await loadSqlite();
     const file = probeLockFile(locksDir);
     prepareLockFile(file);
-    pending = o.spawnHolder(file);
-    holder = await within(pending, timeoutMs);
+    holder = o.spawnHolder(file);
+    await within(holder.ready, timeoutMs);
     if (!(await pollUntil(sqlite, file, false, timeoutMs))) {
       result = { ok: false, reason: "no-contention" };
     } else {
@@ -274,11 +273,10 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
   } catch {
     result = { ok: false, reason: "error" };
   } finally {
+    // どの場合も、子を止めて exit を待ってから返す（kill 自体が終わらないときだけ時間切れで諦める）
     if (holder) {
+      holder.ready.catch(() => { /* 起動の失敗は上で判定済み */ });
       try { await within(holder.kill(), timeoutMs); } catch { /* 止められなかった */ }
-    } else if (pending) {
-      // 起動が時間切れ。遅れて届いた子も止めて回収する
-      pending.then((h) => h.kill()).catch(() => { /* 起動しなかった */ });
     }
   }
   try {

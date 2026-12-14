@@ -60,30 +60,38 @@ test.after(async () => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-type Holder = { pid: number; child: ChildProcess; kill(): Promise<void> };
-/** 鍵を持つ別プロセスを起動し、「locked」を待つ（来なくても pid で止められる）。 */
-function spawnHolder(file: string, script = HOLDER, waitFor: "locked" | "pid" = "locked"): Promise<Holder> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [script, file], { stdio: ["ignore", "pipe", "ignore"] });
-    children.add(child);
-    const kill = async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      const done = new Promise<void>((r) => child.once("exit", () => r()));
-      child.kill("SIGKILL");
-      await done;
-    };
-    let out = "";
-    let done = false;
-    child.stdout!.on("data", (b) => {
-      out += b;
-      if (!done && (waitFor === "pid" ? /^pid \d+\n/.test(out) : out.includes("locked\n"))) {
-        done = true;
-        resolve({ pid: child.pid!, child, kill });
-      }
-    });
-    child.on("error", reject);
-    child.on("exit", () => { if (!done) reject(new Error(`holder exited: ${out}`)); });
+type Holder = { pid: number; child: ChildProcess; kill(): Promise<void>; ready: Promise<void>; pidSeen: Promise<void> };
+/** 鍵を持つ別プロセスを起動し、handle をすぐ返す。ready は「locked」、pidSeen は「pid <n>」で解決する。kill は SIGKILL して exit を待つ。 */
+function startHolder(file: string, script = HOLDER): Holder {
+  const child = spawn(process.execPath, [script, file], { stdio: ["ignore", "pipe", "ignore"] });
+  children.add(child);
+  const kill = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const done = new Promise<void>((r) => child.once("exit", () => r()));
+    child.kill("SIGKILL");
+    await done;
+  };
+  let out = "";
+  let onLocked!: () => void, onPid!: () => void, fail!: (e: Error) => void, failPid!: (e: Error) => void;
+  const ready = new Promise<void>((res, rej) => { onLocked = res; fail = rej; });
+  const pidSeen = new Promise<void>((res, rej) => { onPid = res; failPid = rej; });
+  ready.catch(() => {});
+  pidSeen.catch(() => {});
+  child.stdout!.on("data", (b) => {
+    out += b;
+    if (/^pid \d+\n/.test(out)) onPid();
+    if (out.includes("locked\n")) onLocked();
   });
+  const bad = (e: Error) => { fail(e); failPid(e); };
+  child.on("error", bad);
+  child.on("exit", () => bad(new Error(`holder exited: ${out}`)));
+  return { pid: child.pid!, child, kill, ready, pidSeen };
+}
+/** 起動して「locked」（または「pid」）まで待つ */
+async function spawnHolder(file: string, script = HOLDER, waitFor: "locked" | "pid" = "locked"): Promise<Holder> {
+  const h = startHolder(file, script);
+  await (waitFor === "pid" ? h.pidSeen : h.ready);
+  return h;
 }
 
 const realOpts = (extra: Partial<LockOptions> = {}): LockOptions => ({
@@ -264,7 +272,7 @@ test("lock-release-order: 解放は取得の逆順", async () => {
   assert.deepEqual(events.slice(-4), ["acquire:route", "acquire:session", "release:session", "release:route"]);
 });
 
-test("lock-one-session: withLocks の中から別のセッションの鍵を取ろうとすると INTERNAL。外の鍵は放される", async () => {
+test("lock-one-session: 鍵を持ったまま入れ子の withLocks で鍵を取ろうとすると INTERNAL。外の鍵は放される", async () => {
   const p = paths();
   const f1 = lockFile(p, "session", S1);
   const f2 = lockFile(p, "session", S2);
@@ -286,9 +294,18 @@ test("lock-one-session: withLocks の中から別のセッションの鍵を取�
   assert.equal(await withLocks({ session: f2 }, budget(), realOpts(), () => 2), 2);
   r1();
   await a;
-  // 経路の鍵の中からセッションの鍵（順序どおり）は取れる
-  assert.equal(await withLocks({ route: lockFile(p, "route", "r1") }, budget(), realOpts(),
-    () => withLocks({ session: f1 }, budget(), realOpts(), () => 3)), 3);
+  // 経路の鍵の中からセッションの鍵（順序どおりでも）も INTERNAL（1 回の呼び出しで組ごと取る）
+  await assert.rejects(
+    withLocks({ route: lockFile(p, "route", "r1") }, budget(), realOpts(),
+      () => withLocks({ session: f1 }, budget(), realOpts(), () => 3)),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  assert.ok(canTake(lockFile(p, "route", "r1")) && canTake(f1));
+  // 鍵を取らない入れ子は通る
+  assert.equal(await withLocks({ session: f1 }, budget(), realOpts(), () => withLocks({}, budget(), realOpts(), () => 4)), 4);
+  // 外の withLocks を抜けた後の呼び出しは取れる（同じ非同期の流れでも）
+  assert.equal(await withLocks({ route: lockFile(p, "route", "r1") }, budget(), realOpts(), () => 5), 5);
+  assert.equal(await withLocks({ session: f2 }, budget(), realOpts(), () => 6), 6);
 });
 
 test("lock-no-steal: 持ち主が生きている間は、ファイルの時刻を 1 日前にしても取れない。ファイルは消えない", async () => {
@@ -400,7 +417,7 @@ test("probe-ok: 本物の別プロセスで競合と復旧を確かめ、キャ�
   const { p, cacheFile, now } = probeEnv();
   const pids: number[] = [];
   const r = await probeLockSupport(p.locks, {
-    cacheFile, now, spawnHolder: async (file) => { const h = await spawnHolder(file); pids.push(h.pid); return h; },
+    cacheFile, now, spawnHolder: (file) => { const h = startHolder(file); pids.push(h.pid); return h; },
   });
   assert.deepEqual(r, { ok: true });
   assert.equal(pids.length, 1);
@@ -421,7 +438,7 @@ test("probe-no-contention: 鍵を持たない偽の別プロセス → no-conten
   writeFileSync(idle, 'process.stdout.write(`pid ${process.pid}\\nlocked\\n`); setInterval(() => {}, 1 << 30);\n');
   const r = await probeLockSupport(p.locks, {
     cacheFile, now, timeoutMs: 200,
-    spawnHolder: async (file) => { const h = await spawnHolder(file, idle); pids.push(h.pid); return h; },
+    spawnHolder: (file) => { const h = startHolder(file, idle); pids.push(h.pid); return h; },
   });
   assert.deepEqual(r, { ok: false, reason: "no-contention" });
   assert.ok(gone(pids[0]));
@@ -438,7 +455,10 @@ test("probe-no-recovery: SIGKILL の後も鍵が返らない → no-recovery", a
   const r = await probeLockSupport(p.locks, {
     cacheFile, now, timeoutMs: 200,
     // kill() は止めずに返る（鍵を持ち続ける）。取得は常に BUSY になる
-    spawnHolder: async (file) => { real = await spawnHolder(file); return { pid: real.pid, kill: async () => { killCalls += 1; } }; },
+    spawnHolder: (file) => {
+      real = startHolder(file);
+      return { pid: real.pid, ready: real.ready, kill: async () => { killCalls += 1; } };
+    },
   });
   assert.deepEqual(r, { ok: false, reason: "no-recovery" });
   assert.ok(killCalls >= 2, "返る前にもう一度止めようとする");
@@ -447,33 +467,50 @@ test("probe-no-recovery: SIGKILL の後も鍵が返らない → no-recovery", a
   assert.ok(gone(real!.pid));
 });
 
-test("probe-error: 子が起動しない・時間切れ・例外 → error。子は残らない", async () => {
+test("probe-error: 子が起動しない・時間切れ・例外 → error。子は返った時点で残っていない", async () => {
   // 起動しない
   {
     const { p, cacheFile, now } = probeEnv();
-    const r = await probeLockSupport(p.locks, { cacheFile, now, spawnHolder: async () => { throw new Error("ENOENT"); } });
+    const r = await probeLockSupport(p.locks, { cacheFile, now, spawnHolder: () => { throw new Error("ENOENT"); } });
     assert.deepEqual(r, { ok: false, reason: "error" });
     assert.equal(readCache(cacheFile).reason, "error");
   }
-  // 取得の知らせが来ない（時間切れ）。起動した子は返る前に止めて回収する
+  // 起動してすぐ終わる（ready が失敗する）
   {
     const { p, cacheFile, now } = probeEnv();
+    const quit = join(p.root, "quit.mjs");
+    writeFileSync(quit, "process.stdout.write(`pid ${process.pid}\\n`); process.exit(3);\n");
+    let pid = 0;
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now, timeoutMs: 500, spawnHolder: (file) => { const h = startHolder(file, quit); pid = h.pid; return h; },
+    });
+    assert.deepEqual(r, { ok: false, reason: "error" });
+    assert.ok(gone(pid));
+  }
+  // 取得の知らせが来ない（時間切れ）。起動した子は返る前に止めて回収する（待たずに確かめる）
+  {
+    const { p, cacheFile, now } = probeEnv();
+    const silent = join(p.root, "silent.mjs");
+    writeFileSync(silent, "process.stdout.write(`pid ${process.pid}\\n`); setInterval(() => {}, 1 << 30);\n");
     let pid = 0;
     const t0 = Date.now();
     const r = await probeLockSupport(p.locks, {
-      cacheFile, now, timeoutMs: 150,
-      spawnHolder: async (file) => {
-        const h = await spawnHolder(file, HOLDER, "pid");
-        pid = h.pid;
-        await new Promise((res) => setTimeout(res, 400));
-        return h;
-      },
+      cacheFile, now, timeoutMs: 150, spawnHolder: (file) => { const h = startHolder(file, silent); pid = h.pid; return h; },
     });
     assert.deepEqual(r, { ok: false, reason: "error" });
+    assert.ok(gone(pid), "返った時点で子が残っていない");
     assert.ok(Date.now() - t0 < 1000);
-    // 遅れて届いた子も止めて回収する
-    for (let i = 0; i < 50 && !gone(pid); i++) await new Promise((res) => setTimeout(res, 20));
-    assert.ok(gone(pid), "遅れた子も残らない");
+  }
+  // ready が決して解決しない偽（子は本物）。返った時点で子が残っていない
+  {
+    const { p, cacheFile, now } = probeEnv();
+    let pid = 0;
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now, timeoutMs: 150,
+      spawnHolder: (file) => { const h = startHolder(file); pid = h.pid; return { pid: h.pid, kill: h.kill, ready: new Promise<void>(() => {}) }; },
+    });
+    assert.deepEqual(r, { ok: false, reason: "error" });
+    assert.ok(gone(pid), "返った時点で子が残っていない");
   }
   // kill() が終わらない（時間切れ）
   {
@@ -481,7 +518,7 @@ test("probe-error: 子が起動しない・時間切れ・例外 → error。子
     let real: Holder | undefined;
     const r = await probeLockSupport(p.locks, {
       cacheFile, now, timeoutMs: 150,
-      spawnHolder: async (file) => { real = await spawnHolder(file); return { pid: real.pid, kill: () => new Promise<void>(() => {}) }; },
+      spawnHolder: (file) => { real = startHolder(file); return { pid: real.pid, ready: real.ready, kill: () => new Promise<void>(() => {}) }; },
     });
     assert.deepEqual(r, { ok: false, reason: "error" });
     await real!.kill();
@@ -492,7 +529,7 @@ test("probe-error: 子が起動しない・時間切れ・例外 → error。子
     const { p, cacheFile, now } = probeEnv();
     const blocked = join(p.root, "not-a-dir");
     writeFileSync(blocked, "");
-    const r = await probeLockSupport(join(blocked, "locks"), { cacheFile, now, spawnHolder: async () => { throw new Error("unreached"); } });
+    const r = await probeLockSupport(join(blocked, "locks"), { cacheFile, now, spawnHolder: () => { throw new Error("unreached"); } });
     assert.deepEqual(r, { ok: false, reason: "error" });
   }
 });
