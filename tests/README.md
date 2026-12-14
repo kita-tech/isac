@@ -137,6 +137,7 @@ Python 3.12 以降の `http.server` は先頭の `//` を 1 つにまとめる�
 Codex だけのときに `.claude/`・`~/.claude.json`・`~/.codex` を作らない、2 回目で区画が 1 つのまま差分が 0、素の `isac init` を済ませたプロジェクトの `.claude/` と `.isac.yaml` が変わらない、
 `--dry-run` が何も書かず外部のスタブを呼ばない、既存の `.isac.yaml` を書き直さない・違う ID や行末コメント付きの ID を断る、`init.mjs` が無い・Node が古いときは何も書かずに終了 2、
 複合指定で `AGENTS.md` の事前検査だけが失敗しても Claude 側も何も変えずに終了 1、接続の案内が出て権限の昇格を求めない、を見る（`init.mjs` を一時的に退避するときは `trap` で必ず戻す）。
+続く 24.13〜24.18 は、親のディレクトリの `.isac.yaml` の ID を引き継がない、`project_id` が無い `.isac.yaml` は終了 1、Node 24 未満では `.isac.yaml` がある所の `--agent claude` だけ終了 2（素の `isac init` と `.isac.yaml` が無い所は通る）、NBSP などの空白の類を含む ID を断る、書き込みの途中で止まったときに済んだものと残りを正しく出す、`isac help` に `--agent`・`--dry-run` が出る、を見る。
 
 - テストに `$HOME` を使う処理を足すときは、一時 HOME を前提に書くこと（実 HOME が必要なら `REAL_HOME` を使い、書き込まない）
 - 一時 HOME には `~/.gitconfig` が無いため、git の作者情報は `GIT_AUTHOR_*` / `GIT_COMMITTER_*` で与えている

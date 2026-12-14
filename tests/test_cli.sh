@@ -3444,6 +3444,8 @@ INIT_CODEX_OUT="$INIT_OUT"
 if printf '%s\n' "$INIT_CODEX_OUT" | grep -qF '~/.codex/config.toml' \
     && printf '%s\n' "$INIT_CODEX_OUT" | grep -qF 'enabled = true' \
     && printf '%s\n' "$INIT_CODEX_OUT" | grep -qF 'codex sandbox -P' \
+    && printf '%s\n' "$INIT_CODEX_OUT" | grep -qF '「Codex で使う」' \
+    && grep -qE '^### Codex で使う' "$SCRIPT_DIR/README.md" \
     && ! printf '%s\n' "$INIT_CODEX_OUT" | grep -qiE '昇格|escalat|approval|承認'; then
     test_pass "24.12 --agent codex の出力に接続の設定の案内があり、権限の昇格を求めない"
 else

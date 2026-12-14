@@ -175,7 +175,7 @@ isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 
 cd packages && npm ci && npm run build   # packages/dist/cli.mjs と init.mjs を作る（npm test で型検査とテスト）
 ```
 
-`isac init --agent codex` は、プロジェクトの `AGENTS.md` の行頭の `<!-- isac:memory:start v1 -->` から `<!-- isac:memory:end -->` までだけを管理する（区画の外は 1 バイトも変えない）。手で編集された区画・片側だけの印・区画が複数・シンボリックリンク・ハードリンクでは、書かずに理由を出して終了 1。取り除くときは `node packages/dist/init.mjs agents-md --root . --remove`（後ろに何も足されていなければ元のバイト列に戻る）。`~/.codex/config.toml` は書き換えず、接続の設定を案内するだけ（使い方は README.md の「Codex で使う」）。
+`isac init --agent codex` は、プロジェクトの `AGENTS.md` の行頭の `<!-- isac:memory:start v1 -->` から `<!-- isac:memory:end -->` までだけを管理する（区画の外は 1 バイトも変えない）。手で編集された区画・片側だけの印・区画が複数・シンボリックリンク・ハードリンクでは、書かずに理由を出して終了 1。取り除くときは `node <ISAC のソース>/packages/dist/init.mjs agents-md --root <プロジェクト> --remove`（後ろに何も足されていなければ元のバイト列に戻る）。`~/.codex/config.toml` は書き換えず、接続の設定を案内するだけ（使い方は README.md の「Codex で使う」）。
 
 ### バージョン確認
 

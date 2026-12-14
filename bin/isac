@@ -766,7 +766,7 @@ init_codex_connection_note() {
     echo "  名前付きの権限プロファイルで読み取りとネットワークを許可すると届くことを確かめました:"
     echo "    [permissions.<名前>.filesystem] の \":root\" = \"read\" と [permissions.<名前>.network] の enabled = true"
     echo "    を設定し、codex sandbox -P <名前> か Codex の権限プロファイルの設定で使う"
-    echo "  ほかの版・設定は Codex の文書を、ISAC での使い方は ISAC の README（Codex の節）を見てください。"
+    echo "  ほかの版・設定は Codex の文書を、ISAC での使い方は ISAC の README の「Codex で使う」を見てください。"
     echo "  届かないときは、記憶を使わずに作業を続けられます。"
 }
 

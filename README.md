@@ -211,6 +211,8 @@ isac init --agent claude,codex      # Claude 向けの設定と、AGENTS.md の�
 node ~/isac/packages/dist/init.mjs agents-md --root . --remove
 ```
 
+`init.mjs` は、生成物とソースのハッシュが合わないと終了 2 になる（ISAC を更新した後など）。そのときは `~/isac/packages` で `npm run build` を流し直す。
+
 **Codex から Memory Service への接続**: `isac init` は `~/.codex/config.toml` を書き換えない。Codex の sandbox からは Memory Service に届かないことがあるので、接続の設定は各自で行う。
 実機で確かめた方法は次の 1 つだけ（Codex CLI 0.177.4・Linux。`codex sandbox -P <名前> -- curl <URL>/health` が HTTP 200 になった。読み取りだけの確認）。
 
