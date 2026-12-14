@@ -361,7 +361,8 @@ async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockB
 async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBudget, event: EventV1): Promise<Outcome> {
   const b = await currentBinding(ctx, ports, event);
   if (!b) return none();
-  const set = { session: lockFile(ctx.paths, "session", ctx.session.ref) };
+  // 経路の照合も読む（壊れていれば隔離する）ので、経路 → セッションの順で両方を 1 回で取る
+  const set = { route: lockFile(ctx.paths, "route", ctx.routeIndex), session: lockFile(ctx.paths, "session", ctx.session.ref) };
   return guarded(() => withLocks(set, budget, lockOpts(ctx, "turn_ended", "stop"), (): Outcome => {
     const sr = readSession(ctx.paths, ctx.session.ref);
     if (sr.kind !== "ok" || !sessionFits(ctx, sr.value, b)) return none();

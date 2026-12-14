@@ -46,7 +46,7 @@ function finalize(s: SessionState, t: TurnRecord, now: number, kind: "report" | 
     ...t,
     status,
     finalizedAt: iso(now),
-        send: t.skipUsage ? "skip" : "queued",
+    send: t.skipUsage ? "skip" : "queued",
   };
   let injected = s.injected;
   if (kind === "report" && t.report && t.displayGen === s.displayGen) {
@@ -207,7 +207,11 @@ export function applyFindFailure(s: SessionState, turn: string, now: number): { 
 
 type ReportError = "UNKNOWN_ID" | "OVERLAP" | "UNCOVERED" | "CLOSED" | "NOT_SEARCHED";
 
-/** 利用報告を検査して記録する。確定前なら再提出で置き換える。 */
+/**
+ * 利用報告を検査して記録する。確定前なら再提出で置き換える。
+ * 空報告の印（検索後で候補なし）も未確定なので受け、報告ありの未確定の印（open）にする。
+ * none だけの印は検索前（NOT_SEARCHED）、失敗による免除は CLOSED のまま。
+ */
 export function applyReport(
   s: SessionState,
   turn: string,
@@ -215,7 +219,7 @@ export function applyReport(
   now: number,
 ): { state: SessionState } | { error: ReportError } {
   const t = s.turns[turn];
-  if (!t || t.status !== "open") return { error: "CLOSED" };
+  if (!t || (t.status !== "open" && !emptyReported(t))) return { error: "CLOSED" };
   if (!t.searched) return { error: "NOT_SEARCHED" };
   const cand = new Set(t.candidates);
   const seen = new Set(s.seen);
@@ -226,7 +230,8 @@ export function applyReport(
   if (new Set(listed).size !== listed.length) return { error: "OVERLAP" };
   if (r.unread !== "rest" && t.candidates.some((id) => !listed.includes(id))) return { error: "UNCOVERED" };
   const report: TurnReport = { use: [...r.use], skip: [...r.skip], unread: r.unread === "rest" ? "rest" : [...r.unread], at: iso(now) };
-  return { state: withTurn(s, { ...t, report, updatedAt: iso(now) }, { updatedAt: iso(now) }) };
+  const next: TurnRecord = { ...t, status: "open", emptyReport: false, report, updatedAt: iso(now) };
+  return { state: withTurn(s, next, { updatedAt: iso(now) }) };
 }
 
 /** 検索のない発言の明示（none）。候補が無ければ空報告を記録して免除にする。 */
@@ -238,7 +243,9 @@ export function applyNone(
   const t = s.turns[turn];
   if (!t || CLOSED_STATUS.has(t.status)) return { error: "CLOSED" };
   if (t.candidates.length > 0) return { state: s, recorded: false, reportRequired: t.report === null };
-  if (t.emptyReport && t.status === "exempt") return { state: s, recorded: false, reportRequired: false };
+  if (emptyReported(t)) return { state: s, recorded: false, reportRequired: false };
+  // 空報告の印に受けた use/skip の報告は保つ（空報告に戻すと items を失う）
+  if (t.report) return { state: s, recorded: false, reportRequired: false };
   const next: TurnRecord = { ...t, emptyReport: true, status: "exempt", updatedAt: iso(now) };
   return { state: withTurn(s, next, { updatedAt: iso(now) }), recorded: true, reportRequired: false };
 }

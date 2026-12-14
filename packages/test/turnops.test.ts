@@ -617,6 +617,29 @@ test("report: 未知の ID・未分類・検索前は状態を変えず断る", 
   assert.equal(errOf(await executeTurn(env3.ctx, NONE)).code, "CONFLICT");
 });
 
+test("report-after-empty-find: 空の find の後、過去に提示した ID の報告を受ける。未知の ID は断り、none だけの印は検索前で CONFLICT", async () => {
+  const env = mkEnv({ state: stateOf("seenM1M2"), handler: findEmpty });
+  assert.equal(dataOf(await executeTurn(env.ctx, FIND())).report_required, false);
+  assert.deepEqual([env.state()!.turns[TURN].status, env.state()!.turns[TURN].emptyReport], ["exempt", true]);
+  const before = env.raw();
+  const unknown = await executeTurn(env.ctx, REPORT(["m9"]));
+  assert.deepEqual([errOf(unknown).code, errOf(unknown).message, unknown.exit], ["INVALID_INPUT", "この印で提示していない記憶があります", 2]);
+  assert.equal(env.raw(), before);
+  assert.deepEqual(dataOf(await executeTurn(env.ctx, REPORT(["m1"]))), { turn: TURN, recorded: true });
+  const t = env.state()!.turns[TURN];
+  assert.deepEqual([t.status, t.emptyReport, t.report?.use], ["open", false, ["m1"]]);
+  // 確定前は再提出できる
+  assert.deepEqual(dataOf(await executeTurn(env.ctx, REPORT(["m2"]))), { turn: TURN, recorded: true });
+  assert.deepEqual(env.state()!.turns[TURN].report?.use, ["m2"]);
+  // none だけの印（検索前の空報告）は検索前として断る
+  const env2 = mkEnv({ state: stateOf("seenM1M2") });
+  assert.equal(dataOf(await executeTurn(env2.ctx, NONE)).recorded, true);
+  const before2 = env2.raw();
+  const ns = await executeTurn(env2.ctx, REPORT(["m1"]));
+  assert.deepEqual([errOf(ns).code, errOf(ns).message], ["CONFLICT", "この印はまだ検索していません"]);
+  assert.equal(env2.raw(), before2);
+});
+
 test("validate-turn: input の外の turn・未知の項目・不正な型を INVALID_INPUT、save を UNSUPPORTED で断る", () => {
   const code = (raw: unknown) => { const v = validateTurnRequest(raw); return v.ok ? "OK" : (v.response as any).error.code; };
   assert.equal(code(FIND()), "OK");

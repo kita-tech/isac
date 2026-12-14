@@ -7,7 +7,7 @@ const { DatabaseSync } = await import("node:sqlite");
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -631,16 +631,19 @@ test("both-unwritable-then-recover（既知の限界・検証済みにしない�
   assert.deepEqual(r, { block: { turn, reason: "find" }, enqueue: [] }, "観測: 前の発言の印で止まる（既知の限界）");
 });
 
-test("lock-timeout-stop: Stop が鍵を取れなければ {enqueue:[]} だけを返し、鍵が戻った次の Stop はその時点の印を検査する", async () => {
-  const env = mkEnv({ ctx: { maxWaitMs: 30 } });
-  const turn = await issued(env);
-  const h = hold(lockFile(env.paths, "session", env.ref));
-  try {
-    assert.deepEqual(await env.send(stop), { enqueue: [] });
-  } finally { h.release(); }
-  assert.equal(env.state()!.turns[turn].blocked, false);
-  assert.deepEqual(env.diags.at(-1), { op: "turn_ended", stage: "stop", reason: "LOCK_TIMEOUT", count: 1 });
-  assert.deepEqual((await env.send(stop)).block, { turn, reason: "find" });
+test("lock-timeout-stop: Stop が経路かセッションの鍵を取れなければ {enqueue:[]} だけを返し、鍵が戻った次の Stop はその時点の印を検査する", async () => {
+  for (const which of ["route", "session"] as const) {
+    const env = mkEnv({ ctx: { maxWaitMs: 30 } });
+    const turn = await issued(env);
+    const before = readFileSync(join(env.paths.sessions, `${env.ref}.json`), "utf8");
+    const h = hold(which === "route" ? lockFile(env.paths, "route", env.ctx.routeIndex) : lockFile(env.paths, "session", env.ref));
+    try {
+      assert.deepEqual(await env.send(stop), { enqueue: [] }, which);
+    } finally { h.release(); }
+    assert.equal(readFileSync(join(env.paths.sessions, `${env.ref}.json`), "utf8"), before, which);
+    assert.deepEqual(env.diags.at(-1), { op: "turn_ended", stage: "stop", reason: "LOCK_TIMEOUT", count: 1 }, which);
+    assert.deepEqual((await env.send(stop)).block, { turn, reason: "find" }, which);
+  }
 });
 
 test("Stop: 経路が別のセッションを指していれば（発言と印が同じでも）止めない", async () => {

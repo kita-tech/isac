@@ -22,6 +22,7 @@ import {
   startSession,
   sweep,
 } from "../runtime/src/turn/transition";
+import { buildUsageRequests } from "../runtime/src/turn/usage";
 
 const T0 = Date.parse("2026-12-15T00:00:00Z");
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -46,6 +47,7 @@ function found(ids: string[], turn = "aaaaaaaa", s = issued(turn)) {
   return applyFind(s, turn, { scene: ids.map((i) => hit(i)), extra: [] }, ["build"], T0 + 1);
 }
 const rep = (use: string[], skip: string[] = [], unread: "rest" | string[] = "rest") => ({ use, skip, unread });
+const err2 = (x: ReturnType<typeof applyReport>) => ("error" in x ? x.error : "OK");
 function ok<T>(r: T): Exclude<T, { error: string }> {
   assert.ok(!(typeof r === "object" && r !== null && "error" in r), "unexpected error");
   return r as Exclude<T, { error: string }>;
@@ -217,8 +219,10 @@ test("report-validation", () => {
   const closed = onStop(ok(applyReport(s, "aaaaaaaa", rep(["m1"]), T0 + 2)).state, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa" }, T0 + 3).state;
   assert.equal(closed.turns.aaaaaaaa.status, "reported");
   assert.equal(err(applyReport(closed, "aaaaaaaa", rep(["m1"]), T0 + 4)), "CLOSED");
-  // 免除済み
-  assert.equal(err(applyReport(found([]).state, "aaaaaaaa", rep([]), T0 + 4)), "CLOSED");
+  // 空の find の後（空報告・未確定）は受ける。none だけの印は検索前、失敗による免除は確定扱い
+  assert.equal(err(applyReport(found([]).state, "aaaaaaaa", rep([]), T0 + 4)), "OK");
+  assert.equal(err(applyReport(ok(applyNone(issued(), "aaaaaaaa", T0 + 1)).state, "aaaaaaaa", rep([]), T0 + 4)), "NOT_SEARCHED");
+  assert.equal(err(applyReport(applyFindFailure(issued(), "aaaaaaaa", T0 + 1).state, "aaaaaaaa", rep([]), T0 + 4)), "CLOSED");
   // 過去の発言で提示済み（seen）で今回の候補でない ID は use / skip に使える
   const sp = { ...s, seen: ["old1", "old2"] };
   const okUse = ok(applyReport(sp, "aaaaaaaa", rep(["old1", "m1"], ["old2"]), T0 + 2));
@@ -235,6 +239,42 @@ test("report-validation", () => {
   const first = ok(applyReport(s, "aaaaaaaa", rep(["m1"]), T0 + 2));
   const second = ok(applyReport(first.state, "aaaaaaaa", rep(["m2"]), T0 + 3));
   assert.deepEqual(second.state.turns.aaaaaaaa.report?.use, ["m2"]);
+});
+
+test("report-after-empty-find: 空の find の後でも、過去に提示した ID の報告を受け、Stop で items つきの reported に確定する", () => {
+  const stop = { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa" };
+  const empty = { ...found([]).state, seen: ["old1", "old2"] };
+  assert.equal(err2(applyReport(empty, "aaaaaaaa", rep(["nope"]), T0 + 2)), "UNKNOWN_ID");
+  assert.equal(err2(applyReport(empty, "aaaaaaaa", rep([], [], ["old1"]), T0 + 2)), "UNKNOWN_ID");
+  const r = ok(applyReport(empty, "aaaaaaaa", rep(["old1"]), T0 + 2)).state;
+  const t = r.turns.aaaaaaaa;
+  assert.deepEqual([t.status, t.emptyReport, t.report?.use], ["open", false, ["old1"]]);
+  // 確定前は再提出できる。none は報告を保つ
+  const again = ok(applyReport(r, "aaaaaaaa", rep(["old1"], ["old2"]), T0 + 3)).state;
+  assert.deepEqual(again.turns.aaaaaaaa.report?.skip, ["old2"]);
+  const n = ok(applyNone(again, "aaaaaaaa", T0 + 4));
+  assert.deepEqual([n.recorded, n.reportRequired, n.state], [false, false, again]);
+  const done = onStop(again, stop, T0 + 5);
+  assert.equal(done.block, undefined);
+  const ft = done.state.turns.aaaaaaaa;
+  assert.deepEqual([ft.status, ft.send, done.state.latest], ["reported", "queued", null]);
+  assert.deepEqual(done.state.injected, ["old1", "old2"]);
+  const body = buildUsageRequests([{ target: "x", state: done.state, turn: ft }])[0].body.turns[0];
+  assert.deepEqual([body.status, body.matched, body.items], ["reported", [], [{ memory_id: "old1", outcome: "used" }, { memory_id: "old2", outcome: "skipped" }]]);
+  // 再度の空の find は報告を保ち、確定でも items が残る
+  const refind = applyFind(again, "aaaaaaaa", { scene: [], extra: [] }, ["build"], T0 + 4).state;
+  assert.deepEqual(onStop(refind, stop, T0 + 5).state.turns.aaaaaaaa.report?.use, ["old1"]);
+  // 区切り・巡回でも報告ありとして確定する
+  assert.equal(beginHumanUtterance(again, T0 + 5).turns.aaaaaaaa.status, "reported");
+  const detached = { ...again, latest: null };
+  assert.equal(sweep(detached, T0 + 3 + DELAY_MS + 1).state.turns.aaaaaaaa.status, "reported");
+  // 一度止めた後の空の find と報告は forced
+  const b = onStop(issued(), stop, T0 + 1);
+  assert.equal(b.block?.reason, "find");
+  const bf = { ...applyFind(b.state, "aaaaaaaa", { scene: [], extra: [] }, ["build"], T0 + 2).state, seen: ["old1"] };
+  const br = ok(applyReport(bf, "aaaaaaaa", rep(["old1"]), T0 + 3)).state;
+  const bt = onStop(br, stop, T0 + 4).state.turns.aaaaaaaa;
+  assert.deepEqual([bt.status, bt.report?.use], ["forced", ["old1"]]);
 });
 
 test("none-table", () => {
