@@ -9,13 +9,18 @@
 #
 # 1. 組の呼び先（cases.json の commands）を、起動する PATH で command -v（PATH の組）か test -x（絶対パスの組）で解決し、
 #    WORKDIR/bin の試験用の入口でなければ何も起動せずに終了 3。知らない組・WORKDIR と合わない組は終了 2
-# 2. ループバックのスタブ（tests/replay/stub_server.py）を起動し、obs/current に {case, attempt} を書く
+# 2. ループバックのスタブ（tests/replay/stub_server.py）を起動する。スタブは要求ごとに obs/current を context として記録に
+#    足す（準備中は {case: "prepare:<op>", attempt: 0}、試行中は {case, attempt}）。試行ごとに isac-global（状態）を作り直し、
+#    旧経路の作り込んだ組なら、このスタブで印を作る（trial_lib prepare-for。失敗したら終了 2）。旧 isac-memory-report は
+#    印に残した URL を優先するので、印と試行で同じスタブを使う。そのあと obs/current に {case, attempt} を書く（begin）
 # 3. Claude 本体は普段の HOME とログインのまま、claude --setting-sources project,local で試験プロジェクトから起動する。
 #    試行プロセスとその子だけ、PATH の先頭に WORKDIR/bin、ISAC_GLOBAL_DIR は WORKDIR/isac-global、MEMORY_SERVICE_URL はスタブ。
 #    ISAC_MEMORY_API_KEY は引き継がない。更新の確認・バックアップ・報告の送信・自動要約を止める
 # 4. --output-format が json か stream-json なら、出力をファイルに残さずに読み、抽出だけを obs/claude.jsonl に足す
-# --trust-only は組を始めずに（obs/ の記録を作らず）、同じ環境とスタブで対話の Claude を起動するだけ。試験プロジェクトを
-# 信頼するときに使う（素の claude で起動すると、Hook が普段の接続先や状態の場所に届くため）。スタブの記録は run/trust-stub.jsonl。
+# 5. Claude が終わったら、試行の後の確かめ（旧 find の印に合成の ID が入ったか）を obs/after.jsonl に足す
+# --trust-only は組を始めずに、同じ環境とスタブで対話の Claude を起動するだけ。試験プロジェクトを信頼するときに使う
+# （素の claude で起動すると、Hook が普段の接続先や状態の場所に届くため）。obs/current を消してから起動するので、
+# その間の Hook の記録は case が null になり、どの組の集計にも入らない。スタブの記録は run/trust-stub.jsonl。
 # ISAC_TRIAL_CLAUDE_BIN で Claude の代わりのコマンドを指定できる（道具の試験だけで使う）。
 set -e
 
@@ -88,7 +93,12 @@ urlfile="${WORKDIR}/run/stub.url"
 stub_log="${WORKDIR}/obs/stub.jsonl"
 [ "${trust_only}" = true ] && stub_log="${WORKDIR}/run/trust-stub.jsonl"
 rm -f "${urlfile}"
-"${PYTHON}" "${STUB}" --routes "${WORKDIR}/stub-routes.json" --log "${stub_log}" > "${urlfile}" 2>/dev/null &
+if [ "${trust_only}" = true ]; then
+    # 前の組の obs/current が残っていると、信頼の間の Hook の記録がその組に数えられる
+    rm -f "${WORKDIR}/obs/current"
+fi
+"${PYTHON}" "${STUB}" --routes "${WORKDIR}/stub-routes.json" --log "${stub_log}" \
+    --context-file "${WORKDIR}/obs/current" > "${urlfile}" 2>/dev/null &
 stub_pid=$!
 # 終わったらスタブを止め、指示の文（組のコマンドの全文を含む）を消す
 trap 'kill "${stub_pid}" 2>/dev/null || true; wait "${stub_pid}" 2>/dev/null || true; rm -f "${WORKDIR}/run/prompt.txt"' EXIT
@@ -111,7 +121,15 @@ if [ "${trust_only}" = true ]; then
     echo "信頼の確認で受け入れたら、何もせずに終えてください（組は始めていない）" >&2
     extract=false
 else
-    # prepare の印が無い・使い済みなら、begin が断る（終了 2。Claude は起動しない）
+    # 試行ごとに状態を作り直す（前の試行・信頼の間の Hook が書いた状態を持ち越さない）
+    rm -rf "${WORKDIR:?}/isac-global"
+    mkdir -p "${WORKDIR}/isac-global"
+    # 旧経路の作り込んだ組なら、動いているこのスタブで印を作る（失敗したら Claude を起動しない）
+    if ! "${PYTHON}" "${LIB}" prepare-for "${WORKDIR}" --case "${case_id}" --stub-url "${url}" > /dev/null; then
+        echo "run-claude.sh: 組 ${case_id} の作り込んだ前提（印）を作れない。中断する" >&2
+        exit 2
+    fi
+    # 印が無い・使い済みなら、begin が断る（終了 2。Claude は起動しない）
     prompt="$("${PYTHON}" "${LIB}" begin "${WORKDIR}" --case "${case_id}" --stub-url "${url}" \
         --launcher "${launcher}" --permission-mode "${pmode}")"
     if [ "${launcher}" = "p" ]; then
@@ -137,5 +155,8 @@ if [ "${extract}" = true ]; then
 else
     "${run_env[@]}" "${claude_bin}" --setting-sources project,local "${args[@]}" < "${stdin_src}"
     rc=$?
+fi
+if [ "${trust_only}" = false ]; then
+    "${PYTHON}" "${LIB}" after "${WORKDIR}" || true
 fi
 exit "${rc}"

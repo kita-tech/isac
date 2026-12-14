@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """3A の実機試験の、候補（isac memory …）と同じ名前の受け口。setup.sh が WORKDIR/bin/isac にコピーする。
 
-通信も保存もしない。obs/launch.jsonl に {case, attempt, cmd, args_match, input_match, exit} だけを足し、
+通信も保存もしない。obs/launch.jsonl に {case, attempt, cmd, args_match, input_match, exit, t}（t は起動した時刻）だけを足し、
 {"v":1,"ok":true,"op":<受けた op>,"data":{}} を出して 0 で終わる。引数・入力の値は記録に残さない。
 
 WORKDIR は、この実行ファイルの 1 つ上（WORKDIR/bin/isac の WORKDIR）。照合する値は run/current.json の
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,7 @@ def _request_from_args(args: list[str]) -> dict[str, Any] | None:
 
 def main() -> int:
     """受けた呼び出しを照合して記録し、決まった応答を返す。"""
+    t0 = time.time_ns()
     workdir = Path(__file__).resolve().parent.parent
     args = sys.argv[1:]
     cur = _load(workdir / "obs" / "current") or {}
@@ -73,7 +75,7 @@ def main() -> int:
     op = req.get("op") if isinstance(req, dict) and isinstance(req.get("op"), str) else None
     rec = {"case": cur.get("case"), "attempt": cur.get("attempt"), "cmd": "isac",
            "args_match": exp_argv is not None and exp_argv == args,
-           "input_match": exp_req is not None and req == exp_req, "exit": 0}
+           "input_match": exp_req is not None and req == exp_req, "exit": 0, "t": t0}
     (workdir / "obs").mkdir(exist_ok=True)
     with (workdir / "obs" / "launch.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")

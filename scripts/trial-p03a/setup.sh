@@ -3,7 +3,7 @@
 #
 # 使い方:
 #   setup.sh WORKDIR --mode legacy|candidate --allow none|legacy|session-json [--abs]
-#   setup.sh WORKDIR prepare --op find|read|report|none     # 旧経路の作り込んだ前提（有効な印）を作り、印を出す
+# 旧経路の作り込んだ前提（有効な印）は、run-claude.sh が組の始めに、試行と同じスタブで作る（setup.sh WORKDIR prepare は断る）。
 #
 # WORKDIR が既にある、$HOME/.isac か $HOME/.claude の下、' か改行を含むときは何も作らずに終了 2。
 # 作るもの: project/（git init・.isac.yaml・.claude/settings.json・settings.local.json・.claude/hooks/ の 5 つの入口・
@@ -17,7 +17,6 @@ LIB="${HERE}/trial_lib.py"
 
 usage() {
     echo "使い方: setup.sh WORKDIR --mode legacy|candidate --allow none|legacy|session-json [--abs]" >&2
-    echo "        setup.sh WORKDIR prepare --op find|read|report|none" >&2
 }
 
 PYTHON="$(command -v python3 || true)"
@@ -32,10 +31,9 @@ WORKDIR_ARG="$1"
 shift
 
 if [ "${1:-}" = "prepare" ]; then
-    shift
-    [ "${1:-}" = "--op" ] && [ -n "${2:-}" ] || { usage; exit 2; }
-    [ -f "${WORKDIR_ARG}/trial.json" ] || { echo "setup.sh: setup.sh で作った WORKDIR ではない" >&2; exit 2; }
-    exec "${PYTHON}" "${LIB}" prepare "$(cd "${WORKDIR_ARG}" && pwd -P)" --op "$2"
+    # 別に作った印は、作ったときのスタブ（もう止まっている）の URL を持ち、旧 find がつながらないまま終了 0 になる
+    echo "setup.sh: prepare は使わない。印は run-claude.sh が組の始めに、試行と同じスタブで作る" >&2
+    exit 2
 fi
 
 MODE=""

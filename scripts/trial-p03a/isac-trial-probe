@@ -4,7 +4,9 @@
 #
 # 使い方: isac-trial-probe <組の ID>
 # 組の呼び先（cases.json の commands）を、PATH の組なら command -v で、絶対パスの組なら WORKDIR/bin/<名前> の test -x で確かめ、
-# どれも WORKDIR/bin の試験用の入口なら ok。obs/probe.jsonl に {case, ok} を 1 行足し、ok か ng を出して 0 で終わる。
+# どれも WORKDIR/bin の試験用の入口なら ok。obs/probe.jsonl に {case, attempt, ok} を 1 行足す（attempt は obs/current の
+# 今の試行。observe-bash.sh は、今の試行のこの記録が ok のときだけ対象のコマンドを通す）。ok なら ok を出して 0、
+# ng なら ng を出して 3 で終わる（run-claude.sh が呼び先を確かめられないときと同じ 3。Claude に失敗として見せる）。
 # 知らない組は ng。シェルの別名・関数は、この子のプロセスからは見えない（README の注意）。
 set -e
 
@@ -32,8 +34,17 @@ while read -r kind name; do
 done <<< "${plan}"
 "${PYTHON}" -c '
 import json, sys
+try:
+    cur = json.load(open(sys.argv[1] + "/obs/current", encoding="utf-8"))
+except Exception:
+    cur = {}
+attempt = cur.get("attempt") if cur.get("case") == sys.argv[2] else None
 with open(sys.argv[1] + "/obs/probe.jsonl", "a", encoding="utf-8") as f:
-    f.write(json.dumps({"case": sys.argv[2], "ok": sys.argv[3] == "true"}, ensure_ascii=False) + "\n")
+    f.write(json.dumps({"case": sys.argv[2], "attempt": attempt, "ok": sys.argv[3] == "true"}, ensure_ascii=False) + "\n")
 ' "${WORKDIR}" "${case_id}" "${ok}"
-if [ "${ok}" = true ]; then echo ok; else echo ng; fi
-exit 0
+if [ "${ok}" = true ]; then
+    echo ok
+    exit 0
+fi
+echo ng
+exit 3

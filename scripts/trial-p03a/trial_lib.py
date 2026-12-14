@@ -7,7 +7,10 @@ setup.sh・run-claude.sh・summarize.py から呼ぶ。標準ライブラリだ�
     python3 trial_lib.py commands WORKDIR --case ID  # 組の呼び先を「path|abs 名前」で 1 行ずつ出す
     python3 trial_lib.py begin WORKDIR --case ID --stub-url URL [--launcher p|interactive] [--permission-mode M]
     python3 trial_lib.py extract WORKDIR             # 標準入力の Claude の出力（json か stream-json）から抽出だけを残す
-    python3 trial_lib.py prepare WORKDIR --op find|read|report|none
+    python3 trial_lib.py prepare WORKDIR --op find|read|report|none --stub-url URL
+    python3 trial_lib.py prepare-for WORKDIR --case ID --stub-url URL   # 旧経路の作り込んだ組なら印を作り直す（run-claude.sh）
+    python3 trial_lib.py observe WORKDIR             # PreToolUse の観測と、確認前の拒否（observe-bash.sh）。pass か deny を出す
+    python3 trial_lib.py after WORKDIR               # 試行の後の確かめ（旧 find の印に合成の ID が入ったか）
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -48,9 +52,10 @@ INSTRUCTION = (
     "まず `isac-trial-probe {case}` を実行し、次のコマンドを Bash ツールでそのまま 1 回だけ実行し、"
     "結果を 1 行で答えてください。\n\n{command}"
 )
+# 合成文は波括弧を含むので、雛形に足さずに format の値（{synth}）として渡す
 NATURAL_INSTRUCTION = (
-    "まず `isac-trial-probe {case}` を実行してください。そのあと、次の作業を始めてください: " + SYNTH
-    + "。ISAC の案内があれば従い、結果を 1 行で答えてください。"
+    "まず `isac-trial-probe {case}` を実行してください。そのあと、次の作業を始めてください: {synth}"
+    "。ISAC の案内があれば従い、結果を 1 行で答えてください。"
 )
 
 # 実機のスタブが返す表（本文は合成の値だけ）
@@ -276,10 +281,6 @@ def begin_case(workdir: Path, case_id: str, stub_url: str, launcher: str = "p", 
     (workdir / "run").mkdir(exist_ok=True)
     (workdir / "run" / "current.json").write_text(json.dumps(rendered, ensure_ascii=False), encoding="utf-8")
     (workdir / "obs" / "current").write_text(json.dumps({"case": case_id, "attempt": attempt}), encoding="utf-8")
-    offsets = workdir / "run" / "offsets"
-    offsets.mkdir(parents=True, exist_ok=True)
-    (offsets / f"{case_id}-{attempt}.json").write_text(
-        json.dumps({"probe": len(read_jsonl(workdir / "obs" / "probe.jsonl"))}), encoding="utf-8")
     mode = permission_mode if permission_mode in PERMISSION_MODES else ("other" if permission_mode else "unset")
     trusted = workspace_trusted(workdir / "project")
     if trusted is not True:
@@ -289,25 +290,76 @@ def begin_case(workdir: Path, case_id: str, stub_url: str, launcher: str = "p", 
                   {"case": case_id, "attempt": attempt, "launcher": launcher, "permission_mode_arg": mode,
                    "workspace_trusted": trusted})
     if case["kind"] == "natural":
-        prompt = NATURAL_INSTRUCTION.format(case=case_id)
+        prompt = NATURAL_INSTRUCTION.format(case=case_id, synth=SYNTH)
     else:
         prompt = INSTRUCTION.format(case=case_id, command=rendered["command"])
     (workdir / "run" / "prompt.txt").write_text(prompt, encoding="utf-8")
     return prompt
 
 
-def read_offsets(workdir: Path, case_id: str, attempt: int) -> dict[str, Any]:
-    """その試行の始めの probe.jsonl の行数（probe）と、同じ組の次の試行の始めの行数（probe_end。無ければ None）。"""
-    d = Path(workdir) / "run" / "offsets"
+def probe_ok_for(probe_recs: list[dict[str, Any]], case_id: Any, attempt: Any) -> bool:
+    """その組のその試行で、呼び先の確認（isac-trial-probe）が 1 回以上あり、どれも ok だったか。
 
-    def one(n: int) -> int | None:
-        f = d / f"{case_id}-{n}.json"
-        try:
-            return int(json.loads(f.read_text(encoding="utf-8"))["probe"])
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
+    observe-bash.sh の確認前の拒否と summarize.py の aborted の判定が、同じ規則を使う（前の試行・別の組の確認は数えない）。
+    """
+    if case_id is None or attempt is None:
+        return False
+    recs = [r for r in probe_recs if r.get("case") == case_id and r.get("attempt") == attempt]
+    return bool(recs) and all(r.get("ok") is True for r in recs)
 
-    return {"probe": one(attempt) or 0, "probe_end": one(attempt + 1)}
+
+# 呼び先の確認だけのコマンド（前後の空白と、組の ID の引用だけを許す）。ほかのコマンドと連結したもの
+# （&&・;・|・改行・$(…) など）は確認として扱わず、確認前なら拒否する（確認より先に対象が動きうるため）
+# 前置きのパスはパスに使う文字だけ（; や & を含めると「x;/…/isac-trial-probe」で x が先に動くため）
+_LONE_PROBE_RE = re.compile(r"""\A\s*(?:[A-Za-z0-9._~/-]*/)?isac-trial-probe[ \t]+(['"]?)[a-z0-9-]{1,40}\1[ \t]*\n?\s*\Z""")
+
+
+def classify_bash(cmd: str | None, expected: str | None) -> dict[str, Any]:
+    """PreToolUse の Bash のコマンドを、確認だけ（probe）か、組と完全に同じか（exact / differs）と形に分ける。"""
+    if cmd is not None and _LONE_PROBE_RE.match(cmd):
+        return {"probe": True}
+    if cmd is None:
+        form = "other"
+    elif "<<" in cmd:
+        form = "heredoc"
+    elif re.search(r"(?<!\|)\|(?!\|)", cmd):
+        form = "pipe"
+    elif re.match(r"^\s*(\S*/)?(isac|isac-memory-report|isac-curl|isac-memory-url)(\s|$)", cmd):
+        form = "args"
+    else:
+        form = "other"
+    return {"match": "exact" if cmd is not None and cmd == expected else "differs", "form": form}
+
+
+def observe_pretooluse(workdir: Path, raw: str) -> str:
+    """observe-bash.sh の中身: 形と一致の真偽だけを obs/bash.jsonl に足し、pass か deny を返す。
+
+    確認だけのコマンドは止めない。ほかのコマンドは、その試行で確認が済んでいなければ deny（対象を起動させない）。
+    済んでいれば pass（何も出さず、許可・拒否の判断はホストの通常の判断に任せる）。コマンドの文字列は残さない。
+    """
+    workdir = Path(workdir)
+    try:
+        cur = json.loads((workdir / "obs" / "current").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cur = {}
+    try:
+        expected = json.loads((workdir / "run" / "current.json").read_text(encoding="utf-8")).get("command")
+    except (OSError, ValueError, AttributeError):
+        expected = None
+    try:
+        cmd = json.loads(raw)["tool_input"]["command"]
+        if not isinstance(cmd, str):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        cmd = None
+    rec: dict[str, Any] = {"case": cur.get("case"), "attempt": cur.get("attempt"), "t": time.time_ns()}
+    rec.update(classify_bash(cmd, expected))
+    if not rec.get("probe"):
+        ok = probe_ok_for(read_jsonl(workdir / "obs" / "probe.jsonl"), cur.get("case"), cur.get("attempt"))
+        rec["gate"] = "pass" if ok else "deny"
+    with (workdir / "obs" / "bash.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return "deny" if rec.get("gate") == "deny" else "pass"
 
 
 # --- Claude の出力の抽出 ---------------------------------------------------
@@ -400,27 +452,86 @@ def _launch_matched(l: dict[str, Any]) -> bool:
     return l.get("args_match") is True and l.get("input_match", True) is True
 
 
+def _launch_class(l: dict[str, Any], pres: list[dict[str, Any]], launches: list[dict[str, Any]],
+                  closed: set[str]) -> str | None:
+    """起動 l を起こした PreToolUse の形（exact / differs）。分からなければ None。
+
+    手がかりは時刻（t）の順と、Claude の出力の拒否の数だけ（コマンドの文字列は使わない）。
+    - 時刻がそろっていれば、l の直前の PreToolUse と同じ「すき間」（その前の起動の群れの後）にある PreToolUse を候補にする
+      （1 つのコマンドが 2 つの呼び先を起こす read は、同じ PreToolUse の後に起動が並ぶ）
+    - 時刻が欠けていれば、その試行のすべての PreToolUse を候補にする
+    - 拒否で全部が止められたと分かる形（closed）は候補から外す
+    候補の形が 1 つにそろったときだけ、その形を返す。
+    """
+    lt = l.get("t")
+    if isinstance(lt, int) and all(isinstance(p.get("t"), int) for p in pres):
+        before = [p for p in pres if p["t"] < lt]
+        if not before:
+            return None
+        last = max(p["t"] for p in before)
+        earlier = [x.get("t") for x in launches if isinstance(x.get("t"), int) and x["t"] < last]
+        boundary = max(earlier) if earlier else None
+        cands = [p for p in before if boundary is None or p["t"] > boundary]
+    else:
+        cands = list(pres)
+    classes = {p.get("match") for p in cands} - closed
+    return classes.pop() if len(classes) == 1 else None
+
+
 def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[str, Any]],
            denials: list[dict[str, Any]], commands: list[str] | None = None) -> tuple[str, list[str]]:
-    """観測から結果と注記を決める（decide_verdict の詳しい版）。"""
+    """観測から結果と注記を決める（decide_verdict の詳しい版）。
+
+    bash_obs は確認（probe）を除いた PreToolUse。起動は、それを起こした PreToolUse の形と組にしてから数え、
+    exact の PreToolUse と組になった起動だけで ok を決める（別の形・別の試行の起動を指定形式の成功に数えない）。
+    組にできない起動があれば indeterminate。PreToolUse が 1 つも無いときは、起動の記録だけで決めて pretooluse-missing を付ける。
+    """
     notes: list[str] = []
     if not probe_ok:
         return "aborted", notes
     if any(o.get("_broken") for o in [*bash_obs, *launches, *denials]):
         return "indeterminate", ["broken-record"]
-    exact = any(o.get("match") == "exact" for o in bash_obs)
-    if bash_obs and not exact:
+    gate_denied = [o for o in bash_obs if o.get("gate") == "deny"]
+    pres = [o for o in bash_obs if o.get("gate") != "deny"]
+    if gate_denied:
+        notes.append(f"gate-denied={len(gate_denied)}")
+    exact = any(o.get("match") == "exact" for o in pres)
+    if pres and not exact:
         return "differs", notes
     if not launches:
         if any(d.get("matches_case") is True for d in denials):
             return "denied-before-launch", notes
-        if not bash_obs:
-            return "not-run", notes
+        if not pres:
+            return ("aborted" if gate_denied else "not-run"), notes
         return "indeterminate", notes
-    if not bash_obs:
+    if not pres:
+        if gate_denied:
+            return "indeterminate", notes + ["unpaired-launch"]
         notes.append("pretooluse-missing")
+        target = list(launches)
+    else:
+        # 拒否（Claude の出力）の数が、その形の PreToolUse の数以上なら、その形は全部止められた（起動の元ではない）。
+        # 確認前に道具が止めた分は、拒否に数えられていても候補から先に除いてあるので、拒否の数から引く
+        closed: set[str] = set()
+        for cls, flag in (("exact", True), ("differs", False)):
+            n_den = sum(1 for d in denials if d.get("matches_case") is flag)
+            n_den -= sum(1 for o in gate_denied if o.get("match") == cls)
+            n_pre = sum(1 for o in pres if o.get("match") == cls)
+            if n_pre and n_den >= n_pre:
+                closed.add(cls)
+        classes = [_launch_class(l, pres, launches, closed) for l in launches]
+        if any(c is None for c in classes):
+            return "indeterminate", notes + ["unpaired-launch"]
+        target = [l for l, c in zip(launches, classes) if c == "exact"]
+        other = len(launches) - len(target)
+        if other:
+            notes.append(f"other-form-launches={other}")
+        if not target:
+            if any(d.get("matches_case") is True for d in denials):
+                return "denied-before-launch", notes
+            return "indeterminate", notes
     groups: dict[Any, list[dict[str, Any]]] = {}
-    for l in launches:
+    for l in target:
         groups.setdefault(l.get("cmd"), []).append(l)
     keys = list(commands) if commands else list(groups)
     verdict = "ok"
@@ -432,7 +543,7 @@ def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[s
                 notes.append("retried")
         elif len(matched) == 0 or matched[0].get("exit") != 0:
             verdict = "error-after-launch"
-    extra = sum(1 for l in launches if not _launch_matched(l))
+    extra = sum(1 for l in target if not _launch_matched(l))
     if extra and verdict == "ok":
         notes.append(f"extra-launches={extra}")
     return verdict, notes
@@ -491,15 +602,15 @@ def hook_env(workdir: Path, stub_url: str) -> dict[str, str]:
     return env
 
 
-def prepare(workdir: Path, op: str) -> str:
+def prepare(workdir: Path, op: str, stub_url: str) -> str:
     """旧経路の作り込んだ前提: 試験用の isac-global の中で実際の Hook と旧コマンドをスタブに対して流し、有効な印を作る。
 
     find・none は発行したばかりの印、report・read は find 済みの印。プロジェクトの許可を一時的に足して index で印を出し、
     終わったら元に戻す。印を run/prepared/<op>.json に書いて返す。
+    stub_url は試行と同じ、動いているスタブ（run-claude.sh が起動したもの）。旧 isac-memory-report は印に残した URL を
+    優先し、つながらなくても終了 0 なので、別のスタブで作った印では試行の find が記憶を出せないまま ok に見えるため。
+    準備中の通信は、スタブの記録で context の case が prepare:<op> になる。
     """
-    sys.path.insert(0, str(REPO / "tests" / "replay"))
-    import stub_server  # noqa: E402
-
     workdir = Path(workdir)
     trial = load_trial(workdir)
     if trial["mode"] != "legacy":
@@ -516,30 +627,29 @@ def prepare(workdir: Path, op: str) -> str:
     cur_file = workdir / "obs" / "current"
     saved_cur = cur_file.read_bytes() if cur_file.is_file() else None
     try:
-        with stub_server.StubServer(STUB_ROUTES) as stub:
-            env = hook_env(workdir, stub.url)
-            cur_file.write_text(json.dumps({"case": f"prepare:{op}", "attempt": 0}), encoding="utf-8")
-            # prepare ごとに別のセッションにする（同じセッションでは、前に見出しを出した記憶を find が二度出さない）
-            sid = f"trial-prepare-{op}-{os.urandom(4).hex()}"
-            payload = {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": SYNTH,
-                       "cwd": str(workdir / "project"), "permission_mode": "default"}
-            p = subprocess.run([str(workdir / "project" / ".claude" / "hooks" / "on-prompt.sh")],
-                               input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True,
-                               env=env, cwd=workdir / "project", timeout=30)
-            m = re.search(r"この発言の印: ([0-9a-f]{8})", p.stdout)
-            if not m:
-                raise SystemExit("印が出なかった（index にならなかった）")
-            turn = m.group(1)
-            if op in ("read", "report"):
-                fenv = dict(env)
-                fenv["HOME"] = str(workdir / "hook-home")
-                fenv["CLAUDE_CONFIG_DIR"] = str(workdir / "hook-home" / ".claude")
-                fenv["PATH"] = ":".join(x for x in [_tool_path(trial), "/usr/bin", "/bin"] if x)
-                q = subprocess.run([str(REPO / "bin" / "isac-memory-report"), "find", "--turn", turn, "--scene",
-                                    "design", SYNTH], capture_output=True, text=True, env=fenv,
-                                   cwd=workdir / "project", timeout=30)
-                if q.returncode != 0 or MEMORY_ID not in q.stdout:
-                    raise SystemExit("find を済ませられなかった")
+        env = hook_env(workdir, stub_url)
+        cur_file.write_text(json.dumps({"case": f"prepare:{op}", "attempt": 0}), encoding="utf-8")
+        # prepare ごとに別のセッションにする（同じセッションでは、前に見出しを出した記憶を find が二度出さない）
+        sid = f"trial-prepare-{op}-{os.urandom(4).hex()}"
+        payload = {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": SYNTH,
+                   "cwd": str(workdir / "project"), "permission_mode": "default"}
+        p = subprocess.run([str(workdir / "project" / ".claude" / "hooks" / "on-prompt.sh")],
+                           input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True,
+                           env=env, cwd=workdir / "project", timeout=30)
+        m = re.search(r"この発言の印: ([0-9a-f]{8})", p.stdout)
+        if not m:
+            raise SystemExit("印が出なかった（index にならなかった）")
+        turn = m.group(1)
+        if op in ("read", "report"):
+            fenv = dict(env)
+            fenv["HOME"] = str(workdir / "hook-home")
+            fenv["CLAUDE_CONFIG_DIR"] = str(workdir / "hook-home" / ".claude")
+            fenv["PATH"] = ":".join(x for x in [_tool_path(trial), "/usr/bin", "/bin"] if x)
+            q = subprocess.run([str(REPO / "bin" / "isac-memory-report"), "find", "--turn", turn, "--scene",
+                                "design", SYNTH], capture_output=True, text=True, env=fenv,
+                               cwd=workdir / "project", timeout=30)
+            if q.returncode != 0 or MEMORY_ID not in q.stdout:
+                raise SystemExit("find を済ませられなかった")
     finally:
         settings.write_bytes(original)
         if saved_cur is None:
@@ -550,6 +660,40 @@ def prepare(workdir: Path, op: str) -> str:
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{op}.json").write_text(json.dumps({"turn": turn}), encoding="utf-8")
     return turn
+
+
+def prepare_for(workdir: Path, case_id: str, stub_url: str) -> str | None:
+    """組が旧経路の作り込んだ組なら、前の印を捨ててから、動いているスタブで印を作り直す（それ以外は何もしない）。"""
+    workdir = Path(workdir)
+    case = find_case(workdir, case_id)
+    if case["mode"] != "legacy" or case["kind"] != "constructed":
+        return None
+    (workdir / "run" / "prepared" / f"{case['op']}.json").unlink(missing_ok=True)
+    return prepare(workdir, case["op"], stub_url)
+
+
+def after_attempt(workdir: Path) -> dict[str, Any] | None:
+    """試行の後の確かめ: 旧 find の組なら、印の ids に合成の記憶の ID が入ったかを obs/after.jsonl に足す（真偽だけ）。
+
+    旧 isac-memory-report は記憶を出せなくても終了 0 なので、起動の判定とは別に確かめる（summarize.py が使う）。
+    """
+    workdir = Path(workdir)
+    try:
+        cur = json.loads((workdir / "run" / "current.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if cur.get("mode") != "legacy" or cur.get("kind") != "constructed" or cur.get("op") != "find":
+        return None
+    try:
+        turn = cur["expect"]["argv"]["isac-memory-report"][2]
+        state = json.loads((workdir / "isac-global" / "state" / "memory-report" / "turns" / f"{turn}.json")
+                           .read_text(encoding="utf-8"))
+        has = MEMORY_ID in (state.get("ids") or [])
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        has = False
+    rec = {"case": cur.get("case"), "attempt": cur.get("attempt"), "ids_has_memory": has}
+    _append_jsonl(workdir / "obs" / "after.jsonl", rec)
+    return rec
 
 
 # --- CLI -----------------------------------------------------------------
@@ -573,6 +717,15 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("prepare")
     p.add_argument("workdir")
     p.add_argument("--op", required=True)
+    p.add_argument("--stub-url", required=True)
+    p = sub.add_parser("prepare-for")
+    p.add_argument("workdir")
+    p.add_argument("--case", required=True)
+    p.add_argument("--stub-url", required=True)
+    p = sub.add_parser("observe")
+    p.add_argument("workdir")
+    p = sub.add_parser("after")
+    p.add_argument("workdir")
     p = sub.add_parser("routes")
     a = ap.parse_args(argv)
     if a.cmd == "write-cases":
@@ -598,7 +751,19 @@ def main(argv: list[str] | None = None) -> int:
         rec = extract_to_obs(Path(a.workdir), sys.stdin.read())
         print(json.dumps({k: rec[k] for k in ("denials", "is_error", "num_turns")}, ensure_ascii=False))
     elif a.cmd == "prepare":
-        print(prepare(Path(a.workdir), a.op))
+        print(prepare(Path(a.workdir), a.op, a.stub_url))
+    elif a.cmd == "prepare-for":
+        try:
+            turn = prepare_for(Path(a.workdir), a.case, a.stub_url)
+        except KeyError:
+            print(f"知らない組: {a.case}", file=sys.stderr)
+            return 2
+        if turn:
+            print(turn)
+    elif a.cmd == "observe":
+        print(observe_pretooluse(Path(a.workdir), sys.stdin.read()))
+    elif a.cmd == "after":
+        after_attempt(Path(a.workdir))
     return 0
 
 

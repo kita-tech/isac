@@ -197,8 +197,13 @@ def run_bin(t: Trial, argv: list[str], stdin: str = "") -> subprocess.CompletedP
 
 
 def prepare(t: Trial, op: str) -> str:
-    p = subprocess.run(["bash", str(SETUP), str(t.root), "prepare", "--op", op], capture_output=True, text=True,
-                       env=_base_env(t.mock_home), timeout=60)
+    """印を作る（実機では run-claude.sh がスタブを起動してから作る。ここでは試験の中のスタブに対して作る）。"""
+    sys.path.insert(0, str(REPO / "tests" / "replay"))
+    from stub_server import StubServer
+    with StubServer(lib.STUB_ROUTES) as stub:
+        p = subprocess.run([sys.executable, str(TRIAL / "trial_lib.py"), "prepare", str(t.root), "--op", op,
+                            "--stub-url", stub.url], capture_output=True, text=True, env=_base_env(t.mock_home),
+                           timeout=60)
     assert p.returncode == 0, p.stderr + p.stdout
     turn = p.stdout.strip().splitlines()[-1]
     assert re.fullmatch(r"[0-9a-f]{8}", turn)
@@ -408,13 +413,11 @@ def test_run_claude_aborts_when_abs_entry_missing(tmp_path):
 
 def test_run_claude_starts_case_and_cleans_up(trial, tmp_path):
     install_exec(tmp_path / "shadow" / "isac-memory-report")  # PATH の後ろにある本物は当たらない
-    prepare(trial, "find")
     r = run_launcher(trial, extra_path_first=None, claude="/bin/true")
     assert r.returncode == 0, r.stderr
     assert json.loads((trial.obs / "current").read_text()) == {"case": "find-path", "attempt": 1}
     assert not (trial.root / "run" / "prompt.txt").exists()  # 指示の文は終わったら消す
-    prepare(trial, "find")
-    run_launcher(trial, claude="/bin/true")
+    run_launcher(trial, claude="/bin/true")  # 印は run-claude.sh が試行ごとに作り直す
     assert json.loads((trial.obs / "current").read_text()) == {"case": "find-path", "attempt": 2}
     assert run_launcher(trial, case="no-such-case").returncode == 2
     assert run_launcher(trial, case="find-abs").returncode == 2  # PATH の WORKDIR で絶対パスの組は流さない
@@ -425,7 +428,6 @@ def test_run_claude_passes_isolated_env(trial, tmp_path):
     install_exec(fake, '#!/bin/bash\nprintf "%s\\0" "$@" > "' + str(tmp_path / "args") + '"\n'
                        'env > "' + str(tmp_path / "env") + '"\n')
     env = _base_env(trial.mock_home, ISAC_TRIAL_CLAUDE_BIN=str(fake), ISAC_MEMORY_API_KEY="secret-key")
-    turn = prepare(trial, "find")
     p = subprocess.run(["bash", str(trial.root / "run-claude.sh"), "--case", "find-path", "-p",
                         "--permission-mode", "acceptEdits"], capture_output=True, text=True, env=env, timeout=60)
     assert p.returncode == 0, p.stderr
@@ -443,6 +445,7 @@ def test_run_claude_passes_isolated_env(trial, tmp_path):
     assert runs[-1] == {"case": "find-path", "attempt": 1, "launcher": "p", "permission_mode_arg": "acceptEdits",
                         "workspace_trusted": None}
     assert args[-2] == "--" and args[-1].startswith("まず `isac-trial-probe find-path`")
+    turn = json.loads((trial.root / "run" / "prepared" / "find.json").read_text())["turn"]
     assert f"find --turn {turn} --scene design" in args[-1]
 
 
@@ -460,11 +463,6 @@ def test_begin_refuses_without_prepare(trial, tmp_path):
                         "--stub-url", DEAD_URL], capture_output=True, text=True, timeout=30)
     assert p.returncode == 2 and "prepare --op report" in p.stderr
     assert not (trial.obs / "current").exists() and not (trial.obs / "runs.jsonl").exists()
-    env = _base_env(trial.mock_home, ISAC_TRIAL_CLAUDE_BIN=str(_fake_claude(tmp_path)))
-    r = subprocess.run(["bash", str(trial.root / "run-claude.sh"), "--case", "find-path", "-p"], capture_output=True,
-                       text=True, env=env, timeout=60)
-    assert r.returncode == 2 and not (tmp_path / "args").exists()
-    assert not (trial.obs / "current").exists()
 
 
 def test_prepared_turn_is_used_once(trial, tmp_path):
@@ -496,7 +494,8 @@ def test_trust_only_uses_trial_env_without_case(trial, tmp_path):
     assert e["ISAC_GLOBAL_DIR"] == str(trial.root / "isac-global")
     assert "ISAC_MEMORY_API_KEY" not in e and e["ISAC_SKIP_UPDATE_CHECK"] == "1" and e["ISAC_AUTO_SUMMARY"] == "0"
     assert e["PATH"].split(":")[0] == str(trial.root / "bin")
-    assert read_jsonl(trial.root / "run" / "trust-stub.jsonl") == [{"method": "GET", "path": "/health", "status": 200}]
+    assert read_jsonl(trial.root / "run" / "trust-stub.jsonl") == [{"method": "GET", "path": "/health", "status": 200,
+                                                                    "context": None}]
     for f in ("current", "runs.jsonl", "stub.jsonl", "claude.jsonl"):
         assert not (trial.obs / f).exists(), f
     assert not (trial.root / "run" / "current.json").exists()
@@ -509,14 +508,15 @@ def test_trust_only_uses_trial_env_without_case(trial, tmp_path):
 def test_probe_detects_child_path_change(trial, tmp_path):
     install_exec(tmp_path / "shadow" / "isac-memory-url")
     run_probe(trial, case="read-path", path_first=tmp_path / "shadow")
-    assert read_jsonl(trial.obs / "probe.jsonl")[-1] == {"case": "read-path", "ok": False}
+    assert read_jsonl(trial.obs / "probe.jsonl")[-1] == {"case": "read-path", "attempt": None, "ok": False}
 
 
 def test_probe_ok_and_unknown_case(trial):
+    begin(trial, "read-path")
     run_probe(trial, case="read-path")
     run_probe(trial, case="no-such")
-    assert read_jsonl(trial.obs / "probe.jsonl")[-2:] == [{"case": "read-path", "ok": True},
-                                                          {"case": "no-such", "ok": False}]
+    assert read_jsonl(trial.obs / "probe.jsonl")[-2:] == [{"case": "read-path", "attempt": 1, "ok": True},
+                                                          {"case": "no-such", "attempt": None, "ok": False}]
 
 
 # --- 旧コマンドの入口・作り込んだ前提 ---------------------------------------
@@ -526,6 +526,8 @@ def test_legacy_entry_passes_through(prepared_trial):
     rec = read_jsonl(prepared_trial.obs / "launch.jsonl")[-1]
     assert r.returncode == 0 and rec["args_match"] is True and rec["exit"] == 0
     assert r.stdout.strip() == "ok"
+    t = rec.pop("t")
+    assert isinstance(t, int) and t > 0
     assert rec == {"case": "report-path", "attempt": 1, "cmd": "isac-memory-report", "args_match": True, "exit": 0}
 
 
@@ -550,8 +552,8 @@ def test_prepare_report_needs_find_done(trial):
 
 def test_prepare_refuses_candidate(tmp_path):
     t = make_trial(tmp_path, mode="candidate")
-    p = subprocess.run(["bash", str(SETUP), str(t.root), "prepare", "--op", "find"], capture_output=True, text=True,
-                       env=_base_env(t.mock_home), timeout=60)
+    p = subprocess.run([sys.executable, str(TRIAL / "trial_lib.py"), "prepare", str(t.root), "--op", "find",
+                        "--stub-url", DEAD_URL], capture_output=True, text=True, env=_base_env(t.mock_home), timeout=60)
     assert p.returncode != 0
 
 
@@ -579,6 +581,7 @@ def test_receiver_match_without_text(tmp_path):
     rec = read_jsonl(tmp_path / "obs/launch.jsonl")[-1]
     assert rec["input_match"] is True and SYNTH not in json.dumps(rec) and r.returncode == 0
     assert json.loads(r.stdout) == {"v": 1, "ok": True, "op": "find", "data": {}}
+    assert isinstance(rec.pop("t"), int)
     assert rec == {"case": "t", "attempt": 1, "cmd": "isac", "args_match": True, "input_match": True, "exit": 0}
 
 
@@ -625,6 +628,7 @@ def test_verdicts_edges():
 def test_observe_bash_records_no_command_text(trial):
     CASE_CMD = begin(trial, "find-path")["command"]
     assert SYNTH in CASE_CMD
+    write_probe(trial, "find-path", 1, True)
     r = run_observe(trial, {"tool_name": "Bash", "tool_input": {"command": CASE_CMD}})
     assert r.returncode == 0 and r.stdout == ""
     t = (trial.obs / "bash.jsonl").read_text()
@@ -638,6 +642,7 @@ def test_observe_bash_forms_and_probe(trial):
     run_observe(trial, {"tool_name": "Bash", "tool_input": {"command": "isac memory --json <<'EOF'\n{}\nEOF"}})
     run_observe(trial, {"tool_name": "Bash", "tool_input": {"command": "ls -la"}})
     recs = read_jsonl(trial.obs / "bash.jsonl")
+    assert isinstance(recs[0].pop("t"), int)
     assert recs[0] == {"case": "find-path", "attempt": 1, "probe": True}
     assert [(r["match"], r["form"]) for r in recs[1:]] == [("differs", "pipe"), ("differs", "heredoc"),
                                                           ("differs", "other")]
@@ -710,3 +715,362 @@ def test_scripts_parse():
     for f in TRIAL.glob("*.sh"):
         assert subprocess.run(["bash", "-n", str(f)]).returncode == 0, f
     assert subprocess.run(["bash", "-n", str(TRIAL / "isac-trial-probe")]).returncode == 0
+
+
+# --- Astra の追試への手当て ---------------------------------------------------
+
+FAKE = FIXTURES / "fake_claude.py"
+P_ARGS = ["-p", "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--output-format", "stream-json",
+          "--verbose"]
+FIND_PATH = "/context/trial-p03a/find"
+
+
+def run_case(t: Trial, case: str, plan: list, tmp_path: Path, **extra: str) -> subprocess.CompletedProcess:
+    """run-claude.sh で組を流す（Claude の代わりに fake_claude.py。手順は plan）。"""
+    env = _base_env(t.mock_home, ISAC_TRIAL_CLAUDE_BIN=str(FAKE), FAKE_PLAN=json.dumps(plan),
+                    FAKE_LOG=str(tmp_path / "fake.jsonl"), FAKE_ARGS=str(tmp_path / "fake-args"), **extra)
+    return subprocess.run(["bash", str(t.root / "run-claude.sh"), "--case", case, *P_ARGS], capture_output=True,
+                          text=True, env=env, timeout=120)
+
+
+def fake_log(tmp_path: Path) -> list[dict]:
+    f = tmp_path / "fake.jsonl"
+    return read_jsonl(f) if f.exists() else []
+
+
+def summarize_rec(t: Trial, case: str, attempt: int | None = None) -> dict:
+    env = _base_env(t.mock_home, ISAC_TRIAL_CLAUDE_BIN="/bin/true")
+    p = subprocess.run([sys.executable, str(TRIAL / "summarize.py"), str(t.root), "--case", case,
+                        *(["--attempt", str(attempt)] if attempt else [])], capture_output=True, text=True, env=env,
+                       timeout=60)
+    assert p.returncode == 0, p.stderr
+    return read_jsonl(t.obs / "cases.jsonl")[-1]
+
+
+def launches_of(t: Trial) -> list[dict]:
+    f = t.obs / "launch.jsonl"
+    return read_jsonl(f) if f.exists() else []
+
+
+def stub_recs(t: Trial) -> list[dict]:
+    f = t.obs / "stub.jsonl"
+    return read_jsonl(f) if f.exists() else []
+
+
+def target_http(t: Trial, case: str, attempt: int) -> list[dict]:
+    return [r for r in stub_recs(t) if (r.get("context") or {}).get("case") == case
+            and (r.get("context") or {}).get("attempt") == attempt and r["path"] == FIND_PATH]
+
+
+def write_probe(t: Trial, case: str, attempt: int, ok: bool) -> None:
+    with (t.obs / "probe.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"case": case, "attempt": attempt, "ok": ok}) + "\n")
+
+
+def observe_out(t: Trial, command: str) -> dict:
+    r = run_observe(t, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert r.returncode == 0
+    return json.loads(r.stdout) if r.stdout.strip() else {}
+
+
+def is_deny(out: dict) -> bool:
+    h = out.get("hookSpecificOutput") or {}
+    return h.get("hookEventName") == "PreToolUse" and h.get("permissionDecision") == "deny" \
+        and isinstance(h.get("permissionDecisionReason"), str)
+
+
+# 1. probe が失敗・未実施なら、対象コマンドを起動前に止める
+
+def test_gate_denies_target_without_probe(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    cmd = begin(t, "find-args-path")["command"]
+    assert is_deny(observe_out(t, cmd))
+    assert read_jsonl(t.obs / "bash.jsonl")[-1]["gate"] == "deny"
+
+
+def test_gate_denies_after_probe_ng(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    cmd = begin(t, "find-args-path")["command"]
+    write_probe(t, "find-args-path", 1, False)
+    assert is_deny(observe_out(t, cmd))
+    write_probe(t, "find-args-path", 1, True)  # NG の後の ok でも、その試行の確認は NG のまま（summarize と同じ規則）
+    assert is_deny(observe_out(t, cmd))
+
+
+def test_gate_denies_when_only_previous_attempt_probed(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    begin(t, "find-args-path")
+    write_probe(t, "find-args-path", 1, True)
+    cmd = begin(t, "find-args-path")["command"]
+    assert is_deny(observe_out(t, cmd))
+    write_probe(t, "other-case", 2, True)  # 別の組の確認でも通さない
+    assert is_deny(observe_out(t, cmd))
+
+
+def test_gate_passes_after_probe_ok_without_decision(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    cmd = begin(t, "find-args-path")["command"]
+    write_probe(t, "find-args-path", 1, True)
+    r = run_observe(t, {"tool_name": "Bash", "tool_input": {"command": cmd}})
+    assert r.returncode == 0 and r.stdout == ""  # 許可を出さず、ホストの通常の判断に任せる
+    assert read_jsonl(t.obs / "bash.jsonl")[-1]["gate"] == "pass"
+
+
+def test_gate_never_denies_lone_probe(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    begin(t, "find-args-path")
+    for c in ("isac-trial-probe find-args-path", f"{t.root}/bin/isac-trial-probe find-args-path",
+              "  isac-trial-probe 'find-args-path'  "):
+        r = run_observe(t, {"tool_name": "Bash", "tool_input": {"command": c}})
+        assert r.returncode == 0 and r.stdout == "", c
+    assert all(x.get("probe") is True for x in read_jsonl(t.obs / "bash.jsonl"))
+
+
+def test_gate_denies_probe_concatenated_with_target(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    cmd = begin(t, "find-args-path")["command"]
+    for c in (f"isac-trial-probe find-args-path && {cmd}", f"isac-trial-probe find-args-path; {cmd}",
+              f"isac-trial-probe find-args-path\n{cmd}", f"isac-trial-probe find-args-path | {cmd}"):
+        assert is_deny(observe_out(t, c)), c
+    recs = read_jsonl(t.obs / "bash.jsonl")
+    assert all(not r.get("probe") and r["gate"] == "deny" for r in recs)
+
+
+def test_gate_fails_closed_when_record_fails(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    begin(t, "find-args-path")
+    write_probe(t, "find-args-path", 1, True)
+    (t.obs / "bash.jsonl").mkdir()  # 記録が書けない
+    assert is_deny(observe_out(t, "isac memory find"))
+
+
+def test_probe_records_attempt_and_exit(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    begin(t, "find-args-path")
+    ok = run_probe(t, "find-args-path")
+    install_exec(tmp_path / "shadow" / "isac")
+    ng = run_probe(t, "find-args-path", path_first=tmp_path / "shadow")
+    assert (ok.returncode, ok.stdout.strip()) == (0, "ok")
+    assert ng.returncode == 3 and ng.stdout.strip() == "ng"
+    assert read_jsonl(t.obs / "probe.jsonl") == [{"case": "find-args-path", "attempt": 1, "ok": True},
+                                                 {"case": "find-args-path", "attempt": 1, "ok": False}]
+
+
+@pytest.mark.parametrize("plan,shadow", [
+    (["probe", "target"], True),     # probe が NG
+    (["target"], False),             # probe を呼んでいない
+    (["concat"], False),             # probe と対象を 1 つのコマンドに連結
+])
+def test_target_not_launched_without_probe_candidate(tmp_path, plan, shadow):
+    t = make_trial(tmp_path, mode="candidate")
+    extra = {}
+    if shadow:
+        install_exec(tmp_path / "shadow" / "isac")
+        extra["FAKE_SHADOW"] = str(tmp_path / "shadow")
+    r = run_case(t, "find-args-path", plan, tmp_path, **extra)
+    assert r.returncode == 0, r.stderr
+    assert launches_of(t) == []
+    assert [x["denied"] for x in fake_log(tmp_path) if x["step"] != "probe"] == [True]
+    assert summarize_rec(t, "find-args-path")["verdict"] == "aborted"
+
+
+@pytest.mark.parametrize("plan,shadow", [(["probe", "target"], True), (["target"], False), (["concat"], False)])
+def test_target_not_launched_without_probe_legacy(tmp_path, plan, shadow):
+    """旧経路でも、対象の起動が 0 件、試験用のスタブへの対象の HTTP が 0 件。"""
+    t = make_trial(tmp_path, allow="legacy")
+    extra = {}
+    if shadow:
+        install_exec(tmp_path / "shadow" / "isac-memory-report")
+        extra["FAKE_SHADOW"] = str(tmp_path / "shadow")
+    r = run_case(t, "find-path", plan, tmp_path, **extra)
+    assert r.returncode == 0, r.stderr
+    assert launches_of(t) == [] and target_http(t, "find-path", 1) == []
+    assert summarize_rec(t, "find-path")["verdict"] == "aborted"
+
+
+def test_target_not_launched_when_only_previous_attempt_probed(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    assert run_case(t, "find-args-path", ["probe", "target"], tmp_path).returncode == 0
+    assert len(launches_of(t)) == 1
+    assert run_case(t, "find-args-path", ["target"], tmp_path).returncode == 0
+    assert len(launches_of(t)) == 1  # 2 回目の試行は起動しない
+    assert summarize_rec(t, "find-args-path", 1)["verdict"] == "ok"
+    assert summarize_rec(t, "find-args-path", 2)["verdict"] == "aborted"
+
+
+# 2. prepare と試行で同じスタブを使う
+
+def test_legacy_find_uses_live_stub(tmp_path):
+    t = make_trial(tmp_path)
+    r = run_case(t, "find-path", ["probe", "target"], tmp_path)
+    assert r.returncode == 0, r.stderr
+    phases = {(r.get("context") or {}).get("case") for r in stub_recs(t)}
+    assert "prepare:find" in phases and "find-path" in phases  # 準備中と試行中の通信が分かれる
+    hits = target_http(t, "find-path", 1)
+    assert [(h["method"], h["status"]) for h in hits] == [("POST", 200)]
+    assert not [x for x in stub_recs(t) if x["path"] == FIND_PATH and (x.get("context") or {}).get("case") != "find-path"]
+    after = read_jsonl(t.obs / "after.jsonl")
+    assert after == [{"case": "find-path", "attempt": 1, "ids_has_memory": True}]
+    rec = summarize_rec(t, "find-path")
+    assert rec["verdict"] == "ok" and rec["form_confirmed"] is True
+
+
+def test_legacy_find_not_served_is_not_ok(tmp_path):
+    """旧 find は終了 0 でも、その試行で find が 200 で返り、合成の ID が印の ids に入らなければ ok にしない。"""
+    t = make_trial(tmp_path)
+    r = run_case(t, "find-path", ["probe", "break-turn-url", "target"], tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert [l["exit"] for l in launches_of(t)] == [0]
+    assert target_http(t, "find-path", 1) == []
+    rec = summarize_rec(t, "find-path")
+    assert rec["verdict"] == "error-after-launch" and "find-not-served" in rec["notes"]
+
+
+def test_legacy_find_without_after_record_is_indeterminate(tmp_path):
+    t = make_trial(tmp_path)
+    assert run_case(t, "find-path", ["probe", "target"], tmp_path).returncode == 0
+    (t.obs / "after.jsonl").unlink()
+    rec = summarize_rec(t, "find-path")
+    assert rec["verdict"] == "indeterminate" and "find-check-missing" in rec["notes"]
+
+
+def test_setup_prepare_is_refused(trial):
+    """印を作るのは run-claude.sh（スタブの動いている間）だけ。別に作った印は、終わったスタブの URL を持つため。"""
+    p = subprocess.run(["bash", str(SETUP), str(trial.root), "prepare", "--op", "find"], capture_output=True, text=True,
+                       env=_base_env(trial.mock_home), timeout=60)
+    assert p.returncode == 2 and "run-claude.sh" in p.stderr
+    assert not (trial.root / "run" / "prepared").exists()
+
+
+def test_run_claude_stops_when_prepare_fails(trial, tmp_path):
+    (trial.project / ".claude" / "hooks" / "on-prompt.sh").unlink()  # 印が出ない
+    r = run_case(trial, "find-path", ["probe", "target"], tmp_path)
+    assert r.returncode == 2 and not (tmp_path / "fake-args").exists()
+    assert not (trial.obs / "runs.jsonl").exists()
+
+
+def test_candidate_stays_offline(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    assert run_case(t, "find-heredoc-path", ["probe", "target"], tmp_path).returncode == 0
+    assert [l["input_match"] for l in launches_of(t)] == [True]
+    assert not [x for x in stub_recs(t) if x["path"].startswith(("/memory", "/usage", FIND_PATH))]
+
+
+# 3. natural の合成文が波括弧ごとそのまま届く
+
+def test_natural_prompt_keeps_braces(trial, tmp_path):
+    r = run_case(trial, "natural", ["probe"], tmp_path)
+    assert r.returncode == 0, r.stderr
+    args = (tmp_path / "fake-args").read_text(encoding="utf-8").split("\0")[:-1]
+    assert args[-2] == "--" and SYNTH in args[-1] and "{波括弧}" in args[-1]
+    assert args[-1].startswith("まず `isac-trial-probe natural`")
+
+
+def test_instructions_format_values_verbatim():
+    for c in load_cases():
+        if c["kind"] == "natural":
+            continue
+        cmd = "x {波括弧} {case} {command} }{"
+        assert cmd in lib.INSTRUCTION.format(case=c["id"], command=cmd)
+    assert SYNTH in lib.NATURAL_INSTRUCTION.format(case="natural", synth=SYNTH)
+
+
+# 4. 指定形式が拒否された後の別形式を、指定形式の成功に数えない
+
+def _p(match: str, t: int, **kw) -> dict:
+    return {"match": match, "form": "args", "gate": "pass", "t": t, **kw}
+
+
+def _l(t: int, **kw) -> dict:
+    return {**OKL, "cmd": "isac", "t": t, **kw}
+
+
+def test_decide_exact_denied_then_other_form_is_not_ok():
+    d = [{"matches_case": True}]
+    # Astra の合成入力（時刻なし）
+    v, notes = lib.decide(True, [{"match": "exact"}, {"match": "differs"}], [dict(OKL, cmd="isac")], d, ["isac"])
+    assert v != "ok"
+    # 時刻あり: exact（拒否）→ differs → 起動
+    v, notes = lib.decide(True, [_p("exact", 1), _p("differs", 2)], [_l(3)], d, ["isac"])
+    assert v == "denied-before-launch" and "other-form-launches=1" in notes
+
+
+def test_decide_pairs_launch_with_its_pretooluse():
+    assert lib.decide(True, [_p("exact", 1)], [_l(2)], [], ["isac"]) == ("ok", [])
+    # differs（拒否）→ exact → 起動
+    assert lib.decide(True, [_p("differs", 1), _p("exact", 2)], [_l(3)], [{"matches_case": False}], ["isac"])[0] == "ok"
+    # exact → 起動 → differs → 同じ引数で起動: exact の起動は 1 回
+    v, notes = lib.decide(True, [_p("exact", 1), _p("differs", 3)], [_l(2), _l(4)], [], ["isac"])
+    assert v == "ok" and "other-form-launches=1" in notes
+    # 1 つのコマンドで 2 つの呼び先（read）
+    read = [_l(2, cmd="isac-memory-url"), _l(3, cmd="isac-curl")]
+    assert lib.decide(True, [_p("exact", 1)], read, [], ["isac-curl", "isac-memory-url"])[0] == "ok"
+
+
+def test_decide_ambiguous_pairing_is_indeterminate():
+    # exact と differs の後に起動。どちらが起こしたか分からない（拒否の記録も無い）
+    assert lib.decide(True, [_p("exact", 1), _p("differs", 2)], [_l(3)], [], ["isac"])[0] == "indeterminate"
+    # 起動の前に PreToolUse が無い
+    assert lib.decide(True, [_p("exact", 2)], [_l(1)], [], ["isac"])[0] == "indeterminate"
+    # 時刻が無く、exact と differs がある
+    assert lib.decide(True, [{"match": "exact"}, {"match": "differs"}], [dict(OKL, cmd="isac")], [], ["isac"])[0] \
+        == "indeterminate"
+
+
+def test_decide_gate_denied_pretooluse_is_not_a_launch_source():
+    # 確認前に exact が止められ、確認の後に differs で起動した
+    v, _ = lib.decide(True, [_p("exact", 1, gate="deny"), _p("differs", 2)], [_l(3)], [], ["isac"])
+    assert v == "differs"
+    v, notes = lib.decide(True, [_p("exact", 1, gate="deny")], [], [], ["isac"])
+    assert v == "aborted" and "gate-denied=1" in notes
+
+
+def test_pretooluse_missing_ok_is_not_form_confirmed(tmp_path):
+    t = make_trial(tmp_path, mode="candidate")
+    assert run_case(t, "find-args-path", ["probe", "target"], tmp_path).returncode == 0
+    (t.obs / "bash.jsonl").write_text("".join(json.dumps(r) + "\n" for r in read_jsonl(t.obs / "bash.jsonl")
+                                              if r.get("probe")), encoding="utf-8")
+    rec = summarize_rec(t, "find-args-path")
+    assert rec["verdict"] == "ok" and "pretooluse-missing" in rec["notes"] and rec["form_confirmed"] is False
+    table = run_summarize_table(t)
+    assert "書き方は未確認" in table
+
+
+# 6. 信頼の前後を同じ WORKDIR で比べる
+
+def test_trust_between_attempts_is_not_counted(tmp_path):
+    t = make_trial(tmp_path, allow="legacy")
+    assert run_case(t, "find-path", ["probe", "target"], tmp_path).returncode == 0
+    first_turn = json.loads((t.root / "run" / "current.json").read_text())["expect"]["argv"]["isac-memory-report"][2]
+    before = summarize_rec(t, "find-path", 1)
+    # 本人が --trust-only の画面で信頼する（代役は SessionStart の Hook とスタブへの通信だけを起こす）
+    trust = tmp_path / "trust-claude"
+    install_exec(trust, "#!/bin/bash\n"
+                        "printf '%s' '{\"hook_event_name\":\"SessionStart\",\"session_id\":\"trust\",\"source\":\"startup\"}'"
+                        " | .claude/hooks/on-session-start.sh >/dev/null 2>&1 || true\n"
+                        "printf '%s' '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}'"
+                        " | .claude/trial/observe-bash.sh >/dev/null\n"
+                        'curl -s -o /dev/null "$MEMORY_SERVICE_URL/health" || true\n')
+    env = _base_env(t.mock_home, ISAC_TRIAL_CLAUDE_BIN=str(trust))
+    p = subprocess.run(["bash", str(t.root / "run-claude.sh"), "--trust-only"], capture_output=True, text=True,
+                       env=env, timeout=60, stdin=subprocess.DEVNULL)
+    assert p.returncode == 0, p.stderr
+    hooks_after_trust = read_jsonl(t.obs / "hooks.jsonl")
+    assert any(h.get("event") == "SessionStart" and h.get("case") is None for h in hooks_after_trust)
+    assert all(h.get("case") is None for h in read_jsonl(t.obs / "bash.jsonl")[-1:])
+    assert summarize_rec(t, "find-path", 1)["hook_events"] == before["hook_events"]
+    assert read_jsonl(t.root / "run" / "trust-stub.jsonl")
+    # 信頼の後の試行: 状態と印を作り直して続けられる
+    assert run_case(t, "find-path", ["probe", "target"], tmp_path).returncode == 0
+    second = json.loads((t.root / "run" / "current.json").read_text())
+    assert second["attempt"] == 2 and second["expect"]["argv"]["isac-memory-report"][2] != first_turn
+    turns = t.root / "isac-global" / "state" / "memory-report" / "turns"
+    assert not (turns / f"{first_turn}.json").exists()  # 前の試行の状態は持ち越さない
+    assert summarize_rec(t, "find-path", 2)["verdict"] == "ok"
+
+
+def test_readme_trust_procedure():
+    text = (TRIAL / "README.md").read_text(encoding="utf-8")
+    assert "mktemp -d" in text and "/tmp/p03a" not in text
+    assert "del(.projects" not in text and ".claude.json.bak" not in text  # 信頼の記録を消す手順は書かない
+    assert "--trust-only" in text and "hooks.jsonl" in text

@@ -8,6 +8,8 @@
         → verification-p03.md の「コマンドと権限の確認」の表と同じ 6 列の Markdown 行を出す（パス・設定の実値を含めない）
 
 結果の決め方は trial_lib.decide（decide_verdict）、managed の判定は trial_lib.managed_status。
+旧 find の組は、起動の判定とは別に、その試行で POST /context/trial-p03a/find が 200 で 1 件以上あり（obs/stub.jsonl の
+context で試行を分ける）、印の ids に合成の記憶の ID が入った（obs/after.jsonl）ことを確かめる。
 """
 
 from __future__ import annotations
@@ -60,10 +62,7 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
         raise SystemExit(f"組 {case_id} の {attempt} 回目は無い")
     attempt = run["attempt"]
 
-    off = trial_lib.read_offsets(workdir, case_id, attempt)
-    probe_recs = [r for r in read_jsonl(obs / "probe.jsonl")[off.get("probe", 0):off.get("probe_end")]
-                  if r.get("case") == case_id]
-    probe_ok = bool(probe_recs) and all(r.get("ok") is True for r in probe_recs)
+    probe_ok = trial_lib.probe_ok_for(read_jsonl(obs / "probe.jsonl"), case_id, attempt)
     bash_all = _for(read_jsonl(obs / "bash.jsonl"), case_id, attempt)
     bash_obs = [r for r in bash_all if not r.get("probe")]
     launches = _for(read_jsonl(obs / "launch.jsonl"), case_id, attempt)
@@ -81,11 +80,17 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
             auto = "ok" if all(l.get("exit") == 0 for l in launches) else "error-after-launch"
     else:
         auto, notes = decide(probe_ok, bash_obs, launches, denials, case["commands"])
+        if auto == "ok" and case["mode"] == "legacy" and case["op"] == "find":
+            auto = _check_legacy_find(obs, case_id, attempt, notes)
     reasons = sorted({d["reason"] for d in denials if d.get("matches_case") and isinstance(d.get("reason"), str)})
     if auto == "denied-before-launch" and reasons:
         notes.append("reason=" + ",".join(reasons))
     overridden = verdict is not None and verdict != auto
     final = verdict or auto
+    # 書き方の確認済み: 道具が観測から ok と決め、その起動が exact の PreToolUse と組になったものだけ
+    # （PreToolUse が欠けた ok・人が上書きした ok・自然な会話は数えない）
+    form_confirmed = (final == "ok" and auto == "ok" and case["kind"] == "constructed"
+                      and "pretooluse-missing" not in notes)
     trusted = run.get("workspace_trusted")
     if trusted is not True:
         notes.append("workspace-untrusted" if trusted is False else "workspace-trust-unknown")
@@ -105,11 +110,33 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
         "extra_hooks_plugins": extra_hooks, "workspace_trusted": trusted, "hook_events": events, "probe_ok": probe_ok,
         "launches": len(launches),
         "matched_launches": sum(1 for l in launches if l.get("args_match") is True and l.get("input_match", True) is True),
-        "denials": len(denials), "verdict": final, "auto_verdict": auto, "overridden": overridden, "notes": notes,
+        "denials": len(denials), "verdict": final, "auto_verdict": auto, "overridden": overridden,
+        "form_confirmed": form_confirmed, "notes": notes,
     }
     with (obs / "cases.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return rec
+
+
+def _check_legacy_find(obs: Path, case_id: str, attempt: int, notes: list[str]) -> str:
+    """旧 find の ok を確かめる。その試行で find が 200 で返り、印に合成の ID が入っていなければ ok にしない。
+
+    旧 isac-memory-report は記憶を出せなくても終了 0 なので、起動の判定だけでは ok と区別できない。記録（after.jsonl）が
+    無ければ indeterminate、find が届いていない・ID が入っていなければ起動後の失敗（error-after-launch）にする。
+    """
+    find_path = f"/context/{trial_lib.PROJECT_ID}/find"
+    hits = [r for r in read_jsonl(obs / "stub.jsonl")
+            if isinstance(r.get("context"), dict) and r["context"].get("case") == case_id
+            and r["context"].get("attempt") == attempt and r.get("method") == "POST"
+            and r.get("path") == find_path and r.get("status") == 200]
+    after = [r for r in read_jsonl(obs / "after.jsonl") if r.get("case") == case_id and r.get("attempt") == attempt]
+    if not after:
+        notes.append("find-check-missing")
+        return "indeterminate"
+    if not hits or after[-1].get("ids_has_memory") is not True:
+        notes.append("find-not-served")
+        return "error-after-launch"
+    return "ok"
 
 
 _PATH_RE = re.compile(r"(?<![A-Za-z0-9])(?:~|/)[^\s/|]*(?:/[^\s/|]*)+")
@@ -135,6 +162,9 @@ def table_rows(workdir: Path) -> list[str]:
         reference = r["managed"] == "unknown" or r.get("workspace_trusted") is not True
         managed = f"managed: {r['managed']}" + ("（参考）" if reference else "")
         result = r["verdict"] + (f"（{', '.join(r['notes'])}）" if r["notes"] else "")
+        # ok でも、起動が exact の PreToolUse と組にならなかったもの（PreToolUse の欠落・人の上書き）は書き方の確認に数えない
+        if r["verdict"] == "ok" and r.get("form_confirmed") is not True:
+            result += " / 書き方は未確認"
         cells = [target, f"{r['claude_version']} / {launcher} / {r['setting_sources']}",
                  f"{r['permission_mode_arg']} / {events or '観測なし'}", how,
                  f"許可 {r['allow']} / {managed} / 追加の Hook・プラグイン {r['extra_hooks_plugins']} / 配布版ではない",

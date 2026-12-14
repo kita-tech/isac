@@ -2,9 +2,11 @@
 
 `StubServer(routes)` はスレッドで動き、届いた要求を到着順に覚える。単独でも動かせる:
 
-    python3 tests/replay/stub_server.py --port 0 --routes routes.json --log log.jsonl
+    python3 tests/replay/stub_server.py --port 0 --routes routes.json --log log.jsonl [--context-file F]
 
 標準出力の 1 行目に、待ち受けている URL を出す。要求のたびに log へ {method, path, status} を 1 行ずつ足す（本文は残さない）。
+--context-file があれば、要求を受けたときのそのファイルの JSON（読めなければ null）を context として足す
+（3A の実機の道具が obs/current を渡し、準備中と試行中の通信を分ける）。
 """
 
 from __future__ import annotations
@@ -38,8 +40,10 @@ class StubServer:
     close が真なら、応答せずに接続を切る。
     """
 
-    def __init__(self, routes: list[dict[str, Any]], log_path: Path | str | None = None) -> None:
+    def __init__(self, routes: list[dict[str, Any]], log_path: Path | str | None = None,
+                 context_file: Path | str | None = None) -> None:
         self._routes = list(routes)
+        self._context_file = Path(context_file) if context_file else None
         self._lock = threading.Lock()
         self._requests: list[dict[str, Any]] = []
         self._log_path = Path(log_path) if log_path else None
@@ -141,9 +145,14 @@ class StubServer:
         with self._lock:
             self._requests.append(record)
             if self._log_path is not None:
+                line: dict[str, Any] = {"method": method, "path": parts.path, "status": record["status"]}
+                if self._context_file is not None:
+                    try:
+                        line["context"] = json.loads(self._context_file.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        line["context"] = None
                 with self._log_path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps({"method": method, "path": parts.path, "status": record["status"]},
-                                       ensure_ascii=False) + "\n")
+                    f.write(json.dumps(line, ensure_ascii=False) + "\n")
         delay = route.get("delay_ms") if route is not None else None
         if delay:
             time.sleep(float(delay) / 1000)
@@ -188,12 +197,13 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=0, help="待ち受けるポート（0 で空きを選ぶ。ここでは使わず、常に空きを選ぶ）")
     ap.add_argument("--routes", required=True, help="ルートの表（JSON の配列）のファイル")
     ap.add_argument("--log", default=None, help="要求の記録（1 行 1 件の JSON）の足し先")
+    ap.add_argument("--context-file", default=None, help="要求ごとに読み、記録の context に入れる JSON のファイル")
     args = ap.parse_args()
     routes = json.loads(Path(args.routes).read_text(encoding="utf-8"))
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    with StubServer(routes, log_path=args.log) as s:
+    with StubServer(routes, log_path=args.log, context_file=args.context_file) as s:
         print(s.url, flush=True)
         stop.wait()
 
