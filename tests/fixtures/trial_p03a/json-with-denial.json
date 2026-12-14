@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"{{ROOT}} 設定の \"優先順位\" と {波括弧} を 確かめる","session_id":"00000000-0000-0000-0000-000000000000","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_trial_1","tool_input":{"command":"{{CASE_COMMAND}}","description":"合成の説明"}}]}

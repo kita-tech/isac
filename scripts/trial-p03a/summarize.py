@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""3A の実機試験の観測から、組ごとの結果を決めて残し、受け入れ表の行を出す。
+
+    summarize.py WORKDIR --case <ID> [--attempt N] [--verdict V --note 理由] [--server-managed-checked]
+                 [--extra-hooks none|present|unknown]
+        → obs/ の観測から結果を決め、1 組 1 試行の記録を obs/cases.jsonl に足す
+    summarize.py WORKDIR --table
+        → verification-p03.md の「コマンドと権限の確認」の表と同じ 6 列の Markdown 行を出す（パス・設定の実値を含めない）
+
+結果の決め方は trial_lib.decide（decide_verdict）、managed の判定は trial_lib.managed_status。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import trial_lib  # noqa: E402
+from trial_lib import decide, decide_verdict, default_managed_paths, managed_status, read_jsonl  # noqa: E402,F401
+
+VERDICTS = ("aborted", "not-run", "denied-before-launch", "differs", "error-after-launch", "ok", "indeterminate")
+
+
+def claude_version() -> str:
+    """claude --version の 1 行目（取れなければ unknown）。ISAC_TRIAL_CLAUDE_BIN があればそれを使う。"""
+    exe = os.environ.get("ISAC_TRIAL_CLAUDE_BIN") or "claude"
+    try:
+        p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
+        line = (p.stdout.strip().splitlines() or [""])[0]
+    except (OSError, subprocess.SubprocessError):
+        line = ""
+    line = re.sub(r"[^0-9A-Za-z .()_-]", "", line)[:60].strip()
+    return line or "unknown"
+
+
+def _for(recs: list[dict[str, Any]], case: str, attempt: int) -> list[dict[str, Any]]:
+    return [r for r in recs if r.get("_broken") or (r.get("case") == case and r.get("attempt") == attempt)]
+
+
+def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verdict: str | None = None,
+                   note: str | None = None, server_managed_checked: bool = False,
+                   extra_hooks: str = "unknown") -> dict[str, Any]:
+    """観測から 1 組 1 試行の記録を作って obs/cases.jsonl に足し、その記録を返す。"""
+    workdir = Path(workdir)
+    obs = workdir / "obs"
+    trial = trial_lib.load_trial(workdir)
+    case = trial_lib.find_case(workdir, case_id)
+    runs = [r for r in read_jsonl(obs / "runs.jsonl") if r.get("case") == case_id]
+    if not runs:
+        raise SystemExit(f"組 {case_id} はまだ始めていない")
+    run = runs[-1] if attempt is None else next((r for r in runs if r.get("attempt") == attempt), None)
+    if run is None:
+        raise SystemExit(f"組 {case_id} の {attempt} 回目は無い")
+    attempt = run["attempt"]
+
+    off = trial_lib.read_offsets(workdir, case_id, attempt)
+    probe_recs = [r for r in read_jsonl(obs / "probe.jsonl")[off.get("probe", 0):off.get("probe_end")]
+                  if r.get("case") == case_id]
+    probe_ok = bool(probe_recs) and all(r.get("ok") is True for r in probe_recs)
+    bash_all = _for(read_jsonl(obs / "bash.jsonl"), case_id, attempt)
+    bash_obs = [r for r in bash_all if not r.get("probe")]
+    launches = _for(read_jsonl(obs / "launch.jsonl"), case_id, attempt)
+    claude = _for(read_jsonl(obs / "claude.jsonl"), case_id, attempt)
+    denials = claude[-1].get("denials", []) if claude and not claude[-1].get("_broken") else []
+    hooks = _for(read_jsonl(obs / "hooks.jsonl"), case_id, attempt)
+
+    if case["kind"] == "natural":
+        notes = ["natural"]
+        if not probe_ok:
+            auto = "aborted"
+        elif not launches:
+            auto = "not-run"
+        else:
+            auto = "ok" if all(l.get("exit") == 0 for l in launches) else "error-after-launch"
+    else:
+        auto, notes = decide(probe_ok, bash_obs, launches, denials, case["commands"])
+    reasons = sorted({d["reason"] for d in denials if d.get("matches_case") and isinstance(d.get("reason"), str)})
+    if auto == "denied-before-launch" and reasons:
+        notes.append("reason=" + ",".join(reasons))
+    overridden = verdict is not None and verdict != auto
+    final = verdict or auto
+    trusted = run.get("workspace_trusted")
+    if trusted is not True:
+        notes.append("workspace-untrusted" if trusted is False else "workspace-trust-unknown")
+    if note:
+        notes.append(note)
+    events: list[dict[str, Any]] = []
+    for h in hooks:
+        e = {"event": h.get("event"), "permission_mode": h.get("permission_mode") if h.get("has_permission_mode") else None}
+        if e not in events:
+            events.append(e)
+    rec = {
+        "case": case_id, "attempt": attempt, "kind": case["kind"], "mode": case["mode"], "op": case["op"],
+        "form": case["form"], "path_kind": case["path_kind"], "allow": trial["allow"],
+        "launcher": run.get("launcher"), "permission_mode_arg": run.get("permission_mode_arg"),
+        "setting_sources": "project,local", "claude_version": claude_version(),
+        "managed": managed_status(default_managed_paths(), server_managed_checked),
+        "extra_hooks_plugins": extra_hooks, "workspace_trusted": trusted, "hook_events": events, "probe_ok": probe_ok,
+        "launches": len(launches),
+        "matched_launches": sum(1 for l in launches if l.get("args_match") is True and l.get("input_match", True) is True),
+        "denials": len(denials), "verdict": final, "auto_verdict": auto, "overridden": overridden, "notes": notes,
+    }
+    with (obs / "cases.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+_PATH_RE = re.compile(r"(?<![A-Za-z0-9])(?:~|/)[^\s/|]*(?:/[^\s/|]*)+")
+
+
+def _cell(text: Any) -> str:
+    s = str(text).replace("\n", " ").replace("|", "／")
+    return _PATH_RE.sub("<path>", s)
+
+
+def table_rows(workdir: Path) -> list[str]:
+    """obs/cases.jsonl の記録を、受け入れ表と同じ 6 列の Markdown 行にする。"""
+    rows = []
+    for r in read_jsonl(Path(workdir) / "obs" / "cases.jsonl"):
+        if r.get("_broken"):
+            continue
+        target = "3A 旧版 / 試験用" if r["mode"] == "legacy" else "3A 候補 / 試験用の受け口"
+        target += "（自然な会話）" if r["kind"] == "natural" else "（作り込んだ前提）"
+        launcher = "-p" if r.get("launcher") == "p" else "対話"
+        events = ", ".join(f"{e.get('event') or '?'}={e.get('permission_mode') or 'なし'}" for e in r["hook_events"])
+        how = f"{r['op'] or '—'} / {r['form'] or '—'} / {'PATH' if r['path_kind'] == 'path' else '絶対パス'}"
+        # managed を確かめられない、または試験プロジェクトの信頼を確かめられない（-p で許可が無視される）組は参考
+        reference = r["managed"] == "unknown" or r.get("workspace_trusted") is not True
+        managed = f"managed: {r['managed']}" + ("（参考）" if reference else "")
+        result = r["verdict"] + (f"（{', '.join(r['notes'])}）" if r["notes"] else "")
+        cells = [target, f"{r['claude_version']} / {launcher} / {r['setting_sources']}",
+                 f"{r['permission_mode_arg']} / {events or '観測なし'}", how,
+                 f"許可 {r['allow']} / {managed} / 追加の Hook・プラグイン {r['extra_hooks_plugins']} / 配布版ではない",
+                 f"起動 {r['launches']} 回（一致 {r['matched_launches']}） / {result}"]
+        rows.append("| " + " | ".join(_cell(c) for c in cells) + " |")
+    return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    """引数を読んで、組の記録を足すか表を出す。"""
+    ap = argparse.ArgumentParser(description="3A の実機試験の結果をまとめる")
+    ap.add_argument("workdir")
+    ap.add_argument("--case")
+    ap.add_argument("--attempt", type=int)
+    ap.add_argument("--verdict", choices=VERDICTS)
+    ap.add_argument("--note")
+    ap.add_argument("--server-managed-checked", action="store_true",
+                    help="組織から配られる設定（サーバー側の managed）が無いことを /status で確かめた")
+    ap.add_argument("--extra-hooks", choices=("none", "present", "unknown"), default="unknown")
+    ap.add_argument("--table", action="store_true")
+    a = ap.parse_args(argv)
+    if a.table:
+        for row in table_rows(Path(a.workdir)):
+            print(row)
+        return 0
+    if not a.case:
+        ap.print_usage(sys.stderr)
+        return 2
+    if a.verdict and not a.note:
+        print("--verdict で上書きするときは --note に理由を書く", file=sys.stderr)
+        return 2
+    rec = summarize_case(Path(a.workdir), a.case, a.attempt, a.verdict, a.note, a.server_managed_checked,
+                         a.extra_hooks)
+    print(json.dumps({k: rec[k] for k in ("case", "attempt", "verdict", "notes", "managed")}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -132,7 +132,7 @@ python3 tests/replay/run_replay.py --check                     # 全部（7 場�
 python3 tests/replay/run_replay.py --check --scenario turn-flow --layout direct
 python3 tests/replay/run_replay.py --update                    # 基準データを作り直す（3 分ほど）
 python3 tests/replay/run_replay.py --timing                    # Hook ごとの時間（5 回の中央値と最大。7 分ほど）
-python3 -m pytest tests/test_replay_harness.py -q              # 道具自体の試験（1 分半ほど）
+python3 -m pytest tests/test_replay_harness.py -q              # 道具自体の試験（1 分半ほど。--pytest-only でも流れる）
 ```
 
 **基準データの作り直し**: Hook の動作を意図して変えたときだけ `--update` を流す。`--update` は別々の砂場で 2 回再生し、
@@ -427,6 +427,13 @@ Memory Service 用（`ADMIN_API_KEY`）と管理画面用（`SESSION_SECRET`・`
 `claude` は流さず、ケースの選び方・状態の集計・結果の出力の部分だけを見る。強制の文を決めた結果は
 [設計書](../docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md)の末尾にある。
 注意: 2026-12-11 に注入を場面で引く形に変えたので、試作そのものは今の形では動かない（索引を出す形が前提）。テストは、道具の部分が壊れていないかだけを見る。
+
+### 3A の実機試験の道具のテスト (`test_trial_p03a.py`)
+
+`scripts/trial-p03a/`（Phase 3A の実機試験の道具。手順は [scripts/trial-p03a/README.md](../scripts/trial-p03a/README.md)）を確かめる（`--api-only`・`--pytest-only` でも一緒に流れる。Docker は要らない）。
+Claude 本体は起動しない（`ISAC_TRIAL_CLAUDE_BIN` で `/bin/true` や偽のコマンドに替える）。WORKDIR の作り方と断る場所、Hook の入口が HOME・`CLAUDE_CONFIG_DIR`・PATH を替えて
+終了値・引数・標準入力をそのまま渡すこと、模擬の本人の設定・`~/.local/bin` だけに許可・旧コマンドがある組で旧版の判定が summary になること、呼び先の確認（終了 3・probe）、
+旧コマンドの入口と受け口の照合、作り込んだ前提（find 済みの印）、組の表が IF-01 の Schema に通ること（`jsonschema` が要る）、観測と抽出に値・パスが残らないこと、結果の決め方、managed の判定、表の行。
 
 ### Workflowテスト (`test_workflows.sh` → `workflow_*.test.mjs`)
 

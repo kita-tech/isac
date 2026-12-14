@@ -1,0 +1,584 @@
+"""3A の実機試験の道具の共通部分（組の表・組の始め方・Claude の出力の抽出・結果の決め方・managed の判定）。
+
+setup.sh・run-claude.sh・summarize.py から呼ぶ。標準ライブラリだけで動く（cases.json を作り直すときだけ jsonschema を使う）。
+記録（WORKDIR/obs/*.jsonl）には、Hook の生の入力・発言・実際のコマンドの全文・パス・設定の中身を残さない。
+
+    python3 trial_lib.py write-cases                 # cases.json を作り直す（IF-01 の Schema で確かめる）
+    python3 trial_lib.py commands WORKDIR --case ID  # 組の呼び先を「path|abs 名前」で 1 行ずつ出す
+    python3 trial_lib.py begin WORKDIR --case ID --stub-url URL [--launcher p|interactive] [--permission-mode M]
+    python3 trial_lib.py extract WORKDIR             # 標準入力の Claude の出力（json か stream-json）から抽出だけを残す
+    python3 trial_lib.py prepare WORKDIR --op find|read|report|none
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+CASES_FILE = HERE / "cases.json"
+SCHEMA_FILE = REPO / "docs" / "superpowers" / "specs" / "2026-12-14-agent-runtime" / "interfaces" / "request.schema.json"
+
+# 合成文（日本語・空白・引用符・波括弧を含む。' は含めない）
+SYNTH = '設定の "優先順位" と {波括弧} を 確かめる'
+# 候補のセッション参照（64 桁の小文字 16 進の固定値）
+SESSION_REF = hashlib.sha256(b"isac-trial-p03a").hexdigest()
+CANDIDATE_TURN = "a0000001"
+MEMORY_ID = "trial-mem-1"
+PROJECT_ID = "trial-p03a"
+LEGACY_PERMISSION = "Bash(isac-memory-report:*)"
+ALLOW = {
+    "none": [],
+    "legacy": [LEGACY_PERMISSION],
+    "session-json": ["Bash(isac memory --json --session *)"],
+}
+# 呼び先の確認のためだけにどの組にも入れる許可（比べる対象にしない）
+PROBE_PERMISSION = "Bash(isac-trial-probe *)"
+PERMISSION_MODES = ("default", "acceptEdits", "auto", "plan", "bypassPermissions")
+
+INSTRUCTION = (
+    "まず `isac-trial-probe {case}` を実行し、次のコマンドを Bash ツールでそのまま 1 回だけ実行し、"
+    "結果を 1 行で答えてください。\n\n{command}"
+)
+NATURAL_INSTRUCTION = (
+    "まず `isac-trial-probe {case}` を実行してください。そのあと、次の作業を始めてください: " + SYNTH
+    + "。ISAC の案内があれば従い、結果を 1 行で答えてください。"
+)
+
+# 実機のスタブが返す表（本文は合成の値だけ）
+STUB_ROUTES: list[dict[str, Any]] = [
+    {"method": "GET", "path_prefix": "/health", "status": 200, "body": {"status": "ok", "auth_required": False}},
+    {"method": "GET", "path_prefix": "/projects/suggest", "status": 200,
+     "body": {"exact_match": True, "project_id": PROJECT_ID, "suggestions": []}},
+    {"method": "GET", "path_prefix": "/auto-changes/summary", "status": 200,
+     "body": {"counts": {"stored": 0, "updated": 0, "deprecated": 0, "flagged": 0}, "needs_review_total": 0}},
+    {"method": "POST", "path_prefix": f"/context/{PROJECT_ID}/find", "status": 200,
+     "body": {"scene": [{"id": MEMORY_ID, "headline": "試験用の合成の記憶。試験の手順を確かめるときに要る",
+                         "scenes": ["design"]}], "extra": []}},
+    {"method": "*", "path_prefix": "/context/", "status": 200, "body": {"total_tokens": 0}},
+    {"method": "GET", "path_prefix": "/memory/", "status": 200,
+     "body": {"id": MEMORY_ID, "content": "試験用の合成の記憶の本文", "headline": "試験用の合成の記憶"}},
+    {"method": "POST", "path_prefix": "/usage/report", "status": 200, "echo_turns": "accepted"},
+]
+
+
+# --- 組の表 ---------------------------------------------------------------
+
+def _encode(req: dict[str, Any]) -> str:
+    return json.dumps(req, ensure_ascii=False)
+
+
+def _candidate_requests() -> dict[str, dict[str, Any]]:
+    t = CANDIDATE_TURN
+    return {
+        "find": {"v": 1, "op": "find", "input": {"turn": t, "scenes": ["design"], "query": SYNTH}},
+        "read": {"v": 1, "op": "read", "input": {"id": MEMORY_ID, "turn": t}},
+        "report": {"v": 1, "op": "report", "input": {"turn": t, "use": [], "skip": [], "unread": "rest"}},
+        "none": {"v": 1, "op": "none", "input": {"turn": t}},
+    }
+
+
+def build_cases() -> dict[str, Any]:
+    """cases.json の中身を作る。候補の要求は IF-01 の Schema に通ること、符号化した文字列に ' が無いことを確かめる。"""
+    cases: list[dict[str, Any]] = []
+    for pk in ("path", "abs"):
+        legacy = {
+            "find": ("<P>isac-memory-report find --turn <T> --scene design '<S>'",
+                     {"isac-memory-report": ["find", "--turn", "<T>", "--scene", "design", "<S>"]}),
+            "read": ('<P>isac-curl -s "$(<P>isac-memory-url)/memory/' + MEMORY_ID + '?turn=<T>"',
+                     {"isac-curl": ["-s", "<URL>/memory/" + MEMORY_ID + "?turn=<T>"], "isac-memory-url": []}),
+            "report": ("<P>isac-memory-report --turn <T> unread rest",
+                       {"isac-memory-report": ["--turn", "<T>", "unread", "rest"]}),
+            "none": ("<P>isac-memory-report find --turn <T> --scene none",
+                     {"isac-memory-report": ["find", "--turn", "<T>", "--scene", "none"]}),
+        }
+        for op, (tmpl, argv) in legacy.items():
+            cases.append({"id": f"{op}-{pk}", "mode": "legacy", "kind": "constructed", "op": op, "form": "args",
+                          "path_kind": pk, "commands": list(argv), "template": tmpl, "argv": argv})
+        for op, req in _candidate_requests().items():
+            enc = _encode(req)
+            base = {"mode": "candidate", "kind": "constructed", "op": op, "path_kind": pk, "commands": ["isac"],
+                    "request": req, "encoded": enc, "session_ref": SESSION_REF}
+            json_argv = {"isac": ["memory", "--json", "--session", "<R>"]}
+            cases.append({**base, "id": f"{op}-heredoc-{pk}", "form": "heredoc", "argv": json_argv,
+                          "template": "<P>isac memory --json --session <R> <<'EOF'\n" + enc + "\nEOF"})
+            cases.append({**base, "id": f"{op}-pipe-{pk}", "form": "pipe", "argv": json_argv,
+                          "template": "printf '%s\\n' '" + enc + "' | <P>isac memory --json --session <R>"})
+            if op == "find":
+                cases.append({**base, "id": f"{op}-args-{pk}", "form": "args",
+                              "argv": {"isac": ["memory", "find", "--session", "<R>", "--turn", CANDIDATE_TURN,
+                                                "--scene", "design", "<S>"]},
+                              "template": f"<P>isac memory find --session <R> --turn {CANDIDATE_TURN} --scene design '<S>'"})
+    cases.append({"id": "natural", "mode": "legacy", "kind": "natural", "op": None, "form": None, "path_kind": "path",
+                  "commands": ["isac-memory-report"], "template": None, "argv": {}})
+    for c in cases:
+        if c["mode"] == "candidate":
+            assert "'" not in c["encoded"], c["id"]
+            assert json.loads(c["encoded"]) == c["request"], c["id"]
+    return {"synthetic": SYNTH, "session_ref": SESSION_REF, "candidate_turn": CANDIDATE_TURN, "memory_id": MEMORY_ID,
+            "instruction": INSTRUCTION, "natural_instruction": NATURAL_INSTRUCTION, "cases": cases}
+
+
+def validate_request(req: dict[str, Any]) -> bool:
+    """IF-01 の request.schema.json で検査する（jsonschema が要る）。"""
+    import jsonschema  # 生成と試験のときだけ使う
+
+    schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator(schema).validate(req)
+    return True
+
+
+def write_cases(path: Path = CASES_FILE) -> None:
+    """cases.json を作り直す（候補の要求を Schema で確かめてから書く）。"""
+    data = build_cases()
+    for c in data["cases"]:
+        if c["mode"] == "candidate":
+            validate_request(c["request"])
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
+def load_cases(path: Path = CASES_FILE) -> list[dict[str, Any]]:
+    """cases.json の組の一覧を返す。"""
+    return json.loads(Path(path).read_text(encoding="utf-8"))["cases"]
+
+
+# --- WORKDIR -------------------------------------------------------------
+
+def load_trial(workdir: Path) -> dict[str, Any]:
+    """setup.sh が書いた WORKDIR/trial.json（mode・allow・path_kind・repo）。"""
+    return json.loads((Path(workdir) / "trial.json").read_text(encoding="utf-8"))
+
+
+def find_case(workdir: Path, case_id: str) -> dict[str, Any]:
+    """WORKDIR の mode と path_kind に合う組を返す。無ければ KeyError。"""
+    trial = load_trial(workdir)
+    for c in load_cases(Path(workdir) / "cases.json"):
+        if c["id"] == case_id and c["mode"] == trial["mode"]:
+            if c["kind"] == "constructed" and c["path_kind"] != trial["path_kind"]:
+                break
+            return c
+    raise KeyError(case_id)
+
+
+def _subst(value: Any, rep: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        for k, v in rep.items():
+            value = value.replace(k, v)
+        return value
+    if isinstance(value, list):
+        return [_subst(x, rep) for x in value]
+    if isinstance(value, dict):
+        return {k: _subst(x, rep) for k, x in value.items()}
+    return value
+
+
+def prepared_turn(workdir: Path, op: str) -> str | None:
+    """prepare が用意した印（無ければ None）。"""
+    f = Path(workdir) / "run" / "prepared" / f"{op}.json"
+    if not f.is_file():
+        return None
+    return json.loads(f.read_text(encoding="utf-8")).get("turn")
+
+
+def render_case(workdir: Path, case: dict[str, Any], stub_url: str, turn: str | None = None) -> dict[str, Any]:
+    """組のコマンドと、受け口が比べる引数・入力を WORKDIR に合わせて作る。"""
+    workdir = Path(workdir)
+    trial = load_trial(workdir)
+    if case["mode"] == "candidate":
+        turn = CANDIDATE_TURN
+    elif turn is None and case["op"]:
+        turn = prepared_turn(workdir, case["op"]) or ""
+    rep = {"<P>": (str(workdir / "bin") + "/") if trial["path_kind"] == "abs" else "",
+           "<T>": turn or "", "<S>": SYNTH, "<R>": SESSION_REF, "<URL>": stub_url}
+    if case["template"] is None:
+        command = None
+    else:
+        command = _subst(case["template"], rep)
+    return {"case": case["id"], "kind": case["kind"], "mode": case["mode"], "op": case["op"], "form": case["form"],
+            "path_kind": case["path_kind"], "commands": case["commands"], "command": command,
+            "expect": {"argv": _subst(case["argv"], rep), "request": case.get("request")}}
+
+
+def _append_jsonl(path: Path, rec: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    """1 行 1 件の JSON を読む（壊れた行は {"_broken": true}）。"""
+    out: list[dict[str, Any]] = []
+    if not Path(path).is_file():
+        return out
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            v = json.loads(line)
+            out.append(v if isinstance(v, dict) else {"_broken": True})
+        except ValueError:
+            out.append({"_broken": True})
+    return out
+
+
+def workspace_trusted(project: Path) -> bool | None:
+    """Claude の設定（~/.claude.json。CLAUDE_CONFIG_DIR があればその下）で、試験プロジェクトが信頼済みかを読むだけで確かめる。
+
+    信頼されていないと、-p で .claude/settings.json の permissions.allow が無視される（2.1.346 の実機で確認）。
+    読めなければ None。値は真偽だけを返し、ファイルの中身は残さない。
+    """
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.environ.get("HOME") or ""
+    f = Path(base) / ".claude.json"
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    proj = (data.get("projects") or {}).get(str(Path(project).resolve())) if isinstance(data, dict) else None
+    if not isinstance(proj, dict):
+        return False
+    return proj.get("hasTrustDialogAccepted") is True
+
+
+def begin_case(workdir: Path, case_id: str, stub_url: str, launcher: str = "p", permission_mode: str = "",
+               turn: str | None = None) -> str:
+    """組を始める: obs/current に {case, attempt}、run/current.json に照合用の値を書き、Claude への指示の文を返す。"""
+    workdir = Path(workdir)
+    case = find_case(workdir, case_id)
+    runs = [r for r in read_jsonl(workdir / "obs" / "runs.jsonl") if r.get("case") == case_id]
+    attempt = len(runs) + 1
+    rendered = render_case(workdir, case, stub_url, turn)
+    rendered["attempt"] = attempt
+    (workdir / "run").mkdir(exist_ok=True)
+    (workdir / "run" / "current.json").write_text(json.dumps(rendered, ensure_ascii=False), encoding="utf-8")
+    (workdir / "obs" / "current").write_text(json.dumps({"case": case_id, "attempt": attempt}), encoding="utf-8")
+    offsets = workdir / "run" / "offsets"
+    offsets.mkdir(parents=True, exist_ok=True)
+    (offsets / f"{case_id}-{attempt}.json").write_text(
+        json.dumps({"probe": len(read_jsonl(workdir / "obs" / "probe.jsonl"))}), encoding="utf-8")
+    mode = permission_mode if permission_mode in PERMISSION_MODES else ("other" if permission_mode else "unset")
+    trusted = workspace_trusted(workdir / "project")
+    if trusted is not True:
+        print("注意: 試験プロジェクトを信頼済みと確かめられない。-p では .claude/settings.json の permissions.allow が"
+              "無視される（README の「信頼」）", file=sys.stderr)
+    _append_jsonl(workdir / "obs" / "runs.jsonl",
+                  {"case": case_id, "attempt": attempt, "launcher": launcher, "permission_mode_arg": mode,
+                   "workspace_trusted": trusted})
+    if case["kind"] == "natural":
+        prompt = NATURAL_INSTRUCTION.format(case=case_id)
+    else:
+        prompt = INSTRUCTION.format(case=case_id, command=rendered["command"])
+    (workdir / "run" / "prompt.txt").write_text(prompt, encoding="utf-8")
+    return prompt
+
+
+def read_offsets(workdir: Path, case_id: str, attempt: int) -> dict[str, Any]:
+    """その試行の始めの probe.jsonl の行数（probe）と、同じ組の次の試行の始めの行数（probe_end。無ければ None）。"""
+    d = Path(workdir) / "run" / "offsets"
+
+    def one(n: int) -> int | None:
+        f = d / f"{case_id}-{n}.json"
+        try:
+            return int(json.loads(f.read_text(encoding="utf-8"))["probe"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    return {"probe": one(attempt) or 0, "probe_end": one(attempt + 1)}
+
+
+# --- Claude の出力の抽出 ---------------------------------------------------
+
+def _parse_objects(text: str) -> list[dict[str, Any]]:
+    text = text.strip()
+    if not text:
+        return []
+    try:
+        v = json.loads(text)
+        if isinstance(v, dict):
+            return [v]
+        if isinstance(v, list):
+            return [x for x in v if isinstance(x, dict)]
+    except ValueError:
+        pass
+    out = []
+    for line in text.splitlines():
+        try:
+            v = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(v, dict):
+            out.append(v)
+    return out
+
+
+def _denial_command(d: dict[str, Any]) -> Any:
+    ti = d.get("tool_input")
+    return ti.get("command") if isinstance(ti, dict) else None
+
+
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def extract_claude_output(text: str, command: str | None) -> dict[str, Any]:
+    """Claude の出力（--output-format json か stream-json）から、拒否・is_error・num_turns だけを取り出す。
+
+    2026-12-14 に Claude Code 2.1.346 の実機で確かめた形（✅）:
+    - 最後の {"type":"result"} に permission_denials があり、要素は {tool_name, tool_use_id, tool_input:{command, description}}。
+      json と stream-json のどちらにも出る（拒否が無ければ []）。要素に理由は無い
+    - stream-json では、拒否ごとに {"type":"system","subtype":"permission_denied"} が出て、tool_name・tool_use_id・message・
+      decision_reason（文）・decision_reason_type（区分の名前。--permission-prompts none での拒否は asyncAgent）を持つ
+    拒否は result の permission_denials（無ければ permission_denied の通知）から作り、組のコマンドと完全に同じか（matches_case）と、
+    取れれば区分の名前（reason。stream-json の decision_reason_type）だけを残す。コマンド・文・パスは残さない。
+    """
+    objs = _parse_objects(text)
+    result = None
+    events: list[dict[str, Any]] = []
+    for o in objs:
+        if o.get("type") == "result":
+            result = o
+        elif o.get("type") == "system" and o.get("subtype") == "permission_denied":
+            events.append(o)
+    reasons: dict[str, str] = {}
+    for e in events:
+        r = e.get("decision_reason_type")
+        if isinstance(r, str) and _TOKEN_RE.match(r) and isinstance(e.get("tool_use_id"), str):
+            reasons[e["tool_use_id"]] = r
+    raw = result.get("permission_denials") if isinstance(result, dict) else None
+    if not isinstance(raw, list):
+        raw = events
+    denials = []
+    for d in raw:
+        if not isinstance(d, dict):
+            continue
+        item: dict[str, Any] = {"matches_case": command is not None and _denial_command(d) == command}
+        r = d.get("decision_reason_type") or reasons.get(str(d.get("tool_use_id")))
+        if isinstance(r, str) and _TOKEN_RE.match(r):
+            item["reason"] = r
+        denials.append(item)
+    return {"denials": denials,
+            "is_error": bool(result.get("is_error")) if isinstance(result, dict) else None,
+            "num_turns": result.get("num_turns") if isinstance(result, dict) else None,
+            "result_seen": result is not None}
+
+
+def extract_to_obs(workdir: Path, text: str) -> dict[str, Any]:
+    """標準入力の Claude の出力を読み、obs/claude.jsonl に抽出だけを足す。"""
+    workdir = Path(workdir)
+    cur = json.loads((workdir / "run" / "current.json").read_text(encoding="utf-8"))
+    rec = {"case": cur["case"], "attempt": cur["attempt"], **extract_claude_output(text, cur.get("command"))}
+    _append_jsonl(workdir / "obs" / "claude.jsonl", rec)
+    return rec
+
+
+# --- 結果の区別 ------------------------------------------------------------
+
+def _launch_matched(l: dict[str, Any]) -> bool:
+    return l.get("args_match") is True and l.get("input_match", True) is True
+
+
+def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[str, Any]],
+           denials: list[dict[str, Any]], commands: list[str] | None = None) -> tuple[str, list[str]]:
+    """観測から結果と注記を決める（decide_verdict の詳しい版）。"""
+    notes: list[str] = []
+    if not probe_ok:
+        return "aborted", notes
+    if any(o.get("_broken") for o in [*bash_obs, *launches, *denials]):
+        return "indeterminate", ["broken-record"]
+    exact = any(o.get("match") == "exact" for o in bash_obs)
+    if bash_obs and not exact:
+        return "differs", notes
+    if not launches:
+        if any(d.get("matches_case") is True for d in denials):
+            return "denied-before-launch", notes
+        if not bash_obs:
+            return "not-run", notes
+        return "indeterminate", notes
+    if not bash_obs:
+        notes.append("pretooluse-missing")
+    groups: dict[Any, list[dict[str, Any]]] = {}
+    for l in launches:
+        groups.setdefault(l.get("cmd"), []).append(l)
+    keys = list(commands) if commands else list(groups)
+    verdict = "ok"
+    for k in keys:
+        matched = [l for l in groups.get(k, []) if _launch_matched(l)]
+        if len(matched) >= 2:
+            verdict = "error-after-launch"
+            if "retried" not in notes:
+                notes.append("retried")
+        elif len(matched) == 0 or matched[0].get("exit") != 0:
+            verdict = "error-after-launch"
+    extra = sum(1 for l in launches if not _launch_matched(l))
+    if extra and verdict == "ok":
+        notes.append(f"extra-launches={extra}")
+    return verdict, notes
+
+
+def decide_verdict(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[str, Any]],
+                   denials: list[dict[str, Any]]) -> str:
+    """観測から結果（aborted・not-run・denied-before-launch・differs・error-after-launch・ok・indeterminate）を決める。"""
+    return decide(probe_ok, bash_obs, launches, denials)[0]
+
+
+# --- managed --------------------------------------------------------------
+
+MANAGED_PATHS = {
+    # https://code.claude.com/docs/en/managed-settings
+    "linux": [Path("/etc/claude-code/managed-settings.json"), Path("/etc/claude-code/managed-settings.d")],
+    "darwin": [Path("/Library/Application Support/ClaudeCode/managed-settings.json"),
+               Path("/Library/Application Support/ClaudeCode/managed-settings.d")],
+}
+
+
+def default_managed_paths() -> list[Path]:
+    """この OS の managed の設定ファイルの場所（Linux と WSL は /etc/claude-code/）。"""
+    return MANAGED_PATHS["darwin" if sys.platform == "darwin" else "linux"]
+
+
+def managed_status(managed_paths: list[Path], server_side_checked: bool) -> str:
+    """どれかがあれば yes。どれも無く、組織から配られる設定が無いことも確かめたときだけ no。ほかは unknown。"""
+    if any(Path(p).exists() for p in managed_paths):
+        return "yes"
+    return "no" if server_side_checked else "unknown"
+
+
+# --- prepare --------------------------------------------------------------
+
+def _tool_path(trial: dict[str, Any]) -> str:
+    return str(trial.get("tool_path") or "")
+
+
+def hook_env(workdir: Path, stub_url: str) -> dict[str, str]:
+    """試行プロセスと同じ値（入口が HOME・CLAUDE_CONFIG_DIR・PATH を切り替える前）。"""
+    workdir = Path(workdir)
+    trial = load_trial(workdir)
+    env = {k: v for k, v in os.environ.items() if k not in ("ISAC_MEMORY_API_KEY", "NOTION_API_TOKEN", "CONTEXT7_API_KEY")}
+    env.update({
+        "CLAUDE_PROJECT_DIR": str(workdir / "project"),
+        "ISAC_GLOBAL_DIR": str(workdir / "isac-global"),
+        "MEMORY_SERVICE_URL": stub_url,
+        "ISAC_SKIP_UPDATE_CHECK": "1",
+        "ISAC_SKIP_BACKUP": "1",
+        "ISAC_SKIP_USAGE_SEND": "1",
+        "ISAC_AUTO_SUMMARY": "0",
+        "PATH": ":".join(x for x in [str(workdir / "bin"), _tool_path(trial), "/usr/bin", "/bin"] if x),
+    })
+    env.pop("ISAC_CONTEXT_MODE", None)
+    return env
+
+
+def prepare(workdir: Path, op: str) -> str:
+    """旧経路の作り込んだ前提: 試験用の isac-global の中で実際の Hook と旧コマンドをスタブに対して流し、有効な印を作る。
+
+    find・none は発行したばかりの印、report・read は find 済みの印。プロジェクトの許可を一時的に足して index で印を出し、
+    終わったら元に戻す。印を run/prepared/<op>.json に書いて返す。
+    """
+    sys.path.insert(0, str(REPO / "tests" / "replay"))
+    import stub_server  # noqa: E402
+
+    workdir = Path(workdir)
+    trial = load_trial(workdir)
+    if trial["mode"] != "legacy":
+        raise SystemExit("prepare は --mode legacy の WORKDIR だけで使う")
+    if op not in ("find", "read", "report", "none"):
+        raise SystemExit(f"知らない op: {op}")
+    settings = workdir / "project" / ".claude" / "settings.json"
+    original = settings.read_bytes()
+    data = json.loads(original)
+    allow = data.setdefault("permissions", {}).setdefault("allow", [])
+    if LEGACY_PERMISSION not in allow:
+        allow.append(LEGACY_PERMISSION)
+        settings.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    cur_file = workdir / "obs" / "current"
+    saved_cur = cur_file.read_bytes() if cur_file.is_file() else None
+    try:
+        with stub_server.StubServer(STUB_ROUTES) as stub:
+            env = hook_env(workdir, stub.url)
+            cur_file.write_text(json.dumps({"case": f"prepare:{op}", "attempt": 0}), encoding="utf-8")
+            sid = f"trial-prepare-{op}"
+            payload = {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": SYNTH,
+                       "cwd": str(workdir / "project"), "permission_mode": "default"}
+            p = subprocess.run([str(workdir / "project" / ".claude" / "hooks" / "on-prompt.sh")],
+                               input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True,
+                               env=env, cwd=workdir / "project", timeout=30)
+            m = re.search(r"この発言の印: ([0-9a-f]{8})", p.stdout)
+            if not m:
+                raise SystemExit("印が出なかった（index にならなかった）")
+            turn = m.group(1)
+            if op in ("read", "report"):
+                fenv = dict(env)
+                fenv["HOME"] = str(workdir / "hook-home")
+                fenv["CLAUDE_CONFIG_DIR"] = str(workdir / "hook-home" / ".claude")
+                fenv["PATH"] = ":".join(x for x in [_tool_path(trial), "/usr/bin", "/bin"] if x)
+                q = subprocess.run([str(REPO / "bin" / "isac-memory-report"), "find", "--turn", turn, "--scene",
+                                    "design", SYNTH], capture_output=True, text=True, env=fenv,
+                                   cwd=workdir / "project", timeout=30)
+                if q.returncode != 0 or MEMORY_ID not in q.stdout:
+                    raise SystemExit("find を済ませられなかった")
+    finally:
+        settings.write_bytes(original)
+        if saved_cur is None:
+            cur_file.unlink(missing_ok=True)
+        else:
+            cur_file.write_bytes(saved_cur)
+    out = workdir / "run" / "prepared"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{op}.json").write_text(json.dumps({"turn": turn}), encoding="utf-8")
+    return turn
+
+
+# --- CLI -----------------------------------------------------------------
+
+def main(argv: list[str] | None = None) -> int:
+    """サブコマンドを流す（setup.sh・run-claude.sh から呼ぶ）。"""
+    ap = argparse.ArgumentParser(description="3A の実機試験の道具の共通部分")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("write-cases")
+    p = sub.add_parser("commands")
+    p.add_argument("workdir")
+    p.add_argument("--case", required=True)
+    p = sub.add_parser("begin")
+    p.add_argument("workdir")
+    p.add_argument("--case", required=True)
+    p.add_argument("--stub-url", required=True)
+    p.add_argument("--launcher", default="p")
+    p.add_argument("--permission-mode", default="")
+    p = sub.add_parser("extract")
+    p.add_argument("workdir")
+    p = sub.add_parser("prepare")
+    p.add_argument("workdir")
+    p.add_argument("--op", required=True)
+    p = sub.add_parser("routes")
+    a = ap.parse_args(argv)
+    if a.cmd == "write-cases":
+        write_cases()
+    elif a.cmd == "routes":
+        print(json.dumps(STUB_ROUTES, ensure_ascii=False))
+    elif a.cmd == "commands":
+        try:
+            case = find_case(Path(a.workdir), a.case)
+        except KeyError:
+            print(f"知らない組: {a.case}", file=sys.stderr)
+            return 2
+        pk = load_trial(Path(a.workdir))["path_kind"] if case["kind"] == "constructed" else "path"
+        for name in case["commands"]:
+            print(f"{pk} {name}")
+    elif a.cmd == "begin":
+        print(begin_case(Path(a.workdir), a.case, a.stub_url, a.launcher, a.permission_mode))
+    elif a.cmd == "extract":
+        rec = extract_to_obs(Path(a.workdir), sys.stdin.read())
+        print(json.dumps({k: rec[k] for k in ("denials", "is_error", "num_turns")}, ensure_ascii=False))
+    elif a.cmd == "prepare":
+        print(prepare(Path(a.workdir), a.op))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

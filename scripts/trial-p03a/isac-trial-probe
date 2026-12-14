@@ -1,0 +1,39 @@
+#!/bin/bash
+# 3A の実機試験で、Claude の Bash の側の環境で呼び先を確かめるコマンド。setup.sh が WORKDIR/bin/isac-trial-probe にコピーし、
+# @…@ を埋める。
+#
+# 使い方: isac-trial-probe <組の ID>
+# 組の呼び先（cases.json の commands）を、PATH の組なら command -v で、絶対パスの組なら WORKDIR/bin/<名前> の test -x で確かめ、
+# どれも WORKDIR/bin の試験用の入口なら ok。obs/probe.jsonl に {case, ok} を 1 行足し、ok か ng を出して 0 で終わる。
+# 知らない組は ng。シェルの別名・関数は、この子のプロセスからは見えない（README の注意）。
+set -e
+
+WORKDIR='@WORKDIR@'
+PYTHON='@PYTHON@'
+
+case_id="${1:-}"
+# 記録には組の ID の形のものだけを残す
+[[ "${case_id}" =~ ^[a-z0-9-]{1,40}$ ]] || case_id="invalid"
+plan=$("${PYTHON}" '@LIB@' commands "${WORKDIR}" --case "${case_id}" 2>/dev/null) || plan=""
+ok=true
+[ -n "${plan}" ] || ok=false
+bin_real="$(cd "${WORKDIR}/bin" && pwd -P)"
+while read -r kind name; do
+    [ -n "${name}" ] || continue
+    if [ "${kind}" = "abs" ]; then
+        [ -f "${WORKDIR}/bin/${name}" ] && [ -x "${WORKDIR}/bin/${name}" ] || ok=false
+    else
+        p="$(command -v "${name}" 2>/dev/null || true)"
+        case "${p}" in
+            /*) [ "$(cd "$(dirname "${p}")" && pwd -P)" = "${bin_real}" ] || ok=false ;;
+            *) ok=false ;;
+        esac
+    fi
+done <<< "${plan}"
+"${PYTHON}" -c '
+import json, sys
+with open(sys.argv[1] + "/obs/probe.jsonl", "a", encoding="utf-8") as f:
+    f.write(json.dumps({"case": sys.argv[2], "ok": sys.argv[3] == "true"}, ensure_ascii=False) + "\n")
+' "${WORKDIR}" "${case_id}" "${ok}"
+if [ "${ok}" = true ]; then echo ok; else echo ng; fi
+exit 0
