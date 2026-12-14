@@ -35,10 +35,10 @@
 bash scripts/trial-p03a/setup.sh /tmp/p03a-legacy-none --mode legacy --allow none
 #    候補の組: --mode candidate --allow none|session-json。絶対パスの組は --abs を足した別の WORKDIR にする
 
-# 2. 試験プロジェクトを信頼する（人が 1 回だけ。下の「信頼」）
-cd /tmp/p03a-legacy-none/project && claude --setting-sources project,local   # 信頼の確認で受け入れて、すぐ終える
+# 2. 試験プロジェクトを信頼する（人が 1 回だけ。下の「信頼」。素の claude ではなく --trust-only で起動する）
+/tmp/p03a-legacy-none/run-claude.sh --trust-only   # 信頼の確認で受け入れて、何もせずに終える
 
-# 3. 旧経路の作り込んだ前提を作る（--mode legacy だけ。組を流す前に、その操作ごとに 1 回）
+# 3. 旧経路の作り込んだ前提を作る（--mode legacy の作り込んだ組だけ。試行ごとに 1 回、流す直前に）
 bash scripts/trial-p03a/setup.sh /tmp/p03a-legacy-none prepare --op find   # find|read|report|none
 
 # 4. 組を流す（-p。拒否の照合には --permission-prompts none と stream-json を使う）
@@ -54,13 +54,29 @@ python3 scripts/trial-p03a/summarize.py /tmp/p03a-legacy-none --case find-path
 python3 scripts/trial-p03a/summarize.py /tmp/p03a-legacy-none --table
 ```
 
+prepare の印は 1 回の試行だけに使える。`run-claude.sh` が組を始めるときに印を使い済みにし、印が無い・使い済みなら Claude を起動せずに終了 2 で断る（空の印や使い済みの印で流すと、旧コマンドが終了 1 で断り、前提の不備を許可の比較と取り違えるため。report の印は一度報告すると旧コマンドが二度目を断る）。同じ組を 2 回目に流すときは、先に prepare を流し直す。候補（`--mode candidate`）と自然な会話（`natural`）は prepare が要らない。
+
 組の ID は `cases.json` にある。旧経路は `find|read|report|none` に `-path`・`-abs`（WORKDIR の `--abs` と合わせる）、自然な会話は `natural`。候補は `find-heredoc-path`・`find-pipe-path`・`find-args-path`・`read-heredoc-path` のように、操作・書き方・パス種別の順。`--allow` は WORKDIR ごとに 1 つなので、許可なしと限定の許可は別の WORKDIR で流す。
 
 使い終わった WORKDIR は消してよい（観測は端末の中だけに置き、共有する表には `--table` の行だけを書く）。
 
 ## 信頼
 
-Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロジェクトの `.claude/settings.json` の `permissions.allow` が無視される（標準エラーに「Ignoring N permissions.allow entry … this workspace has not been trusted」と出る。2026-12-14 に確認 ✅）。このままでは `isac-trial-probe` も拒否されて、どの組も `aborted` になり、許可ありと許可なしを比べられない。手順 2 のとおり、人が対話で一度だけ信頼してから流す。信頼は本人の `~/.claude.json` に残る（道具は書かない）。
+Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロジェクトの `.claude/settings.json` の `permissions.allow` が無視される（標準エラーに「Ignoring N permissions.allow entry … this workspace has not been trusted」と出る。2026-12-14 に確認 ✅）。このままでは `isac-trial-probe` も拒否されて、どの組も `aborted` になり、許可ありと許可なしを比べられない。手順 2 のとおり、人が対話で一度だけ信頼してから流す。道具は信頼を書かず、読むだけにする。
+
+信頼は `run-claude.sh --trust-only` で起動する。組を始めず（`obs/` に記録を作らない）、組を流すときと同じ環境（スタブの URL・`ISAC_GLOBAL_DIR=WORKDIR/isac-global`・`ISAC_SKIP_*`・`ISAC_AUTO_SUMMARY=0`・キーを外す・PATH の先頭に `WORKDIR/bin`）で対話の Claude を起動する。素の `claude --setting-sources project,local` で起動すると、試験プロジェクトの SessionStart などの Hook が、既定の `http://localhost:8100` やシェルで export された接続先（`MEMORY_SERVICE_URL`）・鍵・状態の場所（`ISAC_GLOBAL_DIR`）を使い、更新の確認や報告の送信も止まらないので使わない。スタブへの要求は `run/trust-stub.jsonl` に残る。
+
+信頼すると、本人の `~/.claude.json`（`CLAUDE_CONFIG_DIR` があればその下）の `projects` に、試験プロジェクトの絶対パス（`WORKDIR/project`）をキーにした記録が残り、`hasTrustDialogAccepted: true` が入る（エラーの文と Claude Code の動きから ✅。記録のほかの項目は確かめていない）。WORKDIR を消しても、この記録は残る。
+
+試験の後に消す方法（⚠️未確認。本人の設定ファイルを書き換えるので、道具では行わない）: Claude をすべて終えてから、`~/.claude.json` を控えに写し、`projects` のそのキーだけを取り除く。
+
+```bash
+cp ~/.claude.json ~/.claude.json.bak
+jq --arg p "/tmp/p03a-legacy-none/project" 'del(.projects[$p])' ~/.claude.json > ~/.claude.json.new \
+    && mv ~/.claude.json.new ~/.claude.json
+```
+
+Claude の起動中は、Claude 自身がこのファイルを書き直すので、取り除いた記録が戻ったり、書き換えがぶつかったりしうる（⚠️未確認）。
 
 `run-claude.sh` は起動の前に、その信頼を読むだけで確かめて `obs/runs.jsonl` の `workspace_trusted` に残す。信頼を確かめられない組は、`summarize.py` が `workspace-untrusted`（または `workspace-trust-unknown`）を付け、表で「参考」にする。
 
@@ -75,10 +91,10 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 | `probe.jsonl` | `{case, ok}` |
 | `launch.jsonl` | 旧コマンドの入口 `{case, attempt, cmd, args_match, exit}`、受け口 `{…, input_match}` |
 | `claude.jsonl` | Claude の出力からの抽出 `{case, attempt, denials: [{matches_case, reason?}], is_error, num_turns}` |
-| `stub.jsonl` | スタブへの要求 `{method, path, status}` |
+| `stub.jsonl` | スタブへの要求 `{method, path, status}`（`--trust-only` の分は `run/trust-stub.jsonl`） |
 | `cases.jsonl` | `summarize.py` が足す 1 組 1 試行の記録 |
 
-`run/` には照合用の値（組のコマンドの全文・印・スタブの URL）と指示の文を置く。これは端末の中だけで使い、共有しない。
+`run/` には照合用の値（組のコマンドの全文・印・スタブの URL）と、prepare の印（`run/prepared/<op>.json`。使った試行を `used_by` に書く）を置く。これは端末の中だけで使い、共有しない。指示の文（`run/prompt.txt`）は `run-claude.sh` の終わりに消す。
 
 ## 結果の区別
 

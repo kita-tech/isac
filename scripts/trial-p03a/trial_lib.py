@@ -180,12 +180,26 @@ def _subst(value: Any, rep: dict[str, str]) -> Any:
     return value
 
 
-def prepared_turn(workdir: Path, op: str) -> str | None:
-    """prepare が用意した印（無ければ None）。"""
+class PrepareMissing(Exception):
+    """旧経路の作り込んだ組の前提（prepare の印）が無い、または前の試行で使い済み。"""
+
+
+def take_prepared_turn(workdir: Path, op: str, case_id: str, attempt: int) -> str:
+    """prepare の印を 1 つの試行に割り当て、使い済みにして返す。
+
+    印は試行ごとに 1 回だけ使う（report は一度報告すると旧コマンドが同じ印を断り、find・none も状態が変わるので、
+    2 回目の試行で同じ印を使うと前提の不備を許可の比較と取り違える）。無い・使い済みなら PrepareMissing。
+    """
     f = Path(workdir) / "run" / "prepared" / f"{op}.json"
-    if not f.is_file():
-        return None
-    return json.loads(f.read_text(encoding="utf-8")).get("turn")
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise PrepareMissing(f"作り込んだ前提が無い。先に setup.sh WORKDIR prepare --op {op} を流す") from None
+    if data.get("used_by") is not None or not isinstance(data.get("turn"), str):
+        raise PrepareMissing(f"作り込んだ前提の印は前の試行で使い済み。試行ごとに setup.sh WORKDIR prepare --op {op} を流し直す")
+    data["used_by"] = {"case": case_id, "attempt": attempt}
+    f.write_text(json.dumps(data), encoding="utf-8")
+    return data["turn"]
 
 
 def render_case(workdir: Path, case: dict[str, Any], stub_url: str, turn: str | None = None) -> dict[str, Any]:
@@ -194,8 +208,8 @@ def render_case(workdir: Path, case: dict[str, Any], stub_url: str, turn: str | 
     trial = load_trial(workdir)
     if case["mode"] == "candidate":
         turn = CANDIDATE_TURN
-    elif turn is None and case["op"]:
-        turn = prepared_turn(workdir, case["op"]) or ""
+    elif turn is None and case["kind"] == "constructed":
+        raise PrepareMissing("旧経路の作り込んだ組には印が要る")
     rep = {"<P>": (str(workdir / "bin") + "/") if trial["path_kind"] == "abs" else "",
            "<T>": turn or "", "<S>": SYNTH, "<R>": SESSION_REF, "<URL>": stub_url}
     if case["template"] is None:
@@ -254,6 +268,9 @@ def begin_case(workdir: Path, case_id: str, stub_url: str, launcher: str = "p", 
     case = find_case(workdir, case_id)
     runs = [r for r in read_jsonl(workdir / "obs" / "runs.jsonl") if r.get("case") == case_id]
     attempt = len(runs) + 1
+    if turn is None and case["mode"] == "legacy" and case["kind"] == "constructed":
+        # 印が無ければ何も書かずに断る（空の印で流すと、旧コマンドが断って error-after-launch になり、許可の比較と取り違える）
+        turn = take_prepared_turn(workdir, case["op"], case_id, attempt)
     rendered = render_case(workdir, case, stub_url, turn)
     rendered["attempt"] = attempt
     (workdir / "run").mkdir(exist_ok=True)
@@ -502,7 +519,8 @@ def prepare(workdir: Path, op: str) -> str:
         with stub_server.StubServer(STUB_ROUTES) as stub:
             env = hook_env(workdir, stub.url)
             cur_file.write_text(json.dumps({"case": f"prepare:{op}", "attempt": 0}), encoding="utf-8")
-            sid = f"trial-prepare-{op}"
+            # prepare ごとに別のセッションにする（同じセッションでは、前に見出しを出した記憶を find が二度出さない）
+            sid = f"trial-prepare-{op}-{os.urandom(4).hex()}"
             payload = {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": SYNTH,
                        "cwd": str(workdir / "project"), "permission_mode": "default"}
             p = subprocess.run([str(workdir / "project" / ".claude" / "hooks" / "on-prompt.sh")],
@@ -571,7 +589,11 @@ def main(argv: list[str] | None = None) -> int:
         for name in case["commands"]:
             print(f"{pk} {name}")
     elif a.cmd == "begin":
-        print(begin_case(Path(a.workdir), a.case, a.stub_url, a.launcher, a.permission_mode))
+        try:
+            print(begin_case(Path(a.workdir), a.case, a.stub_url, a.launcher, a.permission_mode))
+        except PrepareMissing as e:
+            print(f"組 {a.case} を始めない: {e}", file=sys.stderr)
+            return 2
     elif a.cmd == "extract":
         rec = extract_to_obs(Path(a.workdir), sys.stdin.read())
         print(json.dumps({k: rec[k] for k in ("denials", "is_error", "num_turns")}, ensure_ascii=False))

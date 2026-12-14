@@ -2,6 +2,7 @@
 # 3A の実機試験で Claude を起動する入口（雛形）。setup.sh が WORKDIR/run-claude.sh にコピーし、@…@ を埋める。
 #
 # 使い方: WORKDIR/run-claude.sh --case <組の ID> [claude の引数…]
+#         WORKDIR/run-claude.sh --trust-only [claude の引数…]
 #   例: run-claude.sh --case find-path -p --permission-mode acceptEdits --permission-prompts none \
 #         --output-format stream-json --verbose
 # -p があれば指示の文を最後の引数に足す。無ければ（対話）指示の文を標準エラーに出すので、貼り付けて使う。
@@ -13,6 +14,8 @@
 #    試行プロセスとその子だけ、PATH の先頭に WORKDIR/bin、ISAC_GLOBAL_DIR は WORKDIR/isac-global、MEMORY_SERVICE_URL はスタブ。
 #    ISAC_MEMORY_API_KEY は引き継がない。更新の確認・バックアップ・報告の送信・自動要約を止める
 # 4. --output-format が json か stream-json なら、出力をファイルに残さずに読み、抽出だけを obs/claude.jsonl に足す
+# --trust-only は組を始めずに（obs/ の記録を作らず）、同じ環境とスタブで対話の Claude を起動するだけ。試験プロジェクトを
+# 信頼するときに使う（素の claude で起動すると、Hook が普段の接続先や状態の場所に届くため）。スタブの記録は run/trust-stub.jsonl。
 # ISAC_TRIAL_CLAUDE_BIN で Claude の代わりのコマンドを指定できる（道具の試験だけで使う）。
 set -e
 
@@ -24,14 +27,23 @@ STUB='@STUB@'
 case "${WORKDIR}" in
     @*) echo "run-claude.sh: setup.sh が作った WORKDIR の run-claude.sh を使ってください" >&2; exit 2 ;;
 esac
-if [ "${1:-}" != "--case" ] || [ -z "${2:-}" ]; then
-    echo "使い方: run-claude.sh --case <組の ID> [claude の引数…]" >&2
+trust_only=false
+if [ "${1:-}" = "--trust-only" ]; then
+    trust_only=true
+    case_id=""
+    shift
+elif [ "${1:-}" = "--case" ] && [ -n "${2:-}" ]; then
+    case_id="$2"
+    shift 2
+else
+    echo "使い方: run-claude.sh --case <組の ID> [claude の引数…] / run-claude.sh --trust-only [claude の引数…]" >&2
     exit 2
 fi
-case_id="$2"
-shift 2
 
-plan=$("${PYTHON}" "${LIB}" commands "${WORKDIR}" --case "${case_id}") || exit 2
+plan=""
+if [ "${trust_only}" = false ]; then
+    plan=$("${PYTHON}" "${LIB}" commands "${WORKDIR}" --case "${case_id}") || exit 2
+fi
 TRIAL_PATH="${WORKDIR}/bin:${PATH}"
 bin_real="$(cd "${WORKDIR}/bin" && pwd -P)"
 while read -r kind name; do
@@ -73,10 +85,13 @@ done
 
 mkdir -p "${WORKDIR}/run" "${WORKDIR}/obs"
 urlfile="${WORKDIR}/run/stub.url"
+stub_log="${WORKDIR}/obs/stub.jsonl"
+[ "${trust_only}" = true ] && stub_log="${WORKDIR}/run/trust-stub.jsonl"
 rm -f "${urlfile}"
-"${PYTHON}" "${STUB}" --routes "${WORKDIR}/stub-routes.json" --log "${WORKDIR}/obs/stub.jsonl" > "${urlfile}" 2>/dev/null &
+"${PYTHON}" "${STUB}" --routes "${WORKDIR}/stub-routes.json" --log "${stub_log}" > "${urlfile}" 2>/dev/null &
 stub_pid=$!
-trap 'kill "${stub_pid}" 2>/dev/null || true; wait "${stub_pid}" 2>/dev/null || true' EXIT
+# 終わったらスタブを止め、指示の文（組のコマンドの全文を含む）を消す
+trap 'kill "${stub_pid}" 2>/dev/null || true; wait "${stub_pid}" 2>/dev/null || true; rm -f "${WORKDIR}/run/prompt.txt"' EXIT
 for _ in $(seq 1 100); do
     [ -s "${urlfile}" ] && break
     sleep 0.05
@@ -87,14 +102,24 @@ if [ -z "${url}" ]; then
     exit 1
 fi
 
-prompt="$("${PYTHON}" "${LIB}" begin "${WORKDIR}" --case "${case_id}" --stub-url "${url}" \
-    --launcher "${launcher}" --permission-mode "${pmode}")"
 args=("$@")
-if [ "${launcher}" = "p" ]; then
-    # --allowedTools などの可変長の引数に吸われないよう、-- の後に置く
-    args+=("--" "${prompt}")
+if [ "${trust_only}" = true ]; then
+    if [ "${launcher}" = "p" ]; then
+        echo "run-claude.sh: --trust-only は対話で使う（-p を付けない）" >&2
+        exit 2
+    fi
+    echo "信頼の確認で受け入れたら、何もせずに終えてください（組は始めていない）" >&2
+    extract=false
 else
-    printf '%s\n\n%s\n\n' "次の文を Claude に貼り付けてください:" "${prompt}" >&2
+    # prepare の印が無い・使い済みなら、begin が断る（終了 2。Claude は起動しない）
+    prompt="$("${PYTHON}" "${LIB}" begin "${WORKDIR}" --case "${case_id}" --stub-url "${url}" \
+        --launcher "${launcher}" --permission-mode "${pmode}")"
+    if [ "${launcher}" = "p" ]; then
+        # --allowedTools などの可変長の引数に吸われないよう、-- の後に置く
+        args+=("--" "${prompt}")
+    else
+        printf '%s\n\n%s\n\n' "次の文を Claude に貼り付けてください:" "${prompt}" >&2
+    fi
 fi
 
 claude_bin="${ISAC_TRIAL_CLAUDE_BIN:-claude}"

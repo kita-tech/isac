@@ -205,7 +205,10 @@ def prepare(t: Trial, op: str) -> str:
     return turn
 
 
-def begin(t: Trial, case: str, stub_url: str = DEAD_URL) -> dict:
+def begin(t: Trial, case: str, stub_url: str = DEAD_URL, prep: bool = True) -> dict:
+    """組を始める。旧経路の作り込んだ組は、prep が真なら先に prepare を流す（印は試行ごとに 1 回だけ使える）。"""
+    if prep and json.loads((t.root / "trial.json").read_text())["mode"] == "legacy" and case != "natural":
+        prepare(t, case.split("-", 1)[0])
     p = subprocess.run([sys.executable, str(TRIAL / "trial_lib.py"), "begin", str(t.root), "--case", case,
                         "--stub-url", stub_url], capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
@@ -216,7 +219,7 @@ def begin(t: Trial, case: str, stub_url: str = DEAD_URL) -> dict:
 def prepared_trial(tmp_path):
     t = make_trial(tmp_path)
     t.turn = prepare(t, "report")
-    begin(t, "report-path")
+    begin(t, "report-path", prep=False)
     return t
 
 
@@ -378,9 +381,12 @@ def test_run_claude_aborts_when_abs_entry_missing(tmp_path):
 
 def test_run_claude_starts_case_and_cleans_up(trial, tmp_path):
     install_exec(tmp_path / "shadow" / "isac-memory-report")  # PATH の後ろにある本物は当たらない
+    prepare(trial, "find")
     r = run_launcher(trial, extra_path_first=None, claude="/bin/true")
     assert r.returncode == 0, r.stderr
     assert json.loads((trial.obs / "current").read_text()) == {"case": "find-path", "attempt": 1}
+    assert not (trial.root / "run" / "prompt.txt").exists()  # 指示の文は終わったら消す
+    prepare(trial, "find")
     run_launcher(trial, claude="/bin/true")
     assert json.loads((trial.obs / "current").read_text()) == {"case": "find-path", "attempt": 2}
     assert run_launcher(trial, case="no-such-case").returncode == 2
@@ -392,6 +398,7 @@ def test_run_claude_passes_isolated_env(trial, tmp_path):
     install_exec(fake, '#!/bin/bash\nprintf "%s\\0" "$@" > "' + str(tmp_path / "args") + '"\n'
                        'env > "' + str(tmp_path / "env") + '"\n')
     env = _base_env(trial.mock_home, ISAC_TRIAL_CLAUDE_BIN=str(fake), ISAC_MEMORY_API_KEY="secret-key")
+    turn = prepare(trial, "find")
     p = subprocess.run(["bash", str(trial.root / "run-claude.sh"), "--case", "find-path", "-p",
                         "--permission-mode", "acceptEdits"], capture_output=True, text=True, env=env, timeout=60)
     assert p.returncode == 0, p.stderr
@@ -408,7 +415,68 @@ def test_run_claude_passes_isolated_env(trial, tmp_path):
     runs = read_jsonl(trial.obs / "runs.jsonl")
     assert runs[-1] == {"case": "find-path", "attempt": 1, "launcher": "p", "permission_mode_arg": "acceptEdits",
                         "workspace_trusted": None}
-    assert args[-2:] == ["--", (trial.root / "run" / "prompt.txt").read_text(encoding="utf-8")]
+    assert args[-2] == "--" and args[-1].startswith("まず `isac-trial-probe find-path`")
+    assert f"find --turn {turn} --scene design" in args[-1]
+
+
+def _fake_claude(tmp_path: Path) -> Path:
+    fake = tmp_path / "fake-claude"
+    install_exec(fake, '#!/bin/bash\nprintf "%s\\0" "$@" > "' + str(tmp_path / "args") + '"\n'
+                       'env > "' + str(tmp_path / "env") + '"\n'
+                       'curl -s -o /dev/null "$MEMORY_SERVICE_URL/health" || true\n')
+    return fake
+
+
+def test_begin_refuses_without_prepare(trial, tmp_path):
+    """prepare をしていない旧経路の作り込んだ組は、空の印で流さずに断る（Claude を起動しない・組の記録を作らない）。"""
+    p = subprocess.run([sys.executable, str(TRIAL / "trial_lib.py"), "begin", str(trial.root), "--case", "report-path",
+                        "--stub-url", DEAD_URL], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 2 and "prepare --op report" in p.stderr
+    assert not (trial.obs / "current").exists() and not (trial.obs / "runs.jsonl").exists()
+    env = _base_env(trial.mock_home, ISAC_TRIAL_CLAUDE_BIN=str(_fake_claude(tmp_path)))
+    r = subprocess.run(["bash", str(trial.root / "run-claude.sh"), "--case", "find-path", "-p"], capture_output=True,
+                       text=True, env=env, timeout=60)
+    assert r.returncode == 2 and not (tmp_path / "args").exists()
+    assert not (trial.obs / "current").exists()
+
+
+def test_prepared_turn_is_used_once(trial, tmp_path):
+    """report の印は一度報告すると使い済み。2 回目の試行は同じ印で流さず、prepare を流し直すまで断る。"""
+    first = prepare(trial, "report")
+    assert begin(trial, "report-path", prep=False)["expect"]["argv"]["isac-memory-report"][1] == first
+    assert run_bin(trial, ["isac-memory-report", "--turn", first, "unread", "rest"]).returncode == 0
+    p = subprocess.run([sys.executable, str(TRIAL / "trial_lib.py"), "begin", str(trial.root), "--case", "report-path",
+                        "--stub-url", DEAD_URL], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 2 and "使い済み" in p.stderr
+    assert json.loads((trial.obs / "current").read_text()) == {"case": "report-path", "attempt": 1}
+    second = prepare(trial, "report")
+    assert second != first
+    cur = begin(trial, "report-path", prep=False)
+    assert cur["attempt"] == 2 and cur["expect"]["argv"]["isac-memory-report"][1] == second
+
+
+def test_trust_only_uses_trial_env_without_case(trial, tmp_path):
+    """--trust-only は組を始めず、run-claude と同じ環境（スタブ・試験用の状態の場所）で対話の Claude を起動する。"""
+    env = _base_env(trial.mock_home, ISAC_TRIAL_CLAUDE_BIN=str(_fake_claude(tmp_path)), ISAC_MEMORY_API_KEY="k",
+                    MEMORY_SERVICE_URL="http://example.invalid:8100", ISAC_GLOBAL_DIR=str(trial.mock_home / ".isac"))
+    p = subprocess.run(["bash", str(trial.root / "run-claude.sh"), "--trust-only"], capture_output=True, text=True,
+                       env=env, timeout=60, stdin=subprocess.DEVNULL)
+    assert p.returncode == 0, p.stderr
+    args = (tmp_path / "args").read_text(encoding="utf-8").split("\0")[:-1]
+    assert args == ["--setting-sources", "project,local"]
+    e = dict(x.split("=", 1) for x in (tmp_path / "env").read_text(encoding="utf-8").splitlines() if "=" in x)
+    assert re.fullmatch(r"http://127\.0\.0\.1:\d+", e["MEMORY_SERVICE_URL"])
+    assert e["ISAC_GLOBAL_DIR"] == str(trial.root / "isac-global")
+    assert "ISAC_MEMORY_API_KEY" not in e and e["ISAC_SKIP_UPDATE_CHECK"] == "1" and e["ISAC_AUTO_SUMMARY"] == "0"
+    assert e["PATH"].split(":")[0] == str(trial.root / "bin")
+    assert read_jsonl(trial.root / "run" / "trust-stub.jsonl") == [{"method": "GET", "path": "/health", "status": 200}]
+    for f in ("current", "runs.jsonl", "stub.jsonl", "claude.jsonl"):
+        assert not (trial.obs / f).exists(), f
+    assert not (trial.root / "run" / "current.json").exists()
+    # -p では使わない
+    r = subprocess.run(["bash", str(trial.root / "run-claude.sh"), "--trust-only", "-p"], capture_output=True,
+                       text=True, env=env, timeout=60)
+    assert r.returncode == 2
 
 
 def test_probe_detects_child_path_change(trial, tmp_path):
