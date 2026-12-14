@@ -29,7 +29,7 @@
 
 | 試験 | 結果 |
 |---|---|
-| `python3 -m pytest tests/test_replay_harness.py -q` | 68 passed（96 秒） |
+| `python3 -m pytest tests/test_replay_harness.py -q` | 69 passed（Task 6 で 1 件を足した後。`--strict` の全試験の中で通した） |
 | `python3 tests/replay/run_replay.py --check`（7 場面、13 の場面×配置） | 13 件とも OK（約 85 秒） |
 | `bash tests/run_all_tests.sh --hooks-only --strict`（再生試験を 1 件として含む） | PASSED 900・FAILED 0、`Hook Tests: PASSED`。再生試験は 1 件の PASS |
 | 基準データを作ったときの `--update`（別々の砂場で 2 回流し、一致したときだけ書く） | 13 件とも 2 回が一致（Task 2） |
