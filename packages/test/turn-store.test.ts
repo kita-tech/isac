@@ -34,6 +34,8 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { withWriteFaults } from "./fixtures/write-faults";
 import { IsacError } from "../client/src/errors";
 import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "../runtime/src/turn/model";
@@ -219,6 +221,33 @@ test("store-real-fsize: ファイルの大きさの上限（RLIMIT_FSIZE 4096）
   assert.deepEqual(out, { before: "ok", requested: out.requested, outcome: "INTERNAL", read: "ok", seen: 0 });
   assert.deepEqual(readdirSync(join(statePaths(dir).sessions)), [`${"d".repeat(64)}.json`], "一時ファイルが残らない");
   assert.equal(existsSync(join(dir, "core")), false, "コアファイルを残さない");
+});
+
+test("salt-contest-ordered: 一時ファイルの fsync の直後に別のプロセスが塩を置くと、先に置かれた値を返し、ディスクも上書きしない", () => {
+  const p = statePaths(tmp());
+  const file = join(p.secret, "fingerprint-salt");
+  const winner = Buffer.alloc(32, 27);
+  const orig = fs.fsyncSync;
+  let installed = false;
+  // 自分の一時ファイルを fsync した直後（公開の直前）に、先着の値を確定先に置く（別のプロセスの公開を模す）
+  (fs as { fsyncSync: unknown }).fsyncSync = function (fd: number): void {
+    orig(fd);
+    if (!installed) {
+      installed = true;
+      writeFileSync(file, winner, { flag: "wx", mode: 0o600 });
+    }
+  };
+  syncBuiltinESMExports();
+  let salt: Buffer;
+  try { salt = fingerprintSalt(p); } finally {
+    (fs as { fsyncSync: unknown }).fsyncSync = orig;
+    syncBuiltinESMExports();
+  }
+  assert.ok(installed, "先着の値を置いた");
+  assert.ok(salt.equals(winner), "戻り値は先着の値");
+  assert.ok(readFileSync(file).equals(winner), "ディスクも先着の値のまま");
+  assert.deepEqual(readdirSync(p.secret), ["fingerprint-salt"], "一時ファイルが残らない");
+  assert.ok(fingerprintSalt(p).equals(winner), "次の呼び出しも同じ値");
 });
 
 test("salt-concurrent: 4 つの子プロセスが同時に呼んでも全員が同じ 32 バイトを返す", async () => {
