@@ -208,6 +208,17 @@ def test_normalizer_mapping_broken():
         n.bind("<TURN1>", "b06780e2")
 
 
+def test_normalizer_same_turn_added_twice_keeps_symbol():
+    # 同じ印を何度教えても同じ記号のまま。次の印は <TURN2>。同じ値に別の記号を結ぼうとすれば MappingBroken
+    n = Normalizer()
+    assert n.add_turn("0b8f5c0a") == "<TURN1>"
+    assert n.add_turn("0b8f5c0a") == "<TURN1>"
+    assert n.add_turn("b06780e2") == "<TURN2>"
+    assert n.normalize("0b8f5c0a b06780e2", {}) == "<TURN1> <TURN2>"
+    with pytest.raises(MappingBroken):
+        n.bind("<TURN3>", "0b8f5c0a")
+
+
 def test_normalizer_multibyte_untouched():
     s = '設定の "優先順位" と {波括弧}'
     assert Normalizer().normalize(s, {}) == s
