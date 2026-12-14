@@ -3635,6 +3635,29 @@ fi
 echo ""
 
 # ========================================
+# 再生試験（今の Hook の動作を基準データと比べる。tests/README.md の「再生試験」）
+# ========================================
+echo "----------------------------------------"
+echo "再生試験（tests/replay/run_replay.py --check）"
+echo "----------------------------------------"
+
+# 一時 HOME・スタブだけで動き、Memory Service は使わない。python3 が無ければ流せないので失敗にする（飛ばさない）
+REPLAY_LOG="$TEST_DIR/replay-check.log"
+if ! command -v python3 > /dev/null 2>&1; then
+    echo -e "${RED}✗ FAIL${NC}: 再生試験を流せない（python3 が無い）"
+    FAILED=$((FAILED + 1))
+elif python3 "$SCRIPT_DIR/tests/replay/run_replay.py" --check > "$REPLAY_LOG" 2>&1; then
+    echo -e "${GREEN}✓ PASS${NC}: 再生試験が基準データと一致する（$(grep -c '^OK' "$REPLAY_LOG") 件）"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: 再生試験が基準データと一致しない"
+    tail -n 60 "$REPLAY_LOG"
+    FAILED=$((FAILED + 1))
+fi
+
+echo ""
+
+# ========================================
 # 結果サマリー
 # ========================================
 echo "========================================"

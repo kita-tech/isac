@@ -113,6 +113,41 @@ bash tests/test_web.sh
 | 場面で記憶を引く（`isac-memory-report find`・`unread rest`） | 偽の Memory Service に向けて、出力（見出しと ID・要確認の印・前に出した分の件数）、送る中身（場面・作業内容・セッション）、引数の順・区切り、同じ会話の 2 回目と同じ印の 2 回目、`none`・0 件・失敗（作業を止めず、印を検査から外す。理由と直し方を出し、ログには状態コードだけを残す）、確定した印は断る、誤り（終了 1・直し方と場面の一覧・何も送らない）、特殊文字・長い作業内容・見出しが長いとき（24,000 バイトで止め、続きを次の find で出す）、送信を止めている印、前に出した ID は `use`・`skip` にだけ書ける、`unread rest`、古い形の印・古い `_memory_report.sh`（呼び方の関数が無くても、7 つの場面を出す） |
 | post-edit.sh | メモリ記録、機密ファイルスキップ、エラーハンドリング |
 | isac CLI | help, version, status, projects, init |
+| 再生試験（`tests/replay/run_replay.py --check`） | 下の「再生試験」。最後に 1 件として流す。`python3` が無ければ失敗（飛ばさない） |
+
+### 再生試験 (`tests/replay/`・`test_replay_harness.py`)
+
+今の Hook の動作を、場面の台本（`tests/replay/scenarios/*.json`）で再生し、基準データ（`tests/replay/golden/<場面>.<配置>.json`）と比べる。
+Hook を TypeScript に移す（Phase 3）前に、今の動作を固めておくためのもの。Docker も Memory Service も要らない（ループバックの HTTP スタブだけを使う）。
+記録と差の一覧は [docs/superpowers/specs/2026-12-14-agent-runtime/replay-p03a.md](../docs/superpowers/specs/2026-12-14-agent-runtime/replay-p03a.md)。
+
+- 毎回、一時 HOME・一時の `ISAC_GLOBAL_DIR`・一時のプロジェクトを作る。環境変数は引き継がず、本人の `~/.isac`・`~/.claude`・`~/.local/bin` を読まない
+- 配置は 2 通り。`direct` はリポジトリの `.claude/hooks/` をそのまま、`linked` は `isac init` と同じく `*.sh` だけをプロジェクトにリンクする
+- 印・時刻・ポート・絶対パスは記号（`<TURN1>`・`<TIME>`・`<STUB>`・`<PROJECT>` など）に置き換える。時間は基準データに入れない
+- 基準データは、出力・HTTP の順と中身・終了値・`state/` の中身・裏で起こした子処理（起動はしないで記録だけ）を手順（`step_id`）ごとに持つ
+- `tests/replay/expectations.json` は、各手順の各項目を v1 でも同じ値が要る（`exact`）・同じ意味を確かめる（`semantic`）・意図して変える（`intended`）に分けた一覧。`test_replay_harness.py` が、基準データのすべての手順が分けてあることと、文書の表と一致することを確かめる
+
+```bash
+python3 tests/replay/run_replay.py --check                     # 全部（7 場面、13 の場面×配置。1 分半ほど）
+python3 tests/replay/run_replay.py --check --scenario turn-flow --layout direct
+python3 tests/replay/run_replay.py --update                    # 基準データを作り直す（3 分ほど）
+python3 tests/replay/run_replay.py --timing                    # Hook ごとの時間（5 回の中央値と最大。7 分ほど）
+python3 -m pytest tests/test_replay_harness.py -q              # 道具自体の試験（1 分半ほど）
+```
+
+**基準データの作り直し**: Hook の動作を意図して変えたときだけ `--update` を流す。`--update` は別々の砂場で 2 回再生し、
+2 回が一致し、裏の起動の待ちが期限切れにならなかったときだけ書く（一致しなければ差を出して書かない）。
+書いた後は `git diff tests/replay/golden/` で、変えたつもりの所だけが変わったかを確かめ、`expectations.json` と文書の表を合わせる
+（手順を足した・消したときは、`test_replay_harness.py` が落ちて知らせる）。
+
+**差が出たときの読み方**: `--check` は場面×配置ごとに `OK`・`DIFF`・`NG` の 1 行を出す。`DIFF` の後には、基準データと今回の結果の unified diff が続く。
+行の前の `-` が基準データ、`+` が今回。どの手順かは近くの `"step_id"` で分かる。読み方の目安:
+
+- `"stdout"` の文だけが変わった: 案内の文を直した。意図したものなら `--update`
+- `"http"`・`"spawns"` の数や中身が変わった: 通信や子処理の回数が変わった。`expectations.json` でその手順の項目が `exact`・`semantic` なら、意図しない変化の疑いが強い
+- `<TURN2>` などの記号がずれた: 印の発行の回数や順が変わった（同じ印が別の記号になると、置き換えの段階で止まる）
+- `NG … 期限切れ`: 裏の起動が待ちの時間内に終わらなかった。マシンが重いときにも出るので、もう一度流して確かめる
+- `NG … 基準データが無い`: 台本を足した後に `--update` を流していない
 
 ### CLIテスト (`test_cli.sh`)
 

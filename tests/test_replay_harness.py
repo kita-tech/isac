@@ -699,3 +699,93 @@ def test_step_without_action_is_error(tmp_path):
     sc.write_text(json.dumps({"name": "bad", "stub": [], "steps": [{"id": "x"}]}), encoding="utf-8")
     with pytest.raises(ValueError):
         run_scenario(sc, "direct", tmp_path / "r")
+
+
+# ---- 差の一覧（Task 3）----
+
+EXP_PATH = REPO / "tests" / "replay" / "expectations.json"
+DOC = REPO / "docs" / "superpowers" / "specs" / "2026-12-14-agent-runtime" / "replay-p03a.md"
+FIELDS = {"stdout", "http", "state", "spawns", "exit"}
+CLASSES = {"exact", "semantic", "intended"}
+# spec 3A の表の「v1 で認める差」の語句。intended の理由はこのどれかか 03-hook-typescript.md の節を引く
+ALLOWED_DIFF_PHRASES = [
+    "経路と版の固定", "状態の場所", "案内のコマンド", "発言のマスク", "通信削減",
+    "未確認の権限では summary", "JSON 応答", "セッション参照と印", "起動する入口とプロセス",
+    "失敗の保持", "案内を見送る条件とその理由",
+]
+DOC_ROW_RE = re.compile(r"^\| (R\d{3}) \| ([^|]+?) \| ([^|]+?) \| ([^|]+?) \| ([^|]+?) \|", re.M)
+
+
+def _exp() -> list[dict]:
+    return json.loads(EXP_PATH.read_text(encoding="utf-8"))
+
+
+def _golden_steps() -> set[tuple[str, str]]:
+    return {(g.stem.split(".")[0], s["step_id"])
+            for g in GOLDEN.glob("*.direct.json") for s in json.loads(g.read_text(encoding="utf-8"))}
+
+
+def test_every_golden_step_classified():
+    exp = _exp()
+    assert _golden_steps() <= {(e["scenario"], e["step"]) for e in exp}
+    # 手順ごとに既定（field "*"）がちょうど 1 つあり、5 項目すべての class が決まる
+    defaults = [(e["scenario"], e["step"]) for e in exp if e["field"] == "*"]
+    assert len(defaults) == len(set(defaults))
+    assert set(defaults) == _golden_steps()
+
+
+def test_expectations_well_formed():
+    exp = _exp()
+    ids = [e["id"] for e in exp]
+    assert len(ids) == len(set(ids))
+    assert all(re.fullmatch(r"R\d{3}", i) for i in ids)
+    assert ids == sorted(ids)
+    keys = [(e["scenario"], e["step"], e["field"]) for e in exp]
+    assert len(keys) == len(set(keys))
+    golden = _golden_steps()
+    for e in exp:
+        assert set(e) == {"id", "scenario", "step", "field", "class", "reason"}, e["id"]
+        assert e["field"] in FIELDS | {"*"}, e["id"]
+        assert e["class"] in CLASSES, e["id"]
+        assert e["reason"].strip(), e["id"]
+        assert (e["scenario"], e["step"]) in golden, f"{e['id']} は基準データに無い手順"
+        if e["field"] != "*":
+            default = next(d for d in exp if d["field"] == "*"
+                           and (d["scenario"], d["step"]) == (e["scenario"], e["step"]))
+            assert e["class"] != default["class"], f"{e['id']} は既定と同じ class"
+
+
+def test_intended_reasons_cite_spec():
+    for e in _exp():
+        if e["class"] == "intended":
+            r = e["reason"]
+            assert any(f"「{p}」" in r for p in ALLOWED_DIFF_PHRASES) or re.search(
+                r"03-hook-typescript\.md §\d", r), e["id"]
+
+
+def test_intended_ids_listed_in_doc():
+    doc = DOC.read_text(encoding="utf-8")
+    assert all(f"| {e['id']} |" in doc for e in _exp() if e["class"] == "intended")
+
+
+def test_doc_ids_exist():
+    ids = set(re.findall(r"^\| (R\d{3}) \|", DOC.read_text(encoding="utf-8"), re.M))
+    assert ids and ids <= {e["id"] for e in _exp()}
+
+
+def test_doc_rows_match_expectations():
+    by_id = {e["id"]: e for e in _exp()}
+    rows = DOC_ROW_RE.findall(DOC.read_text(encoding="utf-8"))
+    assert {r[0] for r in rows} == set(by_id), "文書の表と expectations.json の ID がそろっていない"
+    for rid, step_id, field, cls, reason in rows:
+        e = by_id[rid]
+        assert (step_id, field, cls) == (f"`{e['step']}`", e["field"], e["class"]), rid
+        assert reason == e["reason"], rid
+
+
+def test_hooks_sh_runs_replay_check():
+    sh = (REPO / "tests" / "test_hooks.sh").read_text(encoding="utf-8")
+    assert 'python3 "$SCRIPT_DIR/tests/replay/run_replay.py" --check' in sh
+    tail = sh[sh.index("run_replay.py"):]
+    assert "テスト結果" in tail, "再生試験は集計の前に流す"
+    assert "SKIP" not in sh[sh.index("# 再生試験"):sh.index("テスト結果")]
