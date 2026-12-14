@@ -79,3 +79,6 @@ export const operationCases = JSON.parse(
 
 /** 応答が response.schema.json に合わなければ理由の一覧を返す。 */
 export const checkResponse = (v: unknown) => check(responseSchema, responseSchema, v);
+export const turnOperationCases = JSON.parse(
+  readFileSync(new URL(SPEC + "examples/operations-turn.json", import.meta.url), "utf8"),
+) as { name: string; schemaValid: boolean; request: any; exit: number; response: any }[];

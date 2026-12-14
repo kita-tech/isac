@@ -371,6 +371,26 @@ test("ログに検索語・本文を出さない。report とターン付きは 
   }
 });
 
+test("cli-none-unsupported: 単発の none は UNSUPPORTED。--session は今と同じ INVALID_INPUT、report は今と同じ UNSUPPORTED", async () => {
+  const s = await stub(findOneStub);
+  try {
+    const ws = workspace();
+    const base = { ...ws, url: s.url, cwd: ws.proj };
+    const none = JSON.stringify({ v: 1, op: "none", input: { turn: "abcd1234" } });
+    const r = expectError(await run({ ...base, stdin: none }), "UNSUPPORTED", 2);
+    assert.equal(r.error.message, "none は --session を付けたときだけ使えます");
+    // 入力の正しさに関わらず
+    expectError(await run({ ...base, stdin: JSON.stringify({ v: 1, op: "none", input: {} }) }), "UNSUPPORTED", 2);
+    const withSession = expectError(await run({ ...base, args: ["--json", "--session", "a".repeat(64)], stdin: none }), "INVALID_INPUT", 2);
+    assert.equal(withSession.error.message, "使える引数は --json と --agent だけです");
+    const rep = JSON.stringify({ v: 1, op: "report", input: { turn: "abcd1234", use: [], skip: [], unread: "rest" } });
+    expectError(await run({ ...base, stdin: rep }), "UNSUPPORTED", 2);
+    assert.equal(s.reqs.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
 test("設定の不備（project_id が無い）は CONFIG", async () => {
   const s = await stub(findOneStub);
   try {

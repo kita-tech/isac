@@ -26,7 +26,7 @@ const invalidResponse = () => new IsacError("INVALID_RESPONSE", "invalid respons
 const denied = () => new IsacError("DENIED", "この操作は許可されていません");
 
 /** サービスの命中 1 件を v1 の Hit に投影する。形が合わなければ INVALID_RESPONSE。 */
-function toHit(h: ClientHit): Hit {
+export function toHit(h: ClientHit): Hit {
   if (!ID_RE.test(h.id) || h.headline.length === 0) throw invalidResponse();
   const known = h.scenes.every((s) => (SCENES as readonly string[]).includes(s));
   if (!known || new Set(h.scenes).size !== h.scenes.length) throw invalidResponse();
@@ -89,10 +89,15 @@ async function doRead(ctx: RuntimeContext, input: ReadInput): Promise<V1Response
   const row = await ctx.client.read(input.id);
   if (row.id !== input.id) throw invalidResponse();
   if (!(await readable(ctx, row))) throw denied();
+  return { v: 1, ok: true, op: "read", data: toReadData(row) };
+}
+
+/** 読んだ記憶を v1 の read の data に投影する。形が合わなければ INVALID_RESPONSE。 */
+export function toReadData(row: MemoryRow): ReadData {
   if (!(READ_TYPES as readonly string[]).includes(row.type) || row.content.length === 0 || row.revision < 1) {
     throw invalidResponse();
   }
-  const data: ReadData = {
+  return {
     id: row.id,
     type: row.type as ReadData["type"],
     content: row.content,
@@ -101,7 +106,6 @@ async function doRead(ctx: RuntimeContext, input: ReadInput): Promise<V1Response
     review_flag: row.review_flag,
     deprecated: row.deprecated,
   };
-  return { v: 1, ok: true, op: "read", data };
 }
 
 async function doSave(ctx: RuntimeContext, input: SaveInput): Promise<V1Response> {
