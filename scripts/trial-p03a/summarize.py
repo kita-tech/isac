@@ -86,6 +86,7 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
     prev = prev_all[-1:]
     # 集計のときに人が渡した値（サーバー側の managed の確認・追加の Hook とプラグイン）は、新しい引数が無ければ前の記録から
     # 引き継ぐ（人の上書きと同じ考え方）。前の道具の記録は server_managed_checked を持たないので、managed が no なら確かめた扱い
+    # （前の道具は --server-managed-checked を渡されたときだけ no を出したので、no はサーバー側を確かめた印になる）
     if prev and not server_managed_checked:
         server_managed_checked = prev[0].get("server_managed_checked", prev[0].get("managed") == "no") is True
     if extra_hooks is None:
@@ -111,6 +112,12 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
     if isinstance(run.get("claude_version"), str) and run.get("managed_files") in ("yes", "absent"):
         version = run["claude_version"]
         managed = "yes" if run["managed_files"] == "yes" else ("no" if server_managed_checked else "unknown")
+    elif prev and isinstance(prev[0].get("claude_version"), str) and prev[0].get("managed") in ("yes", "no", "unknown"):
+        # 試行の記録に条件が無い古い記録でも、前の集計の記録に値があれば引き継ぐ（集計し直すたびに集計時の環境で変えない）。
+        # managed のファイルの側は前の記録の yes を残し、それ以外はサーバー側の確認（引き継いだ値を含む）で決める
+        version = prev[0]["claude_version"]
+        managed = "yes" if prev[0]["managed"] == "yes" else ("no" if server_managed_checked else "unknown")
+        notes.append("env-from-previous-record")
     else:
         version = claude_version()
         managed = managed_status(default_managed_paths(), server_managed_checked)

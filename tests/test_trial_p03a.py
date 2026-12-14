@@ -1535,3 +1535,16 @@ def test_begin_records_trial_time_conditions(trial, tmp_path):
     assert run_case(trial, "find-path", [], tmp_path).returncode == 0
     run = read_jsonl(trial.obs / "runs.jsonl")[-1]
     assert run["claude_version"] == "fake-claude 0.0" and run["managed_files"] in ("yes", "absent")
+
+
+def test_old_run_record_keeps_previous_case_conditions(tmp_path, monkeypatch):
+    """試行の記録に条件が無い古い記録でも、前の集計の記録の版・managed・追加の Hook を、別の環境で集計し直しても変えない。"""
+    root = _metadata_obs(tmp_path, {})
+    (root / "obs" / "cases.jsonl").write_text(json.dumps(
+        {"case": "none-path", "attempt": 1, "claude_version": "version-A", "managed": "no",
+         "extra_hooks_plugins": "none", "verdict": "ok", "overridden": False}) + "\n")
+    _env_at_summarize(monkeypatch, "version-B", [tmp_path])  # 集計のときは managed のファイルもある
+    for _ in range(2):
+        rec = summarize.summarize_case(root, "none-path", 1)
+        assert (rec["claude_version"], rec["managed"], rec["extra_hooks_plugins"]) == ("version-A", "no", "none")
+        assert "env-from-previous-record" in rec["notes"] and "env-from-summarize" not in rec["notes"]

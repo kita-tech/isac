@@ -191,7 +191,7 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 - どれも無く、組織から配られる設定（サーバー側の managed）が無いことも `/status` で確かめたとき（`--server-managed-checked`）だけ `no`
 - どちらかを確かめられなければ `unknown`。`unknown` の組は表に「参考」と書き、index を有効にする根拠にしない
 
-ファイルの側と Claude の版は、試行のとき（`run-claude.sh` → `trial_lib.py begin`）に調べて `runs.jsonl` に残す（`managed_files` は `yes` / `absent`、`claude_version` は `claude --version` の 1 行目）。`summarize.py` は試行の記録の値を使い、集計のときの環境は使わない（集計し直しても、試行のときの条件のまま）。試行の記録にこれらが無い古い記録だけは、今までどおり集計のときに調べ、注記 `env-from-summarize` を付けて区別する。
+ファイルの側と Claude の版は、試行のとき（`run-claude.sh` → `trial_lib.py begin`）に調べて `runs.jsonl` に残す（`managed_files` は `yes` / `absent`、`claude_version` は `claude --version` の 1 行目）。`summarize.py` は試行の記録の値を使い、集計のときの環境は使わない（集計し直しても、試行のときの条件のまま）。試行の記録にこれらが無い古い記録は、同じ組・試行の前の記録（`cases.jsonl`）に値があればそれを引き継ぎ、注記 `env-from-previous-record` を付ける（集計し直しても前の集計のときの条件のまま）。前の記録にも無いときだけ、集計のときに調べ、注記 `env-from-summarize` を付けて区別する。
 
 サーバー側の確認（`--server-managed-checked`）と、追加の Hook・プラグインの影響（`--extra-hooks none|present|unknown`）は、人が集計のときに渡す。新しい引数が無ければ、同じ組・試行の前の記録の値を引き継ぐ（記録の `server_managed_checked`・`extra_hooks_plugins`。前の道具の記録で `managed` が `no` なら確かめた扱い）。`--extra-hooks unknown` を明示すれば unknown に戻る。
 
