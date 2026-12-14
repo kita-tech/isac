@@ -188,11 +188,79 @@
         },
         "recorded": {
           "type": "boolean"
+        },
+        "report_required": {
+          "type": "boolean"
         }
       },
       "required": [
         "turn",
-        "recorded"
+        "recorded",
+        "report_required"
+      ],
+      "additionalProperties": false
+    },
+    "turnFind": {
+      "type": "object",
+      "properties": {
+        "scene": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hit"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "extra": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hit"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "report_required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scene",
+        "extra",
+        "truncated",
+        "report_required"
+      ],
+      "additionalProperties": false
+    },
+    "turnFindError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "UNAVAILABLE",
+            "RATE_LIMITED",
+            "INVALID_RESPONSE",
+            "FILTER_FAILED"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "report_required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable",
+        "report_required"
       ],
       "additionalProperties": false
     }
@@ -211,7 +279,14 @@
           "const": "find"
         },
         "data": {
-          "$ref": "#/$defs/find"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/find"
+            },
+            {
+              "$ref": "#/$defs/turnFind"
+            }
+          ]
         }
       },
       "required": [
@@ -328,39 +403,46 @@
           "const": false
         },
         "error": {
-          "type": "object",
-          "properties": {
-            "code": {
-              "enum": [
-                "INVALID_INPUT",
-                "CONFIG",
-                "UNSUPPORTED",
-                "AUTH",
-                "DENIED",
-                "NOT_FOUND",
-                "UNAVAILABLE",
-                "RATE_LIMITED",
-                "CONFLICT",
-                "FILTER_FAILED",
-                "INVALID_RESPONSE",
-                "WRITE_UNKNOWN",
-                "INTERNAL"
-              ]
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "INVALID_INPUT",
+                    "CONFIG",
+                    "UNSUPPORTED",
+                    "AUTH",
+                    "DENIED",
+                    "NOT_FOUND",
+                    "UNAVAILABLE",
+                    "RATE_LIMITED",
+                    "CONFLICT",
+                    "FILTER_FAILED",
+                    "INVALID_RESPONSE",
+                    "WRITE_UNKNOWN",
+                    "INTERNAL"
+                  ]
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "additionalProperties": false
             },
-            "message": {
-              "type": "string",
-              "minLength": 1
-            },
-            "retryable": {
-              "type": "boolean"
+            {
+              "$ref": "#/$defs/turnFindError"
             }
-          },
-          "required": [
-            "code",
-            "message",
-            "retryable"
-          ],
-          "additionalProperties": false
+          ]
         }
       },
       "required": [

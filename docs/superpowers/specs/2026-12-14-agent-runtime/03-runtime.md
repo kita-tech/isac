@@ -1,39 +1,51 @@
-# Phase 3　既存の Claude Hook から Runtime を切り出す
+# Phase 3　Claude Hook と共通 Runtime を分ける
 
-[目次](README.md) · 前提は [Phase 1](01-client-cli.md) と [Phase 2](02-codex.md) · [IF-02](interfaces/events.md)
+[開発目次](README.md) · [実測と実装の照合](baseline-p03.md) · [Hook 詳細設計](03-hook-typescript.md) · [受け入れ試験](verification-p03.md)
 
-**目的**　記憶の検索、利用報告、復旧のルールを複数の入口から使えるようにする。従来の Hook による案内、停止回数、todo、要約とバックアップの起動条件を保つ。
+**2026-12-14 再評価案。基準は Phase 2 マージ後の `main`（`1e811de`）。** ここでの v1 は新しい Hook 経路を指す。単発 CLI の JSON 版 `v:1` はすでに使える。新しい Hook とターン付き CLI はまだ実装していない。
 
-## 実装言語と配置
+## 今回の判断
 
-[Claude Hook の処理を TypeScript に移す](03-hook-typescript.md) に、配置、Phase 1 との共有範囲、二重起動の防止、性能比較、切り戻しの手順をまとめた。Phase 3 の v1 では Adapter と Runtime に TypeScript を使い、Bash は起動と経路選択に絞る。Python の自動要約とバックアップは継続する。Runtime の生成物の版の固定（セッション開始時）、`/me` と通信の失敗のキャッシュ、機密情報のフィルターの移行、切り戻した後の送信待ちの扱いも同じ文書に置く。
+[Phase 1](01-client-cli.md) で操作の共通化、[Phase 2](verification-p02.md) で別の AI による検索・全文取得・明示保存の往復を確認した。次は「ホストが発言の開始と終了を通知できるとき、どの記憶を使ったかを一度だけ確定できるか」を検証する。同じ記憶を読むために、Claude の会話状態を Codex へ渡す必要はない。
 
-## 分割する場所
+- **維持する方針**　TypeScript の非常駐 Runtime、従来の Bash 経路を既定、Python の要約・バックアップを継続。新規の Claude セッションだけを試行対象にする。Memory Service の API・DB・検索順位、Codex の権限設定、MCP、モデル接続は変更しない。
+- **今回の提案**　ホストの案内と状態の確定を分け、旧経路との比較を先に作る。実際に呼べると確認した環境だけでターンを有効にする。ソースのビルド確認と配布済みの版の確認を分け、更新途中でも一つの会話は同じ版に戻れるようにする。
+- **完了の範囲**　試行環境で v1 の動作と legacy への復帰を実証する。全員の既定を変える判断は [Phase 6](06-evaluation.md) に残す。
 
-| 現行の入口 | Adapter に残す処理 | 共通処理にするもの |
+## 1. 実装の境界
+
+| 入口・担当 | ここで行う | ここから先へ渡す |
 |---|---|---|
-| [on-session-start.sh](../../../../.claude/hooks/on-session-start.sh) | Claude の source 変換、更新通知、既存バックアップの呼び出し | セッションの開始・再開、状態の初期化 |
-| [on-prompt.sh](../../../../.claude/hooks/on-prompt.sh) | ツール通知の見分け、ホスト用の案内文、`isac status` の表示 | context_mode の選択、関連 todo、検索済み ID、前の印の扱い |
-| [post-edit.sh](../../../../.claude/hooks/post-edit.sh) | Edit / Write の成功、パスの取り出し | 記録対象の判定、マスク、作業履歴の保存 |
-| [on-stop-memory-report.sh](../../../../.claude/hooks/on-stop-memory-report.sh) | Claude の block JSON と次の手順の表示 | 報告の照合、1 回制限、確定 |
-| [_memory_report.sh](../../../../.claude/hooks/_memory_report.sh)・[_injected.sh](../../../../.claude/hooks/_injected.sh) | 旧経路の互換処理 | 既出・注入済み集合、ロック、保管期限、送信待ち |
-| [on-auto-summary.sh](../../../../.claude/hooks/on-auto-summary.sh) | ログの場所、Claude 固有の再帰防止 | 起動対象かの判定。ワーカーの分離は [Phase 5](05-summary.md) |
+| [既存の Hook 登録](../../../../bin/isac) と Bash の入口 | 既存のファイル名を保つ。経路を一度だけ決め、標準入力を渡す | legacy の本体、または固定済みの `hook.mjs` |
+| `packages/adapters/claude/` | Claude の入力・通知・編集成功・利用可能な機能を判定。案内文、Stop の JSON、非同期起動を担当 | [IF-02](interfaces/events.md) のイベントとホスト由来の設定候補。Runtime に Claude の生 JSON や設定ファイル名を渡さない |
+| [Runtime](../../../../packages/runtime/src/execute.ts) | `execute` は明示操作、`handle` はイベント。設定・マスク・検索・本人照合・印・確定・再送を共有 | 操作応答、または案内用のデータと副作用の指示。Claude のコマンド文を組み立てない |
+| [HTTP Client](../../../../packages/client/src/client.ts) | 既存 REST の入出力、期限、応答の検証とエラー分類 | Runtime が使う型。ターンの有無、既出、表示件数、再送の可否は Runtime が判断 |
+| [単発 CLI](../../../../packages/cli/src/main.ts)・[初期化](../../../../packages/init/src/main.ts) | ソース版の検証、引数と標準入出力。ターン付き操作だけ配布版へ渡す | [IF-01](interfaces/operations.md)。`init` は引き続きプロジェクトのファイルを管理 |
+| [要約の入口](../../../../.claude/hooks/on-auto-summary.sh)・Python | Phase 3 中は現行の登録とワーカーを継続 | [Phase 5](05-summary.md) までは v1 の報告側から要約を予約しない |
 
-## 切替の手順
+状態遷移の計算は「前の状態、入力、時計、印の候補、取得結果」から「次の状態、表示、予約」を返す。ファイルの読み書き、排他、乱数、時計、HTTP、ワーカー起動は差し替えられるようにする。通信中にロックを保持しない。通信の後は最新状態で再判定し、古い計算結果で上書きしない。
 
-1. **先に比較試験を作る。** [settings.json](../../../../.claude/settings.json) のイベントを隔離して流す。固定した時計、乱数、HTTP スタブで旧 Hook の標準出力・終了値・HTTP 要求・状態を記録する。実サービスに新旧両方から書かない。
-2. **状態処理を作る。** `packages/runtime/` で IF-02 の遷移を純粋な状態計算とファイル処理に分割する。[イベント例](examples/turns.json) の失敗ケースを先に書く。CLI のターン付き操作をここで解禁する。
-3. **変換だけを接続する。** `packages/adapters/claude/` から共通イベントを渡し、結果を既存の出力に戻す。いまの `.claude/hooks/` は入口として維持する。`bin/isac` の install / update / init、シンボリックリンク、配布後の実行パスを一緒に確認する。設定への重複登録は避ける。
-4. **対象を限定して試す。** 提案する `ISAC_RUNTIME=legacy|v1` の既定は legacy。新規セッション開始時にだけ選び、セッションとプロジェクトをキーに経路を記録する。既存・resume・記録なしは legacy を優先する。新処理の途中で失敗しても同じイベントを旧処理で再実行しない。
-5. **案内と報告を一緒に切り替える。** v1 用の案内には IF-02 の呼び方だけを載せる。旧コマンドを許可しているだけでは v1 準備済みとしない。ターン操作が使えない設定では summary に落とす。任意の保存まで無条件に許可する権限は追加しない。
+## 2. 小さく分けて進める順序
 
-## 互換性の確認点
+番号は [詳細設計 §6](03-hook-typescript.md#6-実装順と受け入れ試験) と共通。各段階で既存の CLI と legacy を使える状態に保つ。
 
-- 現行の index は Stop の登録と報告の準備が前提。明示的な summary 指定を優先する。index でも `/context` から本人の todo を案内する。新旧で記憶本文・要確認・todo の表示を比較する。
-- `SessionStart` と `PreCompact` を取り違えない。Stop で報告待ちになっても要約の二重実行を防ぐ。編集履歴と要約からの保存が元と同じ回数かを数える。
-- `ISAC_AUTO_SUMMARY_WORKER=1` なら Hook が記録を増やさない。サービス停止、Node 不在、状態ファイル破損で Claude の応答を妨げない。単発 CLI の失敗を Hook の失敗終了に直結させない。
-- 自動化の可否が未確認の Codex には段階 1 の操作だけを残す。登録済み機能の組み合わせは [IF-02](interfaces/events.md) に従う。
+| 単位 | 最初に作るもの | 次へ進める条件 |
+|---|---|---|
+| 3A　比較の準備 | 一時 HOME、固定時計、HTTP スタブ、現行の登録を使った再生試験。[実機試験](verification-p03.md#3a-の実機試験で使う設定) では Claude 本体に通常のログイン環境を残し、試験用 Hook の環境を分ける | 既存の案内・Stop・通信・編集・ワーカーの回数を再現でき、意図した差の一覧がある。製品コードは変更しない |
+| 3B　操作と状態 | [操作例](examples/operations-turn.json) と [イベント列](examples/turns.json) を使う Runtime の試験。永続化を失敗させる試験 | 印の取り違え、二重確定、同じ印での再停止がない。配布前は試験用の入口だけから呼ぶ |
+| 3C　Claude Adapter | 合成イベントからの変換、本人照合、通信予算、summary と index の選択 | 案内と通信の差を説明できる。マスクは試験用の差し替えで境界を検査。実際の発言は流さない |
+| 3D　編集と非同期処理 | 編集記録・利用報告の送信・バックアップ、要約用登録との同時実行 | 実行順を入れ替えても担当が一つ。失敗した保存の再送なし |
+| 3E　マスク | 現行フィルターとの比較、マスク後の検索の評価、通信前の失敗試験 | 発言・検索語・編集情報の全経路で漏れがない。実装を組み合わせて性能を再測定 |
+| 3F　配布と限定試行 | まず一時 HOME で二つの版を配布し切替・復帰を試す。次に実 Claude の新規・再開を検証 | [受け入れ表](verification-p03.md) を満たし、既存 v1 を守る通常の切り戻しと、既存分を含む非常停止の双方を確認できる |
 
-**完了**　[Hook テスト](../../../../tests/test_hooks.sh)、CLI 試験、イベント再生、実 Claude の新規と resume で比較。コマンド名・状態の場所など意図した差だけを記録する。通常時と接続待ちの両方で Hook の時間制限を満たす。
+3B〜3E は試験プロセス内で接続できる。**3F までは利用者の Hook を切り替えない。** 3F でも初期値は legacy。設定・配布ファイル・対応する CLI が揃う前に v1 の印を案内しない。
 
-**戻し方**　新規セッションを legacy に戻す。既存の v1 セッションと確定済みの送信待ちは対応する版で処理し、旧形式へのコピーは行わない。状態破損ならそのセッションの新処理だけを停止し、新規で再開する。
+## 3. 再レビュー後の確認事項
+
+Claude の再レビューで 3A の計画に進めると判断した。次の 3 点は実装時に確かめる。実機での成功はまだ判定していない。
+
+1. [案内の条件](03-hook-typescript.md#ターン付きの案内を出す条件提案) を発言時と Stop 時に照合する。[3A](verification-p03.md#コマンドと権限の確認) でモード・起動方法・設定元・コマンドの書き方・パス・許可の組を観測する。正式な CLI は JSON のまま。引数形式は合成文による比較に限る。
+2. [報告要否](interfaces/operations.md#報告要否の読み方) をターン付き find、none、状態が分かる一部の検索失敗で返す。空報告を取り消す再検索、既報告を保つ失敗を例に加えた。単発の応答は変えない。
+3. [ISAC 自身の実ファイル](03-hook-typescript.md#isac-自身の-checkout-と-worktree) と通常のリンクを分けて試験する。通常の切り戻しは進行中の版を保つ。[非常停止](03-hook-typescript.md#固定済みの-v1-を非常停止する提案) は端末の制御ファイルで固定済みの v1 も止める。停止中は install / update も状態と配布版を保全する。未対応の旧 checkout には効かない。
+
+最初の実装計画は **3A の比較試験** を対象にする。再生で見つけた差は IF と試験例に反映してから 3B に進む。実装の PR はこの設計 PR と分ける。

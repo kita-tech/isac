@@ -178,7 +178,10 @@
     "expect": {
       "blocks": [],
       "status": null,
-      "send": false
+      "send": false,
+      "reportRequired": [
+        false
+      ]
     }
   },
   {
@@ -384,7 +387,11 @@
       "blocks": [
         "report"
       ],
-      "status": "missing"
+      "status": "missing",
+      "reportRequired": [
+        true,
+        true
+      ]
     }
   },
   {
@@ -492,6 +499,379 @@
       "status": "open",
       "received": 0,
       "queue": 1
+    }
+  },
+  {
+    "name": "seen-only",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "op": "report",
+        "use": [],
+        "skip": [],
+        "unread": "rest"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "event": "user_message",
+        "turn": "efef1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [
+        "report"
+      ],
+      "turn": "efef1234",
+      "status": "missing",
+      "lastFind": {
+        "scene": [],
+        "extra": [],
+        "truncated": false,
+        "report_required": true
+      }
+    }
+  },
+  {
+    "name": "mask-failure-after-find",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "user_message",
+        "mask": "error"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "open",
+      "latest": null,
+      "contextCalls": 1
+    }
+  },
+  {
+    "name": "command-unverified",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": null,
+      "latest": null,
+      "mode": "summary",
+      "received": 0
+    },
+    "capabilities": {
+      "turnCommands": false
+    }
+  },
+  {
+    "name": "rollback-exact-24h",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "rollback": "legacy"
+      },
+      {
+        "advanceHours": 24
+      },
+      {
+        "drain": "legacy"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "open",
+      "received": 0,
+      "queue": 1
+    }
+  },
+  {
+    "name": "rollback-exact-8d",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "rollback": "legacy"
+      },
+      {
+        "advanceHours": 192
+      },
+      {
+        "drain": "legacy"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "received": 0,
+      "queue": 0,
+      "expired": 1
+    }
+  },
+  {
+    "name": "skip-at-creation",
+    "steps": [
+      {
+        "skipUsage": true
+      },
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "none"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "skipUsage": false
+      },
+      {
+        "rollback": "legacy"
+      },
+      {
+        "drain": "legacy"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "received": 0,
+      "queue": 0
+    }
+  },
+  {
+    "name": "empty-then-hit",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [],
+        "extra": []
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [
+        "report"
+      ],
+      "status": "forced",
+      "reportRequired": [
+        false,
+        true
+      ],
+      "items": [
+        {
+          "memory_id": "m1",
+          "outcome": "used"
+        }
+      ]
+    }
+  },
+  {
+    "name": "retry-pending",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "op": "find",
+        "error": "UNAVAILABLE"
+      },
+      {
+        "event": "turn_ended"
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [
+        "report"
+      ],
+      "status": "forced",
+      "reportRequired": [
+        true,
+        true
+      ]
+    }
+  },
+  {
+    "name": "retry-after-report",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest"
+      },
+      {
+        "op": "none"
+      },
+      {
+        "op": "find",
+        "error": "UNAVAILABLE"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "reported",
+      "reportRequired": [
+        true,
+        false,
+        false
+      ],
+      "items": [
+        {
+          "memory_id": "m1",
+          "outcome": "used"
+        }
+      ]
+    }
+  },
+  {
+    "name": "mode-changed-before-stop",
+    "steps": [
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1"
+        ],
+        "extra": []
+      },
+      {
+        "event": "turn_ended",
+        "turnCommands": false
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "missing",
+      "latest": null
     }
   }
 ]
