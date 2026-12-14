@@ -95,6 +95,7 @@ claude
 | `isac init` | プロジェクト初期化。既存プロジェクトで再実行すると、足りないリンクの追加と、許可設定・フック登録のマージだけを行う（非破壊） | 新しいプロジェクトを始めるとき／ISAC に新しいスキル等が増えたとき |
 | `isac init --yes` | 確認なしで初期化（CI/CD向け） | 自動化スクリプトで使う |
 | `isac init --force` | `settings.json` を作り直して再初期化（既存は `settings.json.isac-bak` に退避）。別の場所を指すリンクも張り替える | 設定をリセットしたいとき |
+| `isac init --agent claude\|codex\|claude,codex` | 対象を選んで初期化。`codex` はプロジェクトの `AGENTS.md` に ISAC の区画を入れる（Claude の設定は触らない）。既存の `.isac.yaml` は書き直さない。`--dry-run` で何も書かずに差分だけ見られる（下の「Codex で使う」） | Codex でも同じ記憶を使いたいとき |
 | `isac status` | 現在のプロジェクト情報・Memory Service接続状況・バージョン情報を表示 | 状態確認したいとき |
 | `isac status --no-cache` | リモート更新チェックのキャッシュを無視して最新取得 | 更新直後に最新状態を確認したいとき |
 | `isac projects` | 登録済みの全プロジェクト一覧を表示 | どんなプロジェクトがあるか確認 |
@@ -178,6 +179,53 @@ printf '%s\n' '{"v":1,"op":"save","input":{"type":"knowledge","content":"…","h
 終了値は 0（成功）、2（入力・設定の誤り・未提供の操作）、3（認証・権限・見つからない）、4（つながらない・回数制限。やり直してよい）、5（そのほかの失敗。
 保存の結果が分からない `WRITE_UNKNOWN` は、検索で確かめるまで送り直さない）。`--agent` は記録用（既定 `cli`）。要求と応答の形は
 [docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md](docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md)。
+
+### Codex で使う（isac init --agent codex）
+
+Codex でも、Claude Code と同じプロジェクトの記憶を引いて、知見を保存できる。Codex は `AGENTS.md` を読むので、そこに ISAC の指示（`isac memory --json --agent codex` の使い方）を入れる。
+Claude のスキルが保存した記憶を Codex が読み、Codex が保存した記憶を Claude のスキルが読める（同じ Memory Service・同じプロジェクト ID を使うため）。
+
+**準備**: Node 24 以上を入れ、ISAC のソースでビルドする（上の「isac memory」と同じ。`packages/dist/init.mjs` もここで作られる）。
+
+```bash
+cd ~/isac/packages && npm ci && npm run build
+```
+
+**使い方**: Codex で使いたいプロジェクトのディレクトリで流す。
+
+```bash
+isac init --agent codex --dry-run   # 先に、書くパスと AGENTS.md の差分だけを見る（何も書かず、外部と通信しない）
+isac init --agent codex             # AGENTS.md に区画を入れる
+isac init --agent claude,codex      # Claude 向けの設定と、AGENTS.md の両方
+```
+
+- `.isac.yaml` が無ければ作り、あれば書き直さない。ID は実行したディレクトリの `.isac.yaml` の `project_id` を使う（親のディレクトリのものは使わない。`isac init <ID> --agent codex` で ID を渡したときは、`.isac.yaml` の ID と同じであること）。
+- `--agent codex` だけなら、`.claude/`・`~/.claude.json`・`~/.codex/` には触れない。
+- 管理するのは `AGENTS.md` の行頭の `<!-- isac:memory:start v1 -->` から `<!-- isac:memory:end -->` までだけ。区画の外は 1 バイトも変えない。2 回目以降は差分が出ないか、区画だけが更新される。
+- 次のときは、何も書かずに理由を出して終了する: 片側だけの印・区画が 2 つ以上・区画が手で編集されている・`AGENTS.md` がシンボリックリンクやハードリンク。子ディレクトリの `AGENTS.md`（例 `web/AGENTS.md`）には触れない。
+- 区画に入れる指示は、場面（7 つ）と分類の一覧、保存の例を含む。接続先の URL・鍵・ユーザー固有のパスは入れない。
+
+**戻し方**: 区画が手で編集されていなければ、区画と、追記で足した区切りだけを取り除く。区画の後ろに何も足されていなければ、元のバイト列に戻る（元が無かったファイルは消える）。
+
+```bash
+node ~/isac/packages/dist/init.mjs agents-md --root . --remove
+```
+
+**Codex から Memory Service への接続**: `isac init` は `~/.codex/config.toml` を書き換えない。Codex の sandbox からは Memory Service に届かないことがあるので、接続の設定は各自で行う。
+実機で確かめた方法は次の 1 つだけ（Codex CLI 0.177.4・Linux。`codex sandbox -P <名前> -- curl <URL>/health` が HTTP 200 になった。読み取りだけの確認）。
+
+```toml
+# ~/.codex/config.toml（名前は自由。ここでは isac）
+[permissions.isac]
+[permissions.isac.filesystem]
+":root" = "read"
+[permissions.isac.network]
+enabled = true
+```
+
+- 従来の設定（`-c sandbox_workspace_write.network_access=true`）だけでは、`codex sandbox` では届かなかった。
+- 未検証: 書き込み（保存）の確認、`filesystem` をもっと絞った設定、ドメインを絞った動き、通常の `codex`（`codex sandbox` 以外）での使い方、ほかの版・macOS・Windows。詳しくは [docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md](docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「Codex の実行環境と接続」。
+- 接続できないときは、記憶を使わずに作業を続ける。保存できなかったときは、その旨が伝わる。保存の結果が分からない（`WRITE_UNKNOWN`）ときは、find・read で確かめるまで送り直さない。
 
 ### 使用例
 

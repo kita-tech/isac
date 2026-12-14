@@ -133,8 +133,21 @@ bash tests/test_web.sh
 `isac-memory-url` と同じに読む（`isac-memory-url` の出した URL で偽の Memory Service を立て、`isac memory` の要求がちょうどそこに 1 回だけ届くことで比べる。パスは要求行のままを記録する。
 Python 3.12 以降の `http.server` は先頭の `//` を 1 つにまとめるため）、`isac help` に `memory` が出る、を確かめる。
 
+テスト24は、`isac init --agent codex|claude|claude,codex` と `--dry-run`（Phase 2）を確かめる。`claude`・`npx`・`curl` はスタブにして呼ばれたかを記録し、一時 HOME で流す。
+Codex だけのときに `.claude/`・`~/.claude.json`・`~/.codex` を作らない、2 回目で区画が 1 つのまま差分が 0、素の `isac init` を済ませたプロジェクトの `.claude/` と `.isac.yaml` が変わらない、
+`--dry-run` が何も書かず外部のスタブを呼ばない、既存の `.isac.yaml` を書き直さない・違う ID や行末コメント付きの ID を断る、`init.mjs` が無い・Node が古いときは何も書かずに終了 2、
+複合指定で `AGENTS.md` の事前検査だけが失敗しても Claude 側も何も変えずに終了 1、接続の案内が出て権限の昇格を求めない、を見る（`init.mjs` を一時的に退避するときは `trap` で必ず戻す）。
+
 - テストに `$HOME` を使う処理を足すときは、一時 HOME を前提に書くこと（実 HOME が必要なら `REAL_HOME` を使い、書き込まない）
 - 一時 HOME には `~/.gitconfig` が無いため、git の作者情報は `GIT_AUTHOR_*` / `GIT_COMMITTER_*` で与えている
+
+### Claude のスキルと Codex の CLI の往復のテスト (`test_agent_roundtrip.py`)
+
+認証ありのテスト用サービス（8201。`REQUIRE_AUTH=true`）に向けて流す pytest。接続設定は一時 HOME に置き、本人の設定・普段使いの記憶には触れない。
+`isac memory --json --agent codex`（Codex 側の使い方）と、Claude のスキルが使う保存の形で、知見 A（Claude 側で保存）を Codex 側が find → read で同じ ID・本文・revision として読めること、
+知見 B（Codex 側で保存）を Claude 側が読めること、別のプロジェクトや権限のない利用者には読めないことを確かめる。`packages/dist/cli.mjs`（ビルド済み）と Node 24 以上が要る。
+`--pytest-only` は、先に `packages/` をビルドしてから流す（`tests/run_all_tests.sh` の `ensure_packages_built`）ので、このオプション単独でも通る。
+実機の Codex での確認（`AGENTS.md` の自動読み込みなど）は、このテストの外（[02-codex.md](../docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「完了判定」）。
 
 ### 統合テスト (`test_integration.sh`)
 
@@ -401,7 +414,7 @@ bash tests/run_all_tests.sh --help
 # 利用可能なオプション
 --quick        # Hook + 統合テスト + Todoテストのみ（pytest不要）
 --api-only     # APIテスト・権限テストと、単体・Cloudflare 版・管理画面のテスト（Hook・統合・Todo・CLI・Workflow 以外）
---pytest-only  # APIテストと権限テスト（pytest）のみ。単体・Cloudflare 版・管理画面は流さない（CI でジョブを分けるのに使う）
+--pytest-only  # APIテストと権限テスト（pytest。`test_agent_roundtrip.py` を含む。先に `packages/` をビルドする）のみ。単体・Cloudflare 版・管理画面は流さない（CI でジョブを分けるのに使う）
 --hooks-only   # Hookテストのみ
 --integration  # 統合テストのみ
 --todo-only    # Todoテストのみ
