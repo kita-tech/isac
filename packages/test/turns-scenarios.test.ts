@@ -222,25 +222,9 @@ test("scenario-world: 解釈できない手順・値は黙って読み飛ばさ�
 
 // ---- turns.json の各シナリオ ----
 
-/**
- * 期待値を変えずに、今の実装で通らないシナリオ（未解決の差。todo として流し、失敗は数えない）。
- * 空報告（空の find・none）の印は、spec では報告ありとして Stop で reported に確定して送る（events.md の遷移表
- * 「find が空」「turn_ended、報告あり」、usage の status 表）。今の transition.ts は status:"exempt" のままにし、
- * onStop・detachLatest・sweep が "open" だけを確定するので、確定も送信もしない（観測: status null、本文なし）。
- */
-const KNOWN_GAPS: Record<string, string> = {
-  empty: "空報告の印を Stop で reported に確定しない（exempt のまま・送らない）",
-  "none-declared": "none の空報告の印を Stop で reported に確定しない（exempt のまま・送らない）",
-};
-
-test("scenario-scope: 未解決の差として todo にするのは空報告の 2 件だけ", () => {
-  assert.deepEqual(Object.keys(KNOWN_GAPS).sort(), ["empty", "none-declared"]);
-  for (const n of Object.keys(KNOWN_GAPS)) assert.ok(scenarios.some((s) => s.name === n) && !NOT_REPLAYED.has(n), n);
-});
-
 for (const sc of scenarios) {
   if (NOT_REPLAYED.has(sc.name)) continue;
-  test(`scenario:${sc.name}`, KNOWN_GAPS[sc.name] ? { todo: KNOWN_GAPS[sc.name] } : {}, async () => {
+  test(`scenario:${sc.name}`, async () => {
     const w = await replay(sc);
     checkScenario(sc, w);
   });

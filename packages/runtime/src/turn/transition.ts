@@ -29,6 +29,16 @@ function withTurn(s: SessionState, t: TurnRecord, extra: Partial<SessionState>):
   return { ...s, ...extra, turns: { ...s.turns, [t.turn]: t } };
 }
 
+/** 空報告（空の find・none）を記録した未確定の印か。失敗による免除（emptyReport:false）は含めない。 */
+function emptyReported(t: TurnRecord): boolean {
+  return t.status === "exempt" && t.emptyReport;
+}
+
+/** 報告ありとして確定できる印か（use/skip の報告がある未確定の印と、空報告の印。events.md「find が空」「turn_ended、報告あり」）。 */
+export function hasReport(t: TurnRecord): boolean {
+  return (t.status === "open" && t.report !== null) || emptyReported(t);
+}
+
 /** 報告のある（または無い）印を確定する。use/skip は発行時の世代が今と同じときだけ injected に足す。 */
 function finalize(s: SessionState, t: TurnRecord, now: number, kind: "report" | "missing" | "interrupted"): SessionState {
   const status = kind === "report" ? (t.blocked ? "forced" : "reported") : kind;
@@ -51,7 +61,7 @@ function detachLatest(s: SessionState, now: number): SessionState {
   if (s.latest === null) return s;
   const t = s.turns[s.latest];
   let r = s;
-  if (t && t.status === "open" && t.report) r = finalize(s, t, now, "report");
+  if (t && hasReport(t)) r = finalize(s, t, now, "report");
   return { ...r, latest: null };
 }
 
@@ -250,8 +260,9 @@ export function onStop(
 ): { state: SessionState; block?: { turn: string; reason: "find" | "report" } } {
   if (!a.utteranceOk || s.latest === null || a.routeStopTurn !== s.latest) return { state: s };
   const t = s.turns[s.latest];
-  if (!t || t.status !== "open") return { state: s };
-  if (t.report) return { state: { ...finalize(s, t, now, "report"), latest: null } };
+  if (!t) return { state: s };
+  if (hasReport(t)) return { state: { ...finalize(s, t, now, "report"), latest: null } };
+  if (t.status !== "open") return { state: s };
   if (a.canBlock && a.turnCommands && !t.blocked) {
     const blocked: TurnRecord = { ...t, blocked: true };
     return { state: withTurn(s, blocked, {}), block: { turn: t.turn, reason: t.searched ? "report" : "find" } };
@@ -270,10 +281,11 @@ export function sweep(s: SessionState, now: number): { state: SessionState; inte
       const { [t.turn]: _drop, ...rest } = st.turns;
       st = { ...st, turns: rest, latest: st.latest === t.turn ? null : st.latest };
       expired++;
-    } else if (t.status === "open" && age > DELAY_MS) {
-      st = finalize(st, t, now, t.report ? "report" : "interrupted");
+    } else if ((t.status === "open" || emptyReported(t)) && age > DELAY_MS) {
+      const reported = hasReport(t);
+      st = finalize(st, t, now, reported ? "report" : "interrupted");
       if (st.latest === t.turn) st = { ...st, latest: null };
-      if (!t.report) interrupted++;
+      if (!reported) interrupted++;
     }
   }
   return { state: st, interrupted, expired };

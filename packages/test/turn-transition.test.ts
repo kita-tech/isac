@@ -294,12 +294,49 @@ test("stop-once", () => {
   const fin = onStop(late, STOP, T0 + 4);
   assert.equal(fin.state.turns.aaaaaaaa.status, "forced");
   assert.equal(fin.state.latest, null);
-  // 免除済みは何もしない
-  const ex = found([]).state;
+  // 失敗による免除は何もしない（空報告は下の empty-report-finalize で reported に確定する）
+  const ex = applyFindFailure(issued(), "aaaaaaaa", T0 + 1).state;
+  assert.equal(ex.turns.aaaaaaaa.status, "exempt");
   assert.equal(onStop(ex, STOP, T0 + 3).state, ex);
   // skipUsage の確定は send:skip
   const sk = onStop(found(["m1"], "aaaaaaaa", issued("aaaaaaaa", true)).state, { ...STOP, canBlock: false }, T0 + 2);
   assert.equal(sk.state.turns.aaaaaaaa.send, "skip");
+});
+
+test("empty-report-finalize: 空報告（空の find・none）の印は報告ありとして reported で確定し送信待ちにする。失敗による免除は確定しない", () => {
+  const emptyFind = found([]).state;
+  const none = ok(applyNone(issued(), "aaaaaaaa", T0 + 1)).state;
+  const failed = applyFindFailure(issued(), "aaaaaaaa", T0 + 1).state;
+  assert.equal(emptyFind.turns.aaaaaaaa.status, "exempt");
+  assert.equal(none.turns.aaaaaaaa.status, "exempt");
+  for (const [name, s] of [["空の find", emptyFind], ["none", none]] as const) {
+    // 1. Stop（turn_ended、報告あり）: block せずに reported、latest を外す
+    const st = onStop(s, STOP, T0 + 2);
+    assert.equal(st.block, undefined, name);
+    assert.deepEqual([st.state.turns.aaaaaaaa.status, st.state.turns.aaaaaaaa.send, st.state.latest], ["reported", "queued", null], name);
+    // 送信禁止の印は確定だけ
+    const sk = s === emptyFind ? found([], "aaaaaaaa", issued("aaaaaaaa", true)).state : ok(applyNone(issued("aaaaaaaa", true), "aaaaaaaa", T0 + 1)).state;
+    assert.equal(onStop(sk, STOP, T0 + 2).state.turns.aaaaaaaa.send, "skip", name);
+    // 2. 人の発言・startup・clear の区切り: 直前の報告として確定する
+    for (const d of [beginHumanUtterance(s, T0 + 2), startSession(s, "startup", T0 + 2), startSession(s, "clear", T0 + 2)]) {
+      assert.deepEqual([d.turns.aaaaaaaa.status, d.turns.aaaaaaaa.send, d.latest], ["reported", "queued", null], name);
+    }
+    // 3. 24 時間を超えた巡回: 報告ありとして reported（interrupted にしない）。ちょうど 24 時間は未確定
+    const detached = { ...s, latest: null };
+    assert.equal(sweep(detached, T0 + 1 + DELAY_MS).state, detached, name);
+    const sw = sweep(detached, T0 + 1 + DELAY_MS + 1);
+    assert.deepEqual([sw.state.turns.aaaaaaaa.status, sw.interrupted], ["reported", 0], name);
+  }
+  // 失敗による免除は、Stop・区切り・巡回のどれでも確定しない
+  assert.equal(onStop(failed, STOP, T0 + 2).state, failed);
+  assert.equal(beginHumanUtterance(failed, T0 + 2).turns.aaaaaaaa.status, "exempt");
+  assert.equal(sweep({ ...failed, latest: null }, T0 + 1 + DELAY_MS + 1).state.turns.aaaaaaaa.status, "exempt");
+  // 空報告の後に候補が見つかれば空報告を外し、報告が要る（Stop は report で止める）
+  const reopened = found(["m1"], "aaaaaaaa", emptyFind);
+  assert.equal(reopened.reportRequired, true);
+  assert.equal(onStop(reopened.state, STOP, T0 + 3).block?.reason, "report");
+  // 空報告済みの印への none は recorded:false
+  assert.deepEqual(ok(applyNone(none, "aaaaaaaa", T0 + 2)).recorded, false);
 });
 
 test("stop-requires-route-final", () => {
