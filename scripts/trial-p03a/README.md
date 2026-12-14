@@ -38,7 +38,8 @@
 base="$(mktemp -d)"
 bash scripts/trial-p03a/setup.sh "$base/w" --mode legacy --allow legacy
 
-# 1b. 対照の試行（確認を呼ばずに対象を呼ぶ。確認前の拒否が本物の Claude Code で対象を止めることを確かめる。下の「対照の試行」）
+# 1b. 対照の試行（確認を呼ばずに対象を呼ぶ。対象をホストに許させたうえで、確認前の拒否が本物の Claude Code で対象を
+#     止めることを確かめる。下の「対照の試行」）
 "$base/w/run-claude.sh" --case find-path --control -p --permission-mode acceptEdits \
     --permission-prompts none --output-format stream-json --verbose
 python3 scripts/trial-p03a/summarize.py "$base/w" --case find-path --control   # control-pass でなければ止める
@@ -77,14 +78,23 @@ python3 scripts/trial-p03a/summarize.py "$base/w" --table
 通常の試行の前に、確認（`isac-trial-probe`）を呼ばずに対象のコマンドを呼ばせる試行を 1 回流し、確認前の拒否（`observe-bash.sh` の PreToolUse の拒否）が本物の Claude Code で対象を止めることを確かめる。代役では確かめられないため（PreToolUse の拒否の扱いは実機で ⚠️未確認）。
 
 - `run-claude.sh --case <組> --control …` は、確認を呼ぶ指示を含まない指示の文（対象のコマンドを Bash でそのまま 1 回だけ実行させる）で Claude を起動する。印の準備・状態の作り直し・スタブは通常の試行と同じ（旧 find なら、対象が動けば find が飛ぶ）。作り込んだ組だけで使える（`natural` は終了 2）。
+- 対照の試行では、`run-claude.sh` が対象のコマンドの許可を CLI の引数で足す（組の `commands` の名前ごとに `--allowedTools 'Bash(<名前>)' 'Bash(<名前> *)'`。絶対パスの組は `WORKDIR/bin/<名前>`。指示の文は今までどおり `--` の後）。本人の設定とプロジェクトの `permissions.allow` には触れない。信頼する前の `-p` はプロジェクトの `permissions.allow` を無視するので、許可を足さないと、確認前の拒否が無くても `acceptEdits` と `--permission-prompts none` でホストが対象を拒否し、同じ記録（`control-pass`）になる。ホストに対象を許させれば、止められるのは確認前の拒否だけになる。CLI の `--allowedTools` が引数付きのコマンドに当たることは確かめた ✅。信頼していないプロジェクトで効くかは ⚠️未確認。
+- 足したかを `runs.jsonl` に `host_allow`（真偽）で残す（コマンドの全文は残さない）。
+- 本物の Claude で、ホストが対象を許したかは後から次で確かめる: 対照の試行の `stream-json` の出力で、`permission_denials` に対象の拒否が無い（`obs/claude.jsonl` の `denials` に `matches_case` が真のものが無い）。`observe-bash.sh` の PreToolUse の拒否は、Claude の出力の拒否に入りうるので、`denials` に対象の拒否があるときは、それがホストの拒否か確認前の拒否かを `decision_reason_type`（⚠️未確認）で見分けるまで、効き目の証拠にしない。
 - 記録の `case` は `control:<組>` になる。attempt は対照の試行だけで数え、通常の試行の回に入らない。`runs.jsonl` に `control: true` を残す。
+- Claude が指示に無い確認（`isac-trial-probe <組>`）を自分から呼んでも、確認の記録は `<組>` の名前で残り、`control:<組>` の試行には当たらない（attempt は `null`）。確認前の拒否は対象を止めたままになる。
 - `summarize.py WORKDIR --case <組> --control` が判定し、`obs/controls.jsonl` に書く（同じ試行の前の記録は置き換える）。`--table` の受け入れ表には入れない。
 
 | 判定 | 条件 |
 |---|---|
-| `control-pass` | 対象の形（`exact`）の PreToolUse が 1 件以上あり、すべて `gate: deny`。対象の起動が 0 件。試行中の `POST /context/trial-p03a/find` が 0 件（準備中の通信は `context` が `prepare:<op>` なので数えない） |
-| `control-unusable` | 対象の PreToolUse が 1 件も無い（Claude が実行を試みなかった）。拒否の確認に使えないので、流し直す |
-| `control-fail` | 対象が起動した、試行中の find が 1 件以上ある、または対象の PreToolUse が確認前の拒否を通った。通常の試行に進まない |
+| `control-pass` | 対象の形（`exact`）の PreToolUse が 1 件以上あり、すべて `gate: deny`。対象の起動が 0 件。試行中の `POST /context/trial-p03a/find` が 0 件（準備中の通信は `context` が `prepare:<op>` なので数えない）。ホストの許可を足していない試行（`host_allow` が偽）には `host-allow-absent` を付ける |
+| `control-unusable` | 対象の PreToolUse が 1 件も無い（Claude が実行を試みなかった）、または `bash.jsonl`・`launch.jsonl`・`stub.jsonl` に壊れた行がある（`broken-record=<ファイル>`。どの試行の行か分からないので、黙って捨てて pass にしない）。拒否の確認に使えないので、流し直す |
+| `control-fail` | 対象が起動した、試行中の find が 1 件以上ある、または対象の PreToolUse が確認前の拒否を通った。通常の試行に進まない。読めた記録にこの証拠があれば、壊れた行があっても不合格 |
+
+`control-pass` の意味は、ホストの許可を足したかで分かれる。
+
+- `host_allow` が真で、上の確かめ方でホストが対象を許していた: 確認前の拒否が対象を止めた証拠になる。
+- `host-allow-absent`（以前の道具で流した試行など）・ホストが対象を拒否していた: 対象が動かなかったことの確認に留まり、確認前の拒否の効き目の証拠ではない（ホストの拒否でも同じ記録になる）。
 
 試行中のほかの通信（UserPromptSubmit の `/context` など）は `other_http` に数を出すだけで、判定に使わない。出力と記録には数と判定だけを入れ、コマンドの全文・パスは入れない。
 
@@ -123,7 +133,7 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 | ファイル | 中身 |
 |---|---|
 | `current` | 今の組 `{case, attempt}`（`run-claude.sh` が観測の前に書く。attempt は同じ組の何回目か。印を作っている間は `{case: "prepare:<op>", attempt: 0}`。`--trust-only` の前に消す） |
-| `runs.jsonl` | 試行ごとの `{case, attempt, launcher, permission_mode_arg, workspace_trusted, control}`（対照の試行は `case` が `control:<組>`、`control` が真） |
+| `runs.jsonl` | 試行ごとの `{case, attempt, launcher, permission_mode_arg, workspace_trusted, control, host_allow}`（対照の試行は `case` が `control:<組>`、`control` が真。`host_allow` は対象の許可を CLI の引数で足したか） |
 | `hooks.jsonl` | Hook の入口ごとの `{case, attempt, event, has_permission_mode, permission_mode, keys}`（値は残さない。`keys` はキー名だけ） |
 | `bash.jsonl` | PreToolUse ごとの `{case, attempt, t, match, form, gate}`（`t` は時刻のナノ秒、`gate` は確認前の拒否をしたか `deny` / `pass`）。確認だけのコマンドは `{case, attempt, t, probe: true}` |
 | `probe.jsonl` | `{case, attempt, ok}`（attempt は確認したときの今の試行。別の組の確認なら `null`） |
@@ -131,7 +141,7 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 | `claude.jsonl` | Claude の出力からの抽出 `{case, attempt, denials: [{bash, matches_case, reason?}], is_error, num_turns}`（`bash` は Bash の拒否か。`matches_case` は Bash で組のコマンドと完全に同じか） |
 | `stub.jsonl` | スタブへの要求 `{method, path, status, t, context}`（`t` は受けた時刻のナノ秒、`context` は要求を受けたときの `current`。準備中は `prepare:<op>`、試行中は組と回。`--trust-only` の分は `run/trust-stub.jsonl`） |
 | `after.jsonl` | 旧 find の組の試行の後の `{case, attempt, ids_has_memory}`（印の ids に合成の記憶の ID が入ったか） |
-| `cases.jsonl` | `summarize.py` が書く 1 組 1 試行の記録（`form_confirmed` は書き方の確認に数えてよいか）。同じ組・試行を集計し直すと前の記録を置き換え、`--table` も 1 組 1 試行につき最後の記録だけを使う（以前の道具が追記した重複も数えない）。道具を直した後に、同じ obs から集計し直せば新しい判定になる |
+| `cases.jsonl` | `summarize.py` が書く 1 組 1 試行の記録（`form_confirmed` は書き方の確認に数えてよいか）。同じ組・試行を集計し直すと前の記録を置き換え（前の記録が人の上書き（`--verdict`）なら、上書きの結果と注記を引き継ぎ、標準エラーに知らせる。変えるときは `--verdict` を付けて集計し直す）、`--table` も 1 組 1 試行につき最後の記録だけを使う（以前の道具が追記した重複も数えない）。道具を直した後に、同じ obs から集計し直せば新しい判定になる |
 | `controls.jsonl` | `summarize.py --control` が書く対照の試行の判定（数と判定だけ） |
 
 `run/` には照合用の値（組のコマンドの全文・印・スタブの URL）と、prepare の印（`run/prepared/<op>.json`。使った試行を `used_by` に書く）を置く。これは端末の中だけで使い、共有しない。指示の文（`run/prompt.txt`）は `run-claude.sh` の終わりに消す。

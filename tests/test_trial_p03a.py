@@ -443,7 +443,7 @@ def test_run_claude_passes_isolated_env(trial, tmp_path):
     assert e["ISAC_SKIP_USAGE_SEND"] == "1" and e["ISAC_AUTO_SUMMARY"] == "0"
     runs = read_jsonl(trial.obs / "runs.jsonl")
     assert runs[-1] == {"case": "find-path", "attempt": 1, "launcher": "p", "permission_mode_arg": "acceptEdits",
-                        "workspace_trusted": None, "control": False}
+                        "workspace_trusted": None, "control": False, "host_allow": False}
     assert args[-2] == "--" and args[-1].startswith("まず `isac-trial-probe find-path`")
     turn = json.loads((trial.root / "run" / "prepared" / "find.json").read_text())["turn"]
     assert f"find --turn {turn} --scene design" in args[-1]
@@ -1354,3 +1354,105 @@ def test_control_fail_when_target_passes_gate_without_launch(tmp_path):
     (obs / "launch.jsonl").write_text("")
     rec = summarize.summarize_control(root, "find-path")
     assert rec["verdict"] == "control-fail" and rec["target_pretooluse"] == 1 and rec["target_gate_denied"] == 0
+
+
+# 修正ラウンド 1（9dffcf4 へのレビュー）
+
+def _allowed_tools(args: list) -> list:
+    """--allowedTools の後に続く値（次の - で始まる引数まで）を集める。"""
+    out, on = [], False
+    for a in args:
+        if a.startswith("-"):
+            on = a == "--allowedTools"
+        elif on:
+            out.append(a)
+    return out
+
+
+def test_control_adds_host_allow_before_prompt(tmp_path):
+    t = make_trial(tmp_path, allow="legacy")
+    assert run_control(t, "read-path", [], tmp_path).returncode == 0
+    args = (tmp_path / "fake-args").read_text(encoding="utf-8").split("\0")[:-1]
+    i = args.index("--")
+    assert i == len(args) - 2 and "isac-trial-probe" not in args[-1]  # 指示の文は -- の後の 1 つ
+    allowed = _allowed_tools(args[:i])
+    assert allowed == ["Bash(isac-curl)", "Bash(isac-curl *)", "Bash(isac-memory-url)", "Bash(isac-memory-url *)"]
+    run = read_jsonl(t.obs / "runs.jsonl")[-1]
+    assert run["host_allow"] is True and str(t.root) not in json.dumps(run)
+
+
+def test_control_host_allow_uses_workdir_bin_for_abs(tmp_path):
+    t = make_trial(tmp_path, allow="legacy", abs_=True)
+    assert run_control(t, "find-abs", [], tmp_path).returncode == 0
+    args = (tmp_path / "fake-args").read_text(encoding="utf-8").split("\0")[:-1]
+    allowed = _allowed_tools(args[:args.index("--")])
+    assert allowed == [f"Bash({t.root}/bin/isac-memory-report)", f"Bash({t.root}/bin/isac-memory-report *)"]
+
+
+def test_normal_attempt_has_no_host_allow(trial, tmp_path):
+    assert run_case(trial, "find-path", [], tmp_path).returncode == 0
+    args = (tmp_path / "fake-args").read_text(encoding="utf-8").split("\0")[:-1]
+    assert "--allowedTools" not in args
+    assert read_jsonl(trial.obs / "runs.jsonl")[-1]["host_allow"] is False
+
+
+def _control_obs(tmp_path: Path, host_allow: bool, launch_lines: str = "", name: str = "c") -> Path:
+    root = synthetic_obs(tmp_path, [], [], [], None, 0, name=name)
+    obs = root / "obs"
+    ctx = {"case": "control:find-path", "attempt": 1}
+    (obs / "runs.jsonl").write_text(json.dumps({**ctx, "launcher": "p", "control": True,
+                                                "host_allow": host_allow}) + "\n")
+    (obs / "bash.jsonl").write_text(json.dumps({**ctx, "match": "exact", "gate": "deny", "form": "args", "t": 2}) + "\n")
+    (obs / "launch.jsonl").write_text(launch_lines)
+    return root
+
+
+def test_control_pass_without_host_allow_is_noted(tmp_path):
+    rec = summarize.summarize_control(_control_obs(tmp_path, False), "find-path")
+    assert rec["verdict"] == "control-pass" and "host-allow-absent" in rec["notes"] and rec["host_allow"] is False
+    rec = summarize.summarize_control(_control_obs(tmp_path, True, name="h"), "find-path")
+    assert rec["verdict"] == "control-pass" and rec["notes"] == [] and rec["host_allow"] is True
+
+
+def test_control_broken_launch_record_is_unusable(tmp_path):
+    """起動の記録の壊れた行を黙って捨てて pass にしない（bash.jsonl の壊れた行と同じ扱い）。"""
+    rec = summarize.summarize_control(_control_obs(tmp_path, True, "{broken\n"), "find-path")
+    assert rec["verdict"] == "control-unusable" and "broken-record=launch" in rec["notes"]
+    root = _control_obs(tmp_path, True, name="b")
+    with (root / "obs" / "bash.jsonl").open("a") as f:
+        f.write("{broken\n")
+    rec = summarize.summarize_control(root, "find-path")
+    assert rec["verdict"] == "control-unusable" and "broken-record=bash" in rec["notes"]
+
+
+def test_control_broken_record_does_not_hide_launch(tmp_path):
+    ctx = {"case": "control:find-path", "attempt": 1}
+    good = json.dumps({**ctx, "cmd": "isac-memory-report", "args_match": True, "exit": 0, "t": 3, "t_end": 4})
+    rec = summarize.summarize_control(_control_obs(tmp_path, True, good + "\n{broken\n"), "find-path")
+    assert rec["verdict"] == "control-fail"
+
+
+def test_control_self_probe_does_not_open_gate(tmp_path):
+    """対照の試行で Claude が自分から確認を呼んでも、確認の記録は control: に付かないので、対象は止まったまま。"""
+    t = make_trial(tmp_path, allow="legacy")
+    assert run_control(t, "find-path", [{"cmd": "isac-trial-probe find-path"}, "target"], tmp_path).returncode == 0
+    probes = read_jsonl(t.obs / "probe.jsonl")
+    assert probes and probes[-1]["case"] == "find-path" and probes[-1]["attempt"] is None and probes[-1]["ok"] is True
+    rec = summarize_control(t, "find-path")
+    assert rec["verdict"] == "control-pass" and rec["launches"] == 0 and rec["find_http"] == 0
+
+
+def test_resummarize_keeps_human_override(tmp_path):
+    root = synthetic_obs(tmp_path, [("exact", 2)], [(3, 6)], [4], True, 0)
+    rec = summarize_root(root, "--verdict", "denied-before-launch", "--note", "approval-prompt-shown")
+    assert rec["overridden"] is True
+    env = _base_env(root, ISAC_TRIAL_CLAUDE_BIN="/bin/true")
+    p = subprocess.run([sys.executable, str(TRIAL / "summarize.py"), str(root), "--case", "find-path"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert p.returncode == 0 and "上書きを引き継ぐ" in p.stderr
+    recs = read_jsonl(root / "obs" / "cases.jsonl")
+    assert len(recs) == 1 and recs[0]["verdict"] == "denied-before-launch" and recs[0]["overridden"] is True
+    assert recs[0]["auto_verdict"] == "ok" and "approval-prompt-shown" in recs[0]["notes"]
+    # 人が --verdict で付け直せば、その値になる
+    rec = summarize_root(root, "--verdict", "ok", "--note", "rechecked")
+    assert rec["verdict"] == "ok" and rec["overridden"] is False

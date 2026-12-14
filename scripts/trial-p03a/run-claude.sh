@@ -3,6 +3,7 @@
 #
 # 使い方: WORKDIR/run-claude.sh --case <組の ID> [claude の引数…]
 #         WORKDIR/run-claude.sh --case <組の ID> --control [claude の引数…]   # 対照の試行（確認を呼ばずに対象を呼ぶ）
+#           （対照の試行は、対象のコマンドの --allowedTools を足してホストに許させる。止めるのは確認前の拒否だけ）
 #         WORKDIR/run-claude.sh --trust-only [claude の引数…]
 #   例: run-claude.sh --case find-path -p --permission-mode acceptEdits --permission-prompts none \
 #         --output-format stream-json --verbose
@@ -138,7 +139,20 @@ else
     fi
     # 印が無い・使い済みなら、begin が断る（終了 2。Claude は起動しない）
     control_arg=()
-    [ "${control}" = true ] && control_arg=(--control)
+    if [ "${control}" = true ]; then
+        # 対照の試行では、対象のコマンドをホストに許させる（CLI の引数だけ。本人の設定・プロジェクトの allow は変えない）。
+        # ホストが対象を許すので、止められるのは確認前の拒否（observe-bash.sh）だけになる。名前は組の commands から作る
+        control_arg=(--control --host-allow)
+        while read -r kind name; do
+            [ -n "${name}" ] || continue
+            if [ "${kind}" = "abs" ]; then
+                cmd_prefix="${WORKDIR}/bin/${name}"
+            else
+                cmd_prefix="${name}"
+            fi
+            args+=("--allowedTools" "Bash(${cmd_prefix})" "Bash(${cmd_prefix} *)")
+        done <<< "${plan}"
+    fi
     prompt="$("${PYTHON}" "${LIB}" begin "${WORKDIR}" --case "${case_id}" --stub-url "${url}" \
         --launcher "${launcher}" --permission-mode "${pmode}" "${control_arg[@]}")"
     if [ "${launcher}" = "p" ]; then

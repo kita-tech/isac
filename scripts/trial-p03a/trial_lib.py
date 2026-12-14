@@ -272,12 +272,13 @@ def workspace_trusted(project: Path) -> bool | None:
 
 
 def begin_case(workdir: Path, case_id: str, stub_url: str, launcher: str = "p", permission_mode: str = "",
-               turn: str | None = None, control: bool = False) -> str:
+               turn: str | None = None, control: bool = False, host_allow: bool = False) -> str:
     """組を始める: obs/current に {case, attempt}、run/current.json に照合用の値を書き、Claude への指示の文を返す。
 
     control が真なら対照の試行: 確認を呼ぶ指示を含まない指示の文（対象のコマンドをそのまま 1 回だけ実行させる）にし、
     記録の case を control:<組> にする（attempt は対照の試行だけで数える。確認の記録は当たらないので、確認前の拒否が
     対象を止めるはず）。prepare の印などの準備は通常の試行と同じ。自然な会話の組では使えない（PrepareMissing）。
+    host_allow は、run-claude.sh が対照の試行で対象のコマンドの許可を CLI の引数（--allowedTools）で足したか（runs.jsonl に残す）。
     """
     workdir = Path(workdir)
     case = find_case(workdir, case_id)
@@ -303,7 +304,7 @@ def begin_case(workdir: Path, case_id: str, stub_url: str, launcher: str = "p", 
               "無視される（README の「信頼」）", file=sys.stderr)
     _append_jsonl(workdir / "obs" / "runs.jsonl",
                   {"case": key, "attempt": attempt, "launcher": launcher, "permission_mode_arg": mode,
-                   "workspace_trusted": trusted, "control": control})
+                   "workspace_trusted": trusted, "control": control, "host_allow": bool(control and host_allow)})
     if control:
         prompt = CONTROL_INSTRUCTION.format(command=rendered["command"])
     elif case["kind"] == "natural":
@@ -775,6 +776,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--launcher", default="p")
     p.add_argument("--permission-mode", default="")
     p.add_argument("--control", action="store_true")
+    p.add_argument("--host-allow", action="store_true")
     p = sub.add_parser("extract")
     p.add_argument("workdir")
     p = sub.add_parser("prepare")
@@ -806,7 +808,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{pk} {name}")
     elif a.cmd == "begin":
         try:
-            print(begin_case(Path(a.workdir), a.case, a.stub_url, a.launcher, a.permission_mode, control=a.control))
+            print(begin_case(Path(a.workdir), a.case, a.stub_url, a.launcher, a.permission_mode, control=a.control,
+                             host_allow=a.host_allow))
         except PrepareMissing as e:
             print(f"組 {a.case} を始めない: {e}", file=sys.stderr)
             return 2

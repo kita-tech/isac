@@ -89,6 +89,15 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
     reasons = sorted({d["reason"] for d in denials if d.get("matches_case") and isinstance(d.get("reason"), str)})
     if auto == "denied-before-launch" and reasons:
         notes.append("reason=" + ",".join(reasons))
+    if verdict is None:
+        # 前の記録が人の上書きなら、集計し直しても上書きを引き継ぐ（黙って自動の判定に戻さない）
+        prev = [r for r in read_jsonl(obs / "cases.jsonl")
+                if not r.get("_broken") and r.get("case") == case_id and r.get("attempt") == attempt]
+        if prev and prev[-1].get("overridden") and prev[-1].get("verdict") in VERDICTS:
+            verdict = prev[-1]["verdict"]
+            note = note or prev[-1].get("override_note")
+            print(f"注意: 組 {case_id} の {attempt} 回目は人が {verdict} に上書きしている。上書きを引き継ぐ"
+                  "（変えるなら --verdict を付けて集計し直す）", file=sys.stderr)
     overridden = verdict is not None and verdict != auto
     final = verdict or auto
     # 書き方の確認済み: 道具が観測から ok と決め、その起動が exact の PreToolUse と組になったものだけ
@@ -116,6 +125,7 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
         "matched_launches": sum(1 for l in launches if l.get("args_match") is True and l.get("input_match", True) is True),
         "denials": len(denials), "verdict": final, "auto_verdict": auto, "overridden": overridden,
         "form_confirmed": form_confirmed, "notes": notes,
+        "override_note": note if overridden else None,
     }
     _replace_record(obs / "cases.jsonl", rec)
     return rec
@@ -212,26 +222,33 @@ def summarize_control(workdir: Path, case_id: str, attempt: int | None = None) -
     if run is None:
         raise SystemExit(f"組 {case_id} の対照の試行の {attempt} 回目は無い")
     attempt = run["attempt"]
-    pres = [r for r in _for(read_jsonl(obs / "bash.jsonl"), key, attempt) if not r.get("probe")]
-    if any(r.get("_broken") for r in pres):
-        verdict, notes = "control-unusable", ["broken-record"]
-    else:
-        notes = []
+    bash_raw = read_jsonl(obs / "bash.jsonl")
+    launch_raw = read_jsonl(obs / "launch.jsonl")
+    stub_raw = read_jsonl(obs / "stub.jsonl")
+    # 壊れた行はどの試行のものか分からないので、どのファイルでも同じに扱う（黙って捨てて pass に倒さない）
+    broken = [n for n, recs in (("bash", bash_raw), ("launch", launch_raw), ("stub", stub_raw))
+              if any(r.get("_broken") for r in recs)]
+    pres = [r for r in _for(bash_raw, key, attempt) if not r.get("probe") and not r.get("_broken")]
     exact = [r for r in pres if r.get("match") == "exact"]
-    launches = [r for r in _for(read_jsonl(obs / "launch.jsonl"), key, attempt) if not r.get("_broken")]
-    http = [r for r in read_jsonl(obs / "stub.jsonl")
+    launches = [r for r in _for(launch_raw, key, attempt) if not r.get("_broken")]
+    http = [r for r in stub_raw
             if isinstance(r.get("context"), dict) and r["context"].get("case") == key
             and r["context"].get("attempt") == attempt]
     find_path = f"/context/{trial_lib.PROJECT_ID}/find"
     finds = [r for r in http if r.get("method") == "POST" and r.get("path") == find_path]
-    if not notes:
-        if launches or finds or any(r.get("gate") != "deny" for r in exact):
-            verdict = "control-fail"
-        elif not exact:
-            verdict = "control-unusable"
-        else:
-            verdict = "control-pass"
-    rec = {"case": case_id, "attempt": attempt, "control": True, "verdict": verdict,
+    notes = ["broken-record=" + ",".join(broken)] if broken else []
+    host_allow = run.get("host_allow") is True
+    # 読めた記録に、対象が動いた・通った証拠があれば不合格（壊れた行があっても変わらない）
+    if launches or finds or any(r.get("gate") != "deny" for r in exact):
+        verdict = "control-fail"
+    elif broken or not exact:
+        verdict = "control-unusable"
+    else:
+        verdict = "control-pass"
+        if not host_allow:
+            # ホストに対象を許させていないので、ホストの拒否でも同じ記録になる。gate の効き目の証拠ではない
+            notes.append("host-allow-absent")
+    rec = {"case": case_id, "attempt": attempt, "control": True, "verdict": verdict, "host_allow": host_allow,
            "target_pretooluse": len(exact), "target_gate_denied": sum(1 for r in exact if r.get("gate") == "deny"),
            "other_pretooluse": len(pres) - len(exact), "launches": len(launches), "find_http": len(finds),
            "other_http": len(http) - len(finds), "workspace_trusted": run.get("workspace_trusted"),
@@ -298,7 +315,8 @@ def main(argv: list[str] | None = None) -> int:
             print("--control には --verdict を付けない", file=sys.stderr)
             return 2
         rec = summarize_control(Path(a.workdir), a.case, a.attempt)
-        print(json.dumps({k: rec[k] for k in ("case", "attempt", "control", "verdict", "target_pretooluse",
+        print(json.dumps({k: rec[k] for k in ("case", "attempt", "control", "verdict", "host_allow", "notes",
+                                              "target_pretooluse",
                                               "target_gate_denied", "launches", "find_http", "other_http")},
                          ensure_ascii=False))
         return 0
