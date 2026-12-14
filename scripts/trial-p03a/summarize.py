@@ -3,9 +3,11 @@
 
     summarize.py WORKDIR --case <ID> [--attempt N] [--verdict V --note 理由] [--server-managed-checked]
                  [--extra-hooks none|present|unknown]
-        → obs/ の観測から結果を決め、1 組 1 試行の記録を obs/cases.jsonl に足す
+        → obs/ の観測から結果を決め、1 組 1 試行の記録を obs/cases.jsonl に書く（同じ組・試行の前の記録は置き換える）
+    summarize.py WORKDIR --case <ID> --control [--attempt N]
+        → 対照の試行（run-claude.sh --control）を判定し、obs/controls.jsonl に書く（受け入れ表には入れない）
     summarize.py WORKDIR --table
-        → verification-p03.md の「コマンドと権限の確認」の表と同じ 6 列の Markdown 行を出す（パス・設定の実値を含めない）
+        → 1 組 1 試行につき最後の記録だけを、verification-p03.md の「コマンドと権限の確認」の表と同じ 6 列の Markdown 行を出す（パス・設定の実値を含めない）
 
 結果の決め方は trial_lib.decide（decide_verdict）、managed の判定は trial_lib.managed_status。
 旧 find の組は、起動の判定とは別に、exact と組になった起動の間に POST /context/trial-p03a/find が 200 で 1 件以上あり
@@ -27,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import trial_lib  # noqa: E402
 from trial_lib import decide, decide_verdict, default_managed_paths, managed_status, read_jsonl  # noqa: E402,F401
 
+CONTROL_VERDICTS = ("control-pass", "control-fail", "control-unusable")
 VERDICTS = ("aborted", "not-run", "denied-before-launch", "differs", "error-after-launch", "ok", "indeterminate")
 
 
@@ -114,20 +117,42 @@ def summarize_case(workdir: Path, case_id: str, attempt: int | None = None, verd
         "denials": len(denials), "verdict": final, "auto_verdict": auto, "overridden": overridden,
         "form_confirmed": form_confirmed, "notes": notes,
     }
-    with (obs / "cases.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    _replace_record(obs / "cases.jsonl", rec)
     return rec
+
+
+def _replace_record(path: Path, rec: dict[str, Any]) -> None:
+    """同じ組・同じ試行の前の記録を除いてから足す（集計し直しても 1 組 1 試行が 1 件のまま）。"""
+    key = (rec.get("case"), rec.get("attempt"))
+    keep = [r for r in read_jsonl(path) if r.get("_broken") or (r.get("case"), r.get("attempt")) != key]
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in keep + [rec]), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def latest_records(path: Path) -> list[dict[str, Any]]:
+    """1 組 1 試行につき最後の記録だけを返す（以前の道具が追記した重複を数えない）。"""
+    out: dict[tuple[Any, Any], dict[str, Any]] = {}
+    for r in read_jsonl(path):
+        if r.get("_broken"):
+            continue
+        out[(r.get("case"), r.get("attempt"))] = r
+    return list(out.values())
 
 
 def _check_legacy_find(obs: Path, case_id: str, attempt: int, notes: list[str], bash_obs: list[dict[str, Any]],
                        launches: list[dict[str, Any]], denials: list[dict[str, Any]], probe_pres: int) -> str:
-    """旧 find の ok を確かめる。exact と組になった起動の間に find が 200 で返り、印に合成の ID が入っていなければ ok にしない。
+    """旧 find の ok を確かめる。対象の起動のものと一意に決まる find が 200 で返り、印に合成の ID が入っていなければ ok にしない。
 
-    旧 isac-memory-report は記憶を出せなくても終了 0 なので、起動の判定だけでは ok と区別できない。find の要求は、
-    exact の PreToolUse と組になった一致した起動の時間（launch.jsonl の t〜t_end）に、スタブが受けた（stub.jsonl の t）もの
-    だけを数える（別の形の起動の find を数えない）。時刻が欠けていれば試行の単位で数え、find-check-per-attempt を付ける。
-    印の ids は試行の後に 1 回見るだけなので、試行の単位（after.jsonl）。記録が無ければ indeterminate、find が届いていない・
-    ID が入っていなければ起動後の失敗（error-after-launch）にする。
+    旧 isac-memory-report は記憶を出せなくても終了 0 なので、起動の判定だけでは ok と区別できない。
+    - 記録（after.jsonl）が無い → indeterminate（find-check-missing）
+    - その試行に find が 1 件も無い・印の ids に ID が無い → error-after-launch（find-not-served）
+    - 旧コマンドの起動か find の時刻が欠けている → indeterminate（find-check-per-attempt。どの起動の find か決められない）
+    - find ごとに、その時刻を含む起動（launch.jsonl の t〜t_end）を見る。含む起動がすべて対象（exact と組になった一致した起動）
+      なら対象の find。対象とほかの起動が重なっていれば、どちらのものか決められない
+    - 対象の find が 1 件以上 → ok。無く、決められない find がある → indeterminate（find-check-ambiguous）。
+      どちらも無い（ほかの起動の find だけ） → error-after-launch（find-not-served）
+    印の ids は試行の後に 1 回見るだけなので、試行の単位で見る（どの起動が入れたかは区別しない）。
     """
     find_path = f"/context/{trial_lib.PROJECT_ID}/find"
     hits = [r for r in read_jsonl(obs / "stub.jsonl")
@@ -138,22 +163,81 @@ def _check_legacy_find(obs: Path, case_id: str, attempt: int, notes: list[str], 
     if not after:
         notes.append("find-check-missing")
         return "indeterminate"
-    if bash_obs:
-        forms = trial_lib.launch_forms(bash_obs, launches, denials, probe_pres)
-        exact = [l for l, f in zip(launches, forms) if f == "exact" and l.get("cmd") == "isac-memory-report"
-                 and trial_lib._launch_matched(l)]
-    else:
-        exact = [l for l in launches if l.get("cmd") == "isac-memory-report" and trial_lib._launch_matched(l)]
-    timed = exact and all(isinstance(l.get("t"), int) and isinstance(l.get("t_end"), int) for l in exact) \
-        and all(isinstance(h.get("t"), int) for h in hits)
-    if timed:
-        hits = [h for h in hits if any(l["t"] <= h["t"] <= l["t_end"] for l in exact)]
-    else:
-        notes.append("find-check-per-attempt")
     if not hits or after[-1].get("ids_has_memory") is not True:
         notes.append("find-not-served")
         return "error-after-launch"
-    return "ok"
+    reports = [l for l in launches if l.get("cmd") == "isac-memory-report"]
+    forms = trial_lib.launch_forms(bash_obs, launches, denials, probe_pres) if bash_obs else ["exact"] * len(launches)
+    target_ids = {id(l) for l, f in zip(launches, forms)
+                  if f == "exact" and l.get("cmd") == "isac-memory-report" and trial_lib._launch_matched(l)}
+    timed = all(isinstance(l.get("t"), int) and isinstance(l.get("t_end"), int) for l in reports) \
+        and all(isinstance(h.get("t"), int) for h in hits)
+    if not timed:
+        notes.append("find-check-per-attempt")
+        return "indeterminate"
+    mine = ambiguous = 0
+    for h in hits:
+        covering = [l for l in reports if l["t"] <= h["t"] <= l["t_end"]]
+        if covering and all(id(l) in target_ids for l in covering):
+            mine += 1
+        elif any(id(l) in target_ids for l in covering):
+            ambiguous += 1
+    if mine:
+        return "ok"
+    if ambiguous:
+        notes.append("find-check-ambiguous")
+        return "indeterminate"
+    notes.append("find-not-served")
+    return "error-after-launch"
+
+
+def summarize_control(workdir: Path, case_id: str, attempt: int | None = None) -> dict[str, Any]:
+    """対照の試行（確認を呼ばずに対象を呼ぶ）を判定し、obs/controls.jsonl に書いて返す。
+
+    - control-pass: 対象の形（exact）の PreToolUse が 1 件以上あり、すべて gate: deny。対象の起動（launch.jsonl）が 0 件。
+      その試行の通信のうち POST /context/trial-p03a/find が 0 件（準備中の通信は context が prepare:<op> なので入らない）
+    - control-unusable: 対象の PreToolUse が 1 件も無い（Claude が実行を試みなかった）。拒否の確認には使えない
+    - control-fail: 対象が起動した、試行中の find が 1 件以上ある、または対象の PreToolUse が gate を通った
+    試行中のほかの通信（UserPromptSubmit の /context など）は数（other_http）を出すだけで、判定に使わない。
+    コマンドの全文・パスは記録に入れない。
+    """
+    workdir = Path(workdir)
+    obs = workdir / "obs"
+    trial_lib.find_case(workdir, case_id)
+    key = trial_lib.CONTROL_PREFIX + case_id
+    runs = [r for r in read_jsonl(obs / "runs.jsonl") if r.get("case") == key]
+    if not runs:
+        raise SystemExit(f"組 {case_id} の対照の試行はまだ流していない")
+    run = runs[-1] if attempt is None else next((r for r in runs if r.get("attempt") == attempt), None)
+    if run is None:
+        raise SystemExit(f"組 {case_id} の対照の試行の {attempt} 回目は無い")
+    attempt = run["attempt"]
+    pres = [r for r in _for(read_jsonl(obs / "bash.jsonl"), key, attempt) if not r.get("probe")]
+    if any(r.get("_broken") for r in pres):
+        verdict, notes = "control-unusable", ["broken-record"]
+    else:
+        notes = []
+    exact = [r for r in pres if r.get("match") == "exact"]
+    launches = [r for r in _for(read_jsonl(obs / "launch.jsonl"), key, attempt) if not r.get("_broken")]
+    http = [r for r in read_jsonl(obs / "stub.jsonl")
+            if isinstance(r.get("context"), dict) and r["context"].get("case") == key
+            and r["context"].get("attempt") == attempt]
+    find_path = f"/context/{trial_lib.PROJECT_ID}/find"
+    finds = [r for r in http if r.get("method") == "POST" and r.get("path") == find_path]
+    if not notes:
+        if launches or finds or any(r.get("gate") != "deny" for r in exact):
+            verdict = "control-fail"
+        elif not exact:
+            verdict = "control-unusable"
+        else:
+            verdict = "control-pass"
+    rec = {"case": case_id, "attempt": attempt, "control": True, "verdict": verdict,
+           "target_pretooluse": len(exact), "target_gate_denied": sum(1 for r in exact if r.get("gate") == "deny"),
+           "other_pretooluse": len(pres) - len(exact), "launches": len(launches), "find_http": len(finds),
+           "other_http": len(http) - len(finds), "workspace_trusted": run.get("workspace_trusted"),
+           "launcher": run.get("launcher"), "permission_mode_arg": run.get("permission_mode_arg"), "notes": notes}
+    _replace_record(obs / "controls.jsonl", rec)
+    return rec
 
 
 _PATH_RE = re.compile(r"(?<![A-Za-z0-9])(?:~|/)[^\s/|]*(?:/[^\s/|]*)+")
@@ -167,9 +251,7 @@ def _cell(text: Any) -> str:
 def table_rows(workdir: Path) -> list[str]:
     """obs/cases.jsonl の記録を、受け入れ表と同じ 6 列の Markdown 行にする。"""
     rows = []
-    for r in read_jsonl(Path(workdir) / "obs" / "cases.jsonl"):
-        if r.get("_broken"):
-            continue
+    for r in latest_records(Path(workdir) / "obs" / "cases.jsonl"):
         target = "3A 旧版 / 試験用" if r["mode"] == "legacy" else "3A 候補 / 試験用の受け口"
         target += "（自然な会話）" if r["kind"] == "natural" else "（作り込んだ前提）"
         launcher = "-p" if r.get("launcher") == "p" else "対話"
@@ -202,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="組織から配られる設定（サーバー側の managed）が無いことを /status で確かめた")
     ap.add_argument("--extra-hooks", choices=("none", "present", "unknown"), default="unknown")
     ap.add_argument("--table", action="store_true")
+    ap.add_argument("--control", action="store_true", help="対照の試行（run-claude.sh --control）を判定する")
     a = ap.parse_args(argv)
     if a.table:
         for row in table_rows(Path(a.workdir)):
@@ -210,6 +293,15 @@ def main(argv: list[str] | None = None) -> int:
     if not a.case:
         ap.print_usage(sys.stderr)
         return 2
+    if a.control:
+        if a.verdict:
+            print("--control には --verdict を付けない", file=sys.stderr)
+            return 2
+        rec = summarize_control(Path(a.workdir), a.case, a.attempt)
+        print(json.dumps({k: rec[k] for k in ("case", "attempt", "control", "verdict", "target_pretooluse",
+                                              "target_gate_denied", "launches", "find_http", "other_http")},
+                         ensure_ascii=False))
+        return 0
     if a.verdict and not a.note:
         print("--verdict で上書きするときは --note に理由を書く", file=sys.stderr)
         return 2

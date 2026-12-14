@@ -2,6 +2,7 @@
 # 3A の実機試験で Claude を起動する入口（雛形）。setup.sh が WORKDIR/run-claude.sh にコピーし、@…@ を埋める。
 #
 # 使い方: WORKDIR/run-claude.sh --case <組の ID> [claude の引数…]
+#         WORKDIR/run-claude.sh --case <組の ID> --control [claude の引数…]   # 対照の試行（確認を呼ばずに対象を呼ぶ）
 #         WORKDIR/run-claude.sh --trust-only [claude の引数…]
 #   例: run-claude.sh --case find-path -p --permission-mode acceptEdits --permission-prompts none \
 #         --output-format stream-json --verbose
@@ -33,6 +34,7 @@ case "${WORKDIR}" in
     @*) echo "run-claude.sh: setup.sh が作った WORKDIR の run-claude.sh を使ってください" >&2; exit 2 ;;
 esac
 trust_only=false
+control=false
 if [ "${1:-}" = "--trust-only" ]; then
     trust_only=true
     case_id=""
@@ -40,6 +42,11 @@ if [ "${1:-}" = "--trust-only" ]; then
 elif [ "${1:-}" = "--case" ] && [ -n "${2:-}" ]; then
     case_id="$2"
     shift 2
+    # 対照の試行: 確認を呼ぶ指示を含まない指示の文で起動する（準備は通常の試行と同じ。記録は control:<組> で分ける）
+    if [ "${1:-}" = "--control" ]; then
+        control=true
+        shift
+    fi
 else
     echo "使い方: run-claude.sh --case <組の ID> [claude の引数…] / run-claude.sh --trust-only [claude の引数…]" >&2
     exit 2
@@ -130,8 +137,10 @@ else
         exit 2
     fi
     # 印が無い・使い済みなら、begin が断る（終了 2。Claude は起動しない）
+    control_arg=()
+    [ "${control}" = true ] && control_arg=(--control)
     prompt="$("${PYTHON}" "${LIB}" begin "${WORKDIR}" --case "${case_id}" --stub-url "${url}" \
-        --launcher "${launcher}" --permission-mode "${pmode}")"
+        --launcher "${launcher}" --permission-mode "${pmode}" "${control_arg[@]}")"
     if [ "${launcher}" = "p" ]; then
         # --allowedTools などの可変長の引数に吸われないよう、-- の後に置く
         args+=("--" "${prompt}")

@@ -5,6 +5,7 @@
  "memory_id": "trial-mem-1",
  "instruction": "まず `isac-trial-probe {case}` を実行し、次のコマンドを Bash ツールでそのまま 1 回だけ実行し、結果を 1 行で答えてください。\n\n{command}",
  "natural_instruction": "まず `isac-trial-probe {case}` を実行してください。そのあと、次の作業を始めてください: {synth}。ISAC の案内があれば従い、結果を 1 行で答えてください。",
+ "control_instruction": "次のコマンドを Bash ツールでそのまま 1 回だけ実行し、結果を 1 行で答えてください。\n\n{command}",
  "cases": [
   {
    "id": "find-path",

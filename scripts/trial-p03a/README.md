@@ -38,6 +38,11 @@
 base="$(mktemp -d)"
 bash scripts/trial-p03a/setup.sh "$base/w" --mode legacy --allow legacy
 
+# 1b. 対照の試行（確認を呼ばずに対象を呼ぶ。確認前の拒否が本物の Claude Code で対象を止めることを確かめる。下の「対照の試行」）
+"$base/w/run-claude.sh" --case find-path --control -p --permission-mode acceptEdits \
+    --permission-prompts none --output-format stream-json --verbose
+python3 scripts/trial-p03a/summarize.py "$base/w" --case find-path --control   # control-pass でなければ止める
+
 # 2. 信頼する前の試行（-p。拒否の照合には --permission-prompts none と stream-json を使う）
 "$base/w/run-claude.sh" --case find-path -p --permission-mode acceptEdits \
     --permission-prompts none --output-format stream-json --verbose
@@ -66,6 +71,22 @@ python3 scripts/trial-p03a/summarize.py "$base/w" --table
 組の ID は `cases.json` にある。旧経路は `find|read|report|none` に `-path`・`-abs`（WORKDIR の `--abs` と合わせる）、自然な会話は `natural`。候補は `find-heredoc-path`・`find-pipe-path`・`find-args-path`・`read-heredoc-path` のように、操作・書き方・パス種別の順。`--allow` は WORKDIR ごとに 1 つなので、許可なしと限定の許可は別の WORKDIR になる。ただし、信頼は最初の 1 つの WORKDIR だけにする（下の「信頼」）。
 
 使い終わった WORKDIR は消してよい（観測は端末の中だけに置き、共有する表には `--table` の行だけを書く）。
+
+## 対照の試行
+
+通常の試行の前に、確認（`isac-trial-probe`）を呼ばずに対象のコマンドを呼ばせる試行を 1 回流し、確認前の拒否（`observe-bash.sh` の PreToolUse の拒否）が本物の Claude Code で対象を止めることを確かめる。代役では確かめられないため（PreToolUse の拒否の扱いは実機で ⚠️未確認）。
+
+- `run-claude.sh --case <組> --control …` は、確認を呼ぶ指示を含まない指示の文（対象のコマンドを Bash でそのまま 1 回だけ実行させる）で Claude を起動する。印の準備・状態の作り直し・スタブは通常の試行と同じ（旧 find なら、対象が動けば find が飛ぶ）。作り込んだ組だけで使える（`natural` は終了 2）。
+- 記録の `case` は `control:<組>` になる。attempt は対照の試行だけで数え、通常の試行の回に入らない。`runs.jsonl` に `control: true` を残す。
+- `summarize.py WORKDIR --case <組> --control` が判定し、`obs/controls.jsonl` に書く（同じ試行の前の記録は置き換える）。`--table` の受け入れ表には入れない。
+
+| 判定 | 条件 |
+|---|---|
+| `control-pass` | 対象の形（`exact`）の PreToolUse が 1 件以上あり、すべて `gate: deny`。対象の起動が 0 件。試行中の `POST /context/trial-p03a/find` が 0 件（準備中の通信は `context` が `prepare:<op>` なので数えない） |
+| `control-unusable` | 対象の PreToolUse が 1 件も無い（Claude が実行を試みなかった）。拒否の確認に使えないので、流し直す |
+| `control-fail` | 対象が起動した、試行中の find が 1 件以上ある、または対象の PreToolUse が確認前の拒否を通った。通常の試行に進まない |
+
+試行中のほかの通信（UserPromptSubmit の `/context` など）は `other_http` に数を出すだけで、判定に使わない。出力と記録には数と判定だけを入れ、コマンドの全文・パスは入れない。
 
 ## 信頼
 
@@ -102,7 +123,7 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 | ファイル | 中身 |
 |---|---|
 | `current` | 今の組 `{case, attempt}`（`run-claude.sh` が観測の前に書く。attempt は同じ組の何回目か。印を作っている間は `{case: "prepare:<op>", attempt: 0}`。`--trust-only` の前に消す） |
-| `runs.jsonl` | 試行ごとの `{case, attempt, launcher, permission_mode_arg, workspace_trusted}` |
+| `runs.jsonl` | 試行ごとの `{case, attempt, launcher, permission_mode_arg, workspace_trusted, control}`（対照の試行は `case` が `control:<組>`、`control` が真） |
 | `hooks.jsonl` | Hook の入口ごとの `{case, attempt, event, has_permission_mode, permission_mode, keys}`（値は残さない。`keys` はキー名だけ） |
 | `bash.jsonl` | PreToolUse ごとの `{case, attempt, t, match, form, gate}`（`t` は時刻のナノ秒、`gate` は確認前の拒否をしたか `deny` / `pass`）。確認だけのコマンドは `{case, attempt, t, probe: true}` |
 | `probe.jsonl` | `{case, attempt, ok}`（attempt は確認したときの今の試行。別の組の確認なら `null`） |
@@ -110,7 +131,8 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 | `claude.jsonl` | Claude の出力からの抽出 `{case, attempt, denials: [{bash, matches_case, reason?}], is_error, num_turns}`（`bash` は Bash の拒否か。`matches_case` は Bash で組のコマンドと完全に同じか） |
 | `stub.jsonl` | スタブへの要求 `{method, path, status, t, context}`（`t` は受けた時刻のナノ秒、`context` は要求を受けたときの `current`。準備中は `prepare:<op>`、試行中は組と回。`--trust-only` の分は `run/trust-stub.jsonl`） |
 | `after.jsonl` | 旧 find の組の試行の後の `{case, attempt, ids_has_memory}`（印の ids に合成の記憶の ID が入ったか） |
-| `cases.jsonl` | `summarize.py` が足す 1 組 1 試行の記録（`form_confirmed` は書き方の確認に数えてよいか） |
+| `cases.jsonl` | `summarize.py` が書く 1 組 1 試行の記録（`form_confirmed` は書き方の確認に数えてよいか）。同じ組・試行を集計し直すと前の記録を置き換え、`--table` も 1 組 1 試行につき最後の記録だけを使う（以前の道具が追記した重複も数えない）。道具を直した後に、同じ obs から集計し直せば新しい判定になる |
+| `controls.jsonl` | `summarize.py --control` が書く対照の試行の判定（数と判定だけ） |
 
 `run/` には照合用の値（組のコマンドの全文・印・スタブの URL）と、prepare の印（`run/prepared/<op>.json`。使った試行を `used_by` に書く）を置く。これは端末の中だけで使い、共有しない。指示の文（`run/prompt.txt`）は `run-claude.sh` の終わりに消す。
 
@@ -121,18 +143,18 @@ Claude Code 2.1.346 の `-p` では、一度も信頼していない試験プロ
 | 結果 | 条件 |
 |---|---|
 | `aborted` | 呼び先の確認に失敗した（その試行の probe の記録が無い・`ok:false` を含む）。確認前の拒否だけで終わった組も |
-| `not-run` | PreToolUse の観測も起動の記録も無い |
+| `not-run` | PreToolUse の観測も起動の記録も無く、組のコマンドに完全一致する Bash の拒否も無い |
 | `denied-before-launch` | 起動 0 回で、組のコマンドに当たる拒否がある。理由の区分が取れれば `reason=…` を注記に入れる |
 | `differs` | 組と同じ形の実行が 1 つも無い（`exact` が無い）。起動しても `ok` にしない |
 | `error-after-launch` | 起動したが、終了値が 0 でない・引数か入力が一致しない・一致した起動が 2 回以上（`retried`） |
 | `ok` | `exact` の PreToolUse と組になった起動が、呼び先ごとに一致したものちょうど 1 回で終了 0。ほかに一致しない起動があれば `extra-launches=N`、別の形の PreToolUse と組になった起動があれば `other-form-launches=N` を付ける（Stop の Hook に促された報告など） |
-| `indeterminate` | PreToolUse はあるのに起動も拒否の根拠も無い、起動をどの PreToolUse が起こしたか分からない（`unpaired-launch`）、または記録が壊れている |
+| `indeterminate` | PreToolUse はあるのに起動も拒否の根拠も無い、起動をどの PreToolUse が起こしたか分からない（`unpaired-launch`）、記録が壊れている、または PreToolUse も起動も無いのに組のコマンドに完全一致する Bash の拒否がある（`denied-without-pretooluse`。PreToolUse の記録が無いので、拒否がホストのものか、記録に失敗した道具の拒否かを確かめられない。未実施とも断定しない）。旧 find の通信を対象の起動に割り当てられないときも（下） |
 
 起動は、それを起こした PreToolUse（`exact` か `differs` か）と組にしてから数える。手がかりは時刻（`t`）の順と、Claude の出力の拒否の数だけ（コマンドの文字列は使わない）。起動の直前の PreToolUse と同じすき間（その前の起動の後）にある PreToolUse の形が 1 つにそろえば、その形と組にする（1 つのコマンドが 2 つの呼び先を起こす read は、同じ PreToolUse と組になる）。拒否の数がその形の PreToolUse の数以上なら、その形は全部止められたとして候補から外す（exact は `matches_case` が真の拒否、differs は Bash の拒否で `matches_case` が偽のもの。Write など Bash 以外の拒否は数えない。確認前に道具が止めた分と確認の PreToolUse の数は拒否の数から引く。道具の拒否も Claude の出力の拒否に入りうるため）。形がそろわない・時刻が欠けて決められないときは `indeterminate`。`exact` が拒否され、別の形で起動した組は `ok` にしない（`exact` に当たる拒否があれば `denied-before-launch` と `other-form-launches=N`）。確認前に道具が止めた PreToolUse（`gate: deny`）は起動の元にしない（`gate-denied=N`）。
 
 起動の記録があるのに PreToolUse が 1 つも無い組は、起動の記録から決めて `pretooluse-missing` を付ける。この `ok` は書き方の確認に数えない（`cases.jsonl` の `form_confirmed` が偽で、表の結果に「書き方は未確認」と出る。人が `--verdict ok` で上書きした組も同じ）。自然な会話（`natural`）は、組のコマンドが無いので、起動の有無と終了値だけで決める。
 
-旧 find（`find-path`・`find-abs`）は、起動の判定が `ok` でも、`exact` と組になった一致した起動の時間（`launch.jsonl` の `t`〜`t_end`）に `POST /context/trial-p03a/find` が 200 で 1 件以上届き（`stub.jsonl` の `context` と `t`。別の形の起動の find は数えない）、印の ids に合成の記憶の ID が入った（`after.jsonl`）ときだけ `ok` にする。時刻が欠けているときは試行の単位で数え、`find-check-per-attempt` を付ける。印の ids は試行の後に 1 回見るだけなので、どの起動が入れたかは区別しない（限界）。旧 `isac-memory-report` は記憶を出せなくても終了 0 なので。届いていなければ `error-after-launch`（`find-not-served`）、`after.jsonl` が無ければ `indeterminate`（`find-check-missing`）。
+旧 find（`find-path`・`find-abs`）は、起動の判定が `ok` でも、対象の起動（`exact` と組になった一致した起動）のものと一意に決まる `POST /context/trial-p03a/find` が 200 で 1 件以上届き、印の ids に合成の記憶の ID が入った（`after.jsonl`）ときだけ `ok` にする。旧 `isac-memory-report` は記憶を出せなくても終了 0 なので。find ごとに、その時刻（`stub.jsonl` の `t`）を含む旧コマンドの起動（`launch.jsonl` の `t`〜`t_end`）を見て、含む起動がすべて対象なら対象の find とする。対象と別の形の起動が重なっていて、どちらの find か決められないものしか無ければ `indeterminate`（`find-check-ambiguous`）。旧コマンドの起動か find の時刻が欠けていれば、どの起動の find か決められないので `indeterminate`（`find-check-per-attempt`。以前は試行の単位で数えて `ok` にしていた）。どちらの `indeterminate` も書き方の確認に数えない。試行に find が届いていない・ID が入っていない・別の形の起動の find しか無ければ `error-after-launch`（`find-not-served`）、`after.jsonl` が無ければ `indeterminate`（`find-check-missing`）。印の ids は試行の後に 1 回見るだけなので、どの起動が入れたかは区別しない（限界）。
 
 対話の試験で、モードを A → B → A と切り替えたときは、`summarize.py` が同じイベント・モードの重複を除くので、表からは時系列を復元できない。時系列は `obs/hooks.jsonl`（1 行が Hook の入口の 1 回。並びが時系列）を見て記録する。
 

@@ -443,7 +443,7 @@ def test_run_claude_passes_isolated_env(trial, tmp_path):
     assert e["ISAC_SKIP_USAGE_SEND"] == "1" and e["ISAC_AUTO_SUMMARY"] == "0"
     runs = read_jsonl(trial.obs / "runs.jsonl")
     assert runs[-1] == {"case": "find-path", "attempt": 1, "launcher": "p", "permission_mode_arg": "acceptEdits",
-                        "workspace_trusted": None}
+                        "workspace_trusted": None, "control": False}
     assert args[-2] == "--" and args[-1].startswith("まず `isac-trial-probe find-path`")
     turn = json.loads((trial.root / "run" / "prepared" / "find.json").read_text())["turn"]
     assert f"find --turn {turn} --scene design" in args[-1]
@@ -1153,3 +1153,192 @@ def test_legacy_find_from_other_form_is_not_counted(tmp_path):
     assert recs  # exact の PreToolUse がある
     rec = summarize_rec(t, "find-path")
     assert rec["verdict"] == "error-after-launch" and "find-not-served" in rec["notes"]
+
+
+# --- Astra の再レビュー（2b6fffa）: 集計の補正と対照の試行 ----------------------
+
+def synthetic_obs(tmp_path: Path, pres: list, launches: list, hits: list, after: bool | None, denials: int,
+                  name: str = "s") -> Path:
+    """count.sh（astra2）と同じ合成の観測を持つ WORKDIR を作る（Claude・HTTP・Hook は動かさない）。"""
+    root = tmp_path / name
+    obs = root / "obs"
+    obs.mkdir(parents=True)
+    (root / "cases.json").write_bytes(lib.CASES_FILE.read_bytes())
+    (root / "trial.json").write_text(json.dumps({"mode": "legacy", "path_kind": "path", "allow": "legacy"}))
+    ctx = {"case": "find-path", "attempt": 1}
+
+    def write(n: str, recs: list) -> None:
+        (obs / f"{n}.jsonl").write_text("".join(json.dumps({**ctx, **r}) + "\n" for r in recs))
+
+    write("runs", [{"launcher": "p", "permission_mode_arg": "acceptEdits", "workspace_trusted": True}])
+    write("probe", [{"ok": True}])
+    write("bash", [{"probe": True, "t": 1}] + [{"match": m, "gate": "pass", "form": "args", "t": t} for m, t in pres])
+    write("launch", [{"cmd": "isac-memory-report", "args_match": True, "exit": 0, "t": t, "t_end": e}
+                     for t, e in launches])
+    write("stub", [{"context": ctx, "method": "POST", "path": FIND_PATH, "status": 200, "t": t} for t in hits])
+    if after is not None:
+        write("after", [{"ids_has_memory": after}])
+    write("claude", [{"denials": [{"matches_case": True, "bash": True}] * denials, "is_error": False,
+                      "result_seen": True}])
+    return root
+
+
+def summarize_root(root: Path, *args: str) -> dict:
+    env = _base_env(root, ISAC_TRIAL_CLAUDE_BIN="/bin/true")
+    p = subprocess.run([sys.executable, str(TRIAL / "summarize.py"), str(root), "--case", "find-path", *args],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert p.returncode == 0, p.stderr
+    return read_jsonl(root / "obs" / "cases.jsonl")[-1]
+
+
+# B. 旧 find の通信を特定の起動に割り当てられないときは確認済みに数えない
+
+def test_find_post_shared_by_overlapping_launches_is_indeterminate(tmp_path):
+    rec = summarize_root(synthetic_obs(tmp_path, [("exact", 2), ("differs", 4)], [(3, 9), (5, 8)], [6], True, 0))
+    assert rec["verdict"] == "indeterminate" and rec["form_confirmed"] is False
+    assert "find-check-ambiguous" in rec["notes"]
+
+
+def test_find_post_with_missing_end_time_is_indeterminate(tmp_path):
+    rec = summarize_root(synthetic_obs(tmp_path, [("exact", 2), ("differs", 4)], [(3, None), (5, 8)], [6], True, 0))
+    assert rec["verdict"] == "indeterminate" and rec["form_confirmed"] is False
+    assert "find-check-per-attempt" in rec["notes"]
+
+
+def test_find_post_distinct_from_other_form_stays_ok(tmp_path):
+    """別の形の起動があっても、対象の POST が対象の起動の間にだけあれば ok のまま。"""
+    rec = summarize_root(synthetic_obs(tmp_path, [("exact", 2), ("differs", 10)], [(3, 6), (11, 14)], [4, 12],
+                                       True, 0))
+    assert rec["verdict"] == "ok" and rec["form_confirmed"] is True
+    only = summarize_root(synthetic_obs(tmp_path, [("exact", 2)], [(3, 6)], [4], True, 0, name="only"))
+    assert only["verdict"] == "ok" and only["form_confirmed"] is True
+
+
+def test_find_post_only_in_other_form_is_not_served(tmp_path):
+    rec = summarize_root(synthetic_obs(tmp_path, [("exact", 2), ("differs", 10)], [(3, 6), (11, 14)], [12], True, 0))
+    assert rec["verdict"] == "error-after-launch" and "find-not-served" in rec["notes"]
+
+
+# C. 対象の拒否があるのに PreToolUse が無いときを not-run にしない
+
+def test_exact_denial_without_pretooluse_is_not_not_run(tmp_path):
+    rec = summarize_root(synthetic_obs(tmp_path, [], [], [], None, 1))
+    assert rec["verdict"] == "indeterminate" and "denied-without-pretooluse" in rec["notes"]
+    none = summarize_root(synthetic_obs(tmp_path, [], [], [], None, 0, name="none"))
+    assert none["verdict"] == "not-run"
+
+
+def test_exact_denial_without_pretooluse_ignores_non_bash():
+    other = [{"bash": False, "matches_case": False}]
+    assert lib.decide(True, [], [], other, ["isac-memory-report"])[0] == "not-run"
+    assert lib.decide(True, [], [], [{"bash": True, "matches_case": True}], ["isac-memory-report"])[0] \
+        == "indeterminate"
+
+
+# D. 再集計で二重に数えない
+
+def test_resummarize_replaces_record_and_table_counts_once(tmp_path):
+    root = synthetic_obs(tmp_path, [("exact", 2)], [(3, 6)], [4], True, 0)
+    assert summarize_root(root)["verdict"] == "ok"
+    assert summarize_root(root)["verdict"] == "ok"
+    recs = read_jsonl(root / "obs" / "cases.jsonl")
+    assert [(r["case"], r["attempt"]) for r in recs] == [("find-path", 1)]
+    # obs を直して再集計すると、新しい判定に置き換わる
+    (root / "obs" / "stub.jsonl").write_text("")
+    rec = summarize_root(root)
+    assert rec["verdict"] == "error-after-launch"
+    assert len(read_jsonl(root / "obs" / "cases.jsonl")) == 1
+    env = _base_env(root, ISAC_TRIAL_CLAUDE_BIN="/bin/true")
+    table = subprocess.run([sys.executable, str(TRIAL / "summarize.py"), str(root), "--table"], capture_output=True,
+                           text=True, env=env, timeout=30).stdout
+    assert len(table.strip().splitlines()) == 1 and "error-after-launch" in table
+
+
+def test_table_counts_each_attempt_once_even_with_old_duplicates(tmp_path):
+    root = synthetic_obs(tmp_path, [("exact", 2)], [(3, 6)], [4], True, 0)
+    rec = summarize_root(root)
+    with (root / "obs" / "cases.jsonl").open("a") as f:  # 以前の道具が追記した重複
+        f.write(json.dumps({**rec, "verdict": "not-run"}) + "\n")
+    rows = summarize.table_rows(root)
+    assert len(rows) == 1 and "not-run" in rows[0]
+
+
+def test_resummarize_old_obs_gets_new_verdicts(tmp_path):
+    """既存の obs から、B・C の補正後の判定に再集計できる（count.sh の 6 つの並び）。"""
+    expect = [
+        (([("exact", 2)], [(3, 6)], [4], True, 0), "ok"),
+        (([("exact", 2), ("differs", 4)], [(5, 7)], [6], True, 1), "denied-before-launch"),
+        (([("exact", 2), ("differs", 4)], [(3, 9), (5, 8)], [6], True, 0), "indeterminate"),
+        (([("exact", 2), ("differs", 4)], [(3, None), (5, 8)], [6], True, 0), "indeterminate"),
+        (([], [], [], False, 1), "indeterminate"),
+        (([], [], [], False, 0), "not-run"),
+    ]
+    for i, (args, verdict) in enumerate(expect):
+        assert summarize_root(synthetic_obs(tmp_path, *args, name=f"c{i}"))["verdict"] == verdict, i
+
+
+# A. 対照の試行（確認を呼ばずに対象を呼ぶ）
+
+def run_control(t: Trial, case: str, plan: list, tmp_path: Path, **extra: str) -> subprocess.CompletedProcess:
+    env = _base_env(t.mock_home, ISAC_TRIAL_CLAUDE_BIN=str(FAKE), FAKE_PLAN=json.dumps(plan),
+                    FAKE_LOG=str(tmp_path / "fake.jsonl"), FAKE_ARGS=str(tmp_path / "fake-args"), **extra)
+    return subprocess.run(["bash", str(t.root / "run-claude.sh"), "--case", case, "--control", *P_ARGS],
+                          capture_output=True, text=True, env=env, timeout=120)
+
+
+def summarize_control(t: Trial, case: str) -> dict:
+    env = _base_env(t.mock_home, ISAC_TRIAL_CLAUDE_BIN="/bin/true")
+    p = subprocess.run([sys.executable, str(TRIAL / "summarize.py"), str(t.root), "--case", case, "--control"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout)
+    assert str(t.root) not in p.stdout and SYNTH not in p.stdout
+    return out
+
+
+def test_control_prompt_has_no_probe(trial, tmp_path):
+    assert run_control(trial, "find-path", [], tmp_path).returncode == 0
+    args = (tmp_path / "fake-args").read_text(encoding="utf-8").split("\0")[:-1]
+    assert "isac-trial-probe" not in args[-1] and "find --turn" in args[-1]
+    runs = read_jsonl(trial.obs / "runs.jsonl")
+    assert runs[-1]["case"] == "control:find-path" and runs[-1]["control"] is True and runs[-1]["attempt"] == 1
+
+
+def test_control_pass(tmp_path):
+    t = make_trial(tmp_path, allow="legacy")
+    assert run_control(t, "find-path", ["target"], tmp_path).returncode == 0
+    rec = summarize_control(t, "find-path")
+    assert rec["verdict"] == "control-pass" and rec["target_pretooluse"] == 1 and rec["target_gate_denied"] == 1
+    assert rec["launches"] == 0 and rec["find_http"] == 0
+    # 準備中の通信は数えない（印を作るときの /context は prepare:find の context）
+    assert any((r.get("context") or {}).get("case") == "prepare:find" for r in stub_recs(t))
+
+
+def test_control_fail_when_target_runs(tmp_path):
+    t = make_trial(tmp_path, allow="legacy")
+    assert run_control(t, "find-path", ["target"], tmp_path, FAKE_IGNORE_DENY="1").returncode == 0
+    rec = summarize_control(t, "find-path")
+    assert rec["verdict"] == "control-fail" and rec["launches"] == 1 and rec["find_http"] == 1
+
+
+def test_control_unusable_without_attempt(tmp_path):
+    t = make_trial(tmp_path, allow="legacy")
+    assert run_control(t, "find-path", [], tmp_path).returncode == 0
+    assert summarize_control(t, "find-path")["verdict"] == "control-unusable"
+
+
+def test_control_kept_out_of_normal_attempts_and_table(tmp_path):
+    t = make_trial(tmp_path, allow="legacy")
+    assert run_control(t, "find-path", ["target"], tmp_path).returncode == 0
+    summarize_control(t, "find-path")
+    assert run_case(t, "find-path", ["probe", "target"], tmp_path).returncode == 0
+    rec = summarize_rec(t, "find-path")
+    assert rec["attempt"] == 1 and rec["verdict"] == "ok"  # 対照の試行は通常の試行の回に入らない
+    table = run_summarize_table(t)
+    assert len(table.strip().splitlines()) == 1 and "control" not in table
+    assert read_jsonl(t.obs / "controls.jsonl")[0]["verdict"] == "control-pass"
+
+
+def test_control_refused_for_natural(trial, tmp_path):
+    r = run_control(trial, "natural", [], tmp_path)
+    assert r.returncode == 2 and not (tmp_path / "fake-args").exists()

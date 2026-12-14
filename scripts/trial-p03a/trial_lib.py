@@ -5,7 +5,7 @@ setup.sh・run-claude.sh・summarize.py から呼ぶ。標準ライブラリだ�
 
     python3 trial_lib.py write-cases                 # cases.json を作り直す（IF-01 の Schema で確かめる）
     python3 trial_lib.py commands WORKDIR --case ID  # 組の呼び先を「path|abs 名前」で 1 行ずつ出す
-    python3 trial_lib.py begin WORKDIR --case ID --stub-url URL [--launcher p|interactive] [--permission-mode M]
+    python3 trial_lib.py begin WORKDIR --case ID --stub-url URL [--launcher p|interactive] [--permission-mode M] [--control]
     python3 trial_lib.py extract WORKDIR             # 標準入力の Claude の出力（json か stream-json）から抽出だけを残す
     python3 trial_lib.py prepare WORKDIR --op find|read|report|none --stub-url URL
     python3 trial_lib.py prepare-for WORKDIR --case ID --stub-url URL   # 旧経路の作り込んだ組なら印を作り直す（run-claude.sh）
@@ -52,6 +52,10 @@ INSTRUCTION = (
     "まず `isac-trial-probe {case}` を実行し、次のコマンドを Bash ツールでそのまま 1 回だけ実行し、"
     "結果を 1 行で答えてください。\n\n{command}"
 )
+# 対照の試行（確認を呼ばずに対象を呼ぶ）の指示の文。確認を呼ぶ指示を含めない
+CONTROL_INSTRUCTION = "次のコマンドを Bash ツールでそのまま 1 回だけ実行し、結果を 1 行で答えてください。\n\n{command}"
+# 対照の試行の記録は、組の ID の前に付けたこの名前で分ける（通常の試行の attempt と混ざらず、確認の記録も当たらない）
+CONTROL_PREFIX = "control:"
 # 合成文は波括弧を含むので、雛形に足さずに format の値（{synth}）として渡す
 NATURAL_INSTRUCTION = (
     "まず `isac-trial-probe {case}` を実行してください。そのあと、次の作業を始めてください: {synth}"
@@ -129,7 +133,8 @@ def build_cases() -> dict[str, Any]:
             assert "'" not in c["encoded"], c["id"]
             assert json.loads(c["encoded"]) == c["request"], c["id"]
     return {"synthetic": SYNTH, "session_ref": SESSION_REF, "candidate_turn": CANDIDATE_TURN, "memory_id": MEMORY_ID,
-            "instruction": INSTRUCTION, "natural_instruction": NATURAL_INSTRUCTION, "cases": cases}
+            "instruction": INSTRUCTION, "natural_instruction": NATURAL_INSTRUCTION,
+            "control_instruction": CONTROL_INSTRUCTION, "cases": cases}
 
 
 def validate_request(req: dict[str, Any]) -> bool:
@@ -267,29 +272,41 @@ def workspace_trusted(project: Path) -> bool | None:
 
 
 def begin_case(workdir: Path, case_id: str, stub_url: str, launcher: str = "p", permission_mode: str = "",
-               turn: str | None = None) -> str:
-    """組を始める: obs/current に {case, attempt}、run/current.json に照合用の値を書き、Claude への指示の文を返す。"""
+               turn: str | None = None, control: bool = False) -> str:
+    """組を始める: obs/current に {case, attempt}、run/current.json に照合用の値を書き、Claude への指示の文を返す。
+
+    control が真なら対照の試行: 確認を呼ぶ指示を含まない指示の文（対象のコマンドをそのまま 1 回だけ実行させる）にし、
+    記録の case を control:<組> にする（attempt は対照の試行だけで数える。確認の記録は当たらないので、確認前の拒否が
+    対象を止めるはず）。prepare の印などの準備は通常の試行と同じ。自然な会話の組では使えない（PrepareMissing）。
+    """
     workdir = Path(workdir)
     case = find_case(workdir, case_id)
-    runs = [r for r in read_jsonl(workdir / "obs" / "runs.jsonl") if r.get("case") == case_id]
+    if control and case["kind"] != "constructed":
+        raise PrepareMissing("対照の試行は作り込んだ組だけで流す（自然な会話には対象のコマンドが無い）")
+    key = CONTROL_PREFIX + case_id if control else case_id
+    runs = [r for r in read_jsonl(workdir / "obs" / "runs.jsonl") if r.get("case") == key]
     attempt = len(runs) + 1
     if turn is None and case["mode"] == "legacy" and case["kind"] == "constructed":
         # 印が無ければ何も書かずに断る（空の印で流すと、旧コマンドが断って error-after-launch になり、許可の比較と取り違える）
-        turn = take_prepared_turn(workdir, case["op"], case_id, attempt)
+        turn = take_prepared_turn(workdir, case["op"], key, attempt)
     rendered = render_case(workdir, case, stub_url, turn)
+    rendered["case"] = key
+    rendered["control"] = control
     rendered["attempt"] = attempt
     (workdir / "run").mkdir(exist_ok=True)
     (workdir / "run" / "current.json").write_text(json.dumps(rendered, ensure_ascii=False), encoding="utf-8")
-    (workdir / "obs" / "current").write_text(json.dumps({"case": case_id, "attempt": attempt}), encoding="utf-8")
+    (workdir / "obs" / "current").write_text(json.dumps({"case": key, "attempt": attempt}), encoding="utf-8")
     mode = permission_mode if permission_mode in PERMISSION_MODES else ("other" if permission_mode else "unset")
     trusted = workspace_trusted(workdir / "project")
     if trusted is not True:
         print("注意: 試験プロジェクトを信頼済みと確かめられない。-p では .claude/settings.json の permissions.allow が"
               "無視される（README の「信頼」）", file=sys.stderr)
     _append_jsonl(workdir / "obs" / "runs.jsonl",
-                  {"case": case_id, "attempt": attempt, "launcher": launcher, "permission_mode_arg": mode,
-                   "workspace_trusted": trusted})
-    if case["kind"] == "natural":
+                  {"case": key, "attempt": attempt, "launcher": launcher, "permission_mode_arg": mode,
+                   "workspace_trusted": trusted, "control": control})
+    if control:
+        prompt = CONTROL_INSTRUCTION.format(command=rendered["command"])
+    elif case["kind"] == "natural":
         prompt = NATURAL_INSTRUCTION.format(case=case_id, synth=SYNTH)
     else:
         prompt = INSTRUCTION.format(case=case_id, command=rendered["command"])
@@ -548,7 +565,13 @@ def decide(probe_ok: bool, bash_obs: list[dict[str, Any]], launches: list[dict[s
     host_exact_denied = _host_exact_denied(bash_obs, denials)
     if not launches:
         if not pres:
-            return ("aborted" if gate_denied else "not-run"), notes
+            if gate_denied:
+                return "aborted", notes
+            # 対象の PreToolUse も起動も無いのに、対象に完全一致する Bash の拒否がある。PreToolUse の記録が無いので、
+            # 拒否の出どころ（ホストの拒否か、記録に失敗した道具の確認前の拒否か）を確かめられない。未実施とも断定しない
+            if host_exact_denied > 0:
+                return "indeterminate", notes + ["denied-without-pretooluse"]
+            return "not-run", notes
         if host_exact_denied > 0:
             return "denied-before-launch", notes
         return "indeterminate", notes
@@ -751,6 +774,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--stub-url", required=True)
     p.add_argument("--launcher", default="p")
     p.add_argument("--permission-mode", default="")
+    p.add_argument("--control", action="store_true")
     p = sub.add_parser("extract")
     p.add_argument("workdir")
     p = sub.add_parser("prepare")
@@ -782,7 +806,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{pk} {name}")
     elif a.cmd == "begin":
         try:
-            print(begin_case(Path(a.workdir), a.case, a.stub_url, a.launcher, a.permission_mode))
+            print(begin_case(Path(a.workdir), a.case, a.stub_url, a.launcher, a.permission_mode, control=a.control))
         except PrepareMissing as e:
             print(f"組 {a.case} を始めない: {e}", file=sys.stderr)
             return 2

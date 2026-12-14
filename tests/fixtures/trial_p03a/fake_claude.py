@@ -11,6 +11,7 @@ Claude Code の Bash ツールの順に似せて、手順ごとに PreToolUse（
   FAKE_SHADOW あれば、子（コマンドの実行）の PATH の先頭に足す（Claude の Bash の側で PATH が変わった場合）
   FAKE_LOG    手順ごとの {step, denied, rc} を 1 行ずつ足すファイル
   FAKE_ARGS   受けた引数を NUL 区切りで書くファイル
+  FAKE_IGNORE_DENY  1 なら拒否されても実行する（拒否が効かなかった場合を作る。対照の試行の不合格の試験）
 --version には 1 行を返す。最後に {"type":"result",...} を 1 行出す。
 """
 
@@ -76,7 +77,7 @@ def main() -> int:
             cmd = f"isac-trial-probe {case} && {command}"
         else:
             raise SystemExit(f"知らない手順: {step}")
-        if _pretooluse(cmd):
+        if _pretooluse(cmd) and os.environ.get("FAKE_IGNORE_DENY") != "1":
             _log({"step": step if isinstance(step, str) else "cmd", "denied": True, "rc": None})
             continue
         p = subprocess.run(["bash", "--noprofile", "--norc", "-c", cmd], env=env, capture_output=True, text=True,
