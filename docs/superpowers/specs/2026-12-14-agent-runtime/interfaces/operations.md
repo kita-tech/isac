@@ -33,12 +33,32 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 
 - 引数の欠落・重複・不正な参照形式は `INVALID_INPUT`。形式が正しくても経路・固定版・対応形式が使えなければ `CONFIG`。配布物の確認後、操作の提供可否、入力、セッション、印を検査する。必要な印の欠落・書式違反は `INVALID_INPUT`。
 - 接続先・鍵・プロジェクト・agent・本人の不一致は `DENIED`。照合済みセッション内で印が未発行・確定済み・免除済みなら `CONFLICT`。別の印や最新の印で補わない。排他の時間切れは `CONFLICT`、確定に必要な状態の書き込み失敗は `INTERNAL`。
-- **ターン付き find の成功時だけ** `data.report_required` を必須とする案。見出しを返した場合も、既出分だけが一致した場合も、候補の報告が必要なら true。候補がなく空報告を記録したときは false。再検索時は今回の件数にかかわらず更新後の印から決める。`truncated` は表示予算に収まらない新規分の有無。既出だけでは true にしない。単発の応答はそのまま。応答単体の Schema と [要求と組にした検査](../verification.md) を併用する。
+- **ターン付き find と none の成功時**は `data.report_required` を必須とする案。find では見出しを返した場合も、既出分だけが一致した場合も、候補の報告が必要なら true。候補がなく空報告を記録したときは false。再検索時は今回の件数にかかわらず更新後の印から決める。`truncated` は表示予算に収まらない新規分の有無。既出だけでは true にしない。単発の応答はそのまま。応答単体の Schema と [要求と組にした検査](../verification.md) を併用する。
 - 例として、全件が既出で利用した記憶がなければ、次の成功応答を受けて `{"v":1,"op":"report","input":{"turn":"abcd1234","use":[],"skip":[],"unread":"rest"}}` を渡せる。`none` で候補を消すことはできない。
 
 ```json
 {"v":1,"ok":true,"op":"find","data":{"scene":[],"extra":[],"truncated":false,"report_required":true}}
 ```
+
+#### 報告要否の読み方
+
+`report_required` は「この印に今から利用報告を提出する必要があるか」を返す。`none` の `recorded` は今回空報告を書いたかを表す。以前に提出した報告もあるため、この二つは単純な反転にならない。
+
+| 直前の状態 | none 成功時の recorded | none 成功時の report_required | find が時間切れになったときの error.report_required |
+|---|---|---|---|
+| 初回で候補なし | true | false | false（免除済み） |
+| 候補あり・報告前 | false | true | true |
+| 候補あり・報告済み | false | false | false（報告を維持） |
+
+- **検索失敗時**　照合済みのターン付き find が `UNAVAILABLE / RATE_LIMITED / FILTER_FAILED / INVALID_RESPONSE` で失敗した場合は、排他下で状態を読み直す。有効な報告や免除を確認できたら `error.report_required:false`、未報告の候補が残れば true を返す。初回失敗で免除を記録できなかったときは `INTERNAL` とし、要否を推測しない。
+- **項目がないとき**　単発、別操作の失敗、認証・照合失敗、入力不正、状態不明には付けない。省略を false と解釈しない。別の印に報告せず、前回までの有効な案内を優先する。終了値と `retryable` は従来どおり。同じ印が免除済みならその印で再試行しない。
+- 例として、前回の候補が未報告のまま再検索が時間切れになると、次の応答を返す。HTTP への再送を待たずに元の印へ report を提出できる。
+
+```json
+{"v":1,"ok":false,"error":{"code":"UNAVAILABLE","message":"検索が時間切れになりました","retryable":true,"report_required":true}}
+```
+
+[コマンドの比較](../verification-p03.md#コマンドと権限の確認) で試す引数形式は試験用の候補。公開 IF は引き続き標準入力の JSON とし、未確認の構文を案内しない。非常停止中のターン付き操作は `CONFIG`（終了 2、通信なし）とする。
 
 ## 接続と対象の解決
 
@@ -60,7 +80,7 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 | `read` | `GET /memory/{id}`。ターン付きだけ `?turn=xxxxxxxx` を付ける | [memory.ts](../../../../../memory-service/src/routes/memory.ts) は読み取りでアクセス数を増やす。サービスは存在しない記憶と読めない記憶をどちらも 404 で返すので、404 は `NOT_FOUND`。`DENIED` は下記のクライアント側のスコープ判定で外したとき（管理者キーなどでサービスが返した範囲外の記憶）に出す。ID 一致を確認し、`id,type,content,headline,revision,review_flag,deprecated` を返す。廃止・要確認は明示する |
 | `save` | `POST /store` に `type,content,headline,category,tags,scenes` と固定の `scope:"project", scope_id:解決したID, source:"agent:<agent>"` を送る。監査ログ用に `X-ISAC-Actor: agent:<agent>` も付ける（サービスの `actorOf` が `^[a-z0-9:_-]{1,64}$` だけを採る）。出自は [IF-03](summary.md) 参照 | [store.ts](../../../../../memory-service/src/routes/store.ts) の `id,created,revision,warnings` を返す。新規のみ。`key, supersedes, provisional, metadata` の呼び出し元からの指定は不可。`metadata` は Runtime が `{"isac_origin":{"v":1,"agent":"<agent>","method":"explicit"}}` だけを生成して送る（2026-12-14 確定。`source`・`X-ISAC-Actor` と併用）。`created:false` は契約違反として要調査 |
 | `report` | `turn,use,skip,unread` を端末の未確定ターンへ記録。操作時に HTTP 送信しない | `{turn,recorded:true}` を返す。確定後に [IF-02](events.md) が `POST /usage/report` へ変換する |
-| `none` | `{"v":1,"op":"none","input":{"turn":"abcd1234"}}`。この発言では記憶を引かないと明示する（旧 `isac-memory-report find --scene none` の置き換え）。端末の状態だけを変え、HTTP には送らない | まだ候補のない未確定の印なら空の報告を記録して `{turn,recorded:true}`。既出分を含め候補があれば状態を変えずに `{turn,recorded:false}`（報告がまだなら別に要る）。確定済みの印は `CONFLICT`。[IF-02](events.md) の遷移表を参照 |
+| `none` | `{"v":1,"op":"none","input":{"turn":"abcd1234"}}`。この発言では記憶を引かないと明示する（旧 `isac-memory-report find --scene none` の置き換え）。端末の状態だけを変え、HTTP には送らない | `{turn,recorded,report_required}` を返す。候補のない未確定の印にだけ空報告を記録する。既出分を含め候補があれば状態を変えない。確定済みの印は `CONFLICT`。[IF-02](events.md) の遷移表を参照 |
 
 `read` では他プロジェクトの本文をホストに返さない。project は `scope_id` 一致、team は現在の `/me.team_id` 一致（単発の read で `GET /me` を呼ぶのは team の記憶だけ）、global はサービスで読み取り可能なもの。単発は暫定を除外。ターン付きはサービスの `session_id` が照合済みの ID と一致する暫定だけを許す。欠落時も本文を返さない。想定外のスコープは拒否。直接 GET はクライアントで除外してもサービス側のアクセス数が増え得る。MCP での ID 制約は [Phase 4](../04-mcp.md) を参照。
 

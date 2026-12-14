@@ -43,15 +43,33 @@ for c in cases:
     else:
         assert output["error"]["code"] in exit_codes[c["exit"]], c["name"]
         assert output["error"]["retryable"] == (c["exit"] == 4), c["name"]
+        if "report_required" in output["error"]:
+            assert c["request"]["op"] == "find" and "turn" in c["request"]["input"], c["name"]
 by_name = {c["name"]: c["response"] for c in cases}
 for name, required in [("hit", True), ("seen", True), ("empty", False)]:
     data = by_name["turn-find-" + name]["data"]
     assert data["report_required"] is required and not data["truncated"], name
     assert bool(data["scene"] or data["extra"]) == (name == "hit"), name
+for name, recorded, pending in [
+    ("none-before-find", True, False), ("none-after-find", False, True), ("none-after-report", False, False)
+]:
+    data = by_name[name]["data"]
+    assert data["recorded"] is recorded and data["report_required"] is pending, name
+for name, pending in [("first", False), ("pending", True), ("reported", False)]:
+    err = by_name["turn-find-timeout-" + name]["error"]
+    assert err["code"] == "UNAVAILABLE" and err.get("report_required") is pending, name
 runs = load("examples/turns.json")
+expected_flags = {"empty-then-hit": [False, True], "retry-pending": [True, True],
+                  "retry-after-report": [True, False, False], "offline": [False],
+                  "none-after-find": [True, True]}
+assert expected_flags.keys() <= {r["name"] for r in runs}
 assert runs and len({r["name"] for r in runs}) == len(runs)
 for r in runs:
     assert r["steps"] and all(b in ("find", "report") for b in r["expect"]["blocks"]), r["name"]
+    if r["name"] in expected_flags:
+        flags = r["expect"]["reportRequired"]
+        assert len(flags) == sum(s.get("op") in ("find", "none") for s in r["steps"]), r["name"]
+        assert all(type(v) is bool for v in flags) and flags == expected_flags[r["name"]], r["name"]
     issued = set()
     for step in r["steps"]:
         if "turn" in step:
@@ -77,8 +95,9 @@ PY
 
 [ターン付きの操作の例](examples/operations-turn.json) は Phase 3 の追加分。[既存の契約テスト](../../../../packages/test/contract.test.ts) は operations.json の 20 件を単発で流し、report は一律 `UNSUPPORTED` として検査している。3B では既存の単発試験を残し、report の 3 例を有効なセッションでも実行する。
 
-- 追加例は `none-no-session` 以外、正しい `--session` を付け、印 `abcd1234` の未確定状態から開始。`*-closed` は確定済み。`none-after-find` は m1 を表示済み。`none-before-find` は候補なし。
+- 追加例は `none-no-session` 以外、正しい `--session` を付け、印 `abcd1234` の未確定状態から開始。`*-closed` は確定済み。`none-after-find` は m1 を表示済みで未報告、`none-after-report` はその後に use で報告済み。`none-before-find` は候補なし。
 - `turn-find-hit` と `turn-find-seen` の HTTP スタブは `find-one` と同じ応答。seen のみ既出集合に m1 がある。`turn-find-empty` は両配列が空のスタブ。成功時は表示する ID と `report_required` を両方照合する。
+- `turn-find-timeout-*` は初回（first）、m1 の提示後で未報告（pending）、m1 を use で報告済み（reported）の状態で、HTTP スタブを時間切れにする。
 - `turn-read-*-provisional` は `read-review` のサービス応答に `provisional:true` と `session_id`（own は s1、other は s2）を加える。入力で拒否する例と確定済みの例は HTTP 0 件。
 - 上のスクリプトは操作の Schema、要求と応答の対応、シナリオの名前・印の参照などを調べる。状態遷移と副作用を実際に再生するのは [Phase 3 の試験](verification-p03.md)。
 
@@ -89,6 +108,7 @@ PY
 - `event` は合成入力。`user_message` の turn は乱数の固定値を表し、後の省略時は最新の印を使う。`origin:notification` は作業中の背景通知で、印を発行しない。`turn_ended` は Stop、同じ発言での 2 回目以降は再入として扱う。
 - `op:find` は design を選択したときのスタブ結果。`scene` は design に一致、`extra` は場面外。`op:report` は IF-01 の報告入力に変換する。
 - `mask:"error"` はその発言のマスク失敗。`contextCalls` は発言による /context の累計、`latest` は最後に Stop が参照できる印、`mode` は選んだ注入方式。印の候補を渡しても、発行条件を満たさなければ保存しない。`lastFind` は最後の成功応答の data。
+- `expect.reportRequired` は find / none ごとの報告要否の順列。成功時は data、失敗時は error を読む。Stop の `turnCommands:false` はその時点で再判定した実行可否を表す。
 - `skipUsage` はその時点から送信禁止設定を切り替える。作成時から禁止の分は送信待ちに入れない。`expired` は期限で破棄した件数。
 - `op:none` は IF-01 の `none`（`{"v":1,"op":"none","input":{"turn":…}}`）に変換する。
 - `rollback:"legacy"` は、以後の新しいセッションを legacy にする切り戻し（v1 の状態と送信待ちはそのまま残る）。`drain:"legacy"` は、legacy の SessionStart が記録の版の v1 の送信処理を起動したことを表す（[Hook の移行設計](03-hook-typescript.md) §5）。`queue` は試験の終わりに残った v1 の送信待ちと未確定ターンの数。`status:"open"` は、まだ確定していない（24 時間を超えていないので drain が触らない）ことを表す。

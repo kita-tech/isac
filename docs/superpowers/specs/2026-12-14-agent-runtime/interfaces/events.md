@@ -6,7 +6,7 @@ Claude での処理の配置と、同じイベントに複数の登録がある�
 
 ## ホストの機能と入力
 
-Adapter の登録時に使える機能を宣言する。未確認の項目は false。ホストが実際に提供できる情報だけを渡し、利用者の発言で機能をオンにできないようにする。
+Adapter は登録時の機能とイベント時点の利用可否を合わせて、呼び出しごとに context へ渡す。未確認の項目は false。ホストが実際に提供できる情報だけを渡し、利用者の発言で機能をオンにできないようにする。
 
 ```ts
 type Capabilities = {
@@ -62,6 +62,10 @@ type Effect = {
 | ターン付き | 自動案内に加え turnEnd、印の受け渡し、実行確認済みの turnCommands | index で案内。blockCompletion が false なら不足時も止めない |
 | 追加機能 | toolEvents または transcript | 編集記録と要約を個別に許可。両方なくても記憶操作は可能 |
 
+Claude Adapter は [試行条件](../03-hook-typescript.md#ターン付きの案内を出す条件提案) と現在の権限モードを UserPromptSubmit と Stop の両方で照合し、`turnCommands` を再計算する。コマンドの書き方とモード名は Adapter が管理し、共通 Runtime は可否だけを受け取る。印には案内時の組を再照合するための識別子を紐付ける。別の確認済みモードに切り替わった場合も、元の印への block は行わない。
+
+[非常停止](../03-hook-typescript.md#固定済みの-v1-を非常停止する提案) はこの判定に先立つ。停止時は `handle` に渡さず、summary への切替・確定・送信も行わない。
+
 ### イベント変換の例
 
 Claude の UserPromptSubmit で通常の発言が届いた例。エージェント名は Adapter が、プロジェクト ID は設定解決処理が入れる。
@@ -99,10 +103,11 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 | `session_started` | startup / compact / clear では見出しの既出集合 `seen` と注入済み `injected` をリセット。resume は保持。未送信の確定報告は残す。要約は起動しない |
 | `user_message` | index の背景通知は latest に触れる前に終了する。人の発言で直前に報告があれば確定。未報告なら開いたまま latest だけ外す。空の発言・index の `isac status`・マスク失敗・到達不能時には新しい印を作らない。summary は `/context` を提示。index は新しい印と検索方法、関連する本人の todo を案内 |
 | `find` 成功 | `scene` → `extra` の順で重複を除く。既出の見出しは非表示だが一致情報には加える。未表示分は見出し行ごとに UTF-8 合計 24,000 バイトまで。あふれた ID は次回へ残す。候補がある印で検索が成功したら、追加 0 件でも旧報告を外して `report_required:true` を返す。通信失敗時も既に提示した ID の報告は残す |
-| `find` が空 | この印に候補がなければ空報告を記録し `report_required:false`。過去の検索で候補があれば上の成功規則に従う。IF-01 の `none` 操作（旧 `--scene none` 相当）は候補がある場合に報告も含めて状態を保ち、空報告を記録したかを `recorded` で返す。通信障害や検索語のマスク失敗は空と区別し、候補なしなら検査・送信を免除 |
+| `find` が空 | この印に候補がなければ空報告を記録し `report_required:false`。過去の検索で候補があれば上の成功規則に従う。IF-01 の `none` 操作（旧 `--scene none` 相当）は候補がある場合に報告も含めて状態を保ち、今回空報告を記録したかを `recorded`、報告がまだ必要かを `report_required` で返す |
+| `find` 失敗 | 通信障害やマスク失敗は空の成功と区別する。初回で候補も報告もなければ検査・送信を免除。以前の候補や有効な報告（空報告も含む）があれば維持し、[IF-01](operations.md#報告要否の読み方) の条件で残っている報告の要否を返す |
 | `report` | 検索後かつ未確定の印にのみ記録。確定前は再提出可。新しい発言が来ていても元の印で受ける |
 | `turn_ended`、報告あり | 一度停止済みなら forced、それ以外は reported。確定して latest がこの印なら外し、送信を予約 |
-| 同、報告なし | 対応ホストで未停止なら停止済みを永続化して一度だけ block。検索前は find、検索後は report を案内。再入または停止非対応なら missing で確定。確定済み・免除・印なしは何もしない |
+| 同、報告なし | 停止対応かつ `turnCommands:true` で未停止なら停止済みを永続化して一度だけ block。検索前は find、検索後は report を案内。再入、停止非対応、または `turnCommands:false` なら missing で確定し latest を外す。確定済み・免除・印なしは何もしない |
 | 前の発言が未確定のまま 24 時間超 | 次の送信処理でロック下に再確認。報告があれば通常の確定、なければ interrupted。後から届いた報告で確定状態を上書きしない |
 | `file_changed` | 自動要約が無効で、編集の適用が確認されたファイルだけ、既存の除外・マスクを通して work に記録 |
 | `turn_ended / context_compacting / session_ended` | Phase 3 は要約用の既存登録だけが起動を判断し、報告の `enqueue` に summary を含めない。Phase 5 で [IF-03](summary.md) の条件を使う。`stopHookActive` は要約の抑制に利用。報告で既に止めたかは印の状態から判断する |
@@ -122,6 +127,7 @@ Claude の UserPromptSubmit で通常の発言が届いた例。エージェン�
 | 成功した find の後 | 今回返す見出し | report_required | truncated |
 |---|---|---|---|
 | 初回で一致なし | なし | false | false |
+| 同じ印の 1 回目が空、再検索で候補あり | 新規の分 | true（空報告を外す） | 予算超過時のみ true |
 | 全件が既出 | なし | true | false |
 | 前の find に候補あり、今回は一致なし | なし | true | false |
 | 新規分の一部が予算を超える | 予算内の分 | true | true |

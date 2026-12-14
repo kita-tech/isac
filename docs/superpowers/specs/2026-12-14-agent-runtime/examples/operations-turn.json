@@ -16,7 +16,8 @@
       "op": "none",
       "data": {
         "turn": "abcd1234",
-        "recorded": true
+        "recorded": true,
+        "report_required": false
       }
     }
   },
@@ -37,7 +38,30 @@
       "op": "none",
       "data": {
         "turn": "abcd1234",
-        "recorded": false
+        "recorded": false,
+        "report_required": true
+      }
+    }
+  },
+  {
+    "name": "none-after-report",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "none",
+      "input": {
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 0,
+    "response": {
+      "v": 1,
+      "ok": true,
+      "op": "none",
+      "data": {
+        "turn": "abcd1234",
+        "recorded": false,
+        "report_required": false
       }
     }
   },
@@ -363,6 +387,84 @@
         "code": "UNSUPPORTED",
         "message": "save は単発で実行してください",
         "retryable": false
+      }
+    }
+  },
+  {
+    "name": "turn-find-timeout-first",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 4,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "UNAVAILABLE",
+        "message": "検索が時間切れになりました",
+        "retryable": true,
+        "report_required": false
+      }
+    }
+  },
+  {
+    "name": "turn-find-timeout-pending",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 4,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "UNAVAILABLE",
+        "message": "検索が時間切れになりました",
+        "retryable": true,
+        "report_required": true
+      }
+    }
+  },
+  {
+    "name": "turn-find-timeout-reported",
+    "schemaValid": true,
+    "request": {
+      "v": 1,
+      "op": "find",
+      "input": {
+        "scenes": [
+          "design"
+        ],
+        "query": "記憶の取得を共通化する",
+        "turn": "abcd1234"
+      }
+    },
+    "exit": 4,
+    "response": {
+      "v": 1,
+      "ok": false,
+      "error": {
+        "code": "UNAVAILABLE",
+        "message": "検索が時間切れになりました",
+        "retryable": true,
+        "report_required": false
       }
     }
   }

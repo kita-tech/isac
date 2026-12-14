@@ -32,6 +32,12 @@ Linux、Node 24.24.0、一時 HOME、専用の一時プロジェクト `demo`。
 | [on-auto-summary.sh](../../../../.claude/hooks/on-auto-summary.sh) の session-start は何もしない。[post-edit.sh](../../../../.claude/hooks/post-edit.sh) は自動要約が有効なら保存を省く | 登録数とワーカー起動数を分けて比較する。要約と編集記録の重複を避ける |
 | [利用報告の受理](../../../../memory-service/src/routes/usage.ts) は利用者・session_id・turn の組で重複を除く。結果には project_id がない | 送信待ちを別プロジェクトに付け替えない。同じ確定内容を再送し、各結果を session_id と turn で照合する |
 
+## 初回レビュー後の追加確認
+
+- `git ls-tree 1e811de .claude/hooks/` では、SessionStart、発言、編集、Stop、要約の入口がすべて `100755` の実ファイル。[settings.json](../../../../.claude/settings.json) からプロジェクト内のファイルを直接起動する。[リンク同期](../../../../bin/isac) では同名の実ファイルを置換しない。
+- 一時 HOME で [既存のスタブ](../../../../tests/test_hooks.sh) と [旧コマンド](../../../../bin/isac-memory-report) を組み合わせ、同じ印で「0 件 → 2 件」を実行した。最初に空報告ができ、2 件を取得すると取り消された。未報告での none と再検索失敗（HTTP 500）では報告を求める案内が出た。報告後に両方を繰り返すと提出済みの内容は変わらず、案内も出なかった。別の印の初回失敗では検査・送信を免除した。
+- [Phase 2 の実機記録](verification-p02.md) にある二つの許可待ちの原因は未確定。今回の確認では実 Claude を起動していない。権限モードの通知とコマンドの実行可否は [3A と 3F](verification-p03.md#コマンドと権限の確認) で記録する。
+
 ## 引き継いだ課題
 
 | 既存の todo | 扱い |
