@@ -1,8 +1,8 @@
 # ISAC の記憶を複数の AI で使うための開発目次
 
-2026-12-14 更新 · **Phase 1・2 は main に統合済み。Phase 3 は設計レビュー中。**
+2026-12-14 更新 · **Phase 1・2 は main に統合済み。Phase 3 は再レビューを終え、3A の計画作成へ。**
 
-[Phase 1 の記録](baseline-p01.md) と [Phase 2 の実機記録](verification-p02.md) を基に、#201 マージ後の `1e811de` で [実装と性能を再確認](baseline-p03.md) した。次に読むのは [Phase 3 の判断とレビュー項目](03-runtime.md)、[Hook 詳細設計](03-hook-typescript.md)、[受け入れ試験](verification-p03.md)。
+[Phase 1 の記録](baseline-p01.md) と [Phase 2 の実機記録](verification-p02.md) を基に、#201 マージ後の `1e811de` で [実装と性能を再確認](baseline-p03.md) した。次に読むのは [Phase 3 の判断と確認事項](03-runtime.md)、[Hook 詳細設計](03-hook-typescript.md)、[受け入れ試験](verification-p03.md)。
 
 最初の到達点は、Claude Code と Codex が同じプロジェクトで、お互いの残した知見を ID で読み直せること。既存の Claude 利用者は設定を変えずに開発を続けられる。ここでの Astra は Codex 上の対話相手を指し、実装上の識別子は `codex` に統一する。
 
@@ -13,9 +13,9 @@
 3. Superpowers の writing-plans で `docs/superpowers/plans/YYYY-MM-DD-agent-runtime-pNN.md` を作る。設計書の作業順を、変更ファイル・失敗するテスト・実装・確認コマンド単位に分ける。実装はフェーズ内で小さな PR に分けてよい。
 4. [検証と引き継ぎ](verification.md) に沿って結果を残す。未検証の機能を有効にしない。次のフェーズに進む前に、前提となる変更が作業ブランチにあることを確認する。
 
-Phase 3 のレビュー依頼文
+Phase 3A の計画作成依頼文
 
-> Phase 3 の再評価案を、現在の main、Phase 2 の実機記録、旧 Hook の挙動と照合してください。03-runtime.md §3 の更新点と、3A の試験用の受け口と 3F の実際の配布版で確かめる内容の違いを再レビューしてください。先に指摘と判断が必要な点を返してください。合意後、最初の実装計画を 3A の範囲で作成します。
+> Phase 3A の比較試験だけを対象に実装計画を作成してください。03-runtime.md と verification-p03.md を読み、旧 Hook の再生、実機での設定とコマンドの比較、結果の記録を分けてください。特に Claude 本体と ISAC の試験用 Hook の環境を分離する手順と、その確認を含めてください。3F の配布版の動作確認は後に残し、今回は製品コードを変更しないでください。
 
 ## フェーズ一覧
 

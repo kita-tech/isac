@@ -38,6 +38,11 @@ Linux、Node 24.24.0、一時 HOME、専用の一時プロジェクト `demo`。
 - 一時 HOME で [既存のスタブ](../../../../tests/test_hooks.sh) と [旧コマンド](../../../../bin/isac-memory-report) を組み合わせ、同じ印で「0 件 → 2 件」を実行した。最初に空報告ができ、2 件を取得すると取り消された。未報告での none と再検索失敗（HTTP 500）では報告を求める案内が出た。報告後に両方を繰り返すと提出済みの内容は変わらず、案内も出なかった。別の印の初回失敗では検査・送信を免除した。
 - [Phase 2 の実機記録](verification-p02.md) にある二つの許可待ちの原因は未確定。今回の確認では実 Claude を起動していない。権限モードの通知とコマンドの実行可否は [3A と 3F](verification-p03.md#コマンドと権限の確認) で記録する。
 
+## 再レビュー後の設定確認
+
+- 手元の Claude Code 2.1.346 で `claude --help` と `claude --setting-sources project,local --version` を確認。設定元の指定が可能。実セッションで読み込む設定や managed の影響は未確認。
+- [isac_context_mode](../../../../.claude/hooks/_memory_report.sh) を模擬の HOME だけで呼んだ。試験プロジェクトに Stop 登録を置き、本人役の設定と bin にだけ許可と旧コマンドを置くと index。空の `CLAUDE_CONFIG_DIR` で summary（許可なし）、プロジェクトに許可を追加すると index、空の HOME に切り替えると summary（コマンドなし）、試験用 bin を PATH に足すと index になった。Claude 本体への設定元指定だけでは旧 Hook 自身の読み取りを分離できない。
+
 ## 引き継いだ課題
 
 | 既存の todo | 扱い |
