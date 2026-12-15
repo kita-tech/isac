@@ -96,11 +96,12 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   // 1. 鍵の中で印と照合値を照らす（通信しない）。免除済みの印はここで CONFLICT（通信 0 回）。
   //    通信の後に同じ発行かを確かめるため、発行の識別（発行時刻・発言）を控える。
-  const { sessionId, issued } = await underLock(ctx, budget, "find", "before-request", () => {
+  //    表示用の世代も控え、通信中に clear・compact をまたいだ結果では seen を更新しない（IF-02）。
+  const { sessionId, issued, gen } = await underLock(ctx, budget, "find", "before-request", () => {
     const s = loadVerified(ctx);
     checkTurn(s, turn);
     const t = s.turns[turn];
-    return { sessionId: s.httpSessionId, issued: { createdAt: t.createdAt, utterance: t.utterance } };
+    return { sessionId: s.httpSessionId, issued: { createdAt: t.createdAt, utterance: t.utterance }, gen: s.displayGen };
   });
   // 2. 鍵を放したまま、マスクと検索
   let found: Found;
@@ -154,7 +155,8 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
       report_required: r.reportRequired,
     };
     const result: TurnResult = { response: { v: 1, ok: true, op: "find", data }, exit: 0 };
-    if (r.shown.length > 0) result.shown = { turn, ids: r.shown.map((h) => h.id), gen: r.gen };
+    // 世代は開始時の値。通信中に世代が進んでいれば commitShown は何もしない（新しい世代の seen に古い結果を足さない）
+    if (r.shown.length > 0) result.shown = { turn, ids: r.shown.map((h) => h.id), gen };
     return result;
   });
 }

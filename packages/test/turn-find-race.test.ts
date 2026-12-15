@@ -236,3 +236,30 @@ test("find-race-failure-after-replaced: 通信中に印が別の発行に替わ�
   assert.deepEqual([errOf(r).code, "report_required" in errOf(r)], ["CONFLICT", false]);
   assert.equal(w.state().turns[TURN].status, "open");
 });
+
+// ---- 表示用の世代（IF-02「通信中に後続の発言やリセットがあれば…表示用の集合を上書きしない」「表示時の世代が一致するときだけ反映」）----
+
+test("pending-find-reset: find の通信中に clear・compact が入ると、見出しは返すが shown は開始時の世代で、seen に足さない。resume だけなら足す", async () => {
+  for (const reason of ["clear", "compact", "resume"] as const) {
+    let w!: World;
+    let once = true;
+    w = await world(async () => {
+      if (once) { once = false; await w.send({ kind: "session_started", reason }); }
+      return hit();
+    });
+    const r = await w.find("q");
+    assert.deepEqual(dataOf(r).scene, [M1], reason);
+    assert.deepEqual(r.shown, { turn: TURN, ids: ["m1"], gen: 0 }, `${reason}: 開始時の世代`);
+    await commitShown(w.tctx, r.shown!);
+    const reset = reason !== "resume";
+    assert.equal(w.state().displayGen, reset ? 1 : 0, reason);
+    assert.deepEqual(w.state().seen, reset ? [] : ["m1"], reason);
+    if (reason === "compact") {
+      // compact の後に新しく始めた find の結果は、新しい世代で足す
+      const fresh = await w.find("again");
+      assert.deepEqual(fresh.shown, { turn: TURN, ids: ["m1"], gen: 1 });
+      await commitShown(w.tctx, fresh.shown!);
+      assert.deepEqual(w.state().seen, ["m1"]);
+    }
+  }
+});
