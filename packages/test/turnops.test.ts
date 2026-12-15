@@ -736,3 +736,59 @@ test("find-concurrent-failures: 新しい印で find 2 つが両方 503 → ど�
   assert.deepEqual([errOf(again).code, "report_required" in errOf(again)], ["CONFLICT", false]);
   assert.equal(env.calls.length, 2);
 });
+
+// ---- 8 日の有効期限（PR #207 再レビュー A1） ----
+
+/** 印の最後の更新から offset ms の時計にした環境。 */
+function envAtAge(kind: Kind, offset: number, handler?: Handler): { env: Env; last: number } {
+  const env = mkEnv({ state: stateOf(kind), handler });
+  const last = Date.parse(env.state()!.turns[TURN].updatedAt);
+  env.ctx.now = () => last + EXPIRE_MS + offset;
+  return { env, last };
+}
+
+test("eight-days-expiry: 最後の更新から 8 日以上の印（巡回の前）には、find・read・none・report が通信 0 回・状態を変えずに CONFLICT。8 日の 1 ms 前は受ける", async () => {
+  const ops: [string, unknown, Handler][] = [
+    ["find", FIND(), findOne],
+    ["read", READ, () => json(row())],
+    ["none", NONE, findOne],
+    ["report", REPORT(), findOne],
+  ];
+  for (const [name, req, handler] of ops) {
+    for (const offset of [-1, 0, 1]) {
+      const label = `${name} ${offset}`;
+      const { env, last } = envAtAge("shownM1", offset, handler);
+      const before = env.raw();
+      // 巡回と同じ境界（ちょうど 8 日で期限切れ）
+      assert.equal(sweep(env.state()!, last + EXPIRE_MS + offset).expired, offset < 0 ? 0 : 1, label);
+      const r = await executeTurn(env.ctx, req);
+      if (offset < 0) {
+        assert.equal(r.response.ok, true, `${label}: ${JSON.stringify(r.response)}`);
+        continue;
+      }
+      const e = errOf(r);
+      assert.deepEqual([e.code, "reason" in e, "report_required" in e, r.exit], ["CONFLICT", false, false, 5], label);
+      assert.equal(env.calls.length, 0, `${label}: 通信しない`);
+      assert.equal(env.raw(), before, `${label}: 状態を変えない（更新日時を延ばさない）`);
+      assert.equal(r.shown, undefined, label);
+      assert.ok(!JSON.stringify(r.response).includes("接続先"), `${label}: 本文・見出しを出さない`);
+    }
+  }
+});
+
+test("eight-days-late-report: 期限内の遅延報告と再提出は受け、提出ごとに最後の更新が進む", async () => {
+  const { env, last } = envAtAge("shownM1", -1);
+  env.put({ ...env.state()!, latest: null });
+  assert.deepEqual(dataOf(await executeTurn(env.ctx, REPORT())), { turn: TURN, recorded: true });
+  // 再提出（同じ時刻）
+  const again = { v: 1, op: "report", input: { turn: TURN, use: [], skip: ["m1"], unread: "rest" } };
+  assert.deepEqual(dataOf(await executeTurn(env.ctx, again)), { turn: TURN, recorded: true });
+  const t = env.state()!.turns[TURN];
+  assert.deepEqual(t.report?.skip, ["m1"]);
+  assert.equal(Date.parse(t.updatedAt), last + EXPIRE_MS - 1);
+  // 提出から 8 日の 1 ms 前も受け、ちょうどで断る
+  env.ctx.now = () => last + 2 * EXPIRE_MS - 2;
+  assert.equal((await executeTurn(env.ctx, REPORT())).response.ok, true);
+  env.ctx.now = () => last + 2 * EXPIRE_MS - 2 + EXPIRE_MS;
+  assert.equal(errOf(await executeTurn(env.ctx, REPORT())).code, "CONFLICT");
+});

@@ -37,6 +37,8 @@ type World = {
   answer(query: string, res: Response): void;
   waitCalls(n: number): Promise<void>;
   send(body: EventBody): ReturnType<typeof handle>;
+  /** 時計を now にしてイベントを送る。 */
+  sendAt(body: EventBody, now: number): ReturnType<typeof handle>;
   find(query: string, turn?: string): Promise<TurnResult>;
   state(): SessionState;
   put(s: SessionState): void;
@@ -73,6 +75,7 @@ async function world(onCall?: (query: string) => Promise<Response>): Promise<Wor
     answer(query, res) { const f = pending.get(query); assert.ok(f, `止めている検索 ${query}`); pending.delete(query); f(res); },
     async waitCalls(n) { while (calls.length < n) await tick(); },
     send: (body) => handle(hctx, ports, event("s1", body)),
+    sendAt: (body, now) => handle({ ...hctx, now: () => now }, ports, event("s1", body)),
     find: (query, turn = TURN) => executeTurn(tctx, { v: 1, op: "find", input: { turn, query, scenes: ["design"] } }),
     state: () => { const r = readSession(paths, ids.ref); assert.equal(r.kind, "ok"); return (r as { value: SessionState }).value; },
     put: (s) => writeSession(paths, ids.ref, s),
@@ -261,5 +264,47 @@ test("pending-find-reset: find の通信中に clear・compact が入ると、�
       await commitShown(w.tctx, fresh.shown!);
       assert.deepEqual(w.state().seen, ["m1"]);
     }
+  }
+});
+
+// ---- 8 日の有効期限（PR #207 再レビュー A1） ----
+
+test("expired-during-find: 期限の 1 ms 前に受理した find の通信中に期限を過ぎると、none も CONFLICT で更新日時を延ばさず、find の成功も当てない", async () => {
+  const w = await world();
+  const last = Date.parse(w.state().turns[TURN].updatedAt);
+  w.tctx.now = () => last + EXPIRE_MS - 1;
+  const pa = w.find("only");
+  await w.waitCalls(1);
+  w.tctx.now = () => last + EXPIRE_MS + 1;
+  const before = w.raw();
+  const n = await executeTurn(w.tctx, { v: 1, op: "none", input: { turn: TURN } });
+  assert.deepEqual([errOf(n).code, "report_required" in errOf(n)], ["CONFLICT", false]);
+  assert.equal(w.raw(), before, "none は状態を変えない");
+  w.answer("only", hit());
+  const r = await pa;
+  assert.deepEqual([errOf(r).code, "report_required" in errOf(r)], ["CONFLICT", false]);
+  assert.equal(r.shown, undefined);
+  assert.equal(w.raw(), before, "find も状態を変えない");
+  assert.deepEqual(w.state().turns[TURN].candidates, []);
+});
+
+test("stop-after-expiry: 巡回の前でも最後の更新から 8 日以上の印では、Stop は止めず、確定・送信予約もしない。破棄は巡回が行う", async () => {
+  // 検索前（止めれば find）、報告あり（確定すれば送信予約）
+  for (const withReport of [false, true]) {
+    const w = await world(async () => hit());
+    if (withReport) {
+      assert.equal((await w.find("q")).response.ok, true);
+      assert.equal((await executeTurn(w.tctx, { v: 1, op: "report", input: { turn: TURN, use: ["m1"], skip: [], unread: "rest" } })).response.ok, true);
+    }
+    const last = Date.parse(w.state().turns[TURN].updatedAt);
+    for (const offset of [0, 1]) {
+      const before = w.raw();
+      const r = await w.sendAt(stopBody(), last + EXPIRE_MS + offset);
+      assert.deepEqual(r, { enqueue: [] }, `report=${withReport} +${offset}`);
+      assert.equal(w.raw(), before, "状態を変えない");
+    }
+    // 1 ms 前なら通常どおり（検索前は find で止める、報告ありは確定して送信予約）
+    const r = await w.sendAt(stopBody(), last + EXPIRE_MS - 1);
+    assert.deepEqual(r, withReport ? { enqueue: ["usage"] } : { block: { turn: TURN, reason: "find" }, enqueue: [] });
   }
 });

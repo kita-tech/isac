@@ -628,3 +628,27 @@ test("pure-no-mutation", () => {
   commitShown(s, "aaaaaaaa", ["m1"], s.displayGen);
   assert.equal(JSON.stringify(s), snap);
 });
+
+test("expired-turn-stop-and-boundary: 巡回の前でも最後の更新から 8 日以上の印は、Stop で止めず・確定せず、区切りでも確定しない（latest だけ外す）。1 ms 前は通常どおり", () => {
+  const open = issued();
+  const reported = ok(applyReport(found(["m1"]).state, "aaaaaaaa", rep(["m1"]), T0 + 2)).state;
+  for (const [label, s] of [["検索前", open], ["報告あり", reported]] as const) {
+    const last = Date.parse(s.turns.aaaaaaaa.updatedAt);
+    for (const offset of [0, 1]) {
+      const at = last + EXPIRE_MS + offset;
+      const stop = onStop(s, STOP, at);
+      assert.equal(stop.state, s, `${label}: Stop は状態を変えない`);
+      assert.equal(stop.block, undefined, label);
+      for (const next of [beginHumanUtterance(s, at), startSession(s, "clear", at), startSession(s, "startup", at)]) {
+        assert.equal(next.latest, null, label);
+        assert.deepEqual(next.turns.aaaaaaaa, s.turns.aaaaaaaa, `${label}: 区切りで確定しない`);
+      }
+      // 破棄と件数は巡回
+      assert.equal(sweep(s, at).expired, 1, label);
+    }
+    const before = onStop(s, STOP, last + EXPIRE_MS - 1);
+    if (label === "検索前") assert.deepEqual(before.block, { turn: "aaaaaaaa", reason: "find" });
+    else assert.equal(before.state.turns.aaaaaaaa.status, "reported");
+    assert.equal(beginHumanUtterance(reported, Date.parse(reported.turns.aaaaaaaa.updatedAt) + EXPIRE_MS - 1).turns.aaaaaaaa.status, "reported");
+  }
+});

@@ -18,6 +18,16 @@ export { DELAY_MS, DISPLAY_BUDGET, EXPIRE_MS };
 const iso = (ms: number): string => new Date(ms).toISOString();
 const CLOSED_STATUS = new Set(["reported", "forced", "missing", "interrupted"]);
 
+/**
+ * 印が保管期間を過ぎたか（最後の更新から 8 日以上。ちょうど 8 日で期限切れ）。巡回の破棄と、
+ * find・read・report・none・Stop・区切りの受け付けが同じこの 1 つの規則を使う（PR #207 再レビュー A1）。
+ * 期限切れの印は巡回の前でも使えず、更新日時も延ばさない。実際の破棄と件数の記録は巡回だけが行う。
+ * 24 時間（DELAY_MS）は巡回で確定するための別の基準。
+ */
+export function turnExpired(t: TurnRecord, now: number): boolean {
+  return now - Date.parse(t.updatedAt) >= EXPIRE_MS;
+}
+
 /** 見出し 1 行の UTF-8 バイト数。連続する CR・LF は空白 1 つにし、要確認の印と末尾 LF を含める。 */
 export function headlineLineBytes(h: Hit): number {
   const head = h.headline.replace(/[\r\n]+/g, " ");
@@ -56,12 +66,13 @@ function finalize(s: SessionState, t: TurnRecord, now: number, kind: "report" | 
   return withTurn(s, next, { injected });
 }
 
-/** 最新の印に報告があれば確定し、latest を外す。報告が無ければ開いたまま latest だけ外す。 */
+/** 最新の印に報告があれば確定し、latest を外す。報告が無い・期限切れなら確定せず latest だけ外す。 */
 function detachLatest(s: SessionState, now: number): SessionState {
   if (s.latest === null) return s;
   const t = s.turns[s.latest];
   let r = s;
-  if (t && hasReport(t)) r = finalize(s, t, now, "report");
+  // 期限切れの印は確定・送信予約せず、破棄を巡回に任せる
+  if (t && !turnExpired(t, now) && hasReport(t)) r = finalize(s, t, now, "report");
   return { ...r, latest: null };
 }
 
@@ -268,7 +279,8 @@ export function onStop(
 ): { state: SessionState; block?: { turn: string; reason: "find" | "report" } } {
   if (!a.utteranceOk || s.latest === null || a.routeStopTurn !== s.latest) return { state: s };
   const t = s.turns[s.latest];
-  if (!t) return { state: s };
+  // 期限切れの印（巡回の前）では止めず、確定・送信予約もしない。破棄と件数の記録は巡回が行う
+  if (!t || turnExpired(t, now)) return { state: s };
   if (hasReport(t)) return { state: { ...finalize(s, t, now, "report"), latest: null } };
   // 失敗による免除は確定も block もしないが、最新の印からは外す。通信中だった find の成功で後から開き直っても、
   // 終わった発言の印を次の Stop の対象に戻さない（Astra 指摘 7・判断 1）
@@ -288,7 +300,7 @@ export function sweep(s: SessionState, now: number): { state: SessionState; inte
   let expired = 0;
   for (const t of Object.values(s.turns)) {
     const age = now - Date.parse(t.updatedAt);
-    if (age >= EXPIRE_MS) {
+    if (turnExpired(t, now)) {
       const { [t.turn]: _drop, ...rest } = st.turns;
       st = { ...st, turns: rest, latest: st.latest === t.turn ? null : st.latest };
       expired++;

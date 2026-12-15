@@ -8,9 +8,9 @@ import { toHit, toReadData, type RuntimeContext } from "../execute";
 import { LIMITS } from "../limits";
 import type { Hit, TurnRequest, V1Response } from "../types";
 import { LockTimeout, newLockBudget, withLocks, type LockBudget, type LockDiag, type LockOptions, type LockStage } from "./lock";
-import { EXPIRE_MS, type SessionBinding, type SessionState, type TurnRecord } from "./model";
+import type { SessionBinding, SessionState, TurnRecord } from "./model";
 import { StoreCrash, lockFile, readSession, writeSession, type StatePaths } from "./store";
-import { applyFind, applyFindFailure, applyNone, applyReport, commitShown as commitShownState } from "./transition";
+import { applyFind, applyFindFailure, applyNone, applyReport, commitShown as commitShownState, turnExpired } from "./transition";
 import { validateTurnRequest } from "./validate-turn";
 
 export type TurnContext = RuntimeContext & {
@@ -67,21 +67,25 @@ function loadVerified(ctx: TurnContext): SessionState {
 }
 
 /**
- * 印がこのセッションで使えることを確かめる。未発行・確定済み・免除済み（検索失敗による免除）は CONFLICT。
+ * 操作の開始時に、印がこのセッションで使えることを確かめる。未発行・確定済み・免除済み（検索失敗による免除）・
+ * 期限切れ（最後の更新から 8 日以上。巡回の前でも。巡回と同じ turnExpired）は CONFLICT。
  * 空報告での免除（emptyReport）は、後の検索で開き直せるので通す（IF-02 の表示予算の表）。
  */
-function checkTurn(s: SessionState, turn: string): void {
+function checkTurn(s: SessionState, turn: string, now: number): TurnRecord {
   const t = s.turns[turn];
   if (!t) throw conflict("この印は発行されていません");
   if (CLOSED_STATUS.has(t.status)) throw conflict("この印は確定済みです");
   if (t.status === "exempt" && !t.emptyReport) throw conflict("この印は免除済みです");
+  if (turnExpired(t, now)) throw conflict("この印は期限切れです");
+  return t;
 }
 
 type Issued = { createdAt: string; utterance: string };
+const issuanceOf = (t: TurnRecord): Issued => ({ createdAt: t.createdAt, utterance: t.utterance });
 
-/** 通信の前に控えた発行と同じ印で、期限（最後の更新から 8 日）を過ぎていないか。 */
+/** 通信の前に控えた発行と同じ印で、期限切れでないか（最新の印かどうかは問わない）。 */
 function sameIssuance(t: TurnRecord, issued: Issued, now: number): boolean {
-  return t.createdAt === issued.createdAt && t.utterance === issued.utterance && now - Date.parse(t.updatedAt) < EXPIRE_MS;
+  return t.createdAt === issued.createdAt && t.utterance === issued.utterance && !turnExpired(t, now);
 }
 
 function save(ctx: TurnContext, s: SessionState): void {
@@ -99,9 +103,8 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
   //    表示用の世代も控え、通信中に clear・compact をまたいだ結果では seen を更新しない（IF-02）。
   const { sessionId, issued, gen } = await underLock(ctx, budget, "find", "before-request", () => {
     const s = loadVerified(ctx);
-    checkTurn(s, turn);
-    const t = s.turns[turn];
-    return { sessionId: s.httpSessionId, issued: { createdAt: t.createdAt, utterance: t.utterance }, gen: s.displayGen };
+    const t = checkTurn(s, turn, ctx.now());
+    return { sessionId: s.httpSessionId, issued: issuanceOf(t), gen: s.displayGen };
   });
   // 2. 鍵を放したまま、マスクと検索
   let found: Found;
@@ -184,7 +187,7 @@ async function doRead(ctx: TurnContext, req: ReadReq): Promise<TurnResult> {
   const { id, turn } = req.input;
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   await underLock(ctx, budget, "read", "before-request", () => {
-    checkTurn(loadVerified(ctx), turn);
+    checkTurn(loadVerified(ctx), turn, ctx.now());
   });
   const row = await ctx.client.readTurn(id, turn);
   if (row.id !== id) throw new IsacError("INVALID_RESPONSE", "invalid response from memory service");
@@ -192,7 +195,7 @@ async function doRead(ctx: TurnContext, req: ReadReq): Promise<TurnResult> {
   const me = row.scope === "team" ? await ctx.me() : null;
   return underLock(ctx, budget, "read", "reacquire", (): TurnResult => {
     const s = loadVerified(ctx);
-    checkTurn(s, turn);
+    checkTurn(s, turn, ctx.now());
     if (!readableTurn(s, row, me)) {
       throw new IsacError("DENIED", row.provisional ? "このセッションの記憶ではありません" : "この操作は許可されていません");
     }
@@ -213,8 +216,9 @@ async function doReport(ctx: TurnContext, req: Extract<TurnRequest, { op: "repor
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   return underLock(ctx, budget, "report", "write", (): TurnResult => {
     const s = loadVerified(ctx);
-    checkTurn(s, turn);
-    const r = applyReport(s, turn, { use, skip, unread }, ctx.now());
+    const now = ctx.now();
+    checkTurn(s, turn, now);
+    const r = applyReport(s, turn, { use, skip, unread }, now);
     if ("error" in r) throw REPORT_ERRORS[r.error]();
     save(ctx, r.state);
     return { response: { v: 1, ok: true, op: "report", data: { turn, recorded: true } }, exit: 0 };
@@ -226,8 +230,9 @@ async function doNone(ctx: TurnContext, req: Extract<TurnRequest, { op: "none" }
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   return underLock(ctx, budget, "none", "write", (): TurnResult => {
     const s = loadVerified(ctx);
-    checkTurn(s, turn);
-    const r = applyNone(s, turn, ctx.now());
+    const now = ctx.now();
+    checkTurn(s, turn, now);
+    const r = applyNone(s, turn, now);
     if ("error" in r) throw conflict("この印は確定済みです");
     if (r.state !== s) save(ctx, r.state);
     return { response: { v: 1, ok: true, op: "none", data: { turn, recorded: r.recorded, report_required: r.reportRequired } }, exit: 0 };
