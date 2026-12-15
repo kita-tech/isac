@@ -338,10 +338,13 @@ test("stop-once", () => {
   const fin = onStop(late, STOP, T0 + 4);
   assert.equal(fin.state.turns.aaaaaaaa.status, "forced");
   assert.equal(fin.state.latest, null);
-  // 失敗による免除は何もしない（空報告は下の empty-report-finalize で reported に確定する）
+  // 失敗による免除は確定も block もせず、latest から外すだけ（空報告は下の empty-report-finalize で reported に確定する）。
+  // 通信中だった find の成功で後から開き直っても、次の Stop の対象に戻さないため（Astra 指摘 7）
   const ex = applyFindFailure(issued(), "aaaaaaaa", T0 + 1).state;
   assert.equal(ex.turns.aaaaaaaa.status, "exempt");
-  assert.equal(onStop(ex, STOP, T0 + 3).state, ex);
+  const exStop = onStop(ex, STOP, T0 + 3);
+  assert.equal(exStop.block, undefined);
+  assert.deepEqual(exStop.state, { ...ex, latest: null });
   // skipUsage の確定は send:skip
   const sk = onStop(found(["m1"], "aaaaaaaa", issued("aaaaaaaa", true)).state, { ...STOP, canBlock: false }, T0 + 2);
   assert.equal(sk.state.turns.aaaaaaaa.send, "skip");
@@ -372,7 +375,7 @@ test("empty-report-finalize: 空報告（空の find・none）の印は報告あ
     assert.deepEqual([sw.state.turns.aaaaaaaa.status, sw.interrupted], ["reported", 0], name);
   }
   // 失敗による免除は、Stop・区切り・巡回のどれでも確定しない
-  assert.equal(onStop(failed, STOP, T0 + 2).state, failed);
+  assert.deepEqual(onStop(failed, STOP, T0 + 2).state, { ...failed, latest: null });
   assert.equal(beginHumanUtterance(failed, T0 + 2).turns.aaaaaaaa.status, "exempt");
   assert.equal(sweep({ ...failed, latest: null }, T0 + 1 + DELAY_MS + 1).state.turns.aaaaaaaa.status, "exempt");
   // 空報告の後に候補が見つかれば空報告を外し、報告が要る（Stop は report で止める）

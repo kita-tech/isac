@@ -260,7 +260,7 @@ export function commitShown(s: SessionState, turn: string, ids: string[], gen: n
   return { ...s, seen: [...s.seen, ...add] };
 }
 
-/** Stop。経路の最終の印と latest が一致するときだけ、確定または一度だけの block を行う。 */
+/** Stop。経路の最終の印と latest が一致するときだけ、確定または一度だけの block を行う。失敗による免除の印は latest から外すだけ。 */
 export function onStop(
   s: SessionState,
   a: { canBlock: boolean; turnCommands: boolean; utteranceOk: boolean; routeStopTurn: string | null },
@@ -270,6 +270,9 @@ export function onStop(
   const t = s.turns[s.latest];
   if (!t) return { state: s };
   if (hasReport(t)) return { state: { ...finalize(s, t, now, "report"), latest: null } };
+  // 失敗による免除は確定も block もしないが、最新の印からは外す。通信中だった find の成功で後から開き直っても、
+  // 終わった発言の印を次の Stop の対象に戻さない（Astra 指摘 7・判断 1）
+  if (t.status === "exempt") return { state: { ...s, latest: null } };
   if (t.status !== "open") return { state: s };
   if (a.canBlock && a.turnCommands && !t.blocked) {
     const blocked: TurnRecord = { ...t, blocked: true };

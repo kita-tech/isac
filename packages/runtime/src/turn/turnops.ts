@@ -8,7 +8,7 @@ import { toHit, toReadData, type RuntimeContext } from "../execute";
 import { LIMITS } from "../limits";
 import type { Hit, TurnRequest, V1Response } from "../types";
 import { LockTimeout, newLockBudget, withLocks, type LockBudget, type LockDiag, type LockOptions, type LockStage } from "./lock";
-import type { SessionBinding, SessionState } from "./model";
+import { EXPIRE_MS, type SessionBinding, type SessionState, type TurnRecord } from "./model";
 import { StoreCrash, lockFile, readSession, writeSession, type StatePaths } from "./store";
 import { applyFind, applyFindFailure, applyNone, applyReport, commitShown as commitShownState } from "./transition";
 import { validateTurnRequest } from "./validate-turn";
@@ -77,6 +77,13 @@ function checkTurn(s: SessionState, turn: string): void {
   if (t.status === "exempt" && !t.emptyReport) throw conflict("この印は免除済みです");
 }
 
+type Issued = { createdAt: string; utterance: string };
+
+/** 通信の前に控えた発行と同じ印で、期限（最後の更新から 8 日）を過ぎていないか。 */
+function sameIssuance(t: TurnRecord, issued: Issued, now: number): boolean {
+  return t.createdAt === issued.createdAt && t.utterance === issued.utterance && now - Date.parse(t.updatedAt) < EXPIRE_MS;
+}
+
 function save(ctx: TurnContext, s: SessionState): void {
   writeSession(ctx.paths, ctx.sessionRef, s);
 }
@@ -87,11 +94,13 @@ type Found = { ok: true; scene: Hit[]; extra: Hit[] } | { ok: false; error: Isac
 async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
   const { turn, scenes, extra } = req.input;
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
-  // 1. 鍵の中で印と照合値を照らす（通信しない）
-  const sessionId = await underLock(ctx, budget, "find", "before-request", () => {
+  // 1. 鍵の中で印と照合値を照らす（通信しない）。免除済みの印はここで CONFLICT（通信 0 回）。
+  //    通信の後に同じ発行かを確かめるため、発行の識別（発行時刻・発言）を控える。
+  const { sessionId, issued } = await underLock(ctx, budget, "find", "before-request", () => {
     const s = loadVerified(ctx);
     checkTurn(s, turn);
-    return s.httpSessionId;
+    const t = s.turns[turn];
+    return { sessionId: s.httpSessionId, issued: { createdAt: t.createdAt, utterance: t.utterance } };
   });
   // 2. 鍵を放したまま、マスクと検索
   let found: Found;
@@ -117,6 +126,9 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
   return underLock(ctx, budget, "find", "reacquire", (): TurnResult => {
     const s = loadVerified(ctx);
     const now = ctx.now();
+    // 通信の前に照らした印と同じ発行でなければ（消えた・期限切れ・同じ 8 桁で作り直された）、成功も失敗も当てない
+    if (!s.turns[turn]) throw conflict("この印は発行されていません");
+    if (!sameIssuance(s.turns[turn], issued, now)) throw conflict("この印は確定済みです");
     if (!found.ok) {
       // 失敗は免除済みでも CONFLICT にせず、読み直した状態から要否を決める（IF-01「検索失敗時」。
       // 並行した失敗の片方が先に免除を保存していれば report_required:false）
@@ -126,7 +138,10 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
       if (r.state !== s) save(ctx, r.state);
       throw new FindFailed(found.error.code, found.error.message, r.reportRequired);
     }
-    checkTurn(s, turn);
+    // 入口を通った後に、並行した find の失敗だけで免除になった印は、同じ発行で未確定なら成功で置き換え、
+    // 候補を残して report_required:true を返す（IF-02「通信失敗時も既に提示した ID の報告は残す」・判断 1）。
+    // 確定済みだけを断る。免除の後に新しく始めた操作は入口の checkTurn で断っている。
+    if (CLOSED_STATUS.has(s.turns[turn].status)) throw conflict("この印は確定済みです");
     const r = applyFind(s, turn, { scene: found.scene, extra: found.extra }, scenes, now);
     if (r.state === s) throw conflict("この印は確定済みです");
     save(ctx, r.state);
