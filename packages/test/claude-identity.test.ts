@@ -1,0 +1,507 @@
+// 本人の変化・鍵と所属の変更を、本物の Hook（runHook）とターン付き CLI（runTurnCli）の通しで確かめる（Phase 3C Task 12）。
+// 印・セッション・経路・本人のキャッシュは一時ディレクトリの本物のファイルと鍵で作り、Memory Service は偽の fetch（fixtures/memory-stub.ts）。
+// 本物のサービスには接続せず、子プロセスも起動しない（状態表示は HookIo.runStatus の差し替え口で数える）。
+import { installSqliteWarningFilter } from "../runtime/src/turn/lock";
+installSqliteWarningFilter();
+const { DatabaseSync } = await import("node:sqlite");
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { nodeOriginFs } from "../adapters/claude/src/config";
+import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook";
+import { identityStore, type IdentityStore } from "../adapters/claude/src/identity";
+import type { ClaudeHookName } from "../adapters/claude/src/input";
+import { lockSupportFile } from "../adapters/claude/src/probe";
+import type { StatusResult } from "../adapters/claude/src/status";
+import type { TrialRecord } from "../adapters/claude/src/trial";
+import { runTurnCli, type TurnCliResult } from "../cli/src/turn";
+import { keyFingerprint, routeIndex, sessionRef } from "../runtime/src/turn/ids";
+import type { RouteState, SessionState } from "../runtime/src/turn/model";
+import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
+import type { V1Response } from "../runtime/src/types";
+import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
+import { checkResponse } from "./schema-check";
+
+const T0 = Date.parse("2026-12-15T00:00:00Z");
+const URL_ = "http://stub.test";
+const KEY_A = "k-a-SYNTH";
+const KEY_B = "k-b-SYNTH";
+/** 鍵の交換の後の鍵（A と同じ本人・所属） */
+const KEY_C = "k-c-SYNTH";
+const SID = "sess-1";
+const AGENT = "claude-code";
+const RIDX = routeIndex(AGENT, SID);
+const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
+const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
+const M1 = { id: "m1", headline: "接続先は端末の設定から決める", review_flag: null, scenes: ["design"] };
+const FIND_PATH = "/context/demo/find";
+const U1 = "user:u1";
+const U2 = "user:u2";
+
+const dirs: string[] = [];
+test.after(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+/** 同じプロセスの別の接続で鍵を持つ。 */
+function hold(file: string): { release(): void } {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout=0");
+  db.exec("BEGIN IMMEDIATE");
+  return { release() { db.exec("ROLLBACK"); db.close(); } };
+}
+
+type CliRun = TurnCliResult & { res: V1Response; http: string[] };
+type World = {
+  dir: string; origin: string; paths: StatePaths; env: NodeJS.ProcessEnv;
+  keys: Record<string, StubUser>;
+  stub: ReturnType<typeof memoryStub>;
+  on: ((req: StubRequest) => StubAction | undefined) | null;
+  t: number;
+  /** Hook の random8 が順に返す印 */
+  ids: string[];
+  /** 鍵を替える（Hook と CLI の両方が使う環境変数） */
+  key(k: string): void;
+  hook(name: ClaudeHookName, input: unknown, over?: Partial<HookIo>): Promise<string>;
+  /** 標準入力に req を渡して runTurnCli を呼ぶ（--json --session <ref> --agent claude-code）。key を渡せばその鍵の環境で呼ぶ */
+  cli(req: unknown, o: { ref: string; key?: string }): Promise<CliRun>;
+};
+
+function world(mode: "index" | "summary" = "index"): World {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "isac-identity-")));
+  dirs.push(dir);
+  const home = join(dir, "home");
+  const gd = join(dir, "global");
+  const origin = join(dir, "proj");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(origin, { recursive: true });
+  writeFileSync(join(origin, ".isac.yaml"), "project_id: demo\n");
+  const paths = statePaths(gd);
+  mkdirSync(paths.locks, { recursive: true, mode: 0o700 });
+  const st = statSync(paths.locks);
+  writeFileSync(lockSupportFile(paths), JSON.stringify({ realpath: realpathSync(paths.locks), dev: st.dev, ok: true, at: new Date(T0).toISOString() }));
+  const env: NodeJS.ProcessEnv = {
+    HOME: home, ISAC_GLOBAL_DIR: gd, CLAUDE_PROJECT_DIR: origin, ISAC_CONTEXT_MODE: mode, ISAC_V1_TURN_CLI: "1",
+    MEMORY_SERVICE_URL: URL_, ISAC_MEMORY_API_KEY: KEY_A, PATH: process.env.PATH,
+  };
+  const keys: Record<string, StubUser> = {
+    [KEY_A]: { userId: "u1", teamId: "t1", shared: false },
+    [KEY_B]: { userId: "u2", teamId: "t1", shared: false },
+    [KEY_C]: { userId: "u1", teamId: "t1", shared: false },
+  };
+  let n = 0;
+  const w: World = {
+    dir, origin, paths, env, keys, on: null, t: T0, ids: [],
+    stub: memoryStub({
+      keys, on: (req) => w.on?.(req),
+      layers: { project_recent: [{ id: "m1", content: "BODY-m1", headline: "H-m1" }] },
+    }),
+    key(k) { w.env.ISAC_MEMORY_API_KEY = k; },
+    async hook(name, input, over = {}) {
+      const io: HookIo = {
+        stdin: JSON.stringify(input), env: w.env, fs: nodeConfigFs, originFs: nodeOriginFs,
+        now: () => w.t, clock: Date.now, fetch: w.stub.fetch, mask: async (s) => s,
+        random8: () => w.ids.shift() ?? (0xa0000000 + ++n).toString(16),
+        trial: () => TRIAL, stopRegistered: () => true, entryPresent: () => true,
+        style: "heredoc", entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
+        probe: async () => ({ ok: true }), spawnBackground: () => {}, diag: () => {},
+        ...over,
+      };
+      const r = await runHook(name, io);
+      assert.equal(r.exitCode, 0);
+      return r.stdout;
+    },
+    async cli(req, o) {
+      const before = w.stub.requests.length;
+      const env = o.key === undefined ? w.env : { ...w.env, ISAC_MEMORY_API_KEY: o.key };
+      const r = await runTurnCli(["--json", "--session", o.ref, "--agent", AGENT], {
+        stdin: Readable.from([Buffer.from(JSON.stringify(req), "utf8")]), env, cwd: w.origin,
+        mask: async (s) => s, fetch: w.stub.fetch, now: () => w.t,
+      });
+      const http = w.stub.requests.slice(before).map((q) => `${q.method} ${q.path}`);
+      const res = JSON.parse(r.stdout) as V1Response;
+      assert.deepEqual(checkResponse(res), [], "response.schema.json の形");
+      return { ...r, res, http };
+    },
+  };
+  return w;
+}
+
+const ups = (prompt: string) => ({ session_id: SID, prompt, permission_mode: "acceptEdits" });
+const stopIn = () => ({ session_id: SID, stop_hook_active: false, permission_mode: "acceptEdits" });
+const ssIn = (source: string) => ({ session_id: SID, source });
+const FIND = (turn: string) => ({ v: 1, op: "find", input: { scenes: ["design"], query: "記憶の取得を共通化する", turn } });
+const READ = (turn: string) => ({ v: 1, op: "read", input: { id: "m1", turn } });
+const REPORT = (turn: string, use: string[] = ["m1"]) => ({ v: 1, op: "report", input: { turn, use, skip: [], unread: "rest" } });
+
+const refOf = (principal: string) => sessionRef({ url: URL_, principal, projectId: "demo", agent: AGENT, sessionId: SID });
+const REF_A = refOf(U1);
+const REF_B = refOf(U2);
+function readJsonFile<T>(f: string): T | null {
+  try { return JSON.parse(readFileSync(f, "utf8")) as T; } catch { return null; }
+}
+const routeOf = (w: World) => readJsonFile<RouteState>(join(w.paths.routes, `${RIDX}.json`));
+const sessionOf = (w: World, principal = U1) => readJsonFile<SessionState>(join(w.paths.sessions, `${refOf(principal)}.json`));
+const turnOf = (out: string): string | null => TURN_RE.exec(out)?.[1] ?? null;
+const fp = (w: World, key: string) => keyFingerprint(fingerprintSalt(w.paths), key);
+function storeOf(w: World, key = KEY_A): IdentityStore {
+  return identityStore(w.paths, { baseUrl: URL_, keyFingerprint: fp(w, key), projectId: "demo" });
+}
+const errOf = (r: CliRun) => {
+  assert.equal(r.res.ok, false, JSON.stringify(r.res));
+  return (r.res as Extract<V1Response, { ok: false }>).error;
+};
+const dataOf = (r: CliRun): any => {
+  assert.equal(r.res.ok, true, JSON.stringify(r.res));
+  return (r.res as any).data;
+};
+/** find の応答を m1 にする（ほかの要求は既定の応答）。 */
+const findM1 = (q: StubRequest): StubAction | undefined => (q.path === FIND_PATH ? json({ scene: [M1], extra: [] }) : undefined);
+
+/** 人の発言で印を 1 つ発行する（random8 が turn を返す）。 */
+async function issue(w: World, turn: string, prompt = "作業"): Promise<string> {
+  w.ids.push(turn);
+  const out = await w.hook("UserPromptSubmit", ups(prompt));
+  assert.equal(turnOf(out), turn, `印が出る: ${out}`);
+  return out;
+}
+/** 今の鍵の CLI で turn の find（m1）を流して表示を確定する。 */
+async function showM1(w: World, ref: string, turn: string): Promise<void> {
+  const saved = w.on;
+  w.on = findM1;
+  const r = await w.cli(FIND(turn), { ref });
+  assert.deepEqual(dataOf(r).scene, [M1]);
+  await r.afterWrite!();
+  w.on = saved;
+}
+/** A（鍵 A → u1）が m1 を見せて報告する。 */
+async function aShowsAndReports(w: World, turn = "aaaa0001"): Promise<void> {
+  await issue(w, turn, "A の発言");
+  await showM1(w, REF_A, turn);
+  assert.deepEqual(dataOf(await w.cli(REPORT(turn), { ref: REF_A })), { turn, recorded: true });
+  assert.deepEqual(sessionOf(w)!.seen, ["m1"], "試験の前提（A の seen に m1）");
+}
+/** 鍵 A に戻して人の発言 → 印 → CLI の find が m1 を返し seen_count 0。 */
+async function aFindsM1Again(w: World, turn: string, label: string): Promise<void> {
+  w.key(KEY_A);
+  await issue(w, turn, "A の次の発言");
+  w.on = findM1;
+  const r = await w.cli(FIND(turn), { ref: REF_A });
+  w.on = null;
+  assert.deepEqual(dataOf(r), { scene: [M1], extra: [], truncated: false, seen_count: 0, report_required: true }, label);
+}
+
+// ---- レビュー A・引き継ぎ 1 ----
+
+test("clear-by-b-resets-a: A が m1 を見せて報告（A は clear しない）→ 鍵 B の clear → 鍵 A の人の発言 → find が m1 を返し seen_count 0", async () => {
+  const w = world();
+  await aShowsAndReports(w);
+  w.key(KEY_B);
+  const n = w.stub.requests.length;
+  assert.equal(await w.hook("SessionStart", ssIn("clear")), "");
+  assert.equal(w.stub.requests.length, n, "B の clear は HTTP 0 回");
+  // Adapter に固有の点: B の本人はキャッシュに無いので B の参照のセッションは作らず、経路にだけ会話全体のリセットが残る
+  assert.equal(sessionOf(w, U2), null);
+  const route = routeOf(w)!;
+  assert.equal(typeof route.resetAll, "string");
+  assert.equal(route.sessionRef, REF_A, "経路は A の参照に結ばれたまま");
+  await aFindsM1Again(w, "aaaa0002", "B の clear");
+  const s = sessionOf(w)!;
+  assert.equal(s.displayGen, 1, "A の表示の世代は 1 回進む");
+  assert.equal(s.resetApplied, route.resetAll);
+  assert.equal(s.turns.aaaa0001.status, "reported", "前の報告は reported のまま");
+});
+
+test("identity-switch-back-to-a: A の clear の 2 段目が時間切れの後、B のなし・人の発言・startup・clear → 鍵 A に戻した find が m1 を返し seen_count 0", async () => {
+  for (const variant of ["none", "human", "startup", "clear"] as const) {
+    const w = world();
+    await aShowsAndReports(w);
+    // A の clear の 2 段目を、A のセッションの鍵を別の接続で持って時間切れにする
+    const h = hold(lockFile(w.paths, "session", REF_A));
+    try {
+      assert.equal(await w.hook("SessionStart", ssIn("clear")), "", variant);
+    } finally { h.release(); }
+    assert.equal(sessionOf(w)!.displayGen, 0, `${variant}: 試験の前提（A の 2 段目は当たっていない）`);
+    assert.equal(typeof routeOf(w)!.resetAll, "string", `${variant}: 経路にリセットが残る`);
+    w.key(KEY_B);
+    if (variant === "human") {
+      const out = await issue(w, "bbbb0001", "B の発言");
+      // B の新しい状態（B の参照のセッション）で案内と印
+      const sB = sessionOf(w, U2)!;
+      assert.ok(sB.turns.bbbb0001, `${variant}: B のセッションに印`);
+      assert.equal(sB.binding.principal, U2);
+      assert.equal(routeOf(w)!.sessionRef, REF_B, `${variant}: 経路は B の参照に付け替わる`);
+      assert.ok(out.includes("isac"), `${variant}: 案内がある`);
+    } else if (variant !== "none") {
+      assert.equal(await w.hook("SessionStart", ssIn(variant)), "", variant);
+    }
+    await aFindsM1Again(w, "aaaa0002", variant);
+    const s = sessionOf(w)!;
+    assert.equal(s.displayGen, 1, `${variant}: A の表示の世代は 1 回だけ進む`);
+    assert.equal(s.turns.aaaa0001.status, "reported", `${variant}: 前の報告は reported のまま`);
+  }
+});
+
+test("identity-switch-old-turn: A が未報告の印を出す → B が発行 → 鍵 A に戻して /context が 503 の発言 → Stop は出力なし", async () => {
+  const w = world();
+  await issue(w, "aaaa0001", "A の発言");
+  w.key(KEY_B);
+  await issue(w, "bbbb0001", "B の発言");
+  w.key(KEY_A);
+  w.on = (q) => (q.method === "POST" && q.path === "/context/demo" ? json({ detail: "unavailable" }, 503) : undefined);
+  const n = w.stub.requests.length;
+  assert.equal(await w.hook("UserPromptSubmit", ups("A の次の発言")), "", "503 は案内なし");
+  assert.deepEqual(w.stub.log().slice(n), ["POST /context/demo"], "A のキャッシュは新しいので /me は呼ばない");
+  w.on = null;
+  assert.equal(await w.hook("Stop", stopIn()), "", "A の古い印でも B の印でも止めない");
+  assert.equal(routeOf(w)!.stopTurn, null);
+  assert.equal(sessionOf(w)!.turns.aaaa0001.status, "open");
+});
+
+test("identity-switch-cli-denied: A の参照に鍵 B のターン付き CLI → DENIED（終了 3）、HTTP 0 回", async () => {
+  const w = world();
+  await issue(w, "aaaa0001", "A の発言");
+  w.key(KEY_B);
+  await issue(w, "bbbb0001", "B の発言");
+  for (const req of [FIND("aaaa0001"), READ("aaaa0001"), REPORT("aaaa0001", []), { v: 1, op: "none", input: { turn: "aaaa0001" } }]) {
+    const r = await w.cli(req, { ref: REF_A, key: KEY_B });
+    assert.equal(errOf(r).code, "DENIED", JSON.stringify(req));
+    assert.equal(r.exitCode, 3);
+    assert.deepEqual(r.http, [], `${(req as { op: string }).op}: HTTP 0 回`);
+  }
+  // 対照: 鍵 A なら同じ印を使える
+  const ok = await w.cli({ v: 1, op: "none", input: { turn: "aaaa0001" } }, { ref: REF_A, key: KEY_A });
+  assert.equal(ok.res.ok, true, JSON.stringify(ok.res));
+});
+
+test("identity-same-key-other-principal: 同じ鍵で /me が u1 → u2 に変わる → 次の発言は u2 の新しい参照で案内。A の参照の report・find は DENIED で HTTP 0 回", async () => {
+  const w = world();
+  await issue(w, "aaaa0001", "A の発言");
+  await showM1(w, REF_A, "aaaa0001");
+  w.keys[KEY_A] = { userId: "u2", teamId: "t1", shared: false };
+  w.t += 300_000;   // キャッシュが期限切れになり /me で取り直す
+  const n = w.stub.requests.length;
+  await issue(w, "bbbb0001", "同じ鍵の次の発言");
+  assert.equal(w.stub.log().slice(n)[0], "GET /me");
+  const sB = sessionOf(w, U2)!;
+  assert.ok(sB.turns.bbbb0001, "u2 の参照のセッションに印");
+  assert.equal(sB.binding.keyFingerprint, fp(w, KEY_A), "同じ鍵");
+  assert.equal(routeOf(w)!.sessionRef, REF_B);
+  assert.equal(storeOf(w).read(w.t).identity?.principal, U2, "キャッシュの本人は u2");
+  assert.equal(sessionOf(w)!.turns.aaaa0001.status, "open", "A のセッションは変わらない");
+  const rep = await w.cli(REPORT("aaaa0001"), { ref: REF_A });
+  assert.equal(errOf(rep).code, "DENIED");
+  assert.deepEqual(rep.http, [], "report は HTTP 0 回");
+  w.on = findM1;
+  const f = await w.cli(FIND("aaaa0001"), { ref: REF_A });
+  w.on = null;
+  assert.equal(errOf(f).code, "DENIED");
+  assert.ok(!f.http.includes(`POST ${FIND_PATH}`), `find の HTTP 0 回: ${f.http}`);
+  assert.equal(sessionOf(w)!.turns.aaaa0001.report ?? null, null, "A の印に報告は残らない");
+});
+
+test("first-unreachable-then-guidance: 最初の発言の /context が 503 → 案内なし・route.sessionRef null、2 回目で案内と印。/me に接続できなければ 30,000 ms 後に案内と印", async () => {
+  {
+    const w = world();
+    w.on = (q) => (q.method === "POST" && q.path === "/context/demo" ? json({ detail: "unavailable" }, 503) : undefined);
+    assert.equal(await w.hook("UserPromptSubmit", ups("最初の発言")), "");
+    assert.equal(routeOf(w)!.sessionRef, null, "経路はまだどの参照にも結ばない");
+    assert.equal(routeOf(w)!.stopTurn, null);
+    w.on = null;
+    await issue(w, "aaaa0001", "2 回目の発言");
+    assert.equal(routeOf(w)!.sessionRef, REF_A, "印の発行で経路を結ぶ");
+    assert.equal(routeOf(w)!.stopTurn, "aaaa0001");
+  }
+  {
+    const w = world();
+    w.on = (q) => (q.path === "/me" ? { kind: "connect-fail" } : undefined);
+    assert.equal(await w.hook("UserPromptSubmit", ups("最初の発言")), "");
+    assert.equal(routeOf(w)!.sessionRef, null);
+    w.on = null;
+    // 通信失敗の記録の間（30,000 ms 未満）は /me を呼ばず案内しない
+    w.t += 29_999;
+    const n = w.stub.requests.length;
+    assert.equal(await w.hook("UserPromptSubmit", ups("すぐの発言")), "");
+    assert.equal(w.stub.requests.length, n, "記録の間は HTTP 0 回");
+    w.t = T0 + 30_000;
+    await issue(w, "aaaa0001", "30 秒後の発言");
+    assert.deepEqual(w.stub.log().slice(n), ["GET /me", "POST /context/demo"]);
+    assert.equal(routeOf(w)!.sessionRef, REF_A);
+  }
+});
+
+// ---- 鍵の交換・所属の変更 ----
+
+test("key-rotation-rebind: 同じ本人・所属で鍵を替える → 次の発言で印。古い開いた印への遅延報告は新しい鍵で recorded:true、古い鍵は DENIED", async () => {
+  const w = world();
+  await issue(w, "aaaa0001", "鍵 A の発言");
+  await showM1(w, REF_A, "aaaa0001");
+  w.key(KEY_C);
+  const n = w.stub.requests.length;
+  await issue(w, "aaaa0002", "鍵 C の発言");
+  assert.equal(w.stub.log().slice(n)[0], "GET /me", "鍵 C の本人は /me で取る");
+  // Adapter に固有の点: 参照は本人から作るので同じ。照合値の鍵の指紋だけが付け替わる
+  const s = sessionOf(w)!;
+  assert.equal(s.binding.keyFingerprint, fp(w, KEY_C));
+  assert.ok(s.turns.aaaa0001 && s.turns.aaaa0002, "同じセッションに両方の印");
+  assert.equal(s.turns.aaaa0001.status, "open", "前の印は報告が無いので開いたまま");
+  const old = await w.cli(REPORT("aaaa0001"), { ref: REF_A, key: KEY_A });
+  assert.equal(errOf(old).code, "DENIED", "古い鍵の CLI");
+  assert.equal(old.exitCode, 3);
+  assert.deepEqual(old.http, []);
+  const late = await w.cli(REPORT("aaaa0001"), { ref: REF_A, key: KEY_C });
+  assert.deepEqual(dataOf(late), { turn: "aaaa0001", recorded: true });
+  assert.deepEqual(late.http, []);
+});
+
+/** summary の /context の応答。exclude_ids に m1 があれば外す（偽のサービスの層は除外を見ないので、ここで当てる）。 */
+const contextHonoringExclude = (q: StubRequest): StubAction | undefined => {
+  if (!(q.method === "POST" && q.path === "/context/demo")) return undefined;
+  const ex = ((q.body as { exclude_ids?: string[] } | null)?.exclude_ids) ?? [];
+  const rows = ex.includes("m1") ? [] : [{ id: "m1", content: "BODY-m1", headline: "H-m1", review_flag: null }];
+  return json({ global_knowledge: [], team_knowledge: [], project_decisions: [], project_recent: rows, my_todos: [], total_tokens: 0 });
+};
+
+test("key-rotation-summary: 鍵を替えた後の summary の発言は照合値を付け替え、m1 を繰り返し見せない。古い印は新しい鍵で報告できる", async () => {
+  const w = world("summary");
+  w.on = contextHonoringExclude;
+  const out1 = await w.hook("UserPromptSubmit", ups("要約の発言"));
+  assert.ok(out1.includes("BODY-m1"), out1);
+  assert.deepEqual(sessionOf(w)!.injected, ["m1"]);
+  // index の印を 1 つ作り、検索しておく（後で報告できるように）
+  w.env.ISAC_CONTEXT_MODE = "index";
+  await issue(w, "aaaa0001", "index の発言");
+  await showM1(w, REF_A, "aaaa0001");
+  w.on = contextHonoringExclude;
+  w.env.ISAC_CONTEXT_MODE = "summary";
+  w.key(KEY_C);
+  const out2 = await w.hook("UserPromptSubmit", ups("鍵 C の要約の発言"));
+  const body = w.stub.requests.filter((q) => q.method === "POST" && q.path === "/context/demo").at(-1)!.body as Record<string, unknown>;
+  assert.deepEqual(body.exclude_ids, ["m1"], "同じ本人・所属なので注入済みを外す");
+  assert.ok(!out2.includes("BODY-m1"), `m1 を繰り返し見せない: ${out2}`);
+  assert.equal(turnOf(out2), null, "summary は印を出さない");
+  const s = sessionOf(w)!;
+  assert.equal(s.binding.keyFingerprint, fp(w, KEY_C), "照合値を付け替える");
+  assert.deepEqual(s.injected, ["m1"]);
+  const late = await w.cli(REPORT("aaaa0001"), { ref: REF_A, key: KEY_C });
+  assert.deepEqual(dataOf(late), { turn: "aaaa0001", recorded: true });
+  const old = await w.cli(REPORT("aaaa0001"), { ref: REF_A, key: KEY_A });
+  assert.equal(errOf(old).code, "DENIED");
+});
+
+/** GET /memory/m1 の応答（team の記憶）。 */
+const teamRow = (scopeId: string) => (q: StubRequest): StubAction | undefined => {
+  if (q.path === FIND_PATH) return json({ scene: [M1], extra: [] });
+  if (q.method === "GET" && q.path === "/memory/m1") {
+    return json({
+      id: "m1", scope: "team", scope_id: scopeId, type: "knowledge", content: "所属の記憶", headline: "所属の見出し", revision: 1,
+      review_flag: null, deprecated: false, provisional: false, session_id: null, access_count: 0,
+    });
+  }
+  return undefined;
+};
+
+test("team-change-old-turn: 同じ本人で所属だけ変わる → 新しい表示の世代で案内。旧い印の find・read（と report）は DENIED、新しい印の team の read は今の所属で照らす", async () => {
+  const w = world();
+  await issue(w, "aaaa0001", "t1 の発言");
+  await showM1(w, REF_A, "aaaa0001");
+  const gen0 = sessionOf(w)!.displayGen;
+  w.keys[KEY_A] = { userId: "u1", teamId: "t2", shared: false };
+  w.t += 300_000;   // キャッシュが期限切れになり /me で取り直す
+  await issue(w, "aaaa0002", "t2 の発言");
+  const s = sessionOf(w)!;
+  assert.equal(s.binding.teamId, "t2");
+  assert.equal(s.turns.aaaa0002.team, "t2");
+  assert.equal(s.turns.aaaa0001.team, "t1");
+  assert.ok(s.displayGen > gen0, "新しい表示の世代");
+  assert.deepEqual(s.seen, [], "旧い所属で見せた m1 は新しい世代の seen に無い");
+  w.on = teamRow("t1");
+  // 報告（HTTP 0 回の操作で本人の所属を見ない）も、印の所属の照合で断る（決めること 2）
+  for (const req of [FIND("aaaa0001"), READ("aaaa0001"), REPORT("aaaa0001")]) {
+    const r = await w.cli(req, { ref: REF_A });
+    assert.equal(errOf(r).code, "DENIED", `旧い印の ${(req as { op: string }).op}`);
+    assert.ok(!r.http.some((h) => h === `POST ${FIND_PATH}` || h === "GET /memory/m1"), `本体の HTTP 0 回: ${r.http}`);
+  }
+  // 新しい印の team の read: 今の所属（t2）の記憶は返し、旧い所属（t1）の記憶は断る
+  w.on = teamRow("t2");
+  const ok = await w.cli(READ("aaaa0002"), { ref: REF_A });
+  assert.equal(dataOf(ok).id, "m1");
+  assert.ok(ok.http.includes("GET /me"), `team の read は /me で今の所属を確かめ直す: ${ok.http}`);
+  w.on = teamRow("t1");
+  const ng = await w.cli(READ("aaaa0002"), { ref: REF_A });
+  assert.equal(errOf(ng).code, "DENIED", "旧い所属の team の記憶");
+  w.on = null;
+});
+
+// ---- turns.json の 401・403 を Adapter で流す ----
+
+type ScnStep = { event: string; turn?: string; context?: number; text?: string; statusCli?: number };
+type Scn = { name: string; steps: ScnStep[]; expect: Record<string, unknown>; capabilities?: { turnCommands?: boolean } };
+const SPEC = "../../docs/superpowers/specs/2026-12-14-agent-runtime/";
+const scenarios = JSON.parse(readFileSync(new URL(SPEC + "examples/turns.json", import.meta.url), "utf8")) as Scn[];
+
+/**
+ * turns.json の手順を runHook の入力と偽のサービスの応答に変える。turn → random8、context の数値 → その発言の POST /context の状態、
+ * statusCli の数値 → 状態表示の差し替え口の outcome（401・403 は auth）、capabilities.turnCommands:false → summary。
+ */
+async function replay(sc: Scn): Promise<Record<string, unknown>> {
+  const w = world(sc.capabilities?.turnCommands === false ? "summary" : "index");
+  const blocks: unknown[] = [];
+  let lastUps: string | null = null;
+  let statusCalls = 0;
+  for (const st of sc.steps) {
+    if (st.event === "user_message") {
+      if (st.turn) w.ids.push(st.turn);
+      const code = st.context;
+      w.on = code === undefined ? null : (q) => (q.path === "/context/demo" ? json({ detail: "x" }, code) : undefined);
+      const over: Partial<HookIo> = {};
+      if (st.statusCli !== undefined) {
+        const sc2 = st.statusCli;
+        over.statusFile = join(w.dir, "status-entry");
+        over.runStatus = async (): Promise<StatusResult> => {
+          statusCalls++;
+          return { outcome: sc2 === 401 || sc2 === 403 ? "auth" : "ok", output: "状態", pgid: null };
+        };
+      }
+      lastUps = await w.hook("UserPromptSubmit", ups(st.text ?? "作業"), over);
+      w.on = null;
+    } else if (st.event === "turn_ended") {
+      const out = await w.hook("Stop", stopIn());
+      if (out !== "") blocks.push(JSON.parse(out));
+    } else {
+      throw new Error(`${sc.name}: 変換できない手順 ${st.event}`);
+    }
+  }
+  const s = sessionOf(w);
+  const first = sc.steps.find((x) => x.turn)?.turn;
+  const rec = first ? s?.turns[first] : undefined;
+  const state = storeOf(w).read(w.t).state;
+  const got: Record<string, unknown> = {};
+  for (const k of Object.keys(sc.expect)) {
+    switch (k) {
+      case "blocks": got[k] = blocks; break;
+      case "mode": got[k] = lastUps === "" ? null : lastUps; break;
+      case "latest": got[k] = s?.latest ?? null; break;
+      case "contextCalls": got[k] = w.stub.requests.filter((q) => q.path === "/context/demo").length; break;
+      case "statusCalls": got[k] = statusCalls; break;
+      case "status": got[k] = rec && rec.status !== "exempt" ? rec.status : null; break;
+      case "identityCached": got[k] = state === "fresh" || state === "expired"; break;
+      default: throw new Error(`${sc.name}: 比べられない期待値 ${k}`);
+    }
+  }
+  assert.equal(state, "revoked", `${sc.name}: 本人のキャッシュは revoked`);
+  return got;
+}
+
+test("identity-cached-replay: index-401・summary-403・status-unauthorized を runHook で流す → キャッシュは revoked、出力・要求の数・状態は turns.json の期待のまま", async () => {
+  for (const name of ["index-401", "summary-403", "status-unauthorized"]) {
+    const sc = scenarios.find((s) => s.name === name);
+    assert.ok(sc, `turns.json に ${name}`);
+    assert.equal(sc!.expect.identityCached, false, `${name}: 試験の前提`);
+    assert.deepEqual(await replay(sc!), sc!.expect, name);
+  }
+});
