@@ -386,6 +386,32 @@ test("empty-report-finalize: 空報告（空の find・none）の印は報告あ
   assert.deepEqual(ok(applyNone(none, "aaaaaaaa", T0 + 2)).recorded, false);
 });
 
+test("none-after-auto-empty-report: 候補 0 件の find による自動の空報告の後の none は、状態を変えず recorded:false・report_required:false（IF-01 の報告要否の表）", () => {
+  const empty = found([]);
+  assert.equal(empty.reportRequired, false);
+  const t = empty.state.turns.aaaaaaaa;
+  assert.deepEqual([t.status, t.emptyReport, t.searched], ["exempt", true, true]);
+  const n = ok(applyNone(empty.state, "aaaaaaaa", T0 + 2));
+  assert.deepEqual([n.recorded, n.reportRequired], [false, false]);
+  assert.equal(n.state, empty.state);
+});
+
+test("empty-success-and-failure-order: 同じ印の空の成功と失敗は、どちらの順に終わっても空報告の免除で false になる（IF-01 の通信後の取り直しの規則）", () => {
+  // 失敗が先 → 空の成功: 失敗による免除を空報告の免除に置き換える
+  const failed = applyFindFailure(issued(), "aaaaaaaa", T0 + 1);
+  assert.deepEqual([failed.reportRequired, failed.state.turns.aaaaaaaa.status, failed.state.turns.aaaaaaaa.emptyReport], [false, "exempt", false]);
+  const thenEmpty = found([], "aaaaaaaa", failed.state);
+  assert.equal(thenEmpty.reportRequired, false);
+  const a = thenEmpty.state.turns.aaaaaaaa;
+  // 空の成功が先 → 失敗: 空報告の免除を保ち、状態を変えない
+  const empty = found([]).state;
+  const thenFailed = applyFindFailure(empty, "aaaaaaaa", T0 + 2);
+  assert.equal(thenFailed.reportRequired, false);
+  assert.equal(thenFailed.state, empty);
+  const b = thenFailed.state.turns.aaaaaaaa;
+  for (const x of [a, b]) assert.deepEqual([x.status, x.emptyReport, x.searched, x.candidates], ["exempt", true, true, []]);
+});
+
 test("stop-requires-route-final", () => {
   const s = found(["m1"]).state;
   const withRep = ok(applyReport(s, "aaaaaaaa", rep(["m1"]), T0 + 2)).state;
