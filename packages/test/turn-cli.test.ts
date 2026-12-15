@@ -525,6 +525,64 @@ test("legacy-route-dormant-without-cache: 結ばれた 3B の形の経路（orig
   assert.equal(storeOf(w).read(w.t).state, "absent", "キャッシュは作られない");
 });
 
+test("key-rotated-stop: 発言の途中で同じ本人・所属の鍵に替えた Stop は付け替えず、止めも確定もしない。次の人の発言で前の印を切り離し（Stop が来なかった発言と同じ）、発行で付け替えた後は新しい鍵での遅延の報告を受ける", async () => {
+  const KEY_C = "k-c-SYNTH";
+  const w = world();
+  await reach(w, "shownM1");
+  // 新しい鍵（同じ本人 u1・同じ所属 t1）のキャッシュがある（期限切れでも Stop は使える）
+  w.keys[KEY_C] = { userId: "u1", teamId: "t1", shared: false };
+  const storeC = identityStore(w.paths, { baseUrl: URL_, keyFingerprint: keyFingerprint(fingerprintSalt(w.paths), KEY_C), projectId: "demo" });
+  const got = await resolveIdentity(storeC, { baseUrl: URL_, apiKey: KEY_C }, { now: () => w.t, clock: Date.now, deadline: Date.now() + 2000, fetch: w.stub.fetch });
+  assert.equal(got.kind, "ok");
+  w.env.ISAC_MEMORY_API_KEY = KEY_C;
+  const before = readFileSync(sessionFile(w), "utf8");
+  const http = w.stub.requests.length;
+  // Stop: 照合値の鍵の指紋が保存と違うので、付け替えず、止めず、確定もしない（HTTP 0 回）
+  assert.equal(await w.hook("Stop", stopIn()), "");
+  assert.equal(w.stub.requests.length, http, "Stop は HTTP 0 回");
+  assert.equal(readFileSync(sessionFile(w), "utf8"), before, "状態を変えない");
+  // 新しい鍵では、付け替えの前の印に報告できない（指紋の不一致。止めても報告させられない）
+  assert.equal(errOf(await w.cli(REPORT())).code, "DENIED");
+  // 次の人の発言: 区切りで前の印を切り離し（未報告なので開いたまま。Stop が来なかった発言と同じく、遅延の報告か 24 時間の巡回で確定する）、
+  // 発行で鍵の指紋を付け替える
+  w.ids.push("bbbb0002");
+  assert.equal(TURN_RE.exec(await w.hook("UserPromptSubmit", ups("次の作業")))?.[1], "bbbb0002");
+  const s = sessionOf(w);
+  assert.deepEqual([s.latest, s.turns[TURN].status], ["bbbb0002", "open"], "前の印は切り離されて最新でなくなる");
+  assert.equal(s.binding.keyFingerprint, keyFingerprint(fingerprintSalt(w.paths), KEY_C), "発行で付け替える");
+  assert.deepEqual(s.seen, ["m1"], "鍵だけの交換では表示の履歴を保つ");
+  // 付け替えた後は、新しい鍵での前の印への遅延の報告を受ける（決めること 2）
+  assert.deepEqual(dataOf(await w.cli(REPORT())), { turn: TURN, recorded: true });
+});
+
+test("route-unreadable-boundary: 経路のファイルを読めない（EACCES）間の人の発言は、起点を確かめられないので経路もセッションも変えない（HTTP 0 回）。前の印は開いたまま残り、読めるように戻った後の発言で切り離す。既知の限界: 戻った直後の Stop は前の印で 1 回止まる", { skip: ROOT_SKIP }, async () => {
+  const w = world();
+  await reach(w, "shownM1");
+  const [routeName] = readdirSync(w.paths.routes);
+  const routeFile = join(w.paths.routes, routeName);
+  const sessionBefore = readFileSync(sessionFile(w), "utf8");
+  const http = w.stub.requests.length;
+  chmodSync(routeFile, 0o000);
+  let stopWhileUnreadable: string;
+  try {
+    assert.equal(await w.hook("UserPromptSubmit", ups("次の作業")), "", "印も案内も出さない");
+    stopWhileUnreadable = await w.hook("Stop", stopIn());
+  } finally { chmodSync(routeFile, 0o600); }
+  assert.equal(stopWhileUnreadable, "", "読めない間の Stop は何もしない");
+  assert.equal(w.stub.requests.length, http, "HTTP 0 回");
+  assert.equal(readFileSync(sessionFile(w), "utf8"), sessionBefore, "セッションを変えない（前の印は latest・open のまま）");
+  assert.equal(sessionOf(w).latest, TURN);
+  // 既知の限界（events.md「既知の限界」の 1 段目で区切れない場合と同じ）: 区切れなかった発言の Stop が、経路が読めるように
+  // 戻った後に来ると、前の印（同じ会話・同じ起点の、まだ報告できる印）で 1 回止まる
+  assert.match(await w.hook("Stop", stopIn()), new RegExp(`"decision":"block".*印 ${TURN}`));
+  assert.equal(sessionOf(w).turns[TURN].blocked, true);
+  // 読めるように戻った後の人の発言は、通常どおり前の印を切り離して新しい印を出す
+  w.ids.push("bbbb0002");
+  assert.equal(TURN_RE.exec(await w.hook("UserPromptSubmit", ups("その次の作業")))?.[1], "bbbb0002");
+  const s = sessionOf(w);
+  assert.deepEqual([s.latest, s.turns[TURN].status], ["bbbb0002", "open"]);
+});
+
 // ---- 401 / 403 ----
 test("turn-cli-auth-codes: /me・find・read の 401 は AUTH、403 は DENIED（終了 3）。どれもキャッシュは revoked", async () => {
   type Where = "me" | "find" | "read";

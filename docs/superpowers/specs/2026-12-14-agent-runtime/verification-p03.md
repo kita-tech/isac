@@ -253,6 +253,11 @@ B（clear / startup で 2 段目の鍵の待ちが時間切れになると、表
   - 区切りの前半で発言を記録できなかった（utterance が null）発言は、経路の値が null でも出力しない ✅検証済（`boundary-null-utterance`）
   - 状態表示の `ok` は、先頭の終了・EOF・グループの消滅を、どれも `endAt` までに観測したときだけ ✅検証済（`status-ok-only-by-end`）
   - Stop で経路が無い・壊れて隔離したときは、`onStop` を呼ばず、`ORIGIN_MISMATCH` の診断も残さない ✅検証済（`stop-route-not-ok`）。壊れた経路は隔離して今の起点で作り直す ✅検証済（`handle-corrupt-state`）
+- **/code-review（high）の 4 件の確認**（最後の修正の後。指摘ごとに本物の Hook（`runHook`）とターン付き CLI（`runTurnCli`）で場面を再現してから判断した。`npm test` は 889 件すべて通過、失敗・skip・todo 0 ✅検証済）
+  - 1　本人が分からない find（キャッシュが期限切れで `/me` がつながらない）が免除も `report_required` も付けず、Stop が find を求めて止めていた → 直した。検索失敗と同じく免除して `report_required` を返す ✅検証済（`find-identity-unavailable-exempts`・`find-identity-unavailable-other-principal`。修正を戻すと両方落ちる）
+  - 2　結ばれた 3B の形の経路は、本人のキャッシュが無いと復旧しない → 決めること 1・§9.3 の「休止。自動の復旧を前提にしない」のとおりで変えない。試験で固定した ✅検証済（`legacy-route-dormant-without-cache`）
+  - 3　鍵だけを替えた直後の Stop が止めない → 決めること 2・4・5 と IF-02 の「Stop が対象にできる印」のとおりで変えない（[§9.5](03-hook-typescript.md#95-実装で決めたこと3c2026-12-15)）。試験で固定した ✅検証済（`key-rotated-stop`）
+  - 4　経路を読めない（EACCES）発言でセッション側も切り離さない → 決めること 1 の「確かめられない場合は、経路もセッションも変えず」のとおりで変えない。読めるように戻った直後の Stop が前の印で 1 回止まることを既知の限界に足した ✅検証済（`route-unreadable-boundary`）
 - **既知の限界**（決めること 4）　401 / 403 を受けて、無効化の世代のファイルを置き換えることも消すこともできないとき、その呼び出しは中止する（診断 `REVOKE_FAILED`、以後の通信 0 回、本文を返さない）。ただし、状態の置き場が書けるように戻るまで、ほかのプロセスは古い本人のキャッシュを使いうる。`cache/` だけが書けない場合は世代のファイルの置換で無効化が効く（`revoke-cache-dir-unwritable` ✅検証済）。
 
 ### 3B からの引き継ぎ（3C）
