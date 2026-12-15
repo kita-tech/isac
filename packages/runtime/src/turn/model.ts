@@ -51,21 +51,31 @@ export type SessionState = {
   injected: string[];
   turns: Record<string, TurnRecord>;
   updatedAt: string;
-  /** 最後に当てた startup/clear のリセットの値（経路の pendingReset.id）。同じリセットを 2 回当てないため。 */
+  /** 最後に当てた startup/clear のリセットの値（経路の resetAll か、3B の pendingReset.id）。同じリセットを 2 回当てないため。 */
   resetApplied?: string;
   /** 起点の実体パス（Phase 3C 決めること 9。ターン付き CLI の解決に使う）。無ければ undefined（3B の形）。 */
   origin?: string;
 };
 
 /**
- * startup/clear の 1 段目（経路の鍵だけ）で記録する、表示の履歴のリセットの予定。sessionRef のセッションに、
- * id がそのセッションの resetApplied と違う間だけ 1 回当てる（PR #207 再レビュー B）。人の発言の区切りでは消さない。
+ * 3B の形の、表示の履歴のリセットの予定（読むだけ。Phase 3C では書かない）。sessionRef のセッションにだけ、
+ * id がそのセッションの resetApplied と違う間だけ 1 回当てる（PR #207 再レビュー B）。次の startup/clear で resetAll に置き換わる。
  */
 export type PendingReset = { sessionRef: string; id: string };
 
 export type RouteState = {
   v: 1; utterance: string; sessionRef: string | null; stopTurn: string | null; updatedAt: string;
+  /** 3B の形のリセットの予定（読むだけ）。resetAll と同時にあれば壊れた経路として隔離する。 */
   pendingReset?: PendingReset | null;
+  /**
+   * 最後の startup/clear の値（その前半の発言の値。Phase 3C 決めること 1）。同じ会話のすべての参照に、各セッションの
+   * resetApplied と違う間だけ、次の照合済みの処理で 1 回当てる。人の発言の区切りでは引き継ぐ。
+   */
+  resetAll?: string;
+  /** 経路に固定した起点（HookConfig.originHash。決めること 1）。書いた後は変えない。無ければ 3B の形。 */
+  originHash?: string;
+  /** Stop の対象（stopTurn）を発行したときの無効化の世代（決めること 4。Task 3 が書く）。 */
+  stopGen?: string;
 };
 
 export type PrincipalTurns = { v: 1; reserved: Record<string, { sessionRef: string; at: string }> };

@@ -53,6 +53,11 @@ export type HandleContext = {
   session: { ref: string; principalKey: string; httpSessionId: string; projectId: string };
   /** 起点の実体パス（Phase 3C 決めること 9）。新しく作るセッションの状態に残す */
   origin: string;
+  /**
+   * 起点の照合値（HookConfig.originHash。決めること 1）。あれば、handle が自分で行う区切りの前半（boundary を渡さない呼び出し）も
+   * beginBoundary と同じく経路に固定した起点と照らす。無ければ照らさず、経路の起点を変えない（3B の呼び方。Task 3 で必須にする）。
+   */
+  originHash?: string;
   /** 発言を作ったときの送信禁止の設定 */
   skipUsage: boolean;
   /** 状態に残す時刻（試験の時計） */
@@ -94,7 +99,7 @@ function finalized(ref: string, before: SessionState | null, after: SessionState
   return out;
 }
 
-function lockOpts(ctx: HandleContext, op: string, stage: LockStage): LockOptions {
+function lockOpts(ctx: Pick<HandleContext, "lock" | "diag">, op: string, stage: LockStage): LockOptions {
   return { ...ctx.lock, op, stage, diag: ctx.diag };
 }
 
@@ -139,9 +144,14 @@ function addInjected(s: SessionState, ids: string[]): SessionState {
   return add.length ? { ...s, injected: [...s.injected, ...add] } : s;
 }
 
-/** 経路に記録された、このセッションへの startup/clear のリセットの値（無ければ null）。 */
+/**
+ * 経路に記録された、このセッションに当てる startup/clear のリセットの値（無ければ null）。会話全体のリセット（resetAll）があればそれ。
+ * 無ければ 3B の形の pendingReset を、対象の参照にだけ当てる（決めること 1）。
+ */
 function pendingResetOf(ctx: HandleContext, route: ReturnType<typeof readRoute> | null): string | null {
-  const p = route?.kind === "ok" ? route.value.pendingReset : null;
+  if (route?.kind !== "ok") return null;
+  if (route.value.resetAll !== undefined) return route.value.resetAll;
+  const p = route.value.pendingReset;
   return p && p.sessionRef === ctx.session.ref ? p.id : null;
 }
 
@@ -151,7 +161,7 @@ function withPendingReset(ctx: HandleContext, route: ReturnType<typeof readRoute
   return id === null ? s : applyPendingReset(s, id, now);
 }
 
-/** 新しく作るセッションは、経路に残るリセットを当て済みとして始める（空の履歴をもう一度消さない）。 */
+/** 新しく作るセッションは、経路に残るリセット（resetAll・自分宛ての 3B の pendingReset）を当て済みとして始める（空の履歴をもう一度消さない）。 */
 function freshSession(ctx: HandleContext, route: ReturnType<typeof readRoute> | null, b: SessionBinding, now: number): SessionState {
   const id = pendingResetOf(ctx, route);
   const s = newSession(ctx, b, now);
@@ -160,22 +170,39 @@ function freshSession(ctx: HandleContext, route: ReturnType<typeof readRoute> | 
 
 // ---- 発言の区切り（人の発言・startup・clear） ----
 //
-// 区切りは 2 段で記録する。1 段目は経路の鍵だけで経路の「現在の発言」を替え、Stop の対象（stopTurn）を外す
-// （セッションの鍵が混んでいても、前の発言の印で Stop が止まらないように）。2 段目で経路 → セッションの鍵を取り、
-// 経路がまだ 1 段目の値のときだけセッション側（直前の印の確定・切り離し）を当てる。後の発言が間に割り込んでいれば、
-// セッション側はその発言の処理が当てるので、前の処理は後の印を外さない。
+// 区切りは 2 段で記録する。1 段目（前半。beginBoundary）は経路の鍵だけで経路の「現在の発言」を替え、Stop の対象（stopTurn）を外す
+// （セッションの鍵が混んでいても、前の発言の印で Stop が止まらないように）。前半は本人を使わないので、Adapter は本人を確かめる前に呼び、
+// 結果を handle に渡す（決めること 1）。2 段目（後半）で経路 → セッションの鍵を取り、経路がまだ前半の値のときだけセッション側
+// （直前の印の確定・切り離し）を当てる。後の発言が間に割り込んでいれば、セッション側はその発言の処理が当てるので、前の処理は後の印を外さない。
 //
-// startup/clear の表示の履歴のリセットは、1 段目で経路に pendingReset（対象のセッションと値）として記録する。人の発言の 1 段目は
-// これを引き継いで消さない。2 段目、または次に経路 → セッションの鍵を取る処理（人の発言の 2 段目・印の発行・summary の記録・Stop）が、
-// セッションの resetApplied と違う間だけ 1 回当てる。2 段目が時間切れでもリセットは失われず、遅れて戻った 2 段目は当て済みなら何もしない。
+// 前半は、経路の鍵の中で、書き換える前に経路に固定した起点（originHash）と今の起点を照らす。違う・確かめられなければ何も書かない。
+// 経路が無い（壊れて隔離した場合を含む）・3B の形で sessionRef が null なら今の起点を書く。3B の形で sessionRef が結ばれていれば
+// 前半ではセッションを読まずに「確かめられない」とする（休止。決めること 1）。
+//
+// startup/clear の表示の履歴のリセットは、前半で経路に resetAll（前半の発言の値）として記録する（会話のすべての参照に効く）。
+// 人の発言の前半はこれを引き継いで消さない。2 段目、または次に経路 → セッションの鍵を取る処理（人の発言の 2 段目・印の発行・
+// summary の記録・Stop）が、各セッションの resetApplied と違う間だけ 1 回当てる。3B の形の pendingReset は対象の参照にだけ当て、
+// 次の startup/clear で resetAll に置き換える。
 
 /** 経路の今の値の目印。読めなければ "unreadable"（1 段目と 2 段目で同じなら、その間に誰も記録できていない）。 */
-type RouteMark = string | null | "unreadable";
+export type RouteMark = string | null | "unreadable";
+
+/** 区切りの前半が使う ctx の部分（本人・セッションを含まない）。 */
+type RouteCore = Pick<HandleContext, "paths" | "routeIndex" | "lock" | "diag" | "now">;
+
+/** 区切りの前半の文脈。originHash は今の起点の照合値（HookConfig.originHash）。 */
+export type RouteContext = Pick<HandleContext, "paths" | "routeIndex" | "lock" | "maxWaitMs" | "diag" | "deadline" | "now"> & { originHash: string };
+
+/**
+ * 区切りの前半の結果。utterance は記録できた新しい発言（書けなければ null。startup/clear ではリセットの値も兼ねる）、
+ * mark は 2 段目で照らす経路の値、budget は後半と共有する待ちの予算、kind はどのイベントの前半か。
+ */
+export type Boundary = { utterance: string | null; mark: RouteMark; routeUsable: boolean; budget: LockBudget; kind: "user_message" | "startup" | "clear" };
 
 /** 経路を読む。読めなければ null。 */
-function readRouteSafe(ctx: HandleContext): ReturnType<typeof readRoute> | null {
+function readRouteSafe(rc: RouteCore): ReturnType<typeof readRoute> | null {
   try {
-    return readRoute(ctx.paths, ctx.routeIndex);
+    return readRoute(rc.paths, rc.routeIndex);
   } catch (e) {
     if (e instanceof StoreCrash) throw e;
     return null;
@@ -186,26 +213,76 @@ function markOf(r: ReturnType<typeof readRoute> | null): RouteMark {
   return r === null ? "unreadable" : r.kind === "ok" ? r.value.utterance : null;
 }
 
-function routeMark(ctx: HandleContext): RouteMark {
-  return markOf(readRouteSafe(ctx));
+function routeMark(rc: RouteCore): RouteMark {
+  return markOf(readRouteSafe(rc));
 }
 
-/** 1 段目の結果。utterance は記録できた新しい発言（書けなければ null。startup/clear ではリセットの値も兼ねる）、mark は 2 段目で照らす経路の値。 */
+/** 1 段目の結果（Boundary から予算と種類を除いたもの）。 */
 type Marked = { utterance: string | null; mark: RouteMark; routeUsable: boolean };
 
-/** 1 段目。経路の鍵だけで、経路の発言を新しい値に替えて Stop の対象を外す。鍵を取れなければ null。 */
-async function markUtterance(ctx: HandleContext, budget: LockBudget, op: string, stage: LockStage, reset = false): Promise<Marked | null> {
-  const set = { route: lockFile(ctx.paths, "route", ctx.routeIndex) };
-  return guarded(() => withLocks(set, budget, lockOpts(ctx, op, stage), (): Marked => {
+/**
+ * 経路に固定した起点と今の起点が合うか。経路が無い・隔離した・3B の形で sessionRef が null なら、新しく起点を決める場合として合う。
+ * 3B の形で sessionRef が結ばれていれば、経路の鍵だけでは確かめられないので合わない。
+ */
+function originFits(prev: ReturnType<typeof readRoute>, origin: string): boolean {
+  if (prev.kind !== "ok") return true;
+  if (prev.value.originHash !== undefined) return prev.value.originHash === origin;
+  return prev.value.sessionRef === null;
+}
+
+/**
+ * 1 段目。経路の鍵だけで、経路の発言を新しい値に替えて Stop の対象を外す。鍵を取れなければ null。
+ * origin が null でなければ、書き換える前に経路の起点と照らし、違う・確かめられない（読めない）なら何も書かず "origin-mismatch"。
+ */
+async function markUtterance(
+  rc: RouteCore, budget: LockBudget, op: string, stage: LockStage, reset: boolean, origin: string | null,
+): Promise<Marked | "origin-mismatch" | null> {
+  const set = { route: lockFile(rc.paths, "route", rc.routeIndex) };
+  const out = await guarded(() => withLocks(set, budget, lockOpts(rc, op, stage), (): Marked | "origin-mismatch" => {
+    let prev: ReturnType<typeof readRoute>;
     try {
-      const r = renewRoute(ctx, ctx.now(), reset);
-      return { utterance: r.utterance, mark: r.utterance, routeUsable: !r.quarantined };
+      prev = readRoute(rc.paths, rc.routeIndex);
     } catch (e) {
       if (e instanceof StoreCrash) throw e;
-      // 経路に書けない（読めない）。セッション側の切り離しは 2 段目で行う
-      return { utterance: null, mark: routeMark(ctx), routeUsable: false };
+      // 経路を読めない。起点を照らすなら確かめられないので何も書かない。照らさない（3B の呼び方）なら切り離しは 2 段目で行う
+      return origin !== null ? "origin-mismatch" : { utterance: null, mark: "unreadable", routeUsable: false };
+    }
+    if (origin !== null && !originFits(prev, origin)) return "origin-mismatch";
+    try {
+      const utterance = renewRoute(rc, prev, rc.now(), reset, origin);
+      return { utterance, mark: utterance, routeUsable: prev.kind !== "quarantined" };
+    } catch (e) {
+      if (e instanceof StoreCrash) throw e;
+      // 経路に書けない。セッション側の切り離しは 2 段目で行う
+      return { utterance: null, mark: routeMark(rc), routeUsable: false };
     }
   }), null);
+  if (out === "origin-mismatch") {
+    try { rc.diag({ op, stage, reason: "ORIGIN_MISMATCH", count: 1 }); } catch { /* ログが書けなくても結果を変えない */ }
+  }
+  return out;
+}
+
+const BOUNDARY_STAGE = { user_message: ["user_message", "before-request"], startup: ["session_started", "write"], clear: ["session_started", "write"] } as const;
+
+/**
+ * 区切りの前半。経路の鍵だけで発言の値を替え、stopTurn を外す（startup / clear なら resetAll も書く）。本人を使わない。
+ * 経路の起点と rc.originHash が違う・確かめられなければ何も書かず {kind:"origin-mismatch"}。鍵を取れなければ null。
+ * 結果は同じイベントの handle に { boundary } で渡す（handle は前半を省き、同じ待ちの予算で後半から始める）。
+ */
+export async function beginBoundary(rc: RouteContext, kind: Boundary["kind"]): Promise<Boundary | { kind: "origin-mismatch" } | null> {
+  const budget = newLockBudget({ deadline: rc.deadline, maxWaitMs: rc.maxWaitMs });
+  const [op, stage] = BOUNDARY_STAGE[kind];
+  const m = await markUtterance(rc, budget, op, stage, kind !== "user_message", rc.originHash);
+  if (m === null) return null;
+  if (m === "origin-mismatch") return { kind: "origin-mismatch" };
+  return { ...m, budget, kind };
+}
+
+/** handle が自分で行う前半（boundary を渡さない呼び出し）。ctx.originHash があれば起点を照らす。 */
+async function ownBoundary(ctx: HandleContext, budget: LockBudget, kind: Boundary["kind"]): Promise<Marked | "origin-mismatch" | null> {
+  const [op, stage] = BOUNDARY_STAGE[kind];
+  return markUtterance(ctx, budget, op, stage, kind !== "user_message", ctx.originHash ?? null);
 }
 
 /**
@@ -225,7 +302,9 @@ async function confirmUtterance<T>(
 
 // ---- session_started ----
 
-async function sessionStarted(ctx: HandleContext, budget: LockBudget, reason: "startup" | "clear" | "compact" | "resume"): Promise<Outcome> {
+async function sessionStarted(
+  ctx: HandleContext, budget: LockBudget, reason: "startup" | "clear" | "compact" | "resume", boundary?: Marked,
+): Promise<Outcome> {
   const apply = (r: ReturnType<typeof readSession>, mode: typeof reason): Outcome => {
     if (r.kind !== "ok") return none();
     const now = ctx.now();
@@ -239,9 +318,10 @@ async function sessionStarted(ctx: HandleContext, budget: LockBudget, reason: "s
     return guarded(() => withLocks(set, budget, lockOpts(ctx, "session_started", "write"), (): Outcome => apply(readSession(ctx.paths, ctx.session.ref), reason)), none());
   }
   // startup/clear は人の発言と同じく、前の発言の印を Stop の対象から外す（本人の照合より先）。
-  // あわせて表示の履歴のリセットを経路に記録する（2 段目が時間切れでも、次にセッションを参照する処理が当てる）
-  const m = await markUtterance(ctx, budget, "session_started", "write", true);
-  if (m === null) return none();
+  // あわせて会話全体の表示の履歴のリセットを経路に記録する（2 段目が時間切れでも、次にセッションを参照する処理が当てる）。
+  // 前半の結果を渡されていれば前半を省く（二重に区切らない）
+  const m = boundary ?? await ownBoundary(ctx, budget, reason);
+  if (m === null || m === "origin-mismatch") return none();
   const out = await confirmUtterance(ctx, budget, "session_started", "write", m, (r, current, route): Outcome => {
     try {
       if (m.utterance !== null) {
@@ -264,19 +344,24 @@ async function sessionStarted(ctx: HandleContext, budget: LockBudget, reason: "s
 }
 
 /**
- * 経路の「現在の発言」を新しい値に替え、Stop の対象（stopTurn）を外す。壊れていれば隔離されて新しく始める。
- * reset（startup/clear）なら表示の履歴のリセットをこのセッション宛てに記録し、そうでなければ記録済みのリセットを引き継ぐ。
+ * 経路の「現在の発言」を新しい値に替え、Stop の対象（stopTurn）と発行時の世代（stopGen）を外す。prev は鍵の中で読んだ経路
+ * （壊れていれば隔離済みで、新しく始める）。sessionRef は変えない（発行で付け替える）。起点は記録済みの値を保ち、無ければ origin を書く。
+ * reset（startup/clear）なら resetAll を新しい発言の値にして 3B の pendingReset を消し、そうでなければ両方を引き継ぐ。書いた発言の値を返す。
  */
-function renewRoute(ctx: HandleContext, now: number, reset: boolean): { utterance: string; quarantined: boolean } {
-  const r = readRoute(ctx.paths, ctx.routeIndex);
+function renewRoute(rc: RouteCore, prev: ReturnType<typeof readRoute>, now: number, reset: boolean, origin: string | null): string {
+  const v = prev.kind === "ok" ? prev.value : null;
   const utterance = randomBytes(16).toString("hex");
-  const pendingReset = reset ? { sessionRef: ctx.session.ref, id: utterance } : r.kind === "ok" ? r.value.pendingReset ?? null : null;
+  const originHash = v?.originHash ?? origin ?? undefined;
+  const resetAll = reset ? utterance : v?.resetAll;
+  const pendingReset = reset ? null : v?.pendingReset ?? null;
   const next: RouteState = {
-    v: 1, utterance, sessionRef: r.kind === "ok" ? r.value.sessionRef : null, stopTurn: null, updatedAt: iso(now),
+    v: 1, utterance, sessionRef: v ? v.sessionRef : null, stopTurn: null, updatedAt: iso(now),
+    ...(originHash !== undefined ? { originHash } : {}),
+    ...(resetAll !== undefined ? { resetAll } : {}),
     ...(pendingReset ? { pendingReset } : {}),
   };
-  writeRoute(ctx.paths, ctx.routeIndex, next);
-  return { utterance, quarantined: r.kind === "quarantined" };
+  writeRoute(rc.paths, rc.routeIndex, next);
+  return utterance;
 }
 
 // ---- user_message ----
@@ -285,8 +370,10 @@ function renewRoute(ctx: HandleContext, now: number, reset: boolean): { utteranc
 type Detached = { utterance: string | null; usable: boolean; stale: boolean; enqueue: EnqueuedTurn[] };
 
 /** 人の発言の区切り。経路の発言を替えて Stop の対象を外し、直前の印を確定または切り離す（マスク・通信より前）。 */
-async function detach(ctx: HandleContext, budget: LockBudget): Promise<Detached> {
-  const m = await markUtterance(ctx, budget, "user_message", "before-request");
+async function detach(ctx: HandleContext, budget: LockBudget, boundary?: Marked): Promise<Detached | null> {
+  const m = boundary ?? await ownBoundary(ctx, budget, "user_message");
+  // 起点が違う・確かめられない：経路もセッションも変えず、このイベントでは何もしない（ports も呼ばない）
+  if (m === "origin-mismatch") return null;
   if (m === null) return { utterance: null, usable: false, stale: false, enqueue: [] };
   const out = await confirmUtterance(ctx, budget, "user_message", "before-request", m, (r, current, route): Detached => {
     const d: Detached = { utterance: m.utterance, usable: m.routeUsable, stale: !current, enqueue: [] };
@@ -426,9 +513,12 @@ async function callContext(fn: () => Promise<ContextResult>): Promise<ContextRes
   try { return await fn(); } catch { return { kind: "unreachable" }; }
 }
 
-async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockBudget, event: EventV1, text: string, statusRequested: boolean): Promise<Outcome> {
-  // 1. 区切り（マスク・通信より前）
-  const d = await detach(ctx, budget);
+async function userMessage(
+  ctx: HandleContext, ports: HandlePorts, budget: LockBudget, event: EventV1, text: string, statusRequested: boolean, boundary?: Marked,
+): Promise<Outcome> {
+  // 1. 区切り（マスク・通信より前。前半の結果を渡されていれば後半だけ）
+  const d = await detach(ctx, budget, boundary);
+  if (d === null) return none();
   const enqueue = d.enqueue;
   // 後の発言が割り込んでいれば、この発言では何も出さない（後の発言の案内・印を優先する）
   if (d.stale || text.trim() === "") return none(enqueue);
@@ -532,35 +622,51 @@ const KINDS = new Set(["session_started", "user_message", "file_changed", "turn_
 
 export type HandleResult = { effect: Effect; queued: EnqueuedTurn[] };
 
-/** イベント 1 件を処理し、状態を更新して Effect を返す。未知の版・種別は何もしない。 */
-export async function handle(ctx: HandleContext, ports: HandlePorts, event: EventV1): Promise<Effect> {
-  return (await handleDetailed(ctx, ports, event)).effect;
+/** handle の任意の引数。boundary は同じイベントの区切りの前半（beginBoundary）の結果。 */
+export type HandleOptions = { boundary?: Boundary };
+
+/**
+ * イベント 1 件を処理し、状態を更新して Effect を返す。未知の版・種別は何もしない。
+ * o.boundary があれば、人の発言・startup・clear の前半を省き、その値と待ちの予算で後半から始める（種類がイベントと合わなければ何もしない）。
+ */
+export async function handle(ctx: HandleContext, ports: HandlePorts, event: EventV1, o?: HandleOptions): Promise<Effect> {
+  return (await handleDetailed(ctx, ports, event, o)).effect;
 }
 
 /** handle と同じ処理で、このイベントで確定して送信待ちに入った印（queued）も返す（試験と送信役の起動の判断用）。 */
-export async function handleDetailed(ctx: HandleContext, ports: HandlePorts, event: EventV1): Promise<HandleResult> {
-  const { enqueue: queued, ...rest } = await dispatch(ctx, ports, event);
+export async function handleDetailed(ctx: HandleContext, ports: HandlePorts, event: EventV1, o?: HandleOptions): Promise<HandleResult> {
+  const { enqueue: queued, ...rest } = await dispatch(ctx, ports, event, o?.boundary);
   // 要約は Phase 3 の既存登録が担うので "summary" は返さない（events.md の遷移表）
   return { effect: { ...rest, enqueue: queued.length > 0 ? ["usage"] : [] }, queued };
 }
 
 const START_REASONS = new Set<unknown>(["startup", "clear", "compact", "resume"]);
 
-async function dispatch(ctx: HandleContext, ports: HandlePorts, event: EventV1): Promise<Outcome> {
+/** 前半の結果を受けるイベントの種類（受けないイベントは null）。 */
+function boundaryKindOf(body: EventV1["body"]): Boundary["kind"] | null {
+  if (body.kind === "user_message") return body.origin === "human" ? "user_message" : null;
+  if (body.kind === "session_started") return body.reason === "startup" || body.reason === "clear" ? body.reason : null;
+  return null;
+}
+
+async function dispatch(ctx: HandleContext, ports: HandlePorts, event: EventV1, boundary?: Boundary): Promise<Outcome> {
   if (!event || event.v !== 1 || !event.body || !KINDS.has(event.body.kind)) return none();
   // 別のセッション・プロジェクトのイベントは、鍵を取らず ports も呼ばずに何もしない（ctx は Adapter がこのイベントから作る）
   if (event.sessionId !== ctx.session.httpSessionId || event.projectId !== ctx.session.projectId) return none();
-  const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
+  // 前半の結果がこのイベントのものでなければ何もしない（二重に区切らず、別の種類の後半も当てない）
+  if (boundary !== undefined && boundary.kind !== boundaryKindOf(event.body)) return none();
+  const budget = boundary?.budget ?? newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
+  const marked: Marked | undefined = boundary && { utterance: boundary.utterance, mark: boundary.mark, routeUsable: boundary.routeUsable };
   const body = event.body;
   switch (body.kind) {
     case "session_started":
       // 知らない理由は、状態を変えずに何もしない（startup/clear と compact/resume で扱いが分かれるため）
       if (!START_REASONS.has(body.reason)) return none();
-      return sessionStarted(ctx, budget, body.reason);
+      return sessionStarted(ctx, budget, body.reason, marked);
     case "user_message":
       // 背景の通知は index・summary とも、印を変えず通信も案内もしない
       if (body.origin !== "human") return none();
-      return userMessage(ctx, ports, budget, event, typeof body.text === "string" ? body.text : "", body.statusRequested === true);
+      return userMessage(ctx, ports, budget, event, typeof body.text === "string" ? body.text : "", body.statusRequested === true, marked);
     case "turn_ended":
       return turnEnded(ctx, ports, budget, event);
     default:

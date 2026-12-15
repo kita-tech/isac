@@ -37,6 +37,7 @@ import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { withWriteFaults } from "./fixtures/write-faults";
+import { beginBoundary } from "../runtime/src/turn/handle";
 import { IsacError } from "../client/src/errors";
 import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "../runtime/src/turn/model";
 import {
@@ -367,4 +368,50 @@ test("peek-session-no-side-effect: peekSession は壊れたファイルを corru
   writeSession(p, REF, session({ origin: "/synthetic/origin" }));
   assert.deepEqual(peekSession(p, REF), { kind: "ok", value: session({ origin: "/synthetic/origin" }) });
   assert.throws(() => peekSession(p, "../x"), (e) => e instanceof IsacError);
+});
+
+test("reset-shape: 経路の resetAll・originHash・stopGen は空でない文字列か無し。pendingReset（null 以外）と resetAll の両方があれば隔離する（Review Focus 6）", () => {
+  const route = { v: 1, utterance: "u", sessionRef: null, stopTurn: null, updatedAt: "2026-12-15T00:00:00.000Z" };
+  const cases: [string, unknown, boolean][] = [
+    ["resetAll-ok", { ...route, resetAll: "abc" }, true],
+    ["resetAll-number", { ...route, resetAll: 1 }, false],
+    ["resetAll-empty", { ...route, resetAll: "" }, false],
+    ["resetAll-null", { ...route, resetAll: null }, false],
+    ["both", { ...route, resetAll: "abc", pendingReset: { sessionRef: REF, id: "x" } }, false],
+    ["pending-null-and-resetAll", { ...route, resetAll: "abc", pendingReset: null }, true],
+    ["originHash-ok", { ...route, originHash: "o1" }, true],
+    ["originHash-number", { ...route, originHash: 1 }, false],
+    ["originHash-empty", { ...route, originHash: "" }, false],
+    ["stopGen-ok", { ...route, stopGen: "g1" }, true],
+    ["stopGen-number", { ...route, stopGen: 2 }, false],
+    ["stopGen-empty", { ...route, stopGen: "" }, false],
+  ];
+  for (const [name, v, ok] of cases) {
+    const p = statePaths(tmp());
+    mkdirSync(p.routes, { recursive: true });
+    writeFileSync(join(p.routes, "r1.json"), JSON.stringify(v));
+    assert.equal(readRoute(p, "r1").kind, ok ? "ok" : "quarantined", name);
+  }
+});
+
+test("reset-shape-boundary: 壊れた経路（両方ある・数値の resetAll）は、区切りの前半で隔離して今の起点で新しく始め、例外にしない", async () => {
+  const route = { v: 1, utterance: "u", sessionRef: REF, stopTurn: "0123abcd", updatedAt: "2026-12-15T00:00:00.000Z", originHash: "o1" };
+  for (const [name, v] of [
+    ["both", { ...route, resetAll: "abc", pendingReset: { sessionRef: REF, id: "x" } }],
+    ["resetAll-number", { ...route, resetAll: 7 }],
+  ] as const) {
+    const p = statePaths(tmp());
+    mkdirSync(p.routes, { recursive: true });
+    writeFileSync(join(p.routes, "r1.json"), JSON.stringify(v));
+    const b = await beginBoundary({
+      paths: p, routeIndex: "r1", lock: { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2 },
+      maxWaitMs: 200, diag: () => {}, deadline: Date.now() + 10_000, now: () => Date.parse("2026-12-15T00:00:00Z"), originHash: "o1",
+    }, "clear");
+    assert.ok(b !== null && b.kind === "clear", name);
+    assert.equal(b.routeUsable, false, `${name}: 隔離した経路は使えない印にする`);
+    const r = readRoute(p, "r1");
+    assert.ok(r.kind === "ok", name);
+    assert.deepEqual([r.value.sessionRef, r.value.stopTurn, r.value.originHash, r.value.resetAll, r.value.pendingReset], [null, null, "o1", b.utterance, undefined], name);
+    assert.equal(readdirSync(p.quarantine).filter((f) => f.startsWith("route-r1.")).length, 1, `${name}: 隔離する`);
+  }
 });

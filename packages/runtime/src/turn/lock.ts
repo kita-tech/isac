@@ -35,8 +35,11 @@ export function remainingWait(b: LockBudget, now: number): number {
   return Math.max(0, Math.min(b.limitMs - b.spentMs, b.deadline - now));
 }
 
-/** 診断。操作名・段階・理由・件数 1 だけを渡す（印・本人・パスは渡さない）。失敗した withLocks ごとに 1 回。 */
-export type LockDiag = (d: { op: string; stage: LockStage; reason: "LOCK_TIMEOUT" | "LOCK_ERROR"; count: 1 }) => void;
+/**
+ * 診断。操作名・段階・理由・件数 1 だけを渡す（印・本人・パスは渡さない）。失敗した withLocks ごとに 1 回。
+ * ORIGIN_MISMATCH は、経路に固定した起点と今の起点が違う・確かめられないので区切りを見送ったとき（handle.ts。Phase 3C 決めること 1）。
+ */
+export type LockDiag = (d: { op: string; stage: LockStage; reason: "LOCK_TIMEOUT" | "LOCK_ERROR" | "ORIGIN_MISMATCH"; count: 1 }) => void;
 
 export type LockOptions = {
   now: () => number;

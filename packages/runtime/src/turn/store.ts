@@ -214,7 +214,11 @@ export function checkRoute(v: unknown): "ok" | "corrupt" | "unknown-format" {
   if (typeof o === "string") return o;
   const pr = o.pendingReset;
   const prOk = pr === undefined || pr === null || (isObj(pr) && isStr(pr.sessionRef) && isStr(pr.id));
-  return isStr(o.utterance) && strOrNull(o.sessionRef) && strOrNull(o.stopTurn) && isStr(o.updatedAt) && prOk ? "ok" : "corrupt";
+  // resetAll・originHash・stopGen は、あれば空でない文字列。3B の pendingReset（null は「無し」と同じ）と resetAll の両方は壊れた形
+  const optOk = ["resetAll", "originHash", "stopGen"].every((k) => o[k] === undefined || (isStr(o[k]) && o[k] !== ""));
+  const bothReset = o.resetAll !== undefined && pr !== undefined && pr !== null;
+  return isStr(o.utterance) && strOrNull(o.sessionRef) && strOrNull(o.stopTurn) && isStr(o.updatedAt) && prOk && optOk && !bothReset
+    ? "ok" : "corrupt";
 }
 
 /** 本人ごとの予約の構造を検査する。 */
