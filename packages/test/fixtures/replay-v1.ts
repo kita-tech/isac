@@ -826,7 +826,8 @@ export const FOUND_DIFFS: readonly { scenario: string; step: string; field: Fiel
     scenario: "turn-flow", step: "prompt-5", field: "spawns", id: "R184", legacy: "[]", v1: '["usage"]',
     reason: "legacy の on-prompt.sh は、後から来た報告を発言の始めに確定しても送信役を起こさない（次の Stop・SessionStart で送る）。"
       + "v1 は確定して送信待ちに入った印があればどのイベントでも usage を起こす（verification-p03.md「Effect.enqueue」）。"
-      + "R184 は * semantic で、spawns の差を認める行が無い。決めること: R184 の spawns を intended（「起動する入口とプロセス」）にするか、v1 を legacy に合わせるか",
+      + "R184 は * semantic で、spawns の差を認める行が無い。3C では受け入れた差として replay-p03a.md の 9 に書いた（2026-12-15）。"
+      + "意図した差（「起動する入口とプロセス」）とするか、v1 を legacy に合わせるかは Astra の確認待ち",
   },
 ];
 

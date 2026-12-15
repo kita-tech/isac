@@ -454,6 +454,23 @@ test("revoke-nothing-writable: v1/ も書けなければ failed。その呼び�
   }
 });
 
+test("revoke-body-deletable-only: 世代の置換も削除もできず cache/ だけが書けるとき、本体を消せても failed。本体は残り、世代は変わらない", { skip: ROOT_SKIP }, async () => {
+  // 本体の削除は無効化の成功に数えない（決めること 4。Task 15 の変異の確認で生き残った変異を落とす）
+  const paths = mkPaths();
+  const cfg = cfgOf(paths);
+  const store = identityStore(paths, cfg);
+  await seed(store, cfg, T0);
+  const g0 = store.genNow();
+  chmodSync(paths.root, 0o500);
+  try {
+    assert.equal(await identityStore(paths, cfg).revoke(), "failed", "置換も削除もできない");
+  } finally {
+    chmodSync(paths.root, 0o700);
+  }
+  assert.ok(existsSync(cacheFiles(paths, cfg).body), "本体を消さない");
+  assert.equal(store.genNow(), g0);
+});
+
 test("gen-file-init-race: 世代のファイルが無いときの同時の確立は、一方が作り他方はその値を使う（上書きしない）", async () => {
   const paths = mkPaths();
   const cfg = cfgOf(paths);
