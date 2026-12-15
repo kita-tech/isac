@@ -39,18 +39,23 @@ export function isStatusRequest(prompt: string): boolean {
   return STATUS_RE.test(prompt);
 }
 
-/** 入力を文字列にする。UTF-8 でない・上限を超える → null。 */
+/** 入力を文字列にする。UTF-8 でない・上限を超える → null。先頭の U+FEFF は 1 つだけ除く（2 つ目・途中の BOM は残るので JSON として読めない）。 */
 function decode(stdin: string | Uint8Array): string | null {
+  let text: string;
   if (typeof stdin === "string") {
     if (LONE_SURROGATE.test(stdin)) return null;
-    return Buffer.byteLength(stdin, "utf8") > MAX_INPUT_BYTES ? null : stdin;
+    if (Buffer.byteLength(stdin, "utf8") > MAX_INPUT_BYTES) return null;
+    text = stdin;
+  } else {
+    if (stdin.byteLength > MAX_INPUT_BYTES) return null;
+    try {
+      // ignoreBOM: true で BOM を残し、除くのは下の 1 か所にそろえる（文字列で渡されたときと同じ扱いにするため）
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdin);
+    } catch {
+      return null;
+    }
   }
-  if (stdin.byteLength > MAX_INPUT_BYTES) return null;
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdin);
-  } catch {
-    return null;
-  }
+  return text.startsWith("\uFEFF") ? text.slice(1) : text;
 }
 
 /**

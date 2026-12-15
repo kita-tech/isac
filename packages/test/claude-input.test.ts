@@ -170,6 +170,34 @@ test("input-malformed: 1 MiB を超える入力 → invalid-input（ちょうど
   assert.deepEqual(parseHookInput("UserPromptSubmit", jp, O), { kind: "skip", reason: "invalid-input" });
 });
 
+test("hook-input-bom: 先頭の U+FEFF 1 つだけは受ける（バイト列・文字列）。2 つ目・途中の BOM は invalid-input", () => {
+  const json = JSON.stringify(base({ prompt: "日本語" }));
+  const want = { kind: "user_message", text: "日本語", origin: "human" };
+  // バイト列: EF BB BF + JSON
+  const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(json, "utf8")]);
+  const rb = parseHookInput("UserPromptSubmit", bytes, O);
+  assert.ok(rb.kind === "event", JSON.stringify(rb));
+  assert.deepEqual(rb.event.body, want);
+  // 文字列
+  const rs = parseHookInput("UserPromptSubmit", "﻿" + json, O);
+  assert.ok(rs.kind === "event", JSON.stringify(rs));
+  assert.deepEqual(rs.event.body, want);
+  // BOM が 2 つ
+  const two = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf]), Buffer.from(json, "utf8")]);
+  assert.deepEqual(parseHookInput("UserPromptSubmit", two, O), { kind: "skip", reason: "invalid-input" });
+  assert.deepEqual(parseHookInput("UserPromptSubmit", "﻿﻿" + json, O), { kind: "skip", reason: "invalid-input" });
+  // 途中（区切りの位置）の BOM
+  const mid = '{"session_id":"s1",﻿"prompt":"x"}';
+  assert.deepEqual(parseHookInput("UserPromptSubmit", mid, O), { kind: "skip", reason: "invalid-input" });
+  assert.deepEqual(parseHookInput("UserPromptSubmit", Buffer.from(mid, "utf8"), O), { kind: "skip", reason: "invalid-input" });
+  // 前に空白があってからの BOM も先頭ではない
+  assert.deepEqual(parseHookInput("UserPromptSubmit", " ﻿" + json, O), { kind: "skip", reason: "invalid-input" });
+  // 発言の本文の中の U+FEFF はそのまま
+  const inner = parseHookInput("UserPromptSubmit", "﻿" + JSON.stringify(base({ prompt: "﻿a" })), O);
+  assert.ok(inner.kind === "event");
+  assert.deepEqual(inner.event.body, { kind: "user_message", text: "﻿a", origin: "human" });
+});
+
 // ---- input-worker ----
 
 test("input-worker: ISAC_AUTO_SUMMARY_WORKER=1 なら何の入力でも worker", () => {
