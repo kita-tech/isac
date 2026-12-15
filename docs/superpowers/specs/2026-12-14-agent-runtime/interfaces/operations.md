@@ -59,7 +59,7 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 | 候補あり・報告済み | false | false | false（報告を維持） |
 
 - `none` が `recorded:true` を返すのは、空報告を今回初めて書いた場合だけ。既に空報告や明示の報告があれば状態を変えず `recorded:false, report_required:false`（2026-12-15、判断 2）。
-- 空報告の印は報告ありとして確定する（Stop・区切り・巡回で reported）。以前の発言で見せた ID の明示報告は、確定後も利用報告の `items` に残る（use は used、skip は skipped）。
+- 空報告の印は報告ありとして確定する（Stop・区切り・巡回で、一度も止めていなければ reported、止めた後なら forced）。以前の発言で見せた ID の明示報告は、確定後も利用報告の `items` に残る（use は used、skip は skipped）。
 
 - **検索失敗時**　照合済みのターン付き find が `UNAVAILABLE / RATE_LIMITED / FILTER_FAILED / INVALID_RESPONSE` で失敗した場合は、排他下で状態を読み直す。有効な報告や免除を確認できたら `error.report_required:false`、未報告の候補が残れば true を返す。初回失敗で免除を記録できなかったときは `INTERNAL` とし、要否を推測しない。
 - **排他の時間切れ**　通信前でも通信後の再取得でも `CONFLICT`（終了 5、`retryable:false`）に `error.reason:"LOCK_TIMEOUT"` を必ず付ける。`error.report_required` を付けない。ロックを取れなかった処理は見出しを返さず、印の免除・確定・報告の変更を行わない。通信前なら検索は 0 回、通信後なら結果を捨てて再送しない。HTTP の時間切れと重なっても、状態を確認できないためこちらを優先する。待った後に鍵を取れても、全体の期限を過ぎていれば時間切れとする（通信後の取り直しも同じ。検索が期限内に戻っても結果を当てない）。待たずに取れる鍵は、期限の後でも 1 回だけ試せる（HTTP の時間切れの後に状態を確かめて要否を返せるのはこのため）。見出しを出力した後の表示の記録（`seen` への反映）が時間切れになったときは、表示の履歴を保存しない。次の find で同じ見出しがもう一度出ることは許す。
