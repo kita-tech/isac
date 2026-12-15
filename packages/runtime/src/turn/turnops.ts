@@ -187,10 +187,14 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
     const t = checkTurn(s, turn, ctx.now());
     return { sessionId: s.httpSessionId, issued: issuanceOf(t), gen: s.displayGen, want: { principal: s.binding.principal, team: turnTeam(s, t) } };
   });
-  // 2. 鍵を放して本人を確かめ（違えば通信 0 回で断る）、マスクと検索
-  await verifyIdentity(ctx, want, false);
+  // 2. 鍵を放して本人を確かめ（違えば通信 0 回で断る）、マスクと検索。
+  //    本人が分からない（/me がつながらない等）ときは、検索の通信失敗と同じ UNAVAILABLE として、下の検索失敗の扱い（免除と
+  //    report_required）に回す（IF-01「検索失敗時」。3B の検索失敗と同じく、サービスが落ちている間に Stop が find を求めない）。
+  //    違う本人・401 / 403 は FIND_FAILURES に無いので、そのまま断る（状態を変えない）。
+  let me: Identity | null = null;
   let found: Found;
   try {
+    me = await verifyIdentity(ctx, want, false);
     const query = await ctx.mask(req.input.query);
     const n = pyLen(query);
     if (n < 1 || n > LIMITS.query || pyStrip(query) === "") throw new IsacError("INVALID_INPUT", "マスク後の query が範囲外です");
@@ -208,12 +212,14 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
     const timedOut = e.code === "UNAVAILABLE" && e.message.startsWith("deadline exceeded");
     found = { ok: false, error: timedOut ? new IsacError("UNAVAILABLE", "検索が時間切れになりました") : e };
   }
-  // 通信の間に設定・本人のキャッシュが変わっていれば、成功も失敗も当てない（見出しを返さず、免除も残さない）
-  checkStillValid(ctx);
+  // 通信の間に設定・本人のキャッシュが変わっていれば、成功も失敗も当てない（見出しを返さず、免除も残さない）。
+  // 本人を確かめられなかった失敗には照らす相手が無いので、report・none と同じくキャッシュの本人だけを鍵の中で照らす（決めること 5）
+  if (me !== null) checkStillValid(ctx);
   // 3. 同じ予算で取り直し、照らし直してから最新の状態に当てて保存する
   return underLock(ctx, budget, "find", "reacquire", (): TurnResult => {
     const s = loadVerified(ctx);
-    checkStillValid(ctx);
+    if (me !== null) checkStillValid(ctx);
+    else checkLocalIdentity(ctx, s);
     const now = ctx.now();
     // 通信の前に照らした印と同じ発行でなければ（消えた・期限切れ・同じ 8 桁で作り直された）、成功も失敗も当てない
     if (!s.turns[turn]) throw conflict("この印は発行されていません");

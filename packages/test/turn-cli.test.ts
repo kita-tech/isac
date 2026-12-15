@@ -462,6 +462,43 @@ test("turn-cli-identity: キャッシュが revoked なら report は受け、fi
   assert.deepEqual(f.http, ["GET /me", `POST ${FIND_PATH}`]);
 });
 
+test("find-identity-unavailable-exempts: キャッシュが期限切れでサービスが落ちている（/me がつながらない）find は、検索失敗と同じく UNAVAILABLE に report_required を付けて免除し、Stop は止めない", async () => {
+  for (const kind of ["open", "shownM1"] as const) {
+    const w = world();
+    await reach(w, kind);
+    w.t += 300_000;
+    assert.equal(storeOf(w).read(w.t).state, "expired");
+    // サービスが落ちている: どの要求も接続できない
+    w.on = () => ({ kind: "connect-fail" });
+    const f = await w.cli(FIND());
+    const e = errOf(f);
+    // 候補の無い印は免除（false）、見せた候補が残る印は報告が要る（true）。IF-01「検索失敗時」
+    assert.deepEqual([e.code, e.retryable, e.report_required, f.exitCode], ["UNAVAILABLE", true, kind === "shownM1", 4], `${kind}: ${JSON.stringify(e)}`);
+    assert.deepEqual(f.http, ["GET /me"], `${kind}: 検索の本体は送らない`);
+    const t = sessionOf(w).turns[TURN];
+    if (kind === "open") {
+      assert.equal(t.status, "exempt", "検索失敗の免除を記録する");
+      // 免除した印では、Stop は find を求めて止めない（HTTP 0 回・期限切れのキャッシュで照らす）
+      assert.equal(await w.hook("Stop", stopIn()), "", "免除した印で止めない");
+    } else {
+      assert.notEqual(t.status, "exempt", "候補が残るので免除しない");
+    }
+  }
+});
+
+test("find-identity-unavailable-other-principal: 本人が分からない find の失敗でも、キャッシュ（期限切れ）の本人が保存と違えば DENIED で免除しない", async () => {
+  const w = world();
+  await reach(w, "open");
+  const s = storeOf(w);
+  assert.equal(await s.save({ principal: "user:u9", userId: "u9", teamId: "t1", sharedAdmin: false }, w.t, s.read(w.t).stamp), "saved");
+  w.t += 300_000;
+  w.on = () => ({ kind: "connect-fail" });
+  const before = readFileSync(sessionFile(w), "utf8");
+  const f = await w.cli(FIND());
+  assert.equal(errOf(f).code, "DENIED");
+  assert.equal(readFileSync(sessionFile(w), "utf8"), before, "状態を変えない");
+});
+
 // ---- 401 / 403 ----
 test("turn-cli-auth-codes: /me・find・read の 401 は AUTH、403 は DENIED（終了 3）。どれもキャッシュは revoked", async () => {
   type Where = "me" | "find" | "read";

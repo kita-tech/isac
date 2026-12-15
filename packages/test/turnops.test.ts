@@ -1024,7 +1024,7 @@ test("turnops-identity-local-first: 印が無い・ローカルの照合値が�
   }
 });
 
-test("turnops-identity-find: identity が保存と違う本人・所属 → DENIED で通信 0 回。unknown → UNAVAILABLE で通信 0 回、状態を変えない", async () => {
+test("turnops-identity-find: identity が保存と違う本人・所属 → DENIED で通信 0 回・状態を変えない。unknown → UNAVAILABLE で通信 0 回（read は状態を変えず、find は検索失敗として免除して report_required を返す）", async () => {
   for (const op of ["find", "read"]) {
     const req = op === "find" ? FIND() : READ;
     const cases: [string, IdentityResult, string, number][] = [
@@ -1038,10 +1038,13 @@ test("turnops-identity-find: identity が保存と違う本人・所属 → DENI
       const before = env.raw();
       const r = await executeTurn(env.ctx, req);
       const e = errOf(r);
-      assert.deepEqual([e.code, r.exit, "report_required" in e], [code, exit, false], `${op} ${label}`);
+      // 本人が分からない find は、検索の通信失敗と同じ扱い（IF-01「検索失敗時」。候補の無い印は免除して false）
+      const failure = op === "find" && label === "unknown";
+      assert.deepEqual([e.code, r.exit, e.report_required], [code, exit, failure ? false : undefined], `${op} ${label}`);
       assert.deepEqual([env.calls.length, env.revokes.length], [0, 0], `${op} ${label}: 通信・無効化 0 回`);
       assert.deepEqual(env.idCalls, [{ force: false }], `${op} ${label}`);
-      assert.equal(env.raw(), before, `${op} ${label}: 状態を変えない`);
+      if (failure) assert.equal(env.state()!.turns[TURN].status, "exempt", `${op} ${label}: 免除する`);
+      else assert.equal(env.raw(), before, `${op} ${label}: 状態を変えない`);
       assert.deepEqual(checkResponse(r.response), [], `${op} ${label}: 形`);
     }
   }
