@@ -110,21 +110,27 @@ test("render-todos: 未完了の todo の一覧。要確認の印。0 件は空�
   assert.ok(!out.includes("isac memory"));
 });
 
-test("render-summary-review: 要約は見出しではなく本文を出し、m1 の行に ⚠️要確認、空なら空の文字列", () => {
+test("render-summary-review: 要約は見出しと本文を同じ行に出し（見出しが null なら本文だけ）、m1 の行に ⚠️要確認、空なら空の文字列", () => {
   assert.equal(renderSummary({ mode: "summary", memories: [], todos: [] }), "");
   const out = renderSummary({
     mode: "summary",
     memories: [
-      { id: "m1", content: "接続先は設定から決める", headline: "接続先の見出し", review_flag: "needs_review" },
+      { id: "m1", content: "接続先は設定から決める", headline: "接続先の\n見出し", review_flag: "needs_review" },
       { id: "m2", content: "二行\n目の本文", headline: null, review_flag: null },
     ],
     todos: [{ id: "t1", content: "やること", review_flag: null }],
   });
   assert.ok(out.includes(RENDER.summaryTitle));
+  // 見出しと本文の両方を、改行を詰めた 1 行で出す（R114「見出しと本文を注入」）。文は RENDER.summaryItem だけが作る
   const m1 = out.split("\n").find((l) => l.includes("接続先は設定から決める"));
-  assert.ok(m1 && m1.includes("⚠️要確認"), out);
+  assert.ok(m1 && m1.includes("接続先の 見出し") && m1.includes("⚠️要確認"), out);
+  assert.equal(m1, `- ${RENDER.summaryItem("接続先の 見出し", "接続先は設定から決める")}${RENDER.reviewMark}`);
+  assert.ok(m1.indexOf("接続先の 見出し") < m1.indexOf("接続先は設定から決める"), "見出しが本文より前");
   const m2 = out.split("\n").find((l) => l.includes("二行"));
   assert.ok(m2 && m2.includes("二行 目の本文") && !m2.includes("要確認"), out);
+  assert.equal(m2, `- ${RENDER.summaryItem(null, "二行 目の本文")}`);
+  assert.equal(RENDER.summaryItem(null, "本文"), "本文");
+  assert.ok(RENDER.summaryItem("見出し", "本文").includes("見出し") && RENDER.summaryItem("見出し", "本文").includes("本文"));
   assert.ok(out.includes("- やること"));
   assert.ok(!out.includes("isac memory"));
 });
@@ -168,5 +174,5 @@ test("compose-order: 状態表示が先、案内が後。片方が null・空な
 });
 
 test("render-no-duplicate: 要確認の文は GUIDANCE_TEXT から取り、RENDER に同じ文を持たない", () => {
-  assert.ok(!JSON.stringify(Object.values(RENDER).map((v) => (typeof v === "function" ? v("1") : v))).includes("件あります"));
+  assert.ok(!JSON.stringify(Object.values(RENDER).map((v) => (typeof v === "function" ? (v as (a: string, b: string) => string)("1", "1") : v))).includes("件あります"));
 });

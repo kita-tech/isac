@@ -1,0 +1,333 @@
+// legacy の基準データ（tests/replay/golden/*.direct.json）と、v1 の Claude Adapter（runHook）・ターン付き CLI（runTurnCli）の再生比較
+// （Phase 3C Task 14）。台本は fixtures/replay-v1-adapt.ts の対応表で補ってから流す。台本・基準データ・expectations.json は変えない。
+// 一時の HOME と ISAC_GLOBAL_DIR、台本のスタブ規則を返す偽の fetch（本物のサービスに接続しない）、試験用のマスクだけを使う。
+import { installSqliteWarningFilter } from "../runtime/src/turn/lock";
+installSqliteWarningFilter();
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createClient } from "../client/src/client";
+import { IsacError } from "../client/src/errors";
+import { parseContext } from "../adapters/claude/src/context";
+import { ADAPT_TABLE, SCENARIO_STUB, adaptScenario, type AdaptRow } from "./fixtures/replay-v1-adapt";
+import {
+  FOUND_DIFFS, OUT_OF_SCOPE, SCENARIO_NAMES, UNWRITABLE_MAP, V1_EXPECT, classOf, compareStep, comparedFields, expectedOutOfScope,
+  intendedReasonCites, loadExpectations, loadGolden, loadScenario, noOwnerTodoSteps, replayV1, type ReplayRun,
+} from "./fixtures/replay-v1";
+
+const runs = new Map<string, Promise<ReplayRun>>();
+function run(name: string): Promise<ReplayRun> {
+  let p = runs.get(name);
+  if (!p) {
+    p = replayV1(name);
+    runs.set(name, p);
+  }
+  return p;
+}
+test.after(async () => {
+  for (const p of runs.values()) { try { (await p).cleanup(); } catch { /* 失敗した再生は片付けの対象が無い */ } }
+});
+
+const TODO_LINE = "- 設定の優先順位の試験を足す";
+type Json = Record<string, unknown>;
+
+// ---- 手順ごとの比較 ----
+
+for (const name of SCENARIO_NAMES) {
+  for (const st of loadScenario(name).steps as Json[]) {
+    const step = String(st.id);
+    if (comparedFields(name, step).length === 0) continue;
+    test(`replay-v1:${name}:${step}`, async () => {
+      const r = await run(name);
+      const verdicts = compareStep(r, step);
+      assert.deepEqual(verdicts.map((v) => v.field).sort(), [...comparedFields(name, step)].sort(), "比べる項目がそろっている");
+      const bad = verdicts.filter((v) => !v.ok);
+      assert.deepEqual(bad, [], JSON.stringify(bad, null, 1));
+    });
+  }
+}
+
+// ---- 対応表 ----
+
+test("replay-v1-adapt-table: 行は実在する手順・スタブを指し、台本に無い項目だけを補い、製品の検証は緩めていない", async () => {
+  const names = new Set(SCENARIO_NAMES);
+  for (const row of ADAPT_TABLE) {
+    assert.ok(names.has(row.scenario), `${row.scenario} は台本に無い`);
+    const sc = loadScenario(row.scenario);
+    const steps = sc.steps as Json[];
+    if (row.step === SCENARIO_STUB) {
+      assert.ok(Array.isArray(sc.stub), `${row.scenario} に台本全体の stub が無い`);
+      assert.ok(row.kind !== "combo" && row.kind !== "read-cli", `${row.kind} は手順を指す`);
+    } else {
+      const st = steps.find((s) => s.id === row.step);
+      assert.ok(st, `${row.scenario}:${row.step} は手順に無い`);
+      if (row.kind === "combo") assert.ok(st.event === "UserPromptSubmit" || st.event === "Stop", `${row.step} は発言か Stop`);
+      else if (row.kind === "read-cli") assert.equal((st.cli as string[])[0], "isac-curl");
+      else assert.ok(Array.isArray(st.stub), `${row.scenario}:${row.step} に stub が無い`);
+      // 比べる手順だけを補う
+      if (row.kind === "combo" || row.kind === "read-cli") assert.ok(comparedFields(row.scenario, row.step).length > 0, row.step);
+    }
+    assert.ok(row.reason.includes("3A の台本の省略") || row.kind === "read-cli", `${row.scenario}:${row.step} の理由`);
+    if (row.kind === "context-current") assert.ok(row.reason.includes("owner の規則は Task 6"), "todo を保つ理由");
+  }
+  // 行は重ならない
+  const keys = ADAPT_TABLE.map((r) => `${r.scenario}|${r.step}|${r.kind}`);
+  assert.equal(new Set(keys).size, keys.length);
+  // 補っても台本そのものは変わらず、2 回当てると上書きになるので例外
+  for (const name of SCENARIO_NAMES) {
+    const raw = loadScenario(name);
+    const before = JSON.stringify(raw);
+    const once = adaptScenario(raw);
+    assert.equal(JSON.stringify(raw), before, `${name} の台本を変えた`);
+    if (ADAPT_TABLE.some((r) => r.scenario === name)) {
+      assert.throws(() => adaptScenario(once), /上書きしない|補う行が無い/, `${name} に 2 回当てられた`);
+    }
+  }
+  // すでにある値を指す行は例外（台本の値を上書きしない）
+  const bad: AdaptRow = { scenario: "turn-flow", step: SCENARIO_STUB, kind: "read-row", reason: "3A の台本の省略" };
+  const pre = structuredClone(loadScenario("turn-flow")) as Json;
+  const rule = (pre.stub as Json[]).find((r) => r.path_prefix === "/memory/") as Json;
+  (rule.body as Json).scope = "global";
+  assert.throws(() => adaptScenario(pre, [bad]), /上書きしない/);
+
+  // 製品の検証は緩めていない: 補っていないスタブは INVALID_RESPONSE / invalid のまま、補えば通る
+  const raw = loadScenario("turn-flow");
+  const adapted = adaptScenario(raw);
+  const body = (sc: Json, m: string, p: string) => ((sc.stub as Json[]).find((r) => r.method === m && r.path_prefix === p) as Json).body;
+  const clientFor = (b: unknown) => createClient({
+    baseUrl: "http://replay.stub.test", apiKey: null, actor: "test", now: Date.now, deadline: Date.now() + 5000,
+    fetch: (async () => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch,
+  });
+  const code = async (p: Promise<unknown>) => { try { await p; return "ok"; } catch (e) { return e instanceof IsacError ? e.code : "other"; } };
+  const findBody = { scenes: ["build"], query: "q", extra: 3, session_id: "s1" };
+  assert.equal(await code(clientFor(body(raw, "POST", "/context/replay/find")).find("replay", findBody)), "INVALID_RESPONSE");
+  assert.equal(await code(clientFor(body(adapted, "POST", "/context/replay/find")).find("replay", findBody)), "ok");
+  assert.equal(await code(clientFor(body(raw, "GET", "/memory/")).readTurn("3f9a1c2e", "abcd1234")), "INVALID_RESPONSE");
+  assert.equal(await code(clientFor(body(adapted, "GET", "/memory/")).readTurn("3f9a1c2e", "abcd1234")), "ok");
+  assert.equal(parseContext(body(raw, "POST", "/context/"), { compat: false }).kind, "invalid");
+  const ok = parseContext(body(adapted, "POST", "/context/"), { compat: false });
+  assert.equal(ok.kind, "ok");
+  // my_todos は台本の合成済みの todo を保つ（空にしない）
+  assert.deepEqual(ok.kind === "ok" ? ok.todos.map((t) => t.id) : [], ["todo-1"]);
+});
+
+// ---- 範囲 ----
+
+test("replay-v1-scope: 比べない手順の一覧と、範囲外の規則から作った一覧が両方向で一致し、理由は 3D か 3F", () => {
+  const listed = OUT_OF_SCOPE.map((e) => `${e.scenario}:${e.step}:${e.fields === "*" ? "*" : [...e.fields].sort().join(",")}`).sort();
+  const expected = expectedOutOfScope().map((e) => `${e.scenario}:${e.step}:${e.fields === "*" ? "*" : [...e.fields].sort().join(",")}`).sort();
+  assert.deepEqual(listed, expected);
+  for (const e of OUT_OF_SCOPE) {
+    assert.match(e.reason, /^(3D|3F)/, `${e.scenario}:${e.step} の理由`);
+    const sc = loadScenario(e.scenario);
+    assert.ok((sc.steps as Json[]).some((s) => s.id === e.step), `${e.scenario}:${e.step} は手順に無い`);
+  }
+  // SessionStart は状態だけを比べ、SessionStart の標準出力は 3F（決めること 12）
+  for (const name of SCENARIO_NAMES) {
+    for (const st of loadScenario(name).steps as Json[]) {
+      const f = comparedFields(name, String(st.id));
+      if (st.event === "SessionStart" && f.length > 0) assert.deepEqual(f, ["state"], `${name}:${String(st.id)}`);
+    }
+  }
+  // 基準データのすべての手順が、比べるか範囲外のどちらか（両方でない）
+  for (const name of SCENARIO_NAMES) {
+    for (const g of loadGolden(name)) {
+      const out = OUT_OF_SCOPE.find((e) => e.scenario === name && e.step === g.step_id && e.fields === "*");
+      assert.ok((comparedFields(name, g.step_id).length > 0) !== Boolean(out), `${name}:${g.step_id}`);
+    }
+  }
+});
+
+// ---- 分類と追加の検査 ----
+
+test("replay-v1-classes: R006・R327 は intended、R008 は semantic、R290 は exact のまま比べ、追加の検査が通る", async () => {
+  const rows = loadExpectations();
+  assert.deepEqual(classOf(rows, "session-lifecycle", "prompt-1", "http"), { cls: "intended", id: "R006" });
+  assert.deepEqual(classOf(rows, "failures", "find-locked", "http"), { cls: "intended", id: "R327" });
+  assert.deepEqual(classOf(rows, "session-lifecycle", "find-1", "http"), { cls: "semantic", id: "R008" });
+  assert.deepEqual(classOf(rows, "failures", "stop-locked", "stdout"), { cls: "exact", id: "R290" });
+  // R008: ターン付き find の要求の scenes・query・session_id。その後は report-1（R011）
+  const sl = await run("session-lifecycle");
+  const find = sl.steps.get("find-1")!;
+  const posts = find.requests.filter((q) => q.method === "POST" && q.path === "/context/replay/find");
+  assert.equal(posts.length, 1);
+  const legacy = loadGolden("session-lifecycle").find((g) => g.step_id === "find-1")!.http[0].body as Json;
+  const b = posts[0].body as Json;
+  assert.deepEqual([b.scenes, b.query, b.session_id], [legacy.scenes, legacy.query, legacy.session_id]);
+  assert.equal(sl.order[sl.order.indexOf("find-1") + 1], "report-1");
+  assert.equal(sl.steps.get("report-1")!.op, "report");
+  // R290: 別プロセスが Stop の終わりまで排他を持ったうえで、Stop は block を返さない
+  const fl = await run("failures");
+  const stop = fl.steps.get("stop-locked")!;
+  assert.equal(stop.stdout, "");
+  assert.ok(fl.holder && fl.holder.acquiredBeforeFind && fl.holder.heldThroughStop && fl.holder.released, JSON.stringify(fl.holder));
+});
+
+test("replay-v1-intended-checked: intended の行ごとに v1 の期待値があり、理由が認める差か find-locked 以降の表を引き、R006・R327 を満たす", async () => {
+  const rows = loadExpectations();
+  const intended = rows.filter((e) => e.class === "intended");
+  const compared = intended.filter((e) => {
+    const f = comparedFields(e.scenario, e.step);
+    return e.field === "*" ? f.length > 0 : f.includes(e.field);
+  });
+  assert.ok(compared.length > 0);
+  for (const e of compared) {
+    assert.ok(V1_EXPECT[e.id], `${e.id} に v1 の期待値が無い`);
+    assert.ok(intendedReasonCites(e.reason), `${e.id} の理由が認める差の語句・表の行を引いていない`);
+  }
+  // 期待値は比べる intended の行だけに置く
+  for (const id of Object.keys(V1_EXPECT)) assert.ok(compared.some((e) => e.id === id), `${id} は比べる intended の行でない`);
+  // R006: v1 の POST /context の本文（query・max_tokens・session_id・record_access:false、exclude_ids の有無）
+  const sl = await run("session-lifecycle");
+  assert.equal(V1_EXPECT.R006(sl, "prompt-1"), null);
+  const p1 = sl.steps.get("prompt-1")!.requests.filter((q) => q.method === "POST" && q.path === "/context/replay");
+  assert.equal(p1.length, 1);
+  const body = p1[0].body as Json;
+  assert.equal(body.record_access, false);
+  assert.equal(body.session_id, "s1");
+  assert.equal(body.max_tokens, 2000);
+  assert.equal(body.query, '設定の "優先順位" と {波括弧} を 確かめる');
+  assert.ok(!("exclude_ids" in body), "legacy の prompt-1 は exclude_ids を送らない");
+  // R327: find の HTTP が 0 回
+  const fl = await run("failures");
+  assert.equal(V1_EXPECT.R327(fl, "find-locked"), null);
+  assert.deepEqual(fl.steps.get("find-locked")!.requests, []);
+});
+
+test("replay-v1-todo-kept: owner の無い 21 件の手順で、v1 の出力に合成済みの todo の行が出る。R305 は todo だけで、コマンドなし", async () => {
+  const steps = noOwnerTodoSteps();
+  assert.equal(steps.length, 21);
+  for (const { scenario, step } of steps) {
+    assert.ok(comparedFields(scenario, step).includes("stdout"), `${scenario}:${step} は比べる手順`);
+    const s = (await run(scenario)).steps.get(step)!;
+    assert.ok(s.stdout.split("\n").includes(TODO_LINE), `${scenario}:${step}\n${s.stdout}`);
+  }
+  const r305 = (await run("failures")).steps.get("unwritable-prompt")!;
+  assert.ok(!r305.stdout.includes("memory --json"), r305.stdout);
+  assert.ok(!/この発言の印/.test(r305.stdout), r305.stdout);
+  assert.deepEqual(r305.stdout.split("\n").filter((l) => l.startsWith("- ")), [TODO_LINE]);
+});
+
+test("replay-v1-turn-flow-chain: R129 → R132 → R136 の順に find・read・report が流れ、それぞれ semantic で一致", async () => {
+  const r = await run("turn-flow");
+  const i = (s: string) => r.order.indexOf(s);
+  assert.ok(i("find-hits") >= 0 && i("find-hits") < i("read") && i("read") < i("report-1"));
+  assert.deepEqual(["find-hits", "read", "report-1"].map((s) => r.steps.get(s)!.op), ["find", "read", "report"]);
+  const rows = loadExpectations();
+  for (const [step, id] of [["find-hits", "R129"], ["read", "R132"], ["report-1", "R136"]] as const) {
+    assert.deepEqual(classOf(rows, "turn-flow", step, "state"), { cls: "semantic", id });
+    const bad = compareStep(r, step).filter((v) => !v.ok);
+    assert.deepEqual(bad, [], `${step}: ${JSON.stringify(bad)}`);
+  }
+  // read は find が出した ID を、同じ印で読む
+  const read = r.steps.get("read")!;
+  const turn = r.steps.get("find-hits")!.turn;
+  assert.ok(turn !== null);
+  assert.deepEqual(read.requests.map((q) => `${q.method} ${q.path}?turn=${q.query.turn ?? ""}`), [`GET /memory/3f9a1c2e?turn=${turn}`]);
+});
+
+test("replay-v1-skip-usage: turn-flow-skip と R303 で send:\"skip\"、usage の起動 0 回", async () => {
+  const skip = await run("turn-flow-skip");
+  const s1 = skip.steps.get("stop-1")!;
+  assert.deepEqual(s1.spawns, []);
+  assert.deepEqual(s1.sends, { "<TURN1>": "skip" });
+  assert.ok(skip.allSkipUsage, "送信を止めた設定で作った印はすべて skipUsage");
+  const fl = await run("failures");
+  const r303 = fl.steps.get("stop-before-unwritable")!;
+  assert.deepEqual(r303.spawns, []);
+  assert.equal(r303.sends["<TURN6>"], "skip");
+  // 送信を止めない台本では、確定した印が送信待ちに入り、usage を 1 回起動する（ISAC_SKIP_USAGE_SEND を写していることの対照）
+  const tf = await run("turn-flow");
+  assert.deepEqual(tf.steps.get("stop-1")!.spawns, ["usage"]);
+  assert.equal(tf.steps.get("stop-1")!.sends["<TURN1>"], "queued");
+});
+
+test("replay-v1-directives: steps[].v1 の指示を持つ手順をすべて再現した", async () => {
+  const withDirective: string[] = [];
+  for (const name of SCENARIO_NAMES) {
+    for (const st of loadScenario(name).steps as Json[]) if (st.v1 !== undefined) withDirective.push(`${name}:${String(st.id)}`);
+  }
+  assert.deepEqual(withDirective.sort(), ["failures:find-locked", "prompt-kinds:status"]);
+  // R112 statusCli:"source-missing": 入口と固定版を残し、status に渡すソースだけが無い。summary に切り替わらない
+  const pk = await run("prompt-kinds");
+  const st = pk.steps.get("status")!;
+  assert.equal(st.statusOutcome, "source-missing");
+  assert.equal(st.mode, "index");
+  assert.equal(st.stdout, "");
+  assert.deepEqual(st.requests, []);
+  // R287・R290 holdSessionLockThrough:"stop-locked": find の前に別プロセスが v1 のセッションの鍵を取り、Stop の終わりまで持ち、最後に解放
+  const fl = await run("failures");
+  assert.ok(fl.holder, "鍵を持つ別プロセスを起動した");
+  assert.deepEqual(
+    [fl.holder.acquiredBeforeFind, fl.holder.heldThroughStop, fl.holder.released, fl.holder.through],
+    [true, true, true, "stop-locked"],
+  );
+  const find = fl.steps.get("find-locked")!;
+  const res = find.response as { ok: boolean; error?: { code: string; reason?: string } };
+  assert.deepEqual([res.ok, res.error?.code, res.error?.reason], [false, "CONFLICT", "LOCK_TIMEOUT"]);
+});
+
+test("replay-v1-unwritable-alignment: legacy の書けない手順と、v1 の書けない場所（経路は書けて、セッションと予約に書けない）の対応", async () => {
+  // legacy の files の chmod と v1 の場所の対応はこの表だけ
+  const legacyOps: string[] = [];
+  for (const st of loadScenario("failures").steps as Json[]) {
+    for (const op of (st.files as Json[] | undefined) ?? []) if (op.op === "chmod") legacyOps.push(`${String(st.id)} ${String(op.path)} ${String(op.mode)}`);
+  }
+  assert.deepEqual(UNWRITABLE_MAP.map((m) => `${m.step} ${m.legacyPath} ${m.legacyMode}`), legacyOps);
+  assert.deepEqual(UNWRITABLE_MAP.map((m) => [m.step, m.v1Dirs, m.v1Mode]), [
+    ["unwritable-prompt", ["sessions", "principals"], 0o500],
+    ["restore-writable", ["sessions", "principals"], 0o700],
+  ]);
+  const fl = await run("failures");
+  const up = fl.steps.get("unwritable-prompt")!;
+  assert.deepEqual(up.writable, { routes: true, sessions: false, principals: false });
+  // 経路は書けたので発言の区切りは経路に残り、セッションの記録は変わらない
+  assert.equal(up.routeChanged, true);
+  assert.equal(up.sessionChanged, false);
+  const rw = fl.steps.get("restore-writable")!;
+  assert.deepEqual(rw.writable, { routes: true, sessions: true, principals: true });
+});
+
+test("replay-v1-found-diffs: 再生で見つけた、expectations.json が認めていない差は一覧のとおりで、それぞれ今も起きている", async () => {
+  // 一覧に載せた差は判定を通すが、隠さない（報告して決めてもらう）。一覧は 1 件だけで、値も決めた値のときだけ通す
+  assert.deepEqual(FOUND_DIFFS.map((d) => [d.scenario, d.step, d.field, d.id, d.legacy, d.v1]), [
+    ["turn-flow", "prompt-5", "spawns", "R184", "[]", '["usage"]'],
+  ]);
+  for (const d of FOUND_DIFFS) {
+    assert.equal(classOf(loadExpectations(), d.scenario, d.step, d.field).id, d.id);
+    const v = compareStep(await run(d.scenario), d.step).find((x) => x.field === d.field)!;
+    assert.equal(v.ok, true);
+    assert.equal(v.found, d.reason, "一覧の差として通した");
+  }
+  // 一覧に無い差は通さない: 一覧の外の手順の判定に found は付かない
+  for (const name of SCENARIO_NAMES) {
+    const r = await run(name);
+    for (const step of r.order) {
+      for (const v of compareStep(r, step)) {
+        if (v.found !== undefined) assert.ok(FOUND_DIFFS.some((d) => d.scenario === name && d.step === step && d.field === v.field), `${name}:${step}`);
+      }
+    }
+  }
+});
+
+test("replay-v1-summary-headline: 見出しのある記憶を summary で出すと、v1 は見出しと本文を同じ行に出し、比較は見出しと本文の両方を照らす（R114）", async () => {
+  // 3A の台本の /context の行には見出しが無い（対応表は null で補う）ので、見出しを足した変種でも流す
+  const HEAD = "設定の優先順位の決まり。設定を読む処理を書くときに要る";
+  const r = await replayV1("prompt-kinds", (sc) => {
+    const rule = (sc.stub as Json[]).find((x) => x.method === "POST" && x.path_prefix === "/context/")!;
+    ((rule.body as Json).project_decisions as Json[])[0].headline = HEAD;
+  });
+  try {
+    const s = r.steps.get("summary-1")!;
+    assert.ok(s.stdout.includes(`- ${HEAD}: 設定は .isac.secrets.yaml を環境変数より優先する ⚠️要確認\n`), s.stdout);
+    const v = compareStep(r, "summary-1").find((x) => x.field === "stdout")!;
+    assert.equal(v.ok, true, v.detail);
+    // 見出しを落とした出力は、応答の見出しと本文に合わないとして落ちる
+    s.stdout = s.stdout.replace(`${HEAD}: `, "");
+    const bad = compareStep(r, "summary-1").find((x) => x.field === "stdout")!;
+    assert.equal(bad.ok, false);
+    assert.match(bad.detail, /見出しと本文に合わない/);
+  } finally {
+    r.cleanup();
+  }
+});

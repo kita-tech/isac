@@ -17,6 +17,8 @@ export const RENDER = {
   noneLabel: "この発言で記憶を引かないとき:",
   todosTitle: "## 関連する自分の未完了タスク",
   summaryTitle: "## 関連する記憶",
+  /** summary の記憶の 1 行（見出しと本文。見出しが無ければ本文だけ。どちらも改行を詰めた値を渡す） */
+  summaryItem: (headline: string | null, content: string): string => (headline === null ? content : `${headline}: ${content}`),
   reviewMark: " ⚠️要確認",
   blockFind: (turn: string): string =>
     `この発言では、記憶の見出しをまだ出していません（印 ${turn}）。作業の場面を選んで次のように呼び、出た見出しのうちどれを読んだかを報告してから終えてください。引かないなら none を呼びます。`,
@@ -80,13 +82,14 @@ export function renderTodos(g: Extract<Guidance, { mode: "todos" }>): string {
   return g.todos.length === 0 ? "" : [RENDER.todosTitle, ...todoLines(g.todos)].join("\n");
 }
 
-/** summary の案内。関連する記憶と todo を本文で出す（要確認は行に印を付ける）。どちらも無ければ空。 */
+/** summary の案内。関連する記憶を見出しと本文で、todo を本文で出す（要確認は行に印を付ける）。どちらも無ければ空。 */
 export function renderSummary(g: Extract<Guidance, { mode: "summary" }>): string {
   const blocks: string[] = [];
   if (g.memories.length > 0) {
     blocks.push([
       RENDER.summaryTitle,
-      ...g.memories.map((m) => `- ${oneLine(m.content)}${m.review_flag === "needs_review" ? RENDER.reviewMark : ""}`),
+      ...g.memories.map((m) => `- ${RENDER.summaryItem(m.headline === null ? null : oneLine(m.headline), oneLine(m.content))}${
+        m.review_flag === "needs_review" ? RENDER.reviewMark : ""}`),
     ].join("\n"));
   }
   if (g.todos.length > 0) blocks.push([RENDER.todosTitle, ...todoLines(g.todos)].join("\n"));

@@ -532,3 +532,55 @@ python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
 | J3 | Hook の入力の `permission_mode` は、UserPromptSubmit と Stop にあり値は起動したモード（acceptEdits / auto）。SessionStart・SessionEnd には無い ✅ | 3C の「発言時と Stop 時に照合する」と合う。SessionStart の時点ではモードを知れない。対話でのモードの切り替えは実機で未確認 ⚠️ |
 | J4 | acceptEdits では、許可に無い形（限定の許可 `Bash(isac-memory-report:*)` だけのときの read の `isac-curl`）は、起動する前に拒否された（`-p` では承認できる人がいないので `asyncAgent`）。auto では同じ形が実行された ✅ | 計画の限定の許可での結果で、`isac init` が配る許可（`isac-curl`・`isac-memory-url` を含む）での read は流していない ⚠️未確認。3F では、配布版の許可で 4 操作を流す |
 | J5 | 指定と違う形の旧コマンドの起動が、多くの組で 1〜2 回ある（Stop の Hook に促された記憶の報告など） | 指定の書き方の判定には数えない（道具の `other-form-launches`）。3F で書き方を決めるときは、促された後の呼び方も見る |
+
+## 9. 3C の v1 の再生の結果
+
+2026-12-15、3A の台本と direct の基準データを、v1 の Claude Adapter（`runHook`）とターン付きの操作（`runTurnCli`）で流して比べた（[packages/test/replay-v1.test.ts](../../../../packages/test/replay-v1.test.ts)。世界は [fixtures/replay-v1.ts](../../../../packages/test/fixtures/replay-v1.ts)、台本の補いは [fixtures/replay-v1-adapt.ts](../../../../packages/test/fixtures/replay-v1-adapt.ts)）。一時の HOME と `ISAC_GLOBAL_DIR`、台本のスタブ規則を返す偽の fetch（ループバックの外に出ない）だけを使い、台本・基準データ・`expectations.json` は変えていない ✅検証済。
+
+### 比べた数
+
+| class | 比べた行（expectations.json の行） | 比べた項目（手順 × 項目） | 比べ方 |
+|---|---|---|---|
+| exact | 76 | 130 | v1 の印・参照を基準データの記号に置き換えた後の完全一致 |
+| semantic | 77 | 132 | 射影の一致。出力は印の数・停止（どの印で、find か報告か）・本人の todo・注入した記憶の ID（summary は応答の見出しと本文に照らす）・要確認の数・状態表示の有無。HTTP は方法・パス・回数と本文の `session_id`・`exclude_ids`（集合）・`max_tokens`・`record_access`。状態はセッションごとの停止対象・`seen`・`injected`（集合）と、印ごとの確定の区分・停止・候補・合った場面・報告（`unread rest` は残りに展開）。spawns は起動の種類と回数 |
+| intended | 79 | 81 | legacy とは比べず、行ごとの v1 側の期待値（`V1_EXPECT`）で確かめる。理由が 3A 表の「v1 で認める差」の語句・詳細設計の節・find-locked 以降の表を引くことも確かめる |
+
+手順は 105 のうち 79 を流した。比べない項目は下の「比べないもの」だけ。
+
+- 分け方の補正: R006（session-lifecycle の prompt-1 の http）と R327（failures の find-locked の http）は intended のまま、v1 側の値で確かめる。R006 は POST /context の本文（`query`・`max_tokens` 2000・`session_id`・`record_access:false`・`exclude_ids` を送らない）、R327 は HTTP 0 件。R008（find-1 の http）は semantic で、find の要求の `scenes`・`query`・`session_id` を legacy と照らし、次の手順が報告（R011）であることも確かめる。R290（stop-locked）は exact のまま、別プロセスが鍵を持った間の Stop が止めないことを確かめる。
+- 状態の差を認めるのは「v1 で意図した状態の差（find-locked 以降）」の表の手順だけ。prompt-lock の印は v1 では open・停止なしのまま残る。
+- 状態に書けない間（failures の unwritable-prompt から restore-writable の前まで）は legacy が状態を読めないので、legacy の `seen`・`injected` だけを使い、印と停止対象は v1 の前の手順から変わらないことを確かめる。v1 で書けなくするのは `sessions` と `principals`（予約）で、経路（`routes`）は書ける。legacy の `chmod` との対応は `UNWRITABLE_MAP` の 2 行だけ。
+- `steps[].v1` の指示は再現する（R112 の `statusCli:"source-missing"` は受け口が終了 2 で何も出さず、summary に切り替わらない。R287・R290 の `holdSessionLockThrough:"stop-locked"` は別プロセスが v1 の鍵を find の前に取り、Stop の終わりまで持ち、最後に解放を確かめる）。知らない手順・キー・指示・環境変数・ファイルの操作は例外にする。
+- 送信を止めた台本（`send_enabled` でない）は `ISAC_SKIP_USAGE_SEND=1` で流し、印はすべて `skipUsage`。turn-flow-skip と failures の stop-before-unwritable（R303）は `send:"skip"` で、usage の起動は 0 回。
+
+### 台本を補ったもの
+
+3A の台本は legacy が読まない項目を省いている。v1 は現在の応答の形を検証して足りなければ `INVALID_RESPONSE` にするので、台本に無い項目だけを補う（値は上書きしない。補う所が無い行は例外にする）。補う前の台本を v1 のクライアントに通すと落ち、補った後は通ることも確かめる。
+
+| 補ったもの | 場所 | 理由 |
+|---|---|---|
+| 発言と Stop の入力の `permission_mode`（`acceptEdits`）と、試した組の記録 | failures・prompt-kinds・session-lifecycle・turn-flow・turn-flow-skip の index の発言と Stop | v1 は試した組（許可のモード・書き方・入口）に当たるときだけ index にする。3A の台本は入力にモードを持たない |
+| find の応答の見出しの `review_flag` | 台本全体と、failures の slow-index-stop・turn-flow の find-2 の find の応答 | v1 の find の応答の行は `review_flag` が要る |
+| `/context` の応答の足りない層（空の配列）と、層の行・todo の行の `headline`・`review_flag`（null） | 台本全体と、該当する手順の POST /context | v1 は 4 層と行の `headline`・`review_flag` を要る。todo は消さずに残す（owner の規則は Task 6。owner を送らない 21 の手順でも、台本の todo が出る） |
+| 互換 GET の応答の足りない層 | failures の old-summary | 405 の後の互換 GET も 4 層を要る（互換の読み方で `headline`・`review_flag`・`my_todos` は補う） |
+| GET /memory の応答の `scope`・`scope_id`・`type`・`revision`・`review_flag`・`deprecated`・`provisional` | turn-flow の台本全体 | v1 の read は記憶の行の全項目を検証する |
+| `isac-curl` の read をターン付きの read に置き換える | turn-flow の read | 呼び方の置き換え。v1 の read は印を持つ操作（IF-01） |
+
+### 比べないもの
+
+| 手順・項目 | 理由 |
+|---|---|
+| summary-and-edit のすべての手順（19） | 3D（自動要約・編集の保存・PreCompact・SessionEnd とワーカー） |
+| 送信役の手順（session-lifecycle の send-1、turn-flow の send-accepted・send-rejected・send-500・send-retry、turn-flow-skip の send-after-skip） | 3D（送信役。3C の Adapter は送信待ちの起動を差し替え口に渡すだけ） |
+| isac-status-direct の status-index | 3F（本物の `bin/isac status` の受け口は 3F で作る。status-summary は試験用の受け口で流す） |
+| SessionStart の stdout・http・spawns・exit（session-lifecycle の 12 手順と failures の unwritable-start） | 3F（決めること 12: 接続表示・更新通知・/projects/suggest）。送信役・バックアップの起動は 3D。状態だけを比べる |
+
+owner の値は比べない。v1 は API キーで本人を決める（Task 6 の owner の規則）ので、送る値が legacy と同じとは限らないため。ヘッダーも比べない（基準データの `http` がヘッダーを記録しておらず、API キーの有無は試験の環境で決まるため）。
+
+### 再生で見つけた差
+
+| 手順・項目 | legacy | v1 | 扱い |
+|---|---|---|---|
+| turn-flow の prompt-5 の spawns（行は R184。`*` の semantic） | 起動なし | usage を 1 回 | legacy の `on-prompt.sh` は、後から来た報告を発言の始めに確定しても送信役を起こさず、次の Stop・SessionStart で送る。v1 は確定して送信待ちに入った印があればどのイベントでも起こす（受け入れ試験の「`Effect.enqueue`」）。R184 に spawns の差を認める行が無いので、試験は `FOUND_DIFFS` に載せた値のときだけ通し、ほかの差は通さない。R184 の spawns を intended（「起動する入口とプロセス」）にするか、v1 を合わせるかは未決 ⚠️ |
+
+summary の記憶は、v1 では見出しと本文を同じ行に出す（見出しが無ければ本文だけ）。3A の台本の `/context` の行には見出しが無いので、見出しを足した変種でも流し、見出しを落とした出力が比較で落ちることを確かめた ✅検証済。
