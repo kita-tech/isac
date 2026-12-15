@@ -33,6 +33,8 @@ const tick = () => new Promise((r) => setTimeout(r, 1));
 type World = {
   tctx: TurnContext;
   calls: string[];
+  /** stillValid() の値（本人のキャッシュの世代・設定が通信の前と同じか）。 */
+  valid: { v: boolean };
   /** 止めている検索語の応答を返す。 */
   answer(query: string, res: Response): void;
   waitCalls(n: number): Promise<void>;
@@ -54,6 +56,7 @@ async function world(onCall?: (query: string) => Promise<Response>): Promise<Wor
   const hctx = handleContext(paths, ids);
   const ports = simplePorts([TURN, NEXT, "cccc0003"]);
   const calls: string[] = [];
+  const valid = { v: true };
   const pending = new Map<string, (r: Response) => void>();
   const fetchFn = (async (_url: unknown, init: RequestInit) => {
     const query = String(JSON.parse(String(init.body)).query);
@@ -66,12 +69,14 @@ async function world(onCall?: (query: string) => Promise<Response>): Promise<Wor
     projectId: "demo", projectSource: "local", client, agent: "claude-code", writable: true, mask: async (t) => t,
     sessionRef: ids.ref, httpSessionId: "s1", paths,
     binding: () => ({ ...BIND }),
-    me: async () => ({ principal: BIND.principal, teamId: null }),
+    identity: async () => ({ principal: BIND.principal, userId: "u1", teamId: null, sharedAdmin: false }),
+    localIdentity: () => ({ principal: BIND.principal, userId: "u1", teamId: null, sharedAdmin: false }),
+    stillValid: () => valid.v, revoke: async () => {},
     lock: { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2 },
     maxWaitMs: 2000, deadline: Date.now() + 60_000, now: () => T0, diag: () => {},
   };
   const w: World = {
-    tctx, calls,
+    tctx, calls, valid,
     answer(query, res) { const f = pending.get(query); assert.ok(f, `止めている検索 ${query}`); pending.delete(query); f(res); },
     async waitCalls(n) { while (calls.length < n) await tick(); },
     send: (body) => handle(hctx, ports, event("s1", body)),
@@ -310,4 +315,23 @@ test("stop-after-expiry: 巡回の前でも最後の更新から 8 日以上の�
     const r = await w.sendAt(stopBody(), last + EXPIRE_MS - 1);
     assert.deepEqual(r, withReport ? { enqueue: ["usage"] } : { block: { turn: TURN, reason: "find" }, enqueue: [] });
   }
+});
+
+test("find-race-identity-changed: 並行した find A・B の通信中に本人のキャッシュの世代が進むと、どちらも DENIED で候補・seen・免除を残さない。Stop は検索を求める", async () => {
+  const w = await world();
+  const before = w.raw();
+  const pa = w.find("first");
+  const pb = w.find("second");
+  await w.waitCalls(2);
+  w.valid.v = false;
+  w.answer("first", hit());
+  w.answer("second", fail());
+  for (const r of [await pa, await pb]) {
+    assert.deepEqual([errOf(r).code, "report_required" in errOf(r), r.shown], ["DENIED", false, undefined]);
+  }
+  assert.equal(w.raw(), before, "候補・免除・seen を残さない");
+  const t = w.state().turns[TURN];
+  assert.deepEqual([t.searched, t.candidates, t.status, w.state().seen], [false, [], "open", []]);
+  const stop = await w.send(stopBody(false));
+  assert.deepEqual(stop.block, { turn: TURN, reason: "find" });
 });

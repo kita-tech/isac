@@ -20,7 +20,7 @@ import { lockFile, readSession, statePaths, writeSession, type StatePaths } from
 import {
   applyFind, applyReport, commitShown as commitShownState, issueTurn, onStop, startSession, sweep, EXPIRE_MS,
 } from "../runtime/src/turn/transition";
-import { REISSUED_MESSAGE, commitShown, executeTurn, type TurnContext, type TurnResult } from "../runtime/src/turn/turnops";
+import { REISSUED_MESSAGE, commitShown, executeTurn, type Identity, type TurnContext, type TurnResult } from "../runtime/src/turn/turnops";
 import { validateTurnRequest } from "../runtime/src/turn/validate-turn";
 import { checkResponse, operationCases, turnOperationCases } from "./schema-check";
 import { withWriteFaults } from "./fixtures/write-faults";
@@ -75,13 +75,29 @@ const row = (o: Record<string, unknown> = {}) => ({
 
 type Env = {
   ctx: TurnContext; client: Client; paths: StatePaths; calls: { url: string; body: any }[]; diags: unknown[];
-  bind: { v: SessionBinding }; meCalls: () => number;
+  bind: { v: SessionBinding };
+  /** identity() の呼び出し（force の値）。forced() は force:true の回数。 */
+  idCalls: { force: boolean }[]; forced: () => number; localCalls: () => number; validCalls: () => number;
+  /** revoke() に渡った状態コード。 */
+  revokes: number[];
+  /** 本人のキャッシュの無効化の世代（既定の stillValid は 0 のときだけ true）。 */
+  gen: { v: number };
+  /** HTTP・本人の確認・照らし直しの順の記録。 */
+  log: string[];
   state(): SessionState | null; put(s: SessionState): void; raw(): string; sessionLock: string;
 };
+type IdentityResult = Identity | "unknown" | { auth: 401 | 403 };
 type EnvOpts = {
   handler?: Handler; state?: SessionState | null; clientDeadlineMs?: number; maxWaitMs?: number;
-  lock?: Partial<TurnContext["lock"]>; me?: (env: Env) => Promise<{ principal: string; teamId: string | null }>; deadline?: number;
+  lock?: Partial<TurnContext["lock"]>; deadline?: number;
+  identity?: (env: Env, o: { force: boolean }) => Promise<IdentityResult>;
+  localIdentity?: (env: Env) => Identity | "unknown";
+  stillValid?: (env: Env) => boolean;
+  revoke?: (status: 401 | 403) => Promise<void>;
 };
+/** 照合値と同じ本人（既定の identity・localIdentity の値）。 */
+const idOf = (b: SessionBinding, o: Partial<Identity> = {}): Identity =>
+  ({ principal: b.principal, userId: "u1", teamId: b.teamId, sharedAdmin: false, ...o });
 function mkEnv(o: EnvOpts = {}): Env {
   const dir = mkdtempSync(join(tmpdir(), "isac-turnops-"));
   dirs.push(dir);
@@ -89,10 +105,15 @@ function mkEnv(o: EnvOpts = {}): Env {
   const calls: Env["calls"] = [];
   const diags: unknown[] = [];
   const bind = { v: { ...BIND } };
-  let meCount = 0;
+  const idCalls: { force: boolean }[] = [];
+  const revokes: number[] = [];
+  const log: string[] = [];
+  let localCount = 0;
+  let validCount = 0;
   const handler = o.handler ?? (() => json({}, 500));
   const fetchFn = (async (url: any, init: any) => {
     calls.push({ url: String(url).replace("http://stub.test", ""), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    log.push(`http ${String(url).replace("http://stub.test", "")}`);
     return handler(String(url).replace("http://stub.test", ""), init);
   }) as typeof fetch;
   const client = createClient({
@@ -104,9 +125,23 @@ function mkEnv(o: EnvOpts = {}): Env {
     projectId: "demo", projectSource: "local", client, agent: "claude-code", writable: true, mask: async (t) => t,
     sessionRef: SREF, httpSessionId: "s1", paths,
     binding: () => bind.v,
-    me: async () => {
-      meCount++;
-      return o.me ? o.me(env) : { principal: "user:u1", teamId: "t1" };
+    identity: async (io) => {
+      idCalls.push({ ...io });
+      log.push(`identity ${io.force}`);
+      return o.identity ? o.identity(env, io) : idOf(bind.v);
+    },
+    localIdentity: () => {
+      localCount++;
+      return o.localIdentity ? o.localIdentity(env) : idOf(bind.v);
+    },
+    stillValid: () => {
+      validCount++;
+      log.push("stillValid");
+      return o.stillValid ? o.stillValid(env) : env.gen.v === 0;
+    },
+    revoke: async (status) => {
+      revokes.push(status);
+      if (o.revoke) await o.revoke(status);
     },
     lock: { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 5, ...o.lock },
     maxWaitMs: o.maxWaitMs ?? 2000,
@@ -116,7 +151,8 @@ function mkEnv(o: EnvOpts = {}): Env {
   };
   const sessionFile = join(paths.sessions, `${SREF}.json`);
   Object.assign(env, {
-    ctx, client, paths, calls, diags, bind, meCalls: () => meCount,
+    ctx, client, paths, calls, diags, bind, idCalls, revokes, log, gen: { v: 0 },
+    forced: () => idCalls.filter((c) => c.force).length, localCalls: () => localCount, validCalls: () => validCount,
     state: () => { const r = readSession(paths, SREF); return r.kind === "ok" ? r.value : null; },
     put: (s: SessionState) => writeSession(paths, SREF, s),
     raw: () => { try { return readFileSync(sessionFile, "utf8"); } catch { return ""; } },
@@ -493,17 +529,20 @@ for (const [name, change] of BINDING_CHANGES) {
   });
 }
 
-test("binding-change-team: team の read で me() の本人・所属が変わる → DENIED", async () => {
+test("binding-change-team: team の read で、本文の後の identity({force:true}) の本人・所属が変わる → DENIED", async () => {
   for (const me of [{ principal: "user:u2", teamId: "t1" }, { principal: "user:u1", teamId: "t2" }, { principal: "user:u1", teamId: null }]) {
-    const env = mkEnv({ handler: () => json(row({ scope: "team", scope_id: "t1" })), me: async () => me });
+    const env = mkEnv({
+      handler: () => json(row({ scope: "team", scope_id: "t1" })),
+      identity: async (e, io) => (io.force ? idOf(e.bind.v, me) : idOf(e.bind.v)),
+    });
     const r = await executeTurn(env.ctx, READ);
     assert.equal(errOf(r).code, "DENIED", JSON.stringify(me));
-    assert.equal(env.meCalls(), 1);
+    assert.equal(env.forced(), 1);
   }
 });
 
 test("read-scope-turn: project・team・global・暫定の session_id で返すかが決まる", async () => {
-  const cases: [string, Record<string, unknown>, { principal: string; teamId: string | null } | null, string, number][] = [
+  const cases: [string, Record<string, unknown>, Partial<Identity> | null, string, number][] = [
     ["project 一致", {}, null, "OK", 0],
     ["project 不一致", { scope_id: "other" }, null, "DENIED", 0],
     ["team 一致", { scope: "team", scope_id: "t1" }, { principal: "user:u1", teamId: "t1" }, "OK", 1],
@@ -517,10 +556,11 @@ test("read-scope-turn: project・team・global・暫定の session_id で返す�
   for (const [label, o, me, want, meCalls] of cases) {
     const body = row(o);
     if (o.session_id === undefined && "session_id" in o) delete (body as Record<string, unknown>).session_id;
-    const env = mkEnv({ handler: () => json(body), me: me ? async () => me : undefined });
+    const env = mkEnv({ handler: () => json(body), identity: async (e, io) => (io.force && me ? idOf(e.bind.v, me) : idOf(e.bind.v)) });
     const r = await executeTurn(env.ctx, READ);
     assert.equal(r.response.ok ? "OK" : errOf(r).code, want, label);
-    assert.equal(env.meCalls(), meCalls, `${label}: me() の回数`);
+    assert.equal(env.forced(), meCalls, `${label}: identity({force:true}) の回数`);
+    assert.equal(env.idCalls.length - env.forced(), 1, `${label}: 通信の前の identity({force:false}) は 1 回`);
     assert.equal(env.calls[0].url, "/memory/m1?turn=abcd1234");
     if (r.response.ok) assert.equal("session_id" in dataOf(r), false, "session_id は出力しない");
   }
@@ -537,7 +577,11 @@ test("me-outside-lock: /me の通信中は別の接続で経路とセッショ�
       }
       return json(row({ scope: "team", scope_id: "t1" }));
     },
-    me: async (e) => { const m = await e.client.me(); return { principal: `user:${m.user_id}`, teamId: m.team_id }; },
+    identity: async (e, io) => {
+      if (!io.force) return idOf(e.bind.v);
+      const m = await e.client.me();
+      return idOf(e.bind.v, { principal: `user:${m.user_id}`, teamId: m.team_id });
+    },
   });
   dataOf(await executeTurn(env.ctx, READ));
   assert.deepEqual(free, [true, true]);
@@ -624,7 +668,10 @@ test("shown-then-commit: shown を渡すと seen に入る。渡さなければ�
 });
 
 test("report-none-offline: 本人情報の期限が切れていても report・none は通信 0 回で成功する。古い印への遅延報告も受ける", async () => {
-  const env = mkEnv({ state: stateOf("shownM1"), me: async () => { throw new IsacError("AUTH", "expired"); } });
+  const env = mkEnv({
+    state: stateOf("shownM1"), localIdentity: () => "unknown",
+    identity: async () => { throw new IsacError("AUTH", "expired"); },
+  });
   // 印は latest から外れている（後続の発言が来た）が、未確定なら元の印で受ける
   env.put({ ...env.state()!, latest: null });
   const n = await executeTurn(env.ctx, NONE);
@@ -633,7 +680,7 @@ test("report-none-offline: 本人情報の期限が切れていても report・n
   assert.deepEqual(dataOf(r), { turn: TURN, recorded: true });
   assert.deepEqual(env.state()!.turns[TURN].report?.use, ["m1"]);
   assert.equal(env.calls.length, 0);
-  assert.equal(env.meCalls(), 0);
+  assert.equal(env.idCalls.length, 0);
 });
 
 test("report-short-write: 報告の保存が途中までしか書けなければ INTERNAL で、前の状態を残す。続きが書ければ記録する", async () => {
@@ -922,7 +969,8 @@ test("turn-team-denied: 印の team（欠けていれば保存した binding.tea
       assert.equal(r.exit, 3, `${label}/${req.op}`);
       assert.equal(env.calls.length, 0, `${label}/${req.op}: 通信しない`);
       assert.equal(env.raw(), before, `${label}/${req.op}: 状態を変えない`);
-      assert.equal(env.meCalls(), 0);
+      assert.equal(env.idCalls.length, 0);
+      assert.deepEqual(env.revokes, [], "ローカルの照合の DENIED では無効化しない");
     }
   }
   // 合う場合（欠けた team は保存した照合値の所属を使う・null どうし・同じ所属）は通常どおり
@@ -953,4 +1001,199 @@ test("turn-team-denied-reacquire: find の通信の間に印の所属が替わ�
   const r = await executeTurn(env.ctx, FIND());
   assert.equal(errOf(r).code, "DENIED");
   assert.equal(env.state()!.turns[TURN].searched, false, "結果を当てない");
+});
+
+// ---- 本人の確認（Phase 3C Task 4。決めること 4・5・15） ----
+
+const TEAM_READ: Handler = () => json(row({ scope: "team", scope_id: "t1" }));
+const handlerFor = (op: string): Handler => (op === "find" ? findOne : () => json(row()));
+
+test("turnops-identity-local-first: 印が無い・ローカルの照合値が違う → identity を呼ばず、HTTP 0 回で断る", async () => {
+  for (const req of [FIND({ turn: "ffff0000" }), { ...READ, input: { ...READ.input, turn: "ffff0000" } }]) {
+    const env = mkEnv({ handler: handlerFor(req.op) });
+    const r = await executeTurn(env.ctx, req);
+    assert.equal(errOf(r).code, "CONFLICT", `${req.op} 印なし`);
+    assert.deepEqual([env.idCalls.length, env.calls.length, env.revokes.length], [0, 0, 0], `${req.op} 印なし`);
+  }
+  for (const req of [FIND(), READ, REPORT(), NONE]) {
+    const env = mkEnv({ state: stateOf("shownM1"), handler: handlerFor(req.op) });
+    env.bind.v = { ...BIND, keyFingerprint: "fp2" };
+    const r = await executeTurn(env.ctx, req);
+    assert.equal(errOf(r).code, "DENIED", `${req.op} 照合値`);
+    assert.deepEqual([env.idCalls.length, env.localCalls(), env.calls.length, env.revokes.length], [0, 0, 0, 0], `${req.op} 照合値`);
+  }
+});
+
+test("turnops-identity-find: identity が保存と違う本人・所属 → DENIED で通信 0 回。unknown → UNAVAILABLE で通信 0 回、状態を変えない", async () => {
+  for (const op of ["find", "read"]) {
+    const req = op === "find" ? FIND() : READ;
+    const cases: [string, IdentityResult, string, number][] = [
+      ["別の本人", idOf(BIND, { principal: "user:u2" }), "DENIED", 3],
+      ["別の所属", idOf(BIND, { teamId: "t9" }), "DENIED", 3],
+      ["所属なし", idOf(BIND, { teamId: null }), "DENIED", 3],
+      ["unknown", "unknown", "UNAVAILABLE", 4],
+    ];
+    for (const [label, id, code, exit] of cases) {
+      const env = mkEnv({ handler: handlerFor(op), identity: async () => id });
+      const before = env.raw();
+      const r = await executeTurn(env.ctx, req);
+      const e = errOf(r);
+      assert.deepEqual([e.code, r.exit, "report_required" in e], [code, exit, false], `${op} ${label}`);
+      assert.deepEqual([env.calls.length, env.revokes.length], [0, 0], `${op} ${label}: 通信・無効化 0 回`);
+      assert.deepEqual(env.idCalls, [{ force: false }], `${op} ${label}`);
+      assert.equal(env.raw(), before, `${op} ${label}: 状態を変えない`);
+      assert.deepEqual(checkResponse(r.response), [], `${op} ${label}: 形`);
+    }
+  }
+});
+
+test("turnops-auth-codes: identity・本体の 401 は AUTH、403 は DENIED で、無効化の口が 1 回。ローカルの照合の DENIED では 0 回", async () => {
+  for (const [status, code] of [[401, "AUTH"], [403, "DENIED"]] as const) {
+    for (const op of ["find", "read"]) {
+      const req = op === "find" ? FIND() : READ;
+      // identity の {auth}
+      const e1 = mkEnv({ state: stateOf("shownM1"), handler: handlerFor(op), identity: async () => ({ auth: status }) });
+      const before = e1.raw();
+      const r1 = await executeTurn(e1.ctx, req);
+      assert.deepEqual([errOf(r1).code, r1.exit, e1.calls.length], [code, 3, 0], `${op} identity ${status}`);
+      assert.deepEqual(e1.revokes, [status], `${op} identity ${status}: 無効化 1 回`);
+      assert.equal(e1.raw(), before);
+      // 本体の 401 / 403
+      const e2 = mkEnv({ state: stateOf("shownM1"), handler: () => json({}, status) });
+      const r2 = await executeTurn(e2.ctx, req);
+      assert.deepEqual([errOf(r2).code, r2.exit, e2.calls.length, "report_required" in errOf(r2)], [code, 3, 1, false], `${op} 本体 ${status}`);
+      assert.deepEqual(e2.revokes, [status], `${op} 本体 ${status}: 無効化 1 回`);
+      // 無効化に失敗しても同じコードで、本文を返さない（REVOKE_FAILED の扱い）
+      const e3 = mkEnv({ state: stateOf("shownM1"), handler: () => json({}, status), revoke: async () => { throw new Error("EACCES"); } });
+      const r3 = await executeTurn(e3.ctx, req);
+      assert.deepEqual([errOf(r3).code, r3.exit], [code, 3], `${op} 無効化の失敗 ${status}`);
+    }
+    // team の read の後の identity({force:true}) の {auth}
+    const e4 = mkEnv({ handler: TEAM_READ, identity: async (e, io) => (io.force ? { auth: status } : idOf(e.bind.v)) });
+    const r4 = await executeTurn(e4.ctx, READ);
+    assert.equal(errOf(r4).code, code, `team の read の force ${status}`);
+    assert.ok(!JSON.stringify(r4.response).includes("接続先"), "本文を返さない");
+    assert.deepEqual(e4.revokes, [status]);
+  }
+  // ローカルの照合の DENIED（印の team の違い・鍵の指紋の違い）と、本人の違いの DENIED は無効化しない
+  const s = stateOf("open");
+  const t0 = { ...s, turns: { ...s.turns, [TURN]: { ...s.turns[TURN], team: "t0" } } };
+  for (const req of [FIND(), READ]) {
+    const a = mkEnv({ state: t0, handler: handlerFor(req.op) });
+    assert.equal(errOf(await executeTurn(a.ctx, req)).code, "DENIED");
+    const b = mkEnv({ handler: handlerFor(req.op) });
+    b.bind.v = { ...BIND, keyFingerprint: "fp2" };
+    assert.equal(errOf(await executeTurn(b.ctx, req)).code, "DENIED");
+    const c = mkEnv({ handler: handlerFor(req.op), identity: async () => idOf(BIND, { principal: "user:u2" }) });
+    assert.equal(errOf(await executeTurn(c.ctx, req)).code, "DENIED");
+    assert.deepEqual([a.revokes, b.revokes, c.revokes], [[], [], []], req.op);
+  }
+});
+
+test("turnops-stale-after-relock: 通信の後、鍵を取り直すまでの間に stillValid() が false に変わる → 本文を返さず、seen に足さない", async () => {
+  for (const op of ["find", "read"]) {
+    let env!: Env;
+    env = mkEnv({
+      handler: () => {
+        // 鍵を持ち、通信の後の照らし直し（鍵の外）を通した後で世代を進めてから放す
+        const h = hold(env.sessionLock);
+        setTimeout(() => { env.gen.v++; h.release(); }, 40);
+        return op === "find" ? json({ scene: [M1], extra: [] }) : json(row());
+      },
+    });
+    const before = env.raw();
+    const r = await executeTurn(env.ctx, op === "find" ? FIND() : READ);
+    assert.deepEqual([errOf(r).code, r.exit], ["DENIED", 3], op);
+    assert.equal(r.shown, undefined, op);
+    assert.ok(!JSON.stringify(r.response).includes("接続先"), `${op}: 本文・見出しを返さない`);
+    assert.equal(env.raw(), before, `${op}: 状態（候補・seen）を変えない`);
+    assert.deepEqual(env.state()!.seen, []);
+    assert.equal(env.validCalls(), 2, `${op}: 鍵の外と取り直した後の 2 回`);
+    assert.deepEqual(env.revokes, []);
+  }
+});
+
+test("turnops-identity-changed-during: find・read の通信中に本人のキャッシュの世代が進む・設定の接続先が変わる → 本文・見出しを返さず DENIED、seen に足さない", async () => {
+  // 照合値（binding）は変えず、設定の解決し直しの結果だけが変わる場合も stillValid が捕まえる
+  const changes: [string, (env: Env) => void][] = [
+    ["世代", (env) => { env.gen.v++; }],
+    ["接続先", (env) => { (env as Env & { configUrl: string }).configUrl = "http://other.test"; }],
+  ];
+  for (const [label, change] of changes) {
+    for (const op of ["find", "read"]) {
+      let env!: Env;
+      let afterHttp = -1;
+      const free: boolean[] = [];
+      env = mkEnv({
+        handler: () => { change(env); afterHttp = env.log.length; return op === "find" ? json({ scene: [M1], extra: [] }) : json(row()); },
+        stillValid: (e) => {
+          free.push(canTake(e.sessionLock));
+          return e.gen.v === 0 && ((e as Env & { configUrl?: string }).configUrl ?? "http://stub.test") === "http://stub.test";
+        },
+      });
+      const before = env.raw();
+      const r = await executeTurn(env.ctx, op === "find" ? FIND() : READ);
+      assert.deepEqual([errOf(r).code, r.exit], ["DENIED", 3], `${label} ${op}`);
+      assert.equal(r.shown, undefined);
+      assert.ok(!JSON.stringify(r.response).includes("接続先は"), `${label} ${op}: 本文・見出しを返さない`);
+      assert.equal(env.raw(), before, `${label} ${op}: 状態を変えない`);
+      // 通信の直後（鍵を取り直す前）に照らし直している
+      assert.equal(env.log[afterHttp], "stillValid", `${label} ${op}: ${JSON.stringify(env.log)}`);
+      assert.deepEqual(free, [true], `${label} ${op}: 鍵を取り直す前（鍵の外）で断る`);
+    }
+  }
+});
+
+test("turnops-team-read-forced-me: team の記憶の read は本文の後に identity({force:true}) を 1 回呼ぶ。新しいキャッシュがあっても呼び、所属が違えば本文を返さない", async () => {
+  // 既定の identity は新しいキャッシュの模擬（force:false でも本人を返し HTTP 0 回）
+  const ok = mkEnv({ handler: TEAM_READ });
+  assert.equal(dataOf(await executeTurn(ok.ctx, READ)).id, "m1");
+  assert.deepEqual(ok.idCalls, [{ force: false }, { force: true }]);
+  assert.deepEqual(ok.log.filter((l) => l !== "stillValid"), ["identity false", "http /memory/m1?turn=abcd1234", "identity true"]);
+  // 所属・本人の違い、unknown は本文を返さない
+  const bad: [string, IdentityResult, string][] = [
+    ["所属", idOf(BIND, { teamId: "t2" }), "DENIED"],
+    ["本人", idOf(BIND, { principal: "user:u9" }), "DENIED"],
+    ["unknown", "unknown", "UNAVAILABLE"],
+  ];
+  for (const [label, forced, code] of bad) {
+    const env = mkEnv({ handler: TEAM_READ, identity: async (e, io) => (io.force ? forced : idOf(e.bind.v)) });
+    const r = await executeTurn(env.ctx, READ);
+    assert.equal(errOf(r).code, code, label);
+    assert.ok(!JSON.stringify(r.response).includes("接続先"), `${label}: 本文を返さない`);
+    assert.equal(env.forced(), 1, label);
+  }
+  // team でない記憶では force しない
+  const proj = mkEnv({ handler: () => json(row()) });
+  dataOf(await executeTurn(proj.ctx, READ));
+  assert.equal(proj.forced(), 0);
+});
+
+test("turnops-identity-report-local: report・none は identity 0 回・HTTP 0 回。localIdentity が違う本人 → DENIED、unknown → 受けて記録する", async () => {
+  for (const req of [REPORT(), NONE]) {
+    const diff = mkEnv({ state: stateOf("shownM1"), localIdentity: () => idOf(BIND, { principal: "user:u2" }) });
+    const before = diff.raw();
+    const r = await executeTurn(diff.ctx, req);
+    assert.deepEqual([errOf(r).code, r.exit], ["DENIED", 3], req.op);
+    assert.equal(diff.raw(), before, `${req.op}: 状態を変えない`);
+    assert.deepEqual([diff.idCalls.length, diff.calls.length, diff.localCalls(), diff.revokes.length], [0, 0, 1, 0], req.op);
+    for (const local of ["unknown", idOf(BIND)] as const) {
+      const env = mkEnv({ state: stateOf("shownM1"), localIdentity: () => local });
+      const d = dataOf(await executeTurn(env.ctx, req));
+      if (req.op === "report") {
+        assert.equal(d.recorded, true, String(local));
+        assert.deepEqual(env.state()!.turns[TURN].report?.use, ["m1"]);
+      } else assert.equal(d.report_required, true);
+      assert.deepEqual([env.idCalls.length, env.calls.length, env.localCalls()], [0, 0, 1], `${req.op} ${String(local)}`);
+    }
+  }
+});
+
+test("turnops-identity-no-null-skip: localIdentity が unknown でも find は照合を省かず identity を呼ぶ", async () => {
+  const env = mkEnv({ handler: findOne, localIdentity: () => "unknown" });
+  dataOf(await executeTurn(env.ctx, FIND()));
+  assert.deepEqual(env.idCalls, [{ force: false }]);
+  const env2 = mkEnv({ handler: findOne, localIdentity: () => "unknown", identity: async () => "unknown" });
+  assert.equal(errOf(await executeTurn(env2.ctx, FIND())).code, "UNAVAILABLE");
+  assert.equal(env2.calls.length, 0);
 });

@@ -1746,6 +1746,8 @@ test("origin-route-unreadable: 起点を照らす前半で経路のファイル�
 
 // ---- 照合値の付け替え・所属の変更・Stop の組と世代・起点の補い（Phase 3C Task 3。決めること 1・2・4・8） ----
 
+/** 照合値と同じ本人（本人の確認の差し替え口が返す値）。 */
+const sameId = (b: SessionBinding) => ({ principal: b.principal, userId: "u1", teamId: b.teamId, sharedAdmin: false });
 /** 同じセッションに対するターン付き操作の文脈（照合値は bind。通信は数えるだけで 500 を返す）。 */
 function turnCtx(env: Env, bind: SessionBinding, fetched: string[] = []): TurnContext {
   const client = createClient({
@@ -1758,7 +1760,7 @@ function turnCtx(env: Env, bind: SessionBinding, fetched: string[] = []): TurnCo
   return {
     projectId: "demo", projectSource: "local", client, agent: "claude-code", writable: true, mask: async (t) => t,
     sessionRef: env.ref, httpSessionId: env.sessionId, paths: env.paths, binding: () => bind,
-    me: async () => ({ principal: bind.principal, teamId: bind.teamId }),
+    identity: async () => sameId(bind), localIdentity: () => sameId(bind), stillValid: () => true, revoke: async () => {},
     lock: { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2 }, maxWaitMs: 2000,
     deadline: Date.now() + 60_000, now: () => T0 + 1000, diag: () => {},
   };
