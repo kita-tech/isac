@@ -898,3 +898,59 @@ test("turnops-session-absent-config: 参照のセッションが無ければ fin
   assert.deepEqual([errOf(r).code, r.exit, r.shown], ["CONFIG", 2, undefined]);
   assert.equal(env.calls.length, 1);
 });
+
+// ---- 印の所属（Phase 3C Task 3。決めること 2） ----
+
+test("turn-team-denied: 印の team（欠けていれば保存した binding.teamId）が今の照合値の所属と違えば、find・read・report・none は通信 0 回で DENIED。null は null のまま照らす", async () => {
+  const searched = (s: SessionState) => applyFind(s, TURN, { scene: [M1], extra: [] }, ["design"], T0 + 1).state;
+  const withTeam = (team: string | null | undefined, bindTeam: string | null) => {
+    const b = { ...baseState(), binding: { ...BIND, teamId: bindTeam } };
+    return searched(issueTurn(b, TURN, "u1", false, T0, team === undefined ? undefined : { team }));
+  };
+  const denied: [string, SessionState, string | null][] = [
+    ["旧い所属 t0 の印", withTeam("t0", "t1"), "t1"],
+    ["所属なし（null）の印・今は t1", withTeam(null, "t1"), "t1"],
+    ["t1 の印・今は所属なし", withTeam("t1", null), null],
+  ];
+  for (const [label, state, bindTeam] of denied) {
+    for (const req of [FIND(), READ, REPORT(), NONE]) {
+      const env = mkEnv({ state, handler: findOne });
+      env.bind.v = { ...BIND, teamId: bindTeam };
+      const before = env.raw();
+      const r = await executeTurn(env.ctx, req);
+      assert.equal(errOf(r).code, "DENIED", `${label}/${req.op}`);
+      assert.equal(r.exit, 3, `${label}/${req.op}`);
+      assert.equal(env.calls.length, 0, `${label}/${req.op}: 通信しない`);
+      assert.equal(env.raw(), before, `${label}/${req.op}: 状態を変えない`);
+      assert.equal(env.meCalls(), 0);
+    }
+  }
+  // 合う場合（欠けた team は保存した照合値の所属を使う・null どうし・同じ所属）は通常どおり
+  const accepted: [string, SessionState, string | null][] = [
+    ["欠けた team", withTeam(undefined, "t1"), "t1"],
+    ["null どうし", withTeam(null, null), null],
+    ["同じ所属", withTeam("t1", "t1"), "t1"],
+  ];
+  for (const [label, state, bindTeam] of accepted) {
+    const env = mkEnv({ state, handler: findOne });
+    env.bind.v = { ...BIND, teamId: bindTeam };
+    assert.equal(dataOf(await executeTurn(env.ctx, REPORT())).recorded, true, label);
+    const env2 = mkEnv({ state, handler: findOne });
+    env2.bind.v = { ...BIND, teamId: bindTeam };
+    assert.equal(dataOf(await executeTurn(env2.ctx, FIND())).report_required, true, label);
+  }
+});
+
+test("turn-team-denied-reacquire: find の通信の間に印の所属が替わっていれば（付け替えの模擬）、取り直しで DENIED にして結果を当てない", async () => {
+  let env!: Env;
+  env = mkEnv({
+    handler: () => {
+      const s = env.state()!;
+      env.put({ ...s, turns: { ...s.turns, [TURN]: { ...s.turns[TURN], team: "t0" } } });
+      return json({ scene: [M1], extra: [] });
+    },
+  });
+  const r = await executeTurn(env.ctx, FIND());
+  assert.equal(errOf(r).code, "DENIED");
+  assert.equal(env.state()!.turns[TURN].searched, false, "結果を当てない");
+});

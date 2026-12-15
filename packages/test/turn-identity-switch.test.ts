@@ -48,7 +48,7 @@ function who(dir: string, principal: string, turns: string[]): Who {
   const ctx: HandleContext = {
     paths, capabilities: CAPS, mode: "index", routeIndex: routeIndex("claude-code", "s1"),
     session: { ref, principalKey: principalKey(b), httpSessionId: "s1", projectId: "demo" }, origin: "/synthetic/origin-a",
-    originHash: ORIGIN_HASH, skipUsage: false, now: () => T0, deadline: Date.now() + 60_000,
+    originHash: ORIGIN_HASH, combo: "c1", gen: { start: "g1", now: () => "g1" }, skipUsage: false, now: () => T0, deadline: Date.now() + 60_000,
     lock: { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2 }, maxWaitMs: 30, diag: () => {},
   };
   return { ctx, ports, ref, paths, state: () => { const r = readSession(paths, ref); return r.kind === "ok" ? r.value : null; } };

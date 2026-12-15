@@ -13,7 +13,9 @@ import {
   StoreCrash, hasQuarantined, lockFile, readPrincipal, readRoute, readSession, writePrincipal, writeRoute, writeSession,
   type StatePaths, type StoreFaults,
 } from "./store";
-import { applyPendingReset, beginHumanUtterance, issueTurn, onStop, pruneReservation, reserveTurn, startSession } from "./transition";
+import {
+  applyPendingReset, beginHumanUtterance, issueTurn, onStop, pruneReservation, reconcileBinding, reserveTurn, startSession,
+} from "./transition";
 
 export type ContextResult =
   | { kind: "ok"; todos: Todo[]; reviewIds: string[]; memories: ContextItem[] }
@@ -54,10 +56,19 @@ export type HandleContext = {
   /** 起点の実体パス（Phase 3C 決めること 9）。新しく作るセッションの状態に残す */
   origin: string;
   /**
-   * 起点の照合値（HookConfig.originHash。決めること 1）。あれば、handle が自分で行う区切りの前半（boundary を渡さない呼び出し）も
-   * beginBoundary と同じく経路に固定した起点と照らす。無ければ照らさず、経路の起点を変えない（3B の呼び方。Task 3 で必須にする）。
+   * 今の起点の照合値（HookConfig.originHash。決めること 1）。handle が自分で行う区切りの前半も beginBoundary と同じく経路に固定した
+   * 起点と照らし、発行・summary の記録・Stop は経路の鍵の中で経路とセッションの起点と、compact・resume はセッションの鍵の中で
+   * 保存した binding.originHash と照らす（Ruling P4 で必須）。
    */
-  originHash?: string;
+  originHash: string;
+  /**
+   * 本人を使い始めたときの無効化の世代（start）と、今の世代を読む関数（now。世代のファイルを読むだけ。HTTP・キャッシュの鍵なし。
+   * 読めなければ null）。発行・summary の記録は書く前に now() === start を確かめ、発行は経路に start を stopGen として残す。
+   * Stop は経路の stopGen と now() を比べる（決めること 4。Ruling P4）。
+   */
+  gen: { start: string; now(): string | null };
+  /** 今の組（決めること 8。ターン付きの案内を出さないときは null）。発行した印に残し、Stop で印の組と照らす。 */
+  combo?: string | null;
   /** 発言を作ったときの送信禁止の設定 */
   skipUsage: boolean;
   /** 状態に残す時刻（試験の時計） */
@@ -112,6 +123,26 @@ async function guarded<T>(fn: () => Promise<T>, onFail: T): Promise<T> {
     if (e instanceof LockTimeout || e instanceof IsacError) return onFail;
     throw e;
   }
+}
+
+/** 診断を 1 件残す（ログが書けなくても結果を変えない）。 */
+function note(ctx: Pick<HandleContext, "diag">, op: string, stage: LockStage, reason: "ORIGIN_MISMATCH" | "DENIED"): void {
+  try { ctx.diag({ op, stage, reason, count: 1 }); } catch { /* ログが書けなくても結果を変えない */ }
+}
+
+/** 今の無効化の世代。読めなければ null。 */
+function genNow(ctx: HandleContext): string | null {
+  try { return ctx.gen.now(); } catch { return null; }
+}
+
+/** 本人を使い始めたときの世代のままか（決めること 4 の条件 1。書く前に照らす）。 */
+function genValid(ctx: HandleContext): boolean {
+  return genNow(ctx) === ctx.gen.start;
+}
+
+/** 印の組が空でない文字列で、今の組と同じか（決めること 8。null どうし・組の無い 3B の形の印では止めない）。 */
+function comboMatches(t: { combo?: string | null } | undefined, combo: string | null | undefined): boolean {
+  return typeof t?.combo === "string" && t.combo !== "" && t.combo === combo;
 }
 
 /** 照合値がこのセッション（接続先・本人・project・agent・sessionId から作った参照）のものか。 */
@@ -232,10 +263,10 @@ function originFits(prev: ReturnType<typeof readRoute>, origin: string): boolean
 
 /**
  * 1 段目。経路の鍵だけで、経路の発言を新しい値に替えて Stop の対象を外す。鍵を取れなければ null。
- * origin が null でなければ、書き換える前に経路の起点と照らし、違う・確かめられない（読めない）なら何も書かず "origin-mismatch"。
+ * 書き換える前に経路の起点と origin を照らし、違う・確かめられない（読めない）なら何も書かず "origin-mismatch"。
  */
 async function markUtterance(
-  rc: RouteCore, budget: LockBudget, op: string, stage: LockStage, reset: boolean, origin: string | null,
+  rc: RouteCore, budget: LockBudget, op: string, stage: LockStage, reset: boolean, origin: string,
 ): Promise<Marked | "origin-mismatch" | null> {
   const set = { route: lockFile(rc.paths, "route", rc.routeIndex) };
   const out = await guarded(() => withLocks(set, budget, lockOpts(rc, op, stage), (): Marked | "origin-mismatch" => {
@@ -244,10 +275,10 @@ async function markUtterance(
       prev = readRoute(rc.paths, rc.routeIndex);
     } catch (e) {
       if (e instanceof StoreCrash) throw e;
-      // 経路を読めない。起点を照らすなら確かめられないので何も書かない。照らさない（3B の呼び方）なら切り離しは 2 段目で行う
-      return origin !== null ? "origin-mismatch" : { utterance: null, mark: "unreadable", routeUsable: false };
+      // 経路を読めない。起点を確かめられないので何も書かない
+      return "origin-mismatch";
     }
-    if (origin !== null && !originFits(prev, origin)) return "origin-mismatch";
+    if (!originFits(prev, origin)) return "origin-mismatch";
     try {
       const utterance = renewRoute(rc, prev, rc.now(), reset, origin);
       return { utterance, mark: utterance, routeUsable: prev.kind !== "quarantined" };
@@ -257,9 +288,7 @@ async function markUtterance(
       return { utterance: null, mark: routeMark(rc), routeUsable: false };
     }
   }), null);
-  if (out === "origin-mismatch") {
-    try { rc.diag({ op, stage, reason: "ORIGIN_MISMATCH", count: 1 }); } catch { /* ログが書けなくても結果を変えない */ }
-  }
+  if (out === "origin-mismatch") note(rc, op, stage, "ORIGIN_MISMATCH");
   return out;
 }
 
@@ -279,10 +308,10 @@ export async function beginBoundary(rc: RouteContext, kind: Boundary["kind"]): P
   return { ...m, budget, kind };
 }
 
-/** handle が自分で行う前半（boundary を渡さない呼び出し）。ctx.originHash があれば起点を照らす。 */
+/** handle が自分で行う前半（boundary を渡さない呼び出し）。beginBoundary と同じく ctx.originHash と経路の起点を照らす。 */
 async function ownBoundary(ctx: HandleContext, budget: LockBudget, kind: Boundary["kind"]): Promise<Marked | "origin-mismatch" | null> {
   const [op, stage] = BOUNDARY_STAGE[kind];
-  return markUtterance(ctx, budget, op, stage, kind !== "user_message", ctx.originHash ?? null);
+  return markUtterance(ctx, budget, op, stage, kind !== "user_message", ctx.originHash);
 }
 
 /**
@@ -315,7 +344,15 @@ async function sessionStarted(
   };
   if (reason === "compact" || reason === "resume") {
     const set = { session: lockFile(ctx.paths, "session", ctx.session.ref) };
-    return guarded(() => withLocks(set, budget, lockOpts(ctx, "session_started", "write"), (): Outcome => apply(readSession(ctx.paths, ctx.session.ref), reason)), none());
+    return guarded(() => withLocks(set, budget, lockOpts(ctx, "session_started", "write"), (): Outcome => {
+      const r = readSession(ctx.paths, ctx.session.ref);
+      // 保存した起点と今の起点が違えば何もしない（決めること 1。compact・resume には区切りの前半が無い）
+      if (r.kind === "ok" && r.value.binding.originHash !== ctx.originHash) {
+        note(ctx, "session_started", "write", "ORIGIN_MISMATCH");
+        return none();
+      }
+      return apply(r, reason);
+    }), none());
   }
   // startup/clear は人の発言と同じく、前の発言の印を Stop の対象から外す（本人の照合より先）。
   // あわせて会話全体の表示の履歴のリセットを経路に記録する（2 段目が時間切れでも、次にセッションを参照する処理が当てる）。
@@ -348,15 +385,14 @@ async function sessionStarted(
  * （壊れていれば隔離済みで、新しく始める）。sessionRef は変えない（発行で付け替える）。起点は記録済みの値を保ち、無ければ origin を書く。
  * reset（startup/clear）なら resetAll を新しい発言の値にして 3B の pendingReset を消し、そうでなければ両方を引き継ぐ。書いた発言の値を返す。
  */
-function renewRoute(rc: RouteCore, prev: ReturnType<typeof readRoute>, now: number, reset: boolean, origin: string | null): string {
+function renewRoute(rc: RouteCore, prev: ReturnType<typeof readRoute>, now: number, reset: boolean, origin: string): string {
   const v = prev.kind === "ok" ? prev.value : null;
   const utterance = randomBytes(16).toString("hex");
-  const originHash = v?.originHash ?? origin ?? undefined;
+  const originHash = v?.originHash ?? origin;
   const resetAll = reset ? utterance : v?.resetAll;
   const pendingReset = reset ? null : v?.pendingReset ?? null;
   const next: RouteState = {
-    v: 1, utterance, sessionRef: v ? v.sessionRef : null, stopTurn: null, updatedAt: iso(now),
-    ...(originHash !== undefined ? { originHash } : {}),
+    v: 1, utterance, sessionRef: v ? v.sessionRef : null, stopTurn: null, updatedAt: iso(now), originHash,
     ...(resetAll !== undefined ? { resetAll } : {}),
     ...(pendingReset ? { pendingReset } : {}),
   };
@@ -420,7 +456,9 @@ function tryWrite(fn: () => void): boolean {
 }
 
 /**
- * 印の発行。経路 → 本人 → セッションの鍵を 1 回で取り、発言・照合値を照らし直して、予約 → セッション → 経路の順に保存する。
+ * 印の発行。経路 → 本人 → セッションの鍵を 1 回で取り、発言・起点・無効化の世代・照合値を照らし直して、予約 → セッション → 経路の順に保存する。
+ * 保存した照合値と鍵の指紋・所属だけが違えば、照合値を付け替えた状態に発行する（reconcileBinding。同じ書き込みで保存する。決めること 2）。
+ * 印には発行時の組と所属を、経路には Stop の対象と発行時の世代（stopGen）を残す（決めること 4・8）。
  * どれかの保存に失敗したら印を案内しない（予約だけが残った分は pruneReservations が外す。ただし持ち主のセッションに
  * 隔離したファイルが残る間は外さない。隔離の解決は 3F で扱う）。
  */
@@ -436,14 +474,31 @@ async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget,
     if (route.kind !== "ok" || route.value.utterance !== utterance) return { kind: "stale" };
     const sr = readSession(ctx.paths, ctx.session.ref);
     if (sr.kind === "quarantined") return { kind: "unavailable" };
-    if (sr.kind === "ok" && !sessionFits(ctx, sr.value, b)) return { kind: "unavailable" };
+    // 経路に固定した起点・照合値の起点・保存した起点が今の起点と違えば何もしない（決めること 1）
+    if (route.value.originHash !== ctx.originHash || b.originHash !== ctx.originHash
+      || (sr.kind === "ok" && sr.value.binding.originHash !== ctx.originHash)) {
+      note(ctx, "user_message", "issue", "ORIGIN_MISMATCH");
+      return { kind: "unavailable" };
+    }
+    // 本人を使い始めた後に無効化されていれば書かない（印・stopTurn・injected を残さない。決めること 4）
+    if (!genValid(ctx)) return { kind: "stale" };
+    let current: SessionState | null = null;
+    if (sr.kind === "ok") {
+      if (sr.value.sessionRef !== ctx.session.ref || sr.value.httpSessionId !== ctx.session.httpSessionId) return { kind: "unavailable" };
+      const rb = reconcileBinding(sr.value, b, now);
+      if (rb.kind === "mismatch") {
+        note(ctx, "user_message", "issue", "DENIED");
+        return { kind: "unavailable" };
+      }
+      current = rb.state;
+    }
     const pr = readPrincipal(ctx.paths, ctx.session.principalKey);
     // 予約の索引が壊れていたら（前に隔離したものが残っていても）、空の索引から発行し直さない（作り直しは 3F）
     if (pr.kind === "quarantined") return { kind: "unavailable" };
     if (pr.kind === "absent" && hasQuarantined(ctx.paths, "principal", ctx.session.principalKey)) return { kind: "unavailable" };
     const before = sr.kind === "ok" ? sr.value : null;
     // 前の startup/clear のリセットが残っていれば、発行より先に当てる（新しい印は進めた後の世代で始まる）
-    let s = before ? beginHumanUtterance(withPendingReset(ctx, route, before, now), now) : freshSession(ctx, route, b, now);
+    let s = current ? beginHumanUtterance(withPendingReset(ctx, route, current, now), now) : freshSession(ctx, route, b, now);
     const principal: PrincipalTurns = pr.kind === "ok" ? pr.value : { v: 1, reserved: {} };
     const taken = new Set([...Object.keys(principal.reserved), ...Object.keys(s.turns)]);
     const turn = pickTurn(() => {
@@ -456,10 +511,10 @@ async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget,
     if (!tryWrite(() => writePrincipal(ctx.paths, ctx.session.principalKey, reserveTurn(principal, turn, ctx.session.ref, now), faultsFor(ctx, "principal")))) {
       return { kind: "write-failed", enqueue: [] };
     }
-    s = addInjected(issueTurn(s, turn, utterance, ctx.skipUsage, now), todos.map((t) => t.id));
+    s = addInjected(issueTurn(s, turn, utterance, ctx.skipUsage, now, { combo: ctx.combo, team: b.teamId }), todos.map((t) => t.id));
     if (!tryWrite(() => writeSession(ctx.paths, ctx.session.ref, s, faultsFor(ctx, "session")))) return { kind: "write-failed", enqueue: [] };
     const enqueue = finalized(ctx.session.ref, before, s);
-    const nextRoute: RouteState = { ...route.value, sessionRef: ctx.session.ref, stopTurn: turn, updatedAt: iso(now) };
+    const nextRoute: RouteState = { ...route.value, sessionRef: ctx.session.ref, stopTurn: turn, stopGen: ctx.gen.start, updatedAt: iso(now) };
     // 経路の最後の保存が終わらない印は Stop の対象にならない（stopTurn が null のまま）
     if (!tryWrite(() => writeRoute(ctx.paths, ctx.routeIndex, nextRoute, faultsFor(ctx, "route")))) return { kind: "write-failed", enqueue };
     return { kind: "issued", turn, enqueue };
@@ -485,13 +540,35 @@ async function recordSummary(
       return res("unverified");
     }
     if (route.kind !== "ok" || route.value.utterance !== utterance) return res("stale");
+    // 経路に固定した起点・照合値の起点が今の起点と違えば記録しない（決めること 1）
+    if (route.value.originHash !== ctx.originHash || b.originHash !== ctx.originHash) {
+      note(ctx, "user_message", "write", "ORIGIN_MISMATCH");
+      return res("unverified");
+    }
+    // 本人を使い始めた後に無効化されていれば書かない（決めること 4）
+    if (!genValid(ctx)) return res("unverified");
     // 足すものが無いときは、履歴を残せなくても recorded（従来どおり）
     const failed: SummaryRecord = ids.length === 0 ? "recorded" : "unsaved";
     try {
       const sr = readSession(ctx.paths, ctx.session.ref);
-      if (sr.kind === "quarantined" || (sr.kind === "ok" && !sessionFits(ctx, sr.value, b))) return res(failed);
+      if (sr.kind === "quarantined") return res(failed);
+      let current: SessionState | null = null;
+      if (sr.kind === "ok") {
+        if (sr.value.binding.originHash !== ctx.originHash) {
+          note(ctx, "user_message", "write", "ORIGIN_MISMATCH");
+          return res("unverified");
+        }
+        if (sr.value.sessionRef !== ctx.session.ref || sr.value.httpSessionId !== ctx.session.httpSessionId) return res(failed);
+        // 鍵の指紋・所属だけの違いは付け替える（決めること 2）。それ以外の違いは 3B どおり記録しない
+        const rb = reconcileBinding(sr.value, b, ctx.now());
+        if (rb.kind === "mismatch") {
+          note(ctx, "user_message", "write", "DENIED");
+          return res(failed);
+        }
+        current = rb.state;
+      }
       // 前の startup/clear のリセットが残っていれば、注入した ID を足す前に当てる（足した後に消さない）
-      const s = sr.kind === "ok" ? withPendingReset(ctx, route, sr.value, ctx.now()) : freshSession(ctx, route, b, ctx.now());
+      const s = current ? withPendingReset(ctx, route, current, ctx.now()) : freshSession(ctx, route, b, ctx.now());
       const next = addInjected(s, ids);
       if (sr.kind === "ok" ? next === sr.value : ids.length === 0) return res("recorded");
       const enqueue = finalized(ctx.session.ref, sr.kind === "ok" ? sr.value : null, next);
@@ -602,14 +679,39 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
     const sr = readSession(ctx.paths, ctx.session.ref);
     if (sr.kind !== "ok" || !sessionFits(ctx, sr.value, b)) return none();
     const route = readRoute(ctx.paths, ctx.routeIndex);
-    // 前の startup/clear のリセットが残っていれば先に当てる（前の報告はそこで確定し、前の印では止めない）
     const s0 = sr.value;
+    // 起点（決めること 1）: 保存した起点・経路に固定した起点が今と違えば何もしない
+    if (s0.binding.originHash !== ctx.originHash) {
+      note(ctx, "turn_ended", "stop", "ORIGIN_MISMATCH");
+      return none();
+    }
+    if (route.kind === "ok" && route.value.originHash === undefined) {
+      // 3B の形の経路: このセッションを指し、保存した起点が今と同じと照らせたときだけ起点を書き足す。
+      // 補ったこの Stop では過去の印を止めも確定もしない
+      if (route.value.sessionRef !== ctx.session.ref) {
+        note(ctx, "turn_ended", "stop", "ORIGIN_MISMATCH");
+        return none();
+      }
+      writeRoute(ctx.paths, ctx.routeIndex, { ...route.value, originHash: ctx.originHash });
+      return none();
+    }
+    if (route.kind === "ok" && route.value.originHash !== ctx.originHash) {
+      note(ctx, "turn_ended", "stop", "ORIGIN_MISMATCH");
+      return none();
+    }
+    // 前の startup/clear のリセットが残っていれば先に当てる（前の報告はそこで確定し、前の印では止めない）
     const s = withPendingReset(ctx, route, s0, ctx.now());
     const t = s.latest !== null ? s.turns[s.latest] : undefined;
     const utteranceOk = route.kind === "ok" && t !== undefined && route.value.utterance === t.utterance
       && route.value.sessionRef === ctx.session.ref;
     const routeStopTurn = route.kind === "ok" ? route.value.stopTurn : null;
-    const r = onStop(s, { canBlock: ctx.capabilities.blockCompletion, turnCommands: ctx.capabilities.turnCommands, utteranceOk, routeStopTurn }, ctx.now());
+    // 発行時の世代が今の世代と違えば（出力の前に無効化された・読めない）見せていない印なので、止めも確定もしない（決めること 4）
+    const genOk = route.kind === "ok" && route.value.stopGen !== undefined && route.value.stopGen === genNow(ctx);
+    // 印の組が今の組と同じときだけターン付きの案内を出した印として止める（決めること 8）
+    const turnCommands = ctx.capabilities.turnCommands && comboMatches(t, ctx.combo);
+    const r = genOk
+      ? onStop(s, { canBlock: ctx.capabilities.blockCompletion, turnCommands, utteranceOk, routeStopTurn }, ctx.now())
+      : { state: s, block: undefined };
     if (r.state === s0) return none();
     // 停止済み・確定を保存できたときだけ block・送信待ちを返す
     writeSession(ctx.paths, ctx.session.ref, r.state);

@@ -186,11 +186,17 @@ export type CtxOpts = {
 };
 /** 試験の起点の実体パス（合成した値）。 */
 const ORIGIN = "/synthetic/origin";
+/** 試験の無効化の世代と組の識別子（合成した値）。 */
+const GEN = "g1";
+const COMBO = "c1";
 /** handle の文脈を作る。呼び出しの期限は今から 60 秒、鍵の時計は実時間。 */
 export function handleContext(paths: StatePaths, ids: SessionIds, o: CtxOpts = {}): HandleContext {
+  const capabilities = { ...ALL_CAPS, ...o.caps };
   return {
-    paths, capabilities: { ...ALL_CAPS, ...o.caps }, mode: "index", routeIndex: ids.route,
+    paths, capabilities, mode: "index", routeIndex: ids.route,
     session: { ref: ids.ref, principalKey: ids.pk, httpSessionId: ids.sessionId, projectId: "demo" }, origin: ORIGIN,
+    // 起点・無効化の世代は固定の合成値。組はターン付きの案内を出す手順（turnCommands が true）だけ値を持つ（決めること 8）
+    originHash: BIND.originHash, gen: { start: GEN, now: () => GEN }, combo: capabilities.turnCommands ? COMBO : null,
     skipUsage: o.skipUsage ?? false, now: o.now ?? (() => T0), deadline: Date.now() + 60_000,
     lock: { now: Date.now, sleep, pollMs: 2 }, maxWaitMs: o.maxWaitMs ?? 2000, diag: o.diag ?? (() => {}),
     ...(o.issueWrite ? { issueWrite: o.issueWrite } : {}),

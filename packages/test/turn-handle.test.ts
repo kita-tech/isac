@@ -21,6 +21,8 @@ import {
 } from "../runtime/src/turn/store";
 import { applyFind, applyReport } from "../runtime/src/turn/transition";
 import { withWriteFaults } from "./fixtures/write-faults";
+import { createClient } from "../client/src/client";
+import { executeTurn, type TurnContext, type TurnResult } from "../runtime/src/turn/turnops";
 
 const T0 = Date.parse("2026-12-15T00:00:00Z");
 const BIND: SessionBinding = {
@@ -66,6 +68,8 @@ type Env = {
   send(body: EventBody, o?: { ctx?: Partial<HandleContext>; boundary?: Boundary }): Promise<Sent>;
   state(): SessionState | null;
   diags: unknown[];
+  /** 今の無効化の世代（ctx.gen.now() が返す値）。試験から書き換える */
+  gen: { v: string | null };
 };
 
 /** 状態の置き場所を共有して、別のセッション（sessionId）の環境を作る。 */
@@ -80,6 +84,7 @@ function mkEnv(o: { dir?: string; sessionId?: string; ports?: PortsOpts; caps?: 
   const held = { n: 0, sessions: 0, maxSessions: 0 };
   const trace: string[] = [];
   const diags: unknown[] = [];
+  const gen = { v: "g1" as string | null };
   const p = o.ports ?? {};
   const seq = Array.isArray(p.random) ? [...p.random] : null;
   /** ports は鍵を持たない状態でだけ呼ばれること */
@@ -104,6 +109,7 @@ function mkEnv(o: { dir?: string; sessionId?: string; ports?: PortsOpts; caps?: 
   const ctx: HandleContext = {
     paths, capabilities: { ...ALL_CAPS, ...o.caps }, mode: o.mode ?? "index", routeIndex: routeIndex("claude-code", sessionId),
     session: { ref, principalKey: pk, httpSessionId: sessionId, projectId: "demo" }, origin: ORIGIN, originHash: BIND.originHash,
+    combo: "c1", gen: { start: "g1", now: () => gen.v },
     skipUsage: false, now: () => T0, deadline: Date.now() + 60_000,
     lock: {
       now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2,
@@ -119,7 +125,7 @@ function mkEnv(o: { dir?: string; sessionId?: string; ports?: PortsOpts; caps?: 
     maxWaitMs: 2000, diag: (d) => diags.push(d), ...o.ctx,
   };
   const env: Env = {
-    dir, paths, calls, held, trace, ctx, ports, sessionId, ref, pk, diags,
+    dir, paths, calls, held, trace, ctx, ports, sessionId, ref, pk, diags, gen,
     send: async (body, so) => {
       const { effect, queued } = await handleDetailed({ ...ctx, ...so?.ctx }, ports, ev(sessionId, body), so?.boundary ? { boundary: so.boundary } : undefined);
       // IF-02 の Effect: 送信待ちに入った印があれば "usage" だけ、無ければ空。summary は返さない
@@ -339,12 +345,13 @@ test("本人が別人・denied・照合値が通信の間に変わったとき�
   const env = mkEnv({ ports: { binding: () => (++n === 1 ? { ...BIND } : { ...BIND, keyFingerprint: "fp2" }) } });
   assert.deepEqual(await env.send(human()), { enqueue: [] }, "通信の後に鍵が変わった");
   assert.equal(env.state(), null);
-  // 保存済みのセッションと照合値が違えば発行しない
+  // 保存済みのセッションと照合値が（鍵・所属のほかで）違えば発行しない。鍵の指紋だけの違いは rebind-key-rotation
   const env2 = mkEnv();
   await issued(env2);
-  const env3 = mkEnv({ dir: env2.dir, ports: { binding: () => ({ ...BIND, keyFingerprint: "fp2" }) } });
-  assert.deepEqual(await env3.send(human()), { enqueue: [] });
+  writeSession(env2.paths, env2.ref, { ...env2.state()!, binding: { ...BIND, url: "http://other.test" } });
+  assert.deepEqual(await env2.send(human()), { enqueue: [] });
   assert.equal(env2.state()!.latest, null);
+  assert.equal(env2.state()!.binding.url, "http://other.test", "付け替えない");
 });
 
 test("index-review: 要確認の ID を重複なく数え、todo を出す。index-review-empty は 0", async () => {
@@ -1733,11 +1740,381 @@ test("origin-route-unreadable: 起点を照らす前半で経路のファイル�
     assert.deepEqual(env.calls, calls, "ports を呼ばない");
   } finally { chmodSync(file, 0o600); }
   assert.equal(rawState(env), before);
-  // 対照: ctx.originHash の無い（3B の）呼び方は、読めない経路でも 2 段目でセッション側の印を外す
-  chmodSync(file, 0o000);
-  try {
-    await env.send(human(), { ctx: { originHash: undefined } });
-  } finally { chmodSync(file, 0o600); }
-  assert.equal(env.state()!.latest, null);
-  assert.equal(env.state()!.turns[a1].status, "open");
+  // 起点を照らさない 3B の呼び方（ctx.originHash なし）は Task 3 で無くなった（Ruling P4: originHash は必須）
+  assert.equal(env.state()!.latest, a1);
+});
+
+// ---- 照合値の付け替え・所属の変更・Stop の組と世代・起点の補い（Phase 3C Task 3。決めること 1・2・4・8） ----
+
+/** 同じセッションに対するターン付き操作の文脈（照合値は bind。通信は数えるだけで 500 を返す）。 */
+function turnCtx(env: Env, bind: SessionBinding, fetched: string[] = []): TurnContext {
+  const client = createClient({
+    baseUrl: bind.url, apiKey: null, deadline: Date.now() + 10_000, now: Date.now, actor: "agent:claude-code",
+    fetch: (async (url: unknown) => {
+      fetched.push(String(url));
+      return new Response(JSON.stringify({ scene: [HIT_M1], extra: [] }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  return {
+    projectId: "demo", projectSource: "local", client, agent: "claude-code", writable: true, mask: async (t) => t,
+    sessionRef: env.ref, httpSessionId: env.sessionId, paths: env.paths, binding: () => bind,
+    me: async () => ({ principal: bind.principal, teamId: bind.teamId }),
+    lock: { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2 }, maxWaitMs: 2000,
+    deadline: Date.now() + 60_000, now: () => T0 + 1000, diag: () => {},
+  };
+}
+const opReqs = (turn: string) => ({
+  find: { v: 1, op: "find", input: { scenes: ["design"], query: "接続先の決め方", turn } },
+  read: { v: 1, op: "read", input: { id: "m1", turn } },
+  report: { v: 1, op: "report", input: { turn, use: ["m1"], skip: [], unread: "rest" } },
+  none: { v: 1, op: "none", input: { turn } },
+});
+const codeOf = (r: TurnResult): string => (r.response.ok ? "OK" : (r.response as { error: { code: string } }).error.code);
+
+/** 印のすべての操作が、通信 0 回・状態を変えずに DENIED になることを確かめる。 */
+async function allDenied(env: Env, turn: string, bind: SessionBinding, label: string): Promise<void> {
+  const fetched: string[] = [];
+  const before = rawState(env);
+  for (const [op, req] of Object.entries(opReqs(turn))) {
+    assert.equal(codeOf(await executeTurn(turnCtx(env, bind, fetched), req)), "DENIED", `${label}: ${op}`);
+  }
+  assert.deepEqual(fetched, [], `${label}: 通信しない`);
+  assert.equal(rawState(env), before, `${label}: 状態を変えない`);
+}
+
+/** 印から team の項目を取り除く（3B の形の印）。 */
+function stripTeam(env: Env, turn: string): void {
+  const s = env.state()!;
+  const { team: _drop, ...t } = s.turns[turn];
+  writeSession(env.paths, env.ref, { ...s, turns: { ...s.turns, [turn]: t } });
+}
+
+test("combo-stop-mismatch: 組 c1 で発行して検索した未報告の印は、組 c2・null の Stop で止めず missing に確定し、c1 に戻した Stop は何もしない。報告済みなら reported", async () => {
+  for (const cur of ["c2", null] as const) {
+    const env = mkEnv({ ports: { random: ["aaaa0001"] } });
+    const a1 = await issued(env);
+    assert.equal(env.state()!.turns[a1].combo, "c1", "発行時の組を残す");
+    shownOnly(env, a1);
+    assert.deepEqual(await env.send(stop, { ctx: { combo: cur } }), { enqueue: [{ sessionRef: env.ref, turn: a1 }] }, String(cur));
+    const s = env.state()!;
+    assert.equal(s.turns[a1].status, "missing");
+    assert.equal(s.turns[a1].blocked, false);
+    assert.equal(s.latest, null);
+    const before = rawState(env);
+    assert.deepEqual(await env.send(stop), { enqueue: [] }, "c1 に戻しても止めない");
+    assert.equal(rawState(env), before);
+  }
+  const env = mkEnv({ ports: { random: ["aaaa0001"] } });
+  const a1 = await issued(env);
+  shownAndUsed(env, a1);
+  assert.deepEqual(await env.send(stop, { ctx: { combo: "c2" } }), { enqueue: [{ sessionRef: env.ref, turn: a1 }] });
+  assert.equal(env.state()!.turns[a1].status, "reported");
+});
+
+test("combo-stop-null-pair: 組の無い印（3B の形）・組が null の印は、今の組が null でも止めない（null どうしで止めない）", async () => {
+  for (const [label, issueCombo] of [["3B の形", undefined], ["null", null]] as const) {
+    const env = mkEnv({ ports: { random: ["aaaa0001"] } });
+    const e = await env.send(human(), { ctx: { combo: issueCombo } });
+    const a1 = (e.guidance as { turn: string }).turn;
+    const t = env.state()!.turns[a1];
+    if (issueCombo === undefined) assert.ok(!("combo" in t), `${label}: 項目なし`);
+    else assert.equal(t.combo, null, label);
+    const r = await env.send(stop, { ctx: { combo: null } });
+    assert.equal(r.block, undefined, label);
+    assert.equal(env.state()!.turns[a1].status, "missing", label);
+  }
+  // 空の文字列の組どうしでも止めない
+  const env = mkEnv({ ports: { random: ["aaaa0001"] } });
+  await env.send(human(), { ctx: { combo: "" } });
+  assert.equal((await env.send(stop, { ctx: { combo: "" } })).block, undefined, "空の組");
+});
+
+test("combo-stop-match: 同じ組なら 3B と同じく 1 回だけ止める", async () => {
+  const env = mkEnv({ ports: { random: ["aaaa0001"] } });
+  const a1 = await issued(env);
+  assert.deepEqual(await env.send(stop), { block: { turn: a1, reason: "find" }, enqueue: [] });
+  assert.deepEqual(await env.send(stop), { enqueue: [{ sessionRef: env.ref, turn: a1 }] });
+});
+
+test("rebind-key-rotation: 鍵の指紋だけが違う照合値の人の発言で印を出し、照合値の指紋を付け替える。旧い指紋の report は DENIED、新しい指紋の遅延報告は受ける", async () => {
+  let cur: SessionBinding = { ...BIND };
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"], binding: () => ({ ...cur }), context: () => OK_EMPTY } });
+  const a1 = await issued(env);
+  assert.equal(a1, "aaaa0001");
+  shownOnly(env, a1);
+  cur = { ...BIND, keyFingerprint: "fp2" };
+  const e = await env.send(human("鍵を替えた後の発言"));
+  assert.equal((e.guidance as { turn: string }).turn, "bbbb0002", JSON.stringify(e));
+  assert.equal(env.state()!.binding.keyFingerprint, "fp2");
+  assert.equal(codeOf(await executeTurn(turnCtx(env, { ...BIND }), opReqs(a1).report)), "DENIED", "旧い指紋");
+  const r = await executeTurn(turnCtx(env, { ...cur }), opReqs(a1).report);
+  assert.deepEqual((r.response as { data?: unknown }).data, { turn: a1, recorded: true }, JSON.stringify(r.response));
+});
+
+test("rebind-summary: 鍵を替えた summary の発言でも照合値を付け替えて注入を記録する（同じ内容の次の発言の exclude_ids の元になる）", async () => {
+  let cur: SessionBinding = { ...BIND };
+  let res: ContextResult = { kind: "ok", todos: [T1], reviewIds: [], memories: [] };
+  const env = mkEnv({ mode: "summary", caps: { turnCommands: false }, ports: { binding: () => ({ ...cur }), context: () => res } });
+  await env.send(human());
+  assert.deepEqual(env.state()!.injected, ["t1"], "試験の前提（セッションがある）");
+  cur = { ...BIND, keyFingerprint: "fp2" };
+  res = { kind: "ok", todos: [], reviewIds: [], memories: [M1] };
+  assert.equal((await env.send(human())).guidance?.mode, "summary");
+  const s = env.state()!;
+  assert.equal(s.binding.keyFingerprint, "fp2");
+  assert.deepEqual(s.injected, ["t1", "m1"], "recorded（unsaved ではない）");
+  // 同じ内容の 2 回目: 照合値は合い、injected は保たれる（Adapter が exclude_ids に入れる。Ruling P7）
+  assert.equal((await env.send(human())).guidance?.mode, "summary");
+  assert.deepEqual(env.state()!.injected, ["t1", "m1"]);
+});
+
+test("team-change-new-gen: 同じ本人で所属が t1 → t2 に変わった人の発言は、照合値を付け替えて新しい表示の世代を始める。旧い所属の印は DENIED、送信待ちの印の team は保つ", async () => {
+  let cur: SessionBinding = { ...BIND, teamId: "t1" };
+  const env = mkEnv({ ports: { random: ["aaaa0000", "aaaa0001", "bbbb0002"], binding: () => ({ ...cur }), context: () => OK_EMPTY } });
+  const a0 = await issued(env, "最初の発言");
+  shownAndUsed(env, a0);
+  const a1 = await issued(env, "二つ目の発言");
+  shownOnly(env, a1);
+  const s0 = env.state()!;
+  assert.equal(s0.turns[a0].send, "queued", "試験の前提（送信待ち）");
+  assert.equal(s0.turns[a1].team, "t1");
+  assert.ok(s0.seen.length > 0);
+  cur = { ...BIND, teamId: "t2" };
+  const e = await env.send(human("所属を替えた後の発言"));
+  const b = (e.guidance as { turn: string }).turn;
+  assert.equal(b, "bbbb0002");
+  const s = env.state()!;
+  assert.equal(s.binding.teamId, "t2");
+  assert.equal(s.displayGen, s0.displayGen + 1);
+  assert.deepEqual(s.seen, []);
+  assert.deepEqual(s.injected, []);
+  assert.equal(s.turns[b].team, "t2");
+  assert.equal(s.turns[a0].team, "t1");
+  assert.equal(s.turns[a0].send, "queued");
+  await allDenied(env, a1, { ...cur }, "旧い所属の印");
+});
+
+test("team-change-summary: summary でも所属の変更で新しい表示の世代を始める", async () => {
+  let cur: SessionBinding = { ...BIND, teamId: "t1" };
+  let res: ContextResult = { kind: "ok", todos: [], reviewIds: [], memories: [M1] };
+  const env = mkEnv({ mode: "summary", caps: { turnCommands: false }, ports: { binding: () => ({ ...cur }), context: () => res } });
+  await env.send(human());
+  const s0 = env.state()!;
+  assert.deepEqual(s0.injected, ["m1"]);
+  cur = { ...BIND, teamId: "t2" };
+  res = OK_EMPTY;
+  await env.send(human());
+  const s = env.state()!;
+  assert.equal(s.binding.teamId, "t2");
+  assert.equal(s.displayGen, s0.displayGen + 1);
+  assert.deepEqual(s.injected, []);
+  assert.deepEqual(s.seen, []);
+});
+
+/** 所属 t1 で印 a1 を出して検索し、team を加工してから t2 に付け替える。 */
+async function teamPinEnv(prep: (env: Env, a1: string) => void, o: { reported?: boolean } = {}): Promise<{ env: Env; a1: string; cur: SessionBinding }> {
+  const box = { cur: { ...BIND, teamId: "t1" } as SessionBinding };
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"], binding: () => ({ ...box.cur }), context: () => OK_EMPTY } });
+  const a1 = await issued(env);
+  if (o.reported) {
+    shownAndUsed(env, a1);
+    await env.send(stop);
+  } else shownOnly(env, a1);
+  prep(env, a1);
+  box.cur = { ...BIND, teamId: "t2" };
+  assert.equal((await env.send(human("付け替える発言"))).guidance?.mode, "index");
+  assert.equal(env.state()!.binding.teamId, "t2", "試験の前提（付け替えた）");
+  return { env, a1, cur: box.cur };
+}
+
+test("team-pin-missing: team の無い 3B の形の印は、付け替えの前に旧い所属 t1 を書き、以後の操作は DENIED", async () => {
+  const { env, a1, cur } = await teamPinEnv((e, t) => stripTeam(e, t));
+  assert.equal(env.state()!.turns[a1].team, "t1");
+  await allDenied(env, a1, cur, "team の無い印");
+});
+
+test("team-pin-null: 明示の team:null の印は付け替えの後も null のまま、操作は DENIED", async () => {
+  const { env, a1, cur } = await teamPinEnv((e, t) => {
+    const s = e.state()!;
+    writeSession(e.paths, e.ref, { ...s, turns: { ...s.turns, [t]: { ...s.turns[t], team: null } } });
+  });
+  const t = env.state()!.turns[a1];
+  assert.ok("team" in t && t.team === null, "null を上書きしない");
+  await allDenied(env, a1, cur, "null の印");
+});
+
+test("team-pin-queued: team の無い送信待ちの印は、付け替えの後に team:t1、send は変わらない", async () => {
+  const { env, a1 } = await teamPinEnv((e, t) => stripTeam(e, t), { reported: true });
+  const t = env.state()!.turns[a1];
+  assert.equal(t.status, "reported", "試験の前提");
+  assert.equal(t.team, "t1");
+  assert.equal(t.send, "queued");
+});
+
+test("key-only-keeps-history: 鍵だけの交換では seen・injected・displayGen を保ち、印の team も変えない", async () => {
+  let cur: SessionBinding = { ...BIND, teamId: "t1" };
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"], binding: () => ({ ...cur }), context: () => OK_EMPTY } });
+  const a1 = await issued(env);
+  shownOnly(env, a1);
+  writeSession(env.paths, env.ref, { ...env.state()!, injected: ["t9"] });
+  const s0 = env.state()!;
+  cur = { ...cur, keyFingerprint: "fp2" };
+  await issued(env, "鍵を替えた後の発言");
+  const s = env.state()!;
+  assert.equal(s.binding.keyFingerprint, "fp2");
+  assert.deepEqual([s.seen, s.injected, s.displayGen], [s0.seen, s0.injected, s0.displayGen]);
+  assert.equal(s.turns[a1].team, "t1");
+});
+
+test("gen-check-before-write: issue・recordSummary の状態の鍵を待つ間に無効化の世代が変わると、印・stopTurn・injected を書かない", async () => {
+  for (const mode of ["index", "summary"] as const) {
+    let hs: { release(): void } | null = null;
+    let env!: Env;
+    env = mkEnv({
+      mode, caps: mode === "summary" ? { turnCommands: false } : {},
+      ports: { context: () => { hs = hold(lockFile(env.paths, "session", env.ref)); return OK; } },
+    });
+    const lock = {
+      ...env.ctx.lock,
+      sleep: async (ms: number) => {
+        if (hs) { env.gen.v = "g2"; hs.release(); hs = null; }
+        await new Promise((r) => setTimeout(r, ms));
+      },
+    };
+    assert.deepEqual(await env.send(human(), { ctx: { lock } }), { enqueue: [] }, mode);
+    assert.equal(env.gen.v, "g2", `${mode}: 試験の前提（鍵を待つ間に世代が変わった）`);
+    assert.deepEqual(env.state()?.injected ?? [], [], mode);
+    assert.equal(env.state()?.latest ?? null, null, mode);
+    const r = readRoute(env.paths, env.ctx.routeIndex);
+    assert.ok(r.kind === "ok" && r.value.stopTurn === null && r.value.stopGen === undefined, mode);
+    const pr = readPrincipal(env.paths, env.pk);
+    assert.ok(pr.kind !== "ok" || Object.keys(pr.value.reserved).length === 0, `${mode}: 予約も残さない`);
+  }
+});
+
+test("stop-gen-mismatch: 発行して経路に stopGen を書いた後に世代が変わると Stop は止めない。区切りで stopGen を外し、後の発言の印は今の世代なので 1 回止める", async () => {
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"] } });
+  const a1 = await issued(env);
+  assert.equal(routeOf(env).stopGen, "g1", "発行時の世代");
+  env.gen.v = "g2";
+  const before = rawState(env);
+  assert.deepEqual(await env.send(stop), { enqueue: [] });
+  assert.equal(rawState(env), before, "止めず、確定もしない");
+  assert.equal(env.state()!.turns[a1].blocked, false);
+  const b = await beginBoundary(rcOf(env), "user_message");
+  assert.ok(b !== null && b.kind === "user_message");
+  assert.equal(routeOf(env).stopGen, undefined, "区切りで stopGen を外す");
+  const g2 = { start: "g2", now: () => env.gen.v };
+  const r = await env.send(human("次の発言"), { boundary: b, ctx: { gen: g2 } });
+  const b1 = (r.guidance as { turn: string }).turn;
+  assert.equal(routeOf(env).stopGen, "g2");
+  assert.deepEqual(await env.send(stop, { ctx: { gen: g2 } }), { block: { turn: b1, reason: "find" }, enqueue: [] });
+  assert.equal((await env.send(stop, { ctx: { gen: g2 } })).block, undefined, "1 回だけ");
+});
+
+test("origin-fill-no-block: 3B の形の経路で、結ばれたセッションの起点が今と同じなら、Stop は originHash を書き足すだけで止めも確定もしない。次の発言からは通常どおり。起点が違えば書き足さない", async () => {
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"] } });
+  const a1 = await issued(env);
+  const { originHash: _drop, ...legacy } = routeOf(env);
+  writeRoute(env.paths, env.ctx.routeIndex, legacy);
+  const sessionBefore = readFileSync(join(env.paths.sessions, `${env.ref}.json`), "utf8");
+  const nd = env.diags.length;
+  assert.deepEqual(await env.send(stop), { enqueue: [] });
+  assert.deepEqual(env.diags.slice(nd), [], "補えたので食い違いの診断は残さない");
+  assert.deepEqual(routeOf(env), { ...legacy, originHash: O1 }, "起点だけを書き足す");
+  assert.equal(readFileSync(join(env.paths.sessions, `${env.ref}.json`), "utf8"), sessionBefore, "止めも確定もしない");
+  const r = await viaBoundary(env, human("次の発言"));
+  assert.ok(typeof r === "object" && r !== null);
+  const b1 = (r.guidance as { turn: string }).turn;
+  assert.equal(b1, "bbbb0002");
+  assert.deepEqual(await env.send(stop), { block: { turn: b1, reason: "find" }, enqueue: [] });
+
+  // 結ばれたセッションの起点が今と違えば書き足さない
+  const env2 = mkEnv({ ports: { random: ["aaaa0001"], binding: () => ({ ...BIND, originHash: "o-old" }) } });
+  await env2.send(human(), { ctx: { originHash: "o-old" } });
+  const { originHash: _d2, ...legacy2 } = routeOf(env2);
+  writeRoute(env2.paths, env2.ctx.routeIndex, legacy2);
+  const before2 = rawState(env2);
+  assert.deepEqual(await env2.send(stop), { enqueue: [] });
+  assert.equal(rawState(env2), before2, "書き足さない");
+});
+
+test("origin-mismatch-stop-issue: 経路の起点 O1 に対して、起点 O2 の Stop・発行・summary の記録・compact・resume は状態を変えず、止めず、印も出さない", async () => {
+  // Stop
+  const env = mkEnv({ ports: { random: ["aaaa0001"] } });
+  const a1 = await issued(env);
+  shownOnly(env, a1);
+  const before = rawState(env);
+  let nd = env.diags.length;
+  assert.deepEqual(await env.send(stop, { ctx: { originHash: O2 } }), { enqueue: [] });
+  assert.equal(rawState(env), before);
+  assert.deepEqual(env.diags.slice(nd), [{ op: "turn_ended", stage: "stop", reason: "ORIGIN_MISMATCH", count: 1 }]);
+  // compact・resume（セッションの鍵の中で保存した binding.originHash と照らす）
+  for (const reason of ["compact", "resume"] as const) {
+    nd = env.diags.length;
+    assert.deepEqual(await env.send(started(reason), { ctx: { originHash: O2 } }), { enqueue: [] }, reason);
+    assert.equal(rawState(env), before, reason);
+    assert.deepEqual(env.diags.slice(nd), [{ op: "session_started", stage: "write", reason: "ORIGIN_MISMATCH", count: 1 }], reason);
+  }
+  // 保存した起点は今と同じでも、経路に固定した起点が違えば（経路の鍵の中で照らす）止めない
+  const r0 = routeOf(env);
+  writeRoute(env.paths, env.ctx.routeIndex, { ...r0, originHash: O2 });
+  const before2 = rawState(env);
+  nd = env.diags.length;
+  assert.deepEqual(await env.send(stop), { enqueue: [] }, "経路の起点が違う");
+  assert.equal(rawState(env), before2);
+  assert.deepEqual(env.diags.slice(nd), [{ op: "turn_ended", stage: "stop", reason: "ORIGIN_MISMATCH", count: 1 }]);
+  writeRoute(env.paths, env.ctx.routeIndex, r0);
+  assert.deepEqual(await env.send(stop), { block: { turn: a1, reason: "report" }, enqueue: [] }, "元の起点の Stop は止める");
+  // 対照: 同じ起点の compact は表示の集合を空にする
+  await env.send(started("compact"));
+  assert.deepEqual(env.state()!.seen, []);
+
+  // 発行・summary の記録: 通信の間に経路の起点が O2 に替わっていれば（経路の鍵の中で照らす）何も書かない
+  for (const mode of ["index", "summary"] as const) {
+    let envI!: Env;
+    let snap = "";
+    envI = mkEnv({
+      mode, caps: mode === "summary" ? { turnCommands: false } : {},
+      ports: {
+        random: ["aaaa0001", "bbbb0002"],
+        context: () => {
+          if (envI.state() !== null && envI.state()!.latest === null) {
+            writeRoute(envI.paths, envI.ctx.routeIndex, { ...routeOf(envI), originHash: O2 });
+            snap = rawState(envI);
+          }
+          return OK;
+        },
+      },
+    });
+    await envI.send(human("最初の発言"));
+    assert.ok(envI.state() !== null, `${mode}: 試験の前提`);
+    nd = envI.diags.length;
+    assert.deepEqual(await envI.send(human("次の発言")), { enqueue: [] }, mode);
+    assert.ok(snap !== "", `${mode}: 試験の前提（起点を替えた）`);
+    assert.equal(rawState(envI), snap, `${mode}: 状態を変えない`);
+    assert.deepEqual(envI.diags.slice(nd), [{ op: "user_message", stage: mode === "index" ? "issue" : "write", reason: "ORIGIN_MISMATCH", count: 1 }], mode);
+  }
+});
+
+test("rebind-refused: 保存した照合値と接続先・本人・起点・agent・project のどれかが違えば付け替えず、印を出さない", async () => {
+  const changes: [string, Partial<SessionBinding>, string][] = [
+    ["url", { url: "http://other.test" }, "DENIED"],
+    ["principal", { principal: "user:u9" }, "DENIED"],
+    ["agent", { agent: "codex" }, "DENIED"],
+    ["projectId", { projectId: "other" }, "DENIED"],
+    ["originHash", { originHash: "o9" }, "ORIGIN_MISMATCH"],
+  ];
+  for (const [name, change, reason] of changes) {
+    const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"], binding: () => ({ ...BIND, keyFingerprint: "fp2", teamId: "t2" }) } });
+    await env.send(human());
+    writeSession(env.paths, env.ref, { ...env.state()!, binding: { ...BIND, ...change } });
+    const nd = env.diags.length;
+    const e = await env.send(human("付け替えを試す発言"));
+    assert.equal(e.guidance, undefined, name);
+    const s = env.state()!;
+    assert.deepEqual(s.binding, { ...BIND, ...change }, `${name}: 付け替えない`);
+    assert.equal(s.turns.bbbb0002, undefined, `${name}: 印を出さない`);
+    assert.deepEqual(env.diags.slice(nd), [{ op: "user_message", stage: "issue", reason, count: 1 }], name);
+  }
 });

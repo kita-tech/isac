@@ -79,10 +79,20 @@ function loadVerified(ctx: TurnContext): SessionState {
 function checkTurn(s: SessionState, turn: string, now: number): TurnRecord {
   const t = s.turns[turn];
   if (!t) throw conflict("この印は発行されていません");
+  checkTeam(s, t);
   if (CLOSED_STATUS.has(t.status)) throw conflict("この印は確定済みです");
   if (t.status === "exempt" && !t.emptyReport) throw conflict("この印は免除済みです");
   if (turnExpired(t, now)) throw conflict("この印は期限切れです");
   return t;
+}
+
+/**
+ * 印の発行時の所属（team。欠けている 3B の形の印だけ保存した binding.teamId。null は所属なしのまま）が、今の照合値の所属と
+ * 違えば DENIED（決めること 2。旧い所属の印で新しい所属の検索・全文の取得・報告をさせない）。
+ */
+function checkTeam(s: SessionState, t: TurnRecord): void {
+  const team = t.team === undefined ? s.binding.teamId : t.team;
+  if (team !== s.binding.teamId) throw deniedBinding();
 }
 
 type Issued = { createdAt: string; utterance: string };
@@ -141,6 +151,7 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
     const now = ctx.now();
     // 通信の前に照らした印と同じ発行でなければ（消えた・期限切れ・同じ 8 桁で作り直された）、成功も失敗も当てない
     if (!s.turns[turn]) throw conflict("この印は発行されていません");
+    checkTeam(s, s.turns[turn]);
     checkIssuance(s.turns[turn], issued, now);
     if (!found.ok) {
       // 失敗は免除済みでも CONFLICT にせず、読み直した状態から要否を決める（IF-01「検索失敗時」。

@@ -18,6 +18,7 @@ import {
   issueTurn,
   onStop,
   pruneReservation,
+  reconcileBinding,
   reserveTurn,
   startSession,
   sweep,
@@ -650,5 +651,55 @@ test("expired-turn-stop-and-boundary: 巡回の前でも最後の更新から 8 
     if (label === "検索前") assert.deepEqual(before.block, { turn: "aaaaaaaa", reason: "find" });
     else assert.equal(before.state.turns.aaaaaaaa.status, "reported");
     assert.equal(beginHumanUtterance(reported, Date.parse(reported.turns.aaaaaaaa.updatedAt) + EXPIRE_MS - 1).turns.aaaaaaaa.status, "reported");
+  }
+});
+
+// ---- 組と所属の記録・照合値の付け替え（Phase 3C Task 3。決めること 2・8） ----
+
+test("combo-recorded: 発行時の組と所属を印に残す。省略した項目は書かない（欠落と null を区別する。Ruling P1）", () => {
+  const t = issueTurn(base(), "aaaaaaaa", "u1", false, T0, { combo: "c1", team: "t1" }).turns.aaaaaaaa;
+  assert.equal(t.combo, "c1");
+  assert.equal(t.team, "t1");
+  const n = issueTurn(base(), "aaaaaaaa", "u1", false, T0, { combo: null, team: null }).turns.aaaaaaaa;
+  assert.ok("combo" in n && n.combo === null, "明示の null は書く");
+  assert.ok("team" in n && n.team === null);
+  for (const o of [undefined, {}, { combo: undefined, team: undefined }]) {
+    const u = issueTurn(base(), "aaaaaaaa", "u1", false, T0, o).turns.aaaaaaaa;
+    assert.ok(!("combo" in u) && !("team" in u), `省略なら項目なし: ${JSON.stringify(o)}`);
+  }
+  const only = issueTurn(base(), "aaaaaaaa", "u1", false, T0, { team: "t1" }).turns.aaaaaaaa;
+  assert.ok(!("combo" in only) && only.team === "t1");
+});
+
+test("reconcile-binding: 鍵の指紋だけなら key-rotated、所属が違えば team-changed（新しい表示の世代と欠けた team の固定）、それ以外の違いは mismatch", () => {
+  const s0: SessionState = {
+    ...issueTurn(base(), "aaaaaaaa", "u1", false, T0),
+    seen: ["m1"], injected: ["m2"], displayGen: 3,
+  };
+  const s = { ...s0, binding: { ...s0.binding, teamId: "t1" } };
+  const withNull = issueTurn(s, "bbbbbbbb", "u2", false, T0, { team: null });
+  const same = reconcileBinding(withNull, { ...withNull.binding }, T0 + 1);
+  assert.equal(same.kind, "same");
+  assert.equal((same as { state: SessionState }).state, withNull, "同じなら同じオブジェクト");
+
+  const key = reconcileBinding(withNull, { ...withNull.binding, keyFingerprint: "fp2" }, T0 + 1);
+  assert.equal(key.kind, "key-rotated");
+  const ks = (key as { state: SessionState }).state;
+  assert.equal(ks.binding.keyFingerprint, "fp2");
+  assert.deepEqual([ks.seen, ks.injected, ks.displayGen], [["m1"], ["m2"], 3], "鍵だけなら履歴を保つ");
+  assert.ok(!("team" in ks.turns.aaaaaaaa), "鍵だけなら印の team を変えない");
+
+  const team = reconcileBinding(withNull, { ...withNull.binding, teamId: "t2", keyFingerprint: "fp2" }, T0 + 1);
+  assert.equal(team.kind, "team-changed");
+  const ts = (team as { state: SessionState }).state;
+  assert.deepEqual([ts.binding.teamId, ts.binding.keyFingerprint], ["t2", "fp2"]);
+  assert.deepEqual([ts.seen, ts.injected, ts.displayGen], [[], [], 4], "新しい表示の世代");
+  assert.equal(ts.turns.aaaaaaaa.team, "t1", "欠けた team に旧い所属を書く");
+  assert.equal(ts.turns.bbbbbbbb.team, null, "明示の null は変えない");
+  assert.equal(ts.updatedAt, new Date(T0 + 1).toISOString());
+  assert.equal(withNull.turns.aaaaaaaa.team, undefined, "入力を書き換えない");
+
+  for (const k of ["url", "originHash", "agent", "projectId", "principal"] as const) {
+    assert.deepEqual(reconcileBinding(withNull, { ...withNull.binding, [k]: "other" }, T0 + 1), { kind: "mismatch" }, k);
   }
 });
