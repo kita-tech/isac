@@ -541,11 +541,13 @@ python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
 
 | class | 比べた行（expectations.json の行） | 比べた項目（手順 × 項目） | 比べ方 |
 |---|---|---|---|
-| exact | 76 | 130 | v1 の印・参照を基準データの記号に置き換えた後の完全一致 |
-| semantic | 77 | 132 | 射影の一致。出力は印の数・停止（どの印で、find か報告か）・本人の todo・注入した記憶の ID（summary は応答の見出しと本文に照らす）・要確認の数・状態表示の有無。HTTP は方法・パス・回数と本文の `session_id`・`exclude_ids`（集合）・`max_tokens`・`record_access`。状態はセッションごとの停止対象・`seen`・`injected`（集合）と、印ごとの確定の区分・停止・候補・合った場面・報告（`unread rest` は残りに展開）。spawns は起動の種類と回数 |
-| intended | 79 | 81 | legacy とは比べず、行ごとの v1 側の期待値（`V1_EXPECT`）で確かめる。理由が 3A 表の「v1 で認める差」の語句・詳細設計の節・find-locked 以降の表を引くことも確かめる |
+| exact | 77 | 132 | v1 の印・参照を基準データの記号に置き換えた後の完全一致 |
+| semantic | 78 | 133 | 射影の一致。出力は印の数・停止（どの印で、find か報告か）・本人の todo・注入した記憶の ID（summary は応答の見出しと本文に照らす）・要確認の数・状態表示の有無。HTTP は方法・パス・回数と本文の `session_id`・`exclude_ids`（集合）・`max_tokens`・`record_access`。状態はセッションごとの停止対象・`seen`・`injected`（集合）と、印ごとの確定の区分・停止・候補・合った場面・報告（`unread rest` は残りに展開）。spawns は起動の種類と回数 |
+| intended | 79 | 81 | legacy とは比べず、行ごとの v1 側の期待値（`V1_EXPECT`）で確かめる。理由が 3A 表の「v1 で認める差」の語句か find-locked 以降の表を引くことも確かめる（詳細設計の節だけを引くのは、3A 表に当たる語句の無い R268 だけ認める） |
 
-手順は 105 のうち 79 を流した。比べない項目は下の「比べないもの」だけ。
+手順は 105 のうち 80 を流した。比べない項目は下の「比べないもの」だけ。
+
+- legacy が index で流した発言・Stop（`ISAC_CONTEXT_MODE` が summary でないもの）には、すべて試した組を補い、v1 でも index で流す（つながらない failures の down-prompt・down-stop、背景の通知・空の発言、isac-status-direct の status-index を含む）。補っていない発言は summary で流す。Hook が決めた mode は製品の `capabilitiesFor` に Hook と同じ入力を渡して記録し、handle を呼んだときの mode と同じことも確かめる。handle を呼ばないのは背景の通知と down-prompt（本人が取れない）だけ。
 
 - 分け方の補正: R006（session-lifecycle の prompt-1 の http）と R327（failures の find-locked の http）は intended のまま、v1 側の値で確かめる。R006 は POST /context の本文（`query`・`max_tokens` 2000・`session_id`・`record_access:false`・`exclude_ids` を送らない）、R327 は HTTP 0 件。R008（find-1 の http）は semantic で、find の要求の `scenes`・`query`・`session_id` を legacy と照らし、次の手順が報告（R011）であることも確かめる。R290（stop-locked）は exact のまま、別プロセスが鍵を持った間の Stop が止めないことを確かめる。
 - 状態の差を認めるのは「v1 で意図した状態の差（find-locked 以降）」の表の手順だけ。prompt-lock の印は v1 では open・停止なしのまま残る。
@@ -559,7 +561,7 @@ python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
 
 | 補ったもの | 場所 | 理由 |
 |---|---|---|
-| 発言と Stop の入力の `permission_mode`（`acceptEdits`）と、試した組の記録 | failures・prompt-kinds・session-lifecycle・turn-flow・turn-flow-skip の index の発言と Stop | v1 は試した組（許可のモード・書き方・入口）に当たるときだけ index にする。3A の台本は入力にモードを持たない |
+| 発言と Stop の入力の `permission_mode`（`acceptEdits`）と、試した組の記録 | failures・isac-status-direct・prompt-kinds・session-lifecycle・turn-flow・turn-flow-skip の、legacy が index で流した発言と Stop | v1 は試した組（許可のモード・書き方・入口）に当たるときだけ index にする。3A の台本は入力にモードを持たない |
 | find の応答の見出しの `review_flag` | 台本全体と、failures の slow-index-stop・turn-flow の find-2 の find の応答 | v1 の find の応答の行は `review_flag` が要る |
 | `/context` の応答の足りない層（空の配列）と、層の行・todo の行の `headline`・`review_flag`（null） | 台本全体と、該当する手順の POST /context | v1 は 4 層と行の `headline`・`review_flag` を要る。todo は消さずに残す（owner の規則は Task 6。owner を送らない 21 の手順でも、台本の todo が出る） |
 | 互換 GET の応答の足りない層 | failures の old-summary | 405 の後の互換 GET も 4 層を要る（互換の読み方で `headline`・`review_flag`・`my_todos` は補う） |
@@ -572,7 +574,7 @@ python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
 |---|---|
 | summary-and-edit のすべての手順（19） | 3D（自動要約・編集の保存・PreCompact・SessionEnd とワーカー） |
 | 送信役の手順（session-lifecycle の send-1、turn-flow の send-accepted・send-rejected・send-500・send-retry、turn-flow-skip の send-after-skip） | 3D（送信役。3C の Adapter は送信待ちの起動を差し替え口に渡すだけ） |
-| isac-status-direct の status-index | 3F（本物の `bin/isac status` の受け口は 3F で作る。status-summary は試験用の受け口で流す） |
+| isac-status-direct の status-index の stdout・http | 3F（本物の `bin/isac status` の受け口。計画の「範囲と範囲外」の表）。legacy は実際の CLI の出力と通信を出す。v1 は試験用の受け口で流し、状態（R121）・終了値・起動は比べる。status-summary も試験用の受け口で流す |
 | SessionStart の stdout・http・spawns・exit（session-lifecycle の 12 手順と failures の unwritable-start） | 3F（決めること 12: 接続表示・更新通知・/projects/suggest）。送信役・バックアップの起動は 3D。状態だけを比べる |
 
 owner の値は比べない。v1 は API キーで本人を決める（Task 6 の owner の規則）ので、送る値が legacy と同じとは限らないため。ヘッダーも比べない（基準データの `http` がヘッダーを記録しておらず、API キーの有無は試験の環境で決まるため）。

@@ -113,12 +113,21 @@ test("replay-v1-adapt-table: 行は実在する手順・スタブを指し、台
 
 // ---- 範囲 ----
 
-test("replay-v1-scope: 比べない手順の一覧と、範囲外の規則から作った一覧が両方向で一致し、理由は 3D か 3F", () => {
+test("replay-v1-scope: 比べない手順の一覧と、範囲外の規則から作った一覧が両方向で一致し、理由は 3D か 3F（決めること 12）", () => {
   const listed = OUT_OF_SCOPE.map((e) => `${e.scenario}:${e.step}:${e.fields === "*" ? "*" : [...e.fields].sort().join(",")}`).sort();
   const expected = expectedOutOfScope().map((e) => `${e.scenario}:${e.step}:${e.fields === "*" ? "*" : [...e.fields].sort().join(",")}`).sort();
   assert.deepEqual(listed, expected);
+  // 理由は brief の「3D」「3F（決めること 12）」。例外は status-index の stdout・http の 1 件だけ（本物の bin/isac status の
+  // 受け口。計画の「範囲と範囲外」の表で 3F。状態と終了値と起動は比べる）
   for (const e of OUT_OF_SCOPE) {
-    assert.match(e.reason, /^(3D|3F)/, `${e.scenario}:${e.step} の理由`);
+    const statusIndex = e.scenario === "isac-status-direct" && e.step === "status-index";
+    if (statusIndex) {
+      assert.deepEqual(e.fields, ["http", "stdout"]);
+      assert.ok(e.reason.startsWith("3F（本物の bin/isac status の受け口。計画の「範囲と範囲外」の表）"), e.reason);
+    } else {
+      assert.ok(e.reason.startsWith("3D（") || e.reason.startsWith("3F（決めること 12"), `${e.scenario}:${e.step} の理由: ${e.reason}`);
+      assert.ok(e.reason.startsWith("3D（") || e.fields !== "*", "3F（決めること 12）は SessionStart の項目だけ");
+    }
     const sc = loadScenario(e.scenario);
     assert.ok((sc.steps as Json[]).some((s) => s.id === e.step), `${e.scenario}:${e.step} は手順に無い`);
   }
@@ -134,6 +143,44 @@ test("replay-v1-scope: 比べない手順の一覧と、範囲外の規則から
     for (const g of loadGolden(name)) {
       const out = OUT_OF_SCOPE.find((e) => e.scenario === name && e.step === g.step_id && e.fields === "*");
       assert.ok((comparedFields(name, g.step_id).length > 0) !== Boolean(out), `${name}:${g.step_id}`);
+    }
+  }
+});
+
+test("replay-v1-intended-section: 詳細設計の節だけを引く理由は R268 だけで認める", () => {
+  const r268 = loadExpectations().find((e) => e.id === "R268")!;
+  assert.equal(intendedReasonCites("R268", r268.reason), true);
+  assert.equal(intendedReasonCites("R185", "03-hook-typescript.md §3 だけを引く"), false);
+  assert.equal(intendedReasonCites("R268", "理由なし"), false);
+});
+
+test("replay-v1-modes: legacy が index で流した発言は組を補って index で、組の無い発言は summary で流す（背景の通知とつながらない発言は handle を呼ばない）", async () => {
+  // down-prompt・down-stop は legacy では index（ISAC_CONTEXT_MODE なし）。つながらない index の道を比べるため組を補う
+  for (const step of ["down-prompt", "down-stop"]) {
+    assert.ok(ADAPT_TABLE.some((r) => r.scenario === "failures" && r.step === step && r.kind === "combo"), step);
+  }
+  // Stop の down-stop も、補った組で index と決まる
+  assert.equal((await run("failures")).steps.get("down-stop")!.capsMode, "index");
+  for (const name of SCENARIO_NAMES) {
+    const sc = loadScenario(name);
+    const base = (sc.env as Json | undefined)?.ISAC_CONTEXT_MODE;
+    const r = await run(name);
+    for (const st of sc.steps as Json[]) {
+      const step = String(st.id);
+      if (!r.steps.has(step) || st.event !== "UserPromptSubmit") continue;
+      const legacyMode = (st.env as Json | undefined)?.ISAC_CONTEXT_MODE ?? base ?? "index";
+      const prompt = String((st.input as Json).prompt);
+      const combo = ADAPT_TABLE.some((x) => x.scenario === name && x.step === step && x.kind === "combo");
+      const v = r.steps.get(step)!;
+      // Hook が決めた mode（製品の capabilitiesFor に Hook と同じ入力を渡した値）。handle を呼んだときは ctx.mode と同じ
+      if (v.mode !== null) assert.equal(v.mode, v.capsMode, `${name}:${step}`);
+      // legacy が index なら組を補ってある。補った発言は index、補っていない発言は summary
+      assert.equal(combo, legacyMode === "index", `${name}:${step} の組`);
+      assert.equal(v.capsMode, combo ? "index" : "summary", `${name}:${step} の mode`);
+      // handle を呼ばないのは、背景の通知（入力の段階で見送る）と、つながらない手順（down-prompt。本人が取れない）だけ。
+      // 空の発言は handle まで届き、handle が何も出さない（R110）
+      const skipped = prompt.startsWith("<task-notification>") || step === "down-prompt";
+      assert.equal(v.mode === null, skipped, `${name}:${step} の handle`);
     }
   }
 });
@@ -173,7 +220,7 @@ test("replay-v1-intended-checked: intended の行ごとに v1 の期待値があ
   assert.ok(compared.length > 0);
   for (const e of compared) {
     assert.ok(V1_EXPECT[e.id], `${e.id} に v1 の期待値が無い`);
-    assert.ok(intendedReasonCites(e.reason), `${e.id} の理由が認める差の語句・表の行を引いていない`);
+    assert.ok(intendedReasonCites(e.id, e.reason), `${e.id} の理由が認める差の語句・表の行を引いていない`);
   }
   // 期待値は比べる intended の行だけに置く
   for (const id of Object.keys(V1_EXPECT)) assert.ok(compared.some((e) => e.id === id), `${id} は比べる intended の行でない`);

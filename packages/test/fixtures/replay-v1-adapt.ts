@@ -44,10 +44,11 @@ const combo = (scenario: string, steps: string[]): AdaptRow[] => steps.map((step
 export const ADAPT_TABLE: readonly AdaptRow[] = [
   // ---- 組（index を再現する手順だけ） ----
   ...combo("failures", [
-    "prompt-ok", "old-index", "old-index-stop", "auth-index", "auth-index-stop", "slow-index", "slow-index-stop", "prompt-lock",
+    "prompt-ok", "down-prompt", "down-stop", "old-index", "old-index-stop", "auth-index", "auth-index-stop", "slow-index", "slow-index-stop", "prompt-lock",
     "stop-locked", "before-unwritable", "stop-before-unwritable", "unwritable-prompt", "unwritable-stop", "restore-writable",
   ]),
-  ...combo("prompt-kinds", ["human", "human-2", "status"]),
+  ...combo("prompt-kinds", ["human", "notification", "human-2", "empty", "status"]),
+  ...combo("isac-status-direct", ["status-index"]),
   ...combo("session-lifecycle", [
     "prompt-1", "stop-1", "prompt-after-resume", "stop-after-resume", "prompt-after-compact", "stop-after-compact",
     "prompt-after-clear", "stop-after-clear", "prompt-after-startup",

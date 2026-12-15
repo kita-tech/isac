@@ -21,6 +21,7 @@ import { nodeConfigFs, runHook, type HookIo } from "../../adapters/claude/src/ho
 import type { ClaudeHookName } from "../../adapters/claude/src/input";
 import { lockSupportFile } from "../../adapters/claude/src/probe";
 import { RENDER } from "../../adapters/claude/src/render";
+import { capabilitiesFor, optInFromEnv } from "../../adapters/claude/src/trial";
 import { runStatusChild } from "../../adapters/claude/src/status";
 import { runTurnCli } from "../../cli/src/turn";
 import { GUIDANCE_TEXT, handleDetailed } from "../../runtime/src/turn/handle";
@@ -80,7 +81,8 @@ export function classOf(rows: ExpRow[], scenario: string, step: string, field: F
 export type ScopeEntry = { scenario: string; step: string; fields: Field[] | "*"; reason: string };
 const R_3D_SUMMARY = "3D（自動要約・編集の保存・PreCompact・SessionEnd とワーカーの手順。範囲と範囲外の表の「編集・要約・バックアップの手順の比較」）";
 const R_3D_SEND = "3D（送信役。3C の Adapter は送信待ちの起動を差し替え口に渡すだけ）";
-const R_3F_STATUS = "3F（本物の bin/isac status の受け口。legacy は実際の CLI の出力をそのまま出し、v1 の受け口は 3F で作る）";
+const R_3F_STATUS = "3F（本物の bin/isac status の受け口。計画の「範囲と範囲外」の表）。legacy は実際の CLI の出力と通信をそのまま出す。v1 は試験用の受け口で流し、状態・終了値・起動だけを比べる";
+const STATUS_OUT: Field[] = ["http", "stdout"];
 const R_3F_START = "3F（決めること 12: SessionStart の接続表示・更新通知・/projects/suggest）。送信役・バックアップの起動は 3D。SessionStart は状態だけを比べる";
 const START_OUT: Field[] = ["exit", "http", "spawns", "stdout"];
 
@@ -91,7 +93,7 @@ export const OUT_OF_SCOPE: readonly ScopeEntry[] = [
     "worker-sessionend", "worker-start"].map((step) => ({ scenario: "summary-and-edit", step, fields: "*" as const, reason: R_3D_SUMMARY })),
   ...[["session-lifecycle", "send-1"], ["turn-flow", "send-accepted"], ["turn-flow", "send-rejected"], ["turn-flow", "send-500"],
     ["turn-flow", "send-retry"], ["turn-flow-skip", "send-after-skip"]].map(([scenario, step]) => ({ scenario, step, fields: "*" as const, reason: R_3D_SEND })),
-  { scenario: "isac-status-direct", step: "status-index", fields: "*", reason: R_3F_STATUS },
+  { scenario: "isac-status-direct", step: "status-index", fields: STATUS_OUT, reason: R_3F_STATUS },
   ...["startup", "resume", "compact", "clear", "startup-again", "update-none", "update-source-dir", "update-source-bin", "backup-none",
     "backup-placed", "backup-skipped", "backup-disabled"].map((step) => ({ scenario: "session-lifecycle", step, fields: START_OUT, reason: R_3F_START })),
   { scenario: "failures", step: "unwritable-start", fields: START_OUT, reason: R_3F_START },
@@ -111,7 +113,7 @@ export function expectedOutOfScope(): ScopeEntry[] {
         out.push({ scenario: name, step, fields: "*", reason: R_3D_SEND });
       } else if (isRec(sc.sandbox) && sc.sandbox.real_isac_bin === true && ev === "UserPromptSubmit"
         && (!isRec(st.env) || st.env.ISAC_CONTEXT_MODE !== "summary")) {
-        out.push({ scenario: name, step, fields: "*", reason: R_3F_STATUS });
+        out.push({ scenario: name, step, fields: STATUS_OUT, reason: R_3F_STATUS });
       } else if (ev === "SessionStart") {
         out.push({ scenario: name, step, fields: START_OUT, reason: R_3F_START });
       }
@@ -154,12 +156,13 @@ export function findLockedTableSteps(): string[] {
 }
 
 /**
- * intended の理由が、3A 表の「v1 で認める差」の語句（「…」で引く）か、find-locked 以降の表の手順か、詳細設計の節を引いているか
- * （replay-p03a.md の 3「intended」の決まり）。
+ * intended の理由が、3A 表の「v1 で認める差」の語句（「…」で引く）か、find-locked 以降の表の手順を引いているか
+ * （replay-p03a.md の 3「intended」の決まり）。詳細設計の節だけを引くのは R268 だけ認める。
  */
-export function intendedReasonCites(reason: string): boolean {
+export function intendedReasonCites(id: string, reason: string): boolean {
   if (allowedPhrases().some((p) => reason.includes(`「${p}」`))) return true;
-  if (/03-hook-typescript\.md §\d/.test(reason)) return true;
+  // 詳細設計の節だけを引く理由は R268（互換 GET は 405 のときだけ）の 1 行だけ。3A 表に当たる語句が無いため
+  if (id === "R268" && /03-hook-typescript\.md §\d/.test(reason)) return true;
   return findLockedTableSteps().some((s) => reason.includes(`\`${s}\``));
 }
 
@@ -452,6 +455,8 @@ export type V1Step = {
   state: StateProj;
   /** handle に渡した ctx.mode（handle を呼ばなければ null） */
   mode: "index" | "summary" | null;
+  /** Hook が決める mode（製品の capabilitiesFor に Hook と同じ入力を渡した値。ターン付き操作では null） */
+  capsMode: "index" | "summary" | null;
   statusOutcome: string | null;
   /** ターン付き操作の応答 */
   response: unknown;
@@ -710,6 +715,11 @@ export async function replayV1(name: string, variant?: (scenario: Json & { steps
             return handleDetailed(ctx, ports, event, o);
           },
         };
+        const capsMode = capabilitiesFor({
+          optIn: optInFromEnv(env), trial: io.trial(), permissionMode: typeof input.permission_mode === "string" ? input.permission_mode : null,
+          style: io.style, entry: io.entry.kind, entryPresent: io.entryPresent(), stopRegistered: io.stopRegistered(), lockSupported: true,
+          contextMode: env.ISAC_CONTEXT_MODE === "summary" ? "summary" : "index",
+        }).mode;
         const r = await runHook(ev, io);
         exit = r.exitCode;
         const sid = String(input.session_id);
@@ -729,7 +739,7 @@ export async function replayV1(name: string, variant?: (scenario: Json & { steps
         const items = ctxRes ? contextRows(ctxRes.response) : [];
         v1Out(stdout, items, problems);
         run.steps.set(step, {
-          step, op, turn, exit, stdout, requests: stub.requests.slice(before), spawns, state: {}, mode, statusOutcome, response, sends: {},
+          step, op, turn, exit, stdout, requests: stub.requests.slice(before), spawns, state: {}, mode, capsMode, statusOutcome, response, sends: {},
           writable: null, routeChanged: false, sessionChanged: false, combo, offlineFiles: offlineCount(), problems,
         });
       } else if (Array.isArray(st.cli)) {
@@ -765,7 +775,7 @@ export async function replayV1(name: string, variant?: (scenario: Json & { steps
         response = JSON.parse(r.stdout);
         stdout = symbolize(r.stdout);
         run.steps.set(step, {
-          step, op, turn, exit, stdout, requests: stub.requests.slice(before), spawns, state: {}, mode, statusOutcome, response, sends: {},
+          step, op, turn, exit, stdout, requests: stub.requests.slice(before), spawns, state: {}, mode, capsMode: null, statusOutcome, response, sends: {},
           writable: null, routeChanged: false, sessionChanged: false, combo: false, offlineFiles: offlineCount(), problems,
         });
       } else {
