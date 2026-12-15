@@ -246,6 +246,13 @@ B（clear / startup で 2 段目の鍵の待ちが時間切れになると、表
 - **再生の比較**（[replay-p03a.md §9](replay-p03a.md#9-3c-の-v1-の再生の結果)）　105 手順のうち 80 手順を v1 で流し、exact 77 行・132 項目、semantic 78 行・133 項目、intended 79 行・81 項目が通った ✅検証済。認めていない差は 1 件（turn-flow の prompt-5 の spawns。R184）で、3C は受け入れた差として記録し、意図した差とするか legacy に合わせるかは Astra の確認待ち。
 - **変異の確認**　17 の組で、変更した振る舞いを 1 か所ずつ壊し、関係する試験が時間切れ付きで落ちることを確かめてから戻した ✅検証済（結果は PR の説明）。生き残った 1 件（無効化の世代を置き換えも消しもできないとき、本体を消せれば成功と数える）には `revoke-body-deletable-only` を足して落ちるようにした。
 - **3B からの引き継ぎ（3C）の扱い**　ESRCH でのグループの確認・`GIT_TERMINAL_PROMPT=0`（決めること 6）、`probeLockSupport` の時期（決めること 3）、本人の変化の `DENIED`（決めること 1）、鍵の付け替え（決めること 2）、`Todo`・`ContextItem` の形（`/context` の応答に合わせた）、互換 GET の URL の上限（`compatGet`。本物のマスクでの再試験は 3E）、summary の照合値の取り直し（キャッシュを使い、追加の HTTP なし）は 3C で扱った。`--session` の CLI は試験の中でだけつないだ（配布は 3F）。
+- **最後の修正**（全体のレビューの後。試験を先に足して修正前に落ちることを確かめ、直してから、直した行を壊すと落ちることを確かめた ✅検証済。`npm test` は 884 件すべて通過、失敗・skip・todo 0 ✅検証済。試験の道具の守り（PID・PGID が 1 以下なら送らない、`process.kill` の差し替えを必ず戻す）、時間の上限を約 100 ms 緩めた 3 か所、root では chmod 000 の試験を skip する理由も足した）
+  - Hook の入力の BOM: 先頭の U+FEFF 1 つだけを受ける（バイト列・文字列とも）。2 つ目・途中の BOM は不正な入力で何もしない ✅検証済（`hook-input-bom`）
+  - 排他の判定: 期限で切られた判定・書く時点で期限を過ぎた判定は `lock-support.json` に書かない。最後の子の回収は 50 ms 以上待つ ✅検証済（`probe-deadline-no-cache`・`probe-final-kill-floor`）
+  - 案内のコマンドに入れる sessionRef は 64 桁の小文字 16 進だけ（違えば案内も block も組まない） ✅検証済（`render-session-ref-shape`）
+  - 区切りの前半で発言を記録できなかった（utterance が null）発言は、経路の値が null でも出力しない ✅検証済（`boundary-null-utterance`）
+  - 状態表示の `ok` は、先頭の終了・EOF・グループの消滅を、どれも `endAt` までに観測したときだけ ✅検証済（`status-ok-only-by-end`）
+  - Stop で経路が無い・壊れて隔離したときは、`onStop` を呼ばず、`ORIGIN_MISMATCH` の診断も残さない ✅検証済（`stop-route-not-ok`）。壊れた経路は隔離して今の起点で作り直す ✅検証済（`handle-corrupt-state`）
 - **既知の限界**（決めること 4）　401 / 403 を受けて、無効化の世代のファイルを置き換えることも消すこともできないとき、その呼び出しは中止する（診断 `REVOKE_FAILED`、以後の通信 0 回、本文を返さない）。ただし、状態の置き場が書けるように戻るまで、ほかのプロセスは古い本人のキャッシュを使いうる。`cache/` だけが書けない場合は世代のファイルの置換で無効化が効く（`revoke-cache-dir-unwritable` ✅検証済）。
 
 ### 3B からの引き継ぎ（3C）
@@ -325,6 +332,9 @@ B（clear / startup で 2 段目の鍵の待ちが時間切れになると、表
 - 実際の Claude で、対話中にモードを切り替えたときの `permission_mode` を確かめる。
 - 3 つの要求が同じになること（R123）は、配布した入口で実際の Claude を動かす 3F でだけ確かめられる。
 - macOS でのプロセスグループ・状態表示の回収・排他の試験。
+- `hook.mjs`・`turn.mjs` の入口は、最初に `installSqliteWarningFilter()` を呼ぶ（Node 24 は `node:sqlite` を読むと標準エラーに ExperimentalWarning を出す。3C は `lock.ts` の `loadSqlite` と試験の入口で入れている。入口で先に入れておけば、ほかの経路が先に `node:sqlite` を読んでも警告が出ない）。
+- 応答の本文の大きさの上限（候補）。Adapter の `transport.ts`（`node:http` の応答を `chunks` にためる）・`context.ts`（`/context` の `res.text()`）・`identity.ts`（`/me`・`/health` の `res.text()`）は、本文を上限なしで読む。中継やサービスの不具合で巨大な本文が返ると、Hook の時間とメモリを使い切りうる。上限（例: `/context` の予算に見合うバイト数）と、超えたときの扱い（失敗にして案内しない）を決める ⚠️未検証（コードを読んだだけ）。
+- 新しい版が書いた経路（今の版には未知の形式）は、今の版が壊れたものとして隔離し、今の起点で上書きする（[03-hook-typescript.md §9.5](03-hook-typescript.md#95-実装で決めたこと3c2026-12-15) の「起点」）。§5 の「未知の形式は送信・停止せず終了 0」と違うので、版の固定（会話ごとに固定した版だけが経路を書く）でこの場合が起きないようにするか、読めない版の経路を上書きしない決まりを足す。
 
 ### 3B からの引き継ぎ（3F）
 
