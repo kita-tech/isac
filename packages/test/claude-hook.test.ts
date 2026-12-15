@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   accessSync, chmodSync, constants as fsc, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
-  statSync, unlinkSync, writeFileSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -976,6 +976,20 @@ test("salt-failure-exit0: 設定の解決で投げても（塩の準備の失敗
   const w = world();
   const r = await runHook("UserPromptSubmit", { ...w.io({ salt: () => { throw new Error("EACCES"); } }), stdin: JSON.stringify(ups("発言")) });
   assert.deepEqual(r, { stdout: "", exitCode: 0 });
+});
+
+test("origin-yaml-broken-link: 起点の .isac.yaml がリンク切れで親に正しい .isac.yaml があっても、親のプロジェクトに結ばず何もしない", async () => {
+  const w = world();
+  unlinkSync(join(w.origin, ".isac.yaml"));
+  symlinkSync(join(w.dir, "nowhere.yaml"), join(w.origin, ".isac.yaml"));
+  writeFileSync(join(w.dir, ".isac.yaml"), "project_id: parent\n");
+  for (const [name, input] of [["UserPromptSubmit", ups("発言")], ["SessionStart", ssIn("startup")], ["Stop", stopIn()]] as const) {
+    const r = await runHook(name, { ...w.io(), stdin: JSON.stringify(input) });
+    assert.deepEqual(r, { stdout: "", exitCode: 0 }, name);
+  }
+  assert.equal(w.stub.requests.length, 0, "HTTP 0 回");
+  assert.equal(existsSync(w.paths.routes), false, "経路を書かない");
+  assert.equal(existsSync(w.paths.sessions), false, "セッションを書かない");
 });
 
 // ---- 排他の確認の時期（決めること 3） ----

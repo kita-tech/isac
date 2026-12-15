@@ -12,8 +12,9 @@
 // SessionStart（HTTP 0 回）: startup / clear は本人と関係なく前半を行い、キャッシュの本人（fresh・expired）があればその参照で後半。
 //   compact / resume はキャッシュの本人があるときだけ。
 // Stop（HTTP 0 回）: キャッシュの本人（fresh・expired）があるときだけ、その参照で handle。組は今の入力の permission_mode から。
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fsReader } from "../../../cli/src/io";
 import type { ConfigFs } from "../../../runtime/src/config";
 import {
   beginBoundary, handleDetailed, type Boundary, type HandleContext, type HandlePorts, type HandleResult, type RouteContext,
@@ -35,18 +36,11 @@ import { capabilitiesFor, optInFromEnv, type CommandStyle, type TrialRecord } fr
 /** 呼び出しの期限（起動から。出力と終了に 500 ms を残す。決めること 10）。 */
 export const HOOK_DEADLINE_MS = 4_500;
 
-/** 本物のファイルシステムの ConfigFs。 */
-export const nodeConfigFs: ConfigFs = {
-  exists(p) {
-    try { statSync(p); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ENOENT" && (e as NodeJS.ErrnoException).code !== "ENOTDIR"; }
-  },
-  isFile(p) {
-    try { return statSync(p).isFile(); } catch { return false; }
-  },
-  readFile(p) {
-    try { return readFileSync(p, "utf8"); } catch { return null; }
-  },
-};
+/**
+ * 本物のファイルシステムの ConfigFs。単発の CLI と同じ fsReader を使う（exists はリンクをたどらない: リンク切れの .isac.yaml は
+ * 「ある」として CONFIG になり、親のプロジェクトに結ばない。runtime/src/config.ts の ConfigFs の決まり）。
+ */
+export const nodeConfigFs: ConfigFs = fsReader;
 
 /** Hook の 1 回の呼び出しの差し替え口。 */
 export type HookIo = {
