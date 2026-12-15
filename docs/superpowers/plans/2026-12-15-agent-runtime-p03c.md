@@ -16,6 +16,8 @@
 
 **Tech Stack:** TypeScript（strict）、esbuild 0.28.2、Node 24 以上の `node:test`・`node:sqlite`・`node:http`・`node:child_process`。
 
+**計画の状態:** Astra 条件付き承認（a8e3343）＋条件の反映（このコミット）。条件を反映した後は計画の再レビューを要さず、3C の実装を別の PR で始めてよい（Astra 2026-12-15、`~/.cache/isac-reviews/pr209-a8e3343.HI9k3Ktz/review.md`）。実装の PR で追試を受ける。
+
 **Spec:** `docs/superpowers/specs/2026-12-14-agent-runtime/`
 - [03-runtime.md](../specs/2026-12-14-agent-runtime/03-runtime.md) §1・§2・§4（B5〜B9）
 - [03-hook-typescript.md](../specs/2026-12-14-agent-runtime/03-hook-typescript.md) §3（状態表示の呼び出し・ターン付きの案内を出す条件）・§4（通信と時間・キャッシュ）・§5（経路の選択と固定の 5）・§6（計測方法）
@@ -54,7 +56,7 @@
    - **起点の照合（再レビュー 1）:** `routeIndex`（agent・sessionId）と sessionRef（URL・本人・projectId・agent・sessionId）には起点が入らない（`ids.ts`）。同じ sessionId で起点だけが違う呼び出しは、同じ経路・同じ参照に当たる（前の版の「別の経路・別の状態になる」は誤り。追試: 3B の handle に originHash だけ違う 2 組を渡すと、別の起点の clear・startup・人の発言が元の `stopTurn` と表示の履歴を外した）。そこで:
      - 経路に起点を固定する（`RouteState.originHash`。3F の経路の固定記録〔03-hook-typescript.md §5 の索引〕の代わりに、3C はこの項目で模擬する）。
      - 経路の鍵の中で、更新の前に、固定した値と、起点の実体パスから得た今の値（`HookConfig.originHash`）を照らす。区切りの前半（`beginBoundary`）・Stop（`turnEnded`）・発行（`issue`）・summary の記録のすべてで照らす。compact / resume はセッションの鍵の中で、保存した `binding.originHash` と照らす。
-     - 新しく起点を決める場合（経路のファイルが無い）は、今の値を書く。既存の記録がある場合は、その値を正とする。3B の形の経路（`originHash` が無い）は、`sessionRef` が null なら新しく起点を決める場合として今の値を書く。`sessionRef` が結ばれていれば、経路の鍵だけの前半ではセッションを読まず「確かめられない」として扱う。経路 → セッションの鍵を持つ処理（発行・summary の記録・Stop）は、結ばれたセッションの `binding.originHash` を信頼できる保存値として読み、今の値と同じときだけ経路に `originHash` を書き足す（違えば何もしない）。
+     - 新しく起点を決める場合（経路のファイルが無い）は、今の値を書く。既存の記録がある場合は、その値を正とする。3B の形の経路（`originHash` が無い）は、`sessionRef` が null なら新しく起点を決める場合として今の値を書く。`sessionRef` が結ばれていれば、経路の鍵だけの前半ではセッションを読まず「確かめられない」として扱う。このような経路は**休止**として扱い、自動の復旧を前提にしない（条件付き承認の回答 2。前半で終わるので発行・summary の記録には届かず、Stop も本人のキャッシュが無ければ呼ばれない。3B の状態は試験だけにあるので、3C で移行の仕組みを増やさない）。起点を補うのは、経路 → セッションの鍵を持つ処理（Stop）が、旧い経路が指すセッションの保存した `binding.originHash` と今の起点を照らせたときだけで、補ったその Stop では過去の印を block も確定もしない（`originHash` を書き足して終える）。
      - 違う・確かめられない場合は、経路もセッションも変えず、呼び出し元の値で上書きしない。そのイベントは HTTP・表示・block とも 0 件で、診断に `reason:"ORIGIN_MISMATCH"` を 1 件残す。元の起点での後の処理は、正しい印で Stop できる。
    - **区切りの前半（本人が分かる前）:** 入力の妥当性・起点・経路・停止の条件（`ISAC_AUTO_SUMMARY_WORKER`・マスクの有無）・排他の可否（決めること 3）を確かめたら、人の発言と startup / clear は、本人を確かめる前に 3B の `markUtterance` を前半として呼び、経路の鍵だけで発言の値を替えて `stopTurn` を外す。背景の通知と不正な入力は対象外。本人を取れなくてもこの記録は残す。前半の結果（発言を識別する値と経路の目印）と、共通の待ち予算（`LockBudget`）を後半の `handle` に渡す。`handle` は渡された値があれば前半を省き、二重に区切らない。鍵を持ったまま `/me` を呼ばない。
    - **区切りの後半（照合の後）:** `handle` の 2 段目（`confirmUtterance`）は、経路の値がまだ前半の値のときだけセッション側を当てる。通信（`/me`）の間に後の発言が経路を進めていたら、古い発言の処理はそこで終える（案内・印・セッションの変更なし）。本人が分からないまま、別の本人のセッションを確定しない（本人不明なら後半を呼ばない）。
@@ -81,11 +83,20 @@
    - 置き場は `state/runtime/v1/cache/identity-<sha256(JSON.stringify([url, keyFingerprint, projectId]))>.json` と `cache/offline-<sha256(JSON.stringify([url, keyFingerprint]))>.json`（0600）。境界は「ちょうどで期限切れ」（`now - fetchedAt >= 300_000`、`>= 30_000`）。
    - **キャッシュの状態を分ける:** `fresh`（5 分以内）・`expired`（通常の期限切れ）・`revoked`（401 / 403 で無効にした・本体の世代が今の無効化の世代と違う）・`invalid`（壊れている・形が違う・取得時刻が未来）・`absent`。HTTP を使わないローカルの処理（Stop・report / none・SessionStart の後半）が使えるのは `fresh` と `expired` だけ。`revoked`・`invalid` は `expired` と同じに扱わない（本人不明）。
    - **キャッシュ専用の鍵（再レビュー 2。採用）:** 3B の `LockSet`・`ORDER` は route・principal・session の 3 種類だけで、`lockFile` に種類を足しても排他は効かない（追試: 型の外から `cache` として渡すと待たずに本体が走った）。`lock.ts` に専用の `withCacheLock(paths, key, o: { maxWaitMs: 50; deadline }, fn)` を作る（同じ SQLite の `BEGIN IMMEDIATE`。待ちは `min(50, 残り)` ms）。ほかの鍵（`withLocks`）を持っている間に呼ぶと例外、`withCacheLock` の中で `withLocks` を呼んでも例外（同じプロセスの中で持っている鍵を数えて断る）。`save`・`revoke` は非同期にし、型を `Promise` にして呼び出しをすべて `await` にそろえる。
-   - **無効化の世代（再レビュー 2）:** 無効化は鍵を取れなくても必ず効かせる。キャッシュの本体とは別のファイル `cache/revoked-<同じ sha>.json` に、無効化の世代を一意の値（乱数 128 ビット）で持ち、一時ファイルからの置換で原子的に切り替える（鍵は要らない）。本体には、保存したときの無効化の世代（`gen`）と版（`ver`。保存のたびに新しい乱数）を書く。本体の `gen` が今の無効化の世代と違えば、読み・書き・採用のすべてで断る（`revoked`）。`revoke()` は (1) 無効化の世代を切り替え、(2) 鍵が取れれば本体も消す（取れなくても (1) だけで本体は使えなくなる）。
-   - **無効化の記録に失敗したとき:** (1) の置換に失敗したら、本体の削除（`unlink`）を鍵なしで試す。両方とも失敗したら、その処理は本人不明として出力 0 件で終え、診断に `reason:"REVOKE_FAILED"` を残す。状態の置き場に書けない状態なので、後の処理もセッションの記録に失敗する見込みが高いが、Stop がキャッシュを読むことは止められない（残った懸念に書く）。
-   - **保存の条件:** `/me` を呼ぶ前に、無効化の世代と本体の版を読んでおく。保存は `withCacheLock` の中で、無効化の世代と本体の版の両方が読んだときと同じときだけ書く。取れなければ保存しない。保存できなかった応答（同じ世代から始まった別の `/me` が先に書いた・無効化された）は、その呼び出しでも使わず本人不明とする。ただし、先に書かれた値と本人・所属が同じなら、その値を使ってよい（強制の `/me` による同じ本人・同じ所属の正当な更新を断らない）。
-   - **処理の開始時の世代:** Hook の 1 回の呼び出しとターン付き操作は、本人を使い始めたときの無効化の世代を持ち、Hook の出力の前と、ターン付き操作で鍵を取り直した後に、ローカル（HTTP 0 回）で今の世代と照らす。違えば、本人の値が同じでも結果を出さない（Hook は出力 0 件、find・read は本文を返さず `DENIED`）。3B の `sameBinding` は値だけを比べるので、401 の後に同じ本人を取り直した場合を区別できないため。
-   - **一時ファイル:** 書き手ごとに一意の名前（pid と乱数）の一時ファイルから置換し、失敗したら自分の一時ファイルだけを消す。3B の `store.ts` の `sweepTemp` は他の書き手の一時ファイルも消すので流用しない。異常終了で残った一時ファイルの掃除は 3F の巡回に回す。
+   - **無効化の世代（再レビュー 2、条件付き承認の条件 2）:** 無効化は鍵を取れなくても必ず効かせる。無効化の世代は、`cache/` と別に書ける場所の専用ファイル `state/runtime/v1/identity-gen-<同じ sha>.json` に、一意の値（乱数 128 ビット）で持つ。本体には、保存したときの世代（`gen`）と版（`ver`。保存のたびに新しい乱数）を書く。本体の `gen` が今の世代と違えば、読み・書き・採用のすべてで断る（`revoked`）。
+     - **確立:** `/me` を始める前に世代を確立する。世代のファイルが無ければ、一意の新しい世代を排他的な作成（`O_EXCL` の一時ファイルを `link`）で作る。作成が競合したら、先に作られた世代を読み直して使い、上書きしない。世代のファイルが欠けている・壊れている・読めないときは、既存の本体を使わない（`revoked` と同じ）。初期化し直すときも一意の新しい世代を使う。
+     - **`revoke()`:** (1) 世代のファイルを、新しい一意の値の一時ファイル（同じ `v1/` の中）から置換で原子的に切り替える。(2) (1) に失敗したら、世代のファイル自体を消して失効させる（欠落は本体を使えない状態なので、無効化として効く）。本体を消せたことだけでは無効化の成功としない（本体の無い状態に戻ると、本体の無い状態で始めた遅い `/me` の照合が一致してしまうため。Astra の最小モデルで再現）。
+     - **本体の削除は掃除だけ:** 本体は `withCacheLock` の中で、本体の `gen` が今の世代と違うときだけ消す。世代を切り替えた後に別の `/me` が書いた有効な本体（`gen` が今の世代）を、遅い掃除で消さない。
+   - **無効化の記録に失敗したとき:** `cache/` だけが書けない場合は、世代のファイルの置換で無効化が効く（古い本体は残っても使えない。Astra の追試で、`cache/` だけを 0500 にすると本体の置換と削除はどちらも EACCES で、古い値を採用した Stop がセッションの保存にも block にも成功した。前の版の「セッションの記録に失敗する見込み」は保護にならない）。世代の置換も世代のファイルの削除もできない（どこにも失効を残せない）場合だけを、**3C の既知の限界**とする。
+     - その呼び出しは利用を中止する。Hook は出力なし・後の通信なし、診断に `reason:"REVOKE_FAILED"`。ターン付き CLI は受け取った HTTP に応じて `AUTH`（401）・`DENIED`（403）の JSON を返し、本文を返さない。
+     - 記録できない事実を別のプロセスは知ることができないので、状態の置き場が書けるようになるまで、別のプロセスが旧いキャッシュ（`fresh`・`expired`）を使いうる。この範囲を verification-p03.md の 3C の結果と 3F への引き継ぎに書く（3F で、再利用の前に無効化して本人を確かめ直す復旧の方法を決める）。
+   - **保存の条件:** `/me` を呼ぶ前に、無効化の世代と本体の版を読んでおく。保存は `withCacheLock` の中で、無効化の世代と本体の版の両方が読んだときと同じときだけ書く。取れなければ保存しない。保存できなかった応答（同じ世代から始まった別の `/me` が先に書いた・無効化された）は、その呼び出しでも使わず本人不明とする。ただし `same` は、**世代が読んだときと同じ**で、本体の版だけが進み、先に保存された有効な本人・所属が今回の応答と同じときだけ許す（強制の `/me` による同じ本人・同じ所属の正当な更新を断らない）。世代が変わっていれば、値が同じでも `rejected`。
+   - **発言の開始時の世代（条件付き承認の条件 1）:** Hook の 1 回の呼び出しとターン付き操作は、本人を使い始めたときの世代（`startGen`）を固定する。世代が変わった・確かめられないときは、同じ本人を取り直していても古い処理を打ち切る（先に行った区切りの前半は保つ）。3B の `sameBinding` は値だけを比べるので、401 の後に同じ本人を取り直した場合を区別できないため。照らす場所はどれもローカル（世代のファイルを読むだけ。キャッシュの鍵を入れ子にせず、HTTP を足さない）:
+     - 通信の後の `binding()`（`handle` の 2 回目の照合）。世代が違えば `"unknown"` を返す（読み直した値を返さない）。
+     - `issue`・`recordSummary` が状態の鍵を取り直して**書く前**（`HandleContext.genValid()`）。違えば書かない（印・`stopTurn`・`injected` を残さない）。
+     - 最後の出力の前（Hook）と、ターン付き操作で鍵を取り直した後（find・read は本文を返さず `DENIED`）。
+   - **Stop の対象の世代:** 書いた後から出力までの間に無効化された場合に備えて、経路の Stop の対象に発行時の世代を添える（`RouteState.stopGen`）。`turnEnded` は、`stopGen` が今の世代と違えば block しない（見せていない印で止めない）。古い処理は経路の発言の値（`issue` の `route.utterance === utterance`）で弾かれるので、後の発言の `stopTurn` を消さない。
+   - **一時ファイル:** 書き手ごとに一意の名前（pid と乱数）の一時ファイルから置換し、失敗したら自分の一時ファイルだけを消す。3B の `store.ts` の `sweepTemp` は他の書き手の一時ファイルも消すので流用しない。3C では、ふつうの失敗のときに自分の一時ファイルだけを消す。異常終了で残った一時ファイルの掃除は 3F の巡回に回す。世代のファイル（`identity-gen-*`）は掃除の対象にしない（条件付き承認の回答 4）。
    - **影響する Task:** 6・12。
 5. **Stop・report / none での本人**（レビュー B）— **仕様の変更**（03-hook-typescript.md §4 のキャッシュの表は `/me` の結果を「期間切れ」で捨てるとする）
    - **確定（Astra 2026-12-15）:** Stop は HTTP 0 回。既知の同じ本人と設定を照合できる通常の期限切れ（`expired`）だけを許す。`revoked`・`invalid`・`absent` なら本人不明として、止めず確定もしない。
@@ -126,7 +137,7 @@
 14. **接続の時間切れの実装**
     - **確定（Astra 2026-12-15）:** `node:http`・`node:https` を使う案を承認する。接続の確立（1,000 ms）と応答の待ちを別に区切り、どちらで失敗したか（`connect` か `response`）を呼び出し元に返す。keep-alive を使わない（`agent:false`）。リダイレクトは失敗にする。タイマーとソケットを、成功・失敗・期限切れのどれでも片付ける。`createClient` は期限を作るときに受け取るので、Adapter は呼び出しの期限ごと（`/me` 用）に Client を作る。
     - **`/health`:** Client には足さず、Adapter の `identity.ts` に期限付きの `health()` を作る（単発の CLI の Client の型を広げないため）。
-    - **到達の判断:** `/context` の到達は、その要求の接続が確立したかで決める。接続の確立に失敗したら、直前の `/me` が成功していても印を出さない。接続した後に応答だけが遅い場合でも、本人のキャッシュで `/me` を省いた発言では「接続した後に何も応答しない」（全体の無応答）と区別できない（再レビューの IF の食い違い）。verification-p03.md L221 を保つため、**同じ発言でサービスからまだ応答を得ておらず、index の `/context` が接続の後に時間切れになったときだけ**、§4 の短い `/health` を残り時間の中で 1 回（500 ms まで）呼び、応答があれば到達済みとして案内する。確かめられなければ案内しない。同じ発言で `/me` が応答していれば `/health` は呼ばない。接続の確立の失敗・401 / 403 の後は呼ばない。通常の発言では追加の通信は無い。
+    - **到達の判断:** `/context` の到達は、その要求の接続が確立したかで決める。接続の確立に失敗したら、直前の `/me` が成功していても印を出さない。接続した後に応答だけが遅い場合でも、本人のキャッシュで `/me` を省いた発言では「接続した後に何も応答しない」（全体の無応答）と区別できない（再レビューの IF の食い違い）。verification-p03.md L221 を保つため、**本人のキャッシュを使い、同じ発言でサービスからまだ応答を得ておらず、index の `/context` が接続の後に時間切れになったときだけ**、§4 の短い `/health` を 1 回だけ呼ぶ（期限は残り時間と 500 ms の短い方。条件付き承認の回答 3）。到達の根拠は**有効な成功応答**（200 で、`auth_required` が真偽値の JSON）だけで、それがあれば到達済みとして案内する。確かめられなければ案内しない。同じ発言で `/me` が応答していれば `/health` は呼ばない。接続の確立の失敗・401 / 403 の後は呼ばない。通常の発言では追加の通信は無い。
     - **影響する Task:** 6・13。
 15. **ターン付き操作での本人の確認**（3B の `loadVerified` は `LOCAL_KEYS` だけを照らし、本人を照らさない。レビュー B）
     - **確定（Astra 2026-12-15）:** 状態を確かめる前後で固定の値だけを照らさない。期限切れでもよいローカルの報告と、本文・見出しを返す操作を分ける。
@@ -144,6 +155,15 @@
 | `TurnContext.me` の置き換え | `identity`・`localIdentity`・`stillValid` に分けてよい。鍵を取り直した後の確認、401 / 403 の区別、既存の試験（`scenario-world.ts`）の更新を加える |
 | KILL の後も消えない試験 | その分岐だけ模擬でよい。標準出力を開いた孫・閉じた孫と、TERM を無視する子は実プロセスで試験する |
 | 本人不明と `latest` | 残してよい。先に経路の `stopTurn` を外し、本人を確かめるまで別人のセッションを確定しない。本人が戻っても古い印で Stop を復活させない。既存の巡回と期限を保つ |
+
+### 懸念 4 点への回答（確定: Astra 2026-12-15、条件付き承認 a8e3343）
+
+| 懸念 | 確定 |
+|---|---|
+| 無効化の二重失敗 | 決めること 4 のとおり。`cache/` だけの障害で古い本人を使い続ける経路は防ぐ。すべての記録の手段を失った場合だけを 3C の既知の限界として記録する |
+| 3B の形で起点が分からない経路 | 休止。自動の復旧を前提にしない。起点を補うのは旧い経路が指すセッションの保存値と照らせたときだけで、補った Stop では過去の印を block も確定もしない。旧 `pendingReset` の互換の試験は起点を確かめた条件で行う |
+| `/health` の追加 | 承認。キャッシュを使い・この発言で応答が無く・index の `/context` が接続の後に時間切れのときだけ最大 1 回。残り時間と 500 ms の短い方で打ち切り、到達の根拠は有効な成功応答 |
+| 一時ファイルの掃除 | 3F に回してよい。3C はふつうの失敗のときに自分の一時ファイルだけを消す。世代のファイルは掃除の対象外 |
 
 ## 仕様の食い違い（確定: Astra 2026-12-15）
 
@@ -262,6 +282,15 @@
 | 既存の試験の追従 | Task 1・3・4 の Step 3（`scenario-world.ts` の L188・L429・L487） |
 | 状態表示の成功の条件 | Task 8 `status-closed-grandchild`・`status-late-reap`・`status-wait-capped` |
 
+### 条件付き承認（a8e3343）の条件の対応
+
+| 条件 | 満たす Task と試験 |
+|---|---|
+| 1 案内を捨てる発言を残さない | Task 3 `gen-check-before-write`・`stop-gen-mismatch`、Task 10 `stale-after-reacquire-hook`（index・summary × `/context` の最中・状態の鍵を待つ間） |
+| 2 無効化の記録の失敗の境界 | Task 6 `gen-file-init-race`・`gen-file-missing`・`save-same-gen-only`・`revoke-slow-me-no-body`・`revoke-cache-dir-unwritable`・`revoke-nothing-writable`・`cleanup-keeps-new-body`、Task 10 `revoke-failed-hook`、Task 11 `revoke-failed-cli` |
+| 3 起点の分からない 3B の経路・`/health`・一時ファイル | Task 2 `origin-legacy-dormant`・`reset-legacy-pending`、Task 3 `origin-fill-no-block`、Task 6 `context-silent-vs-slow`・`health-valid-success`、Task 13 `process-unresponsive`・`process-context-slow`（キャッシュあり・なし）、Task 6 `identity-temp-files` |
+| 4 試験の補足 | Task 6 `owner-my-todos-stub`（`my_todos:[]`）、Task 14 `replay-v1-todo-kept` |
+
 ---
 
 ### Task 1: Runtime の手直し（文・状態の項目・event の照合・解決の誤りの区分・状態表示の結果）
@@ -322,7 +351,7 @@
 - Produces:
   ```ts
   // model.ts
-  type RouteState = { /* 3B の項目（pendingReset は読むだけ） */ resetAll?: string; originHash?: string };   // 最後の startup / clear の値と、固定した起点（決めること 1）
+  type RouteState = { /* 3B の項目（pendingReset は読むだけ） */ resetAll?: string; originHash?: string; stopGen?: string };   // 最後の startup / clear の値、固定した起点、Stop の対象の発行時の無効化の世代（決めること 1・4）
   // handle.ts
   type RouteContext = Pick<HandleContext, "paths" | "routeIndex" | "lock" | "maxWaitMs" | "diag" | "deadline" | "now"> & { originHash: string };
   type Boundary = { utterance: string | null; mark: RouteMark; routeUsable: boolean; budget: LockBudget; kind: "user_message" | "startup" | "clear" };
@@ -341,9 +370,10 @@
   - `slow-identity-reordered`: 発言 1 の前半 → 発言 2 の前半と `handle`（印 `t2` を発行）→ 発言 1 の `handle`（遅い `/me` の模擬）→ 発言 1 は何も出さず、`t2` が `latest`、経路の `stopTurn` は `t2`。発言 1 の前半と発言 2 の間の Stop → block なし。
   - `reset-all-other-ref`（Astra の確認 3）: A が m1 を見せて報告（A 自身は clear しない）→ B の clear → A の人の発言 → A の `displayGen` が 1 つ進み、`seen:[]`、find が m1 を返し `seen_count:0`。
   - `reset-all-once`: 同じ `resetAll` は 1 回だけ当てる（A の 2 回目の発言で履歴は消えない）。新しく作った C のセッションには当てない。
-  - `reset-legacy-pending`（再レビューで残すことが確定）: 3B の形 `pendingReset:{sessionRef: A, id}` の経路 → A にだけ当て、B には当てない。次の clear で `resetAll` に置き換わり `pendingReset` が消える。
+  - `reset-legacy-pending`（再レビューで残すことが確定。起点を確かめた条件で行う: 経路に `originHash` があり今の起点と同じ）: 3B の形 `pendingReset:{sessionRef: A, id}` の経路 → A にだけ当て、B には当てない。次の clear で `resetAll` に置き換わり `pendingReset` が消える。
   - `origin-mismatch-boundary`（再レビュー 1）: 起点 O1 で印 `a1`（m1 を見せた）→ 同じ sessionId・同じ本人で起点 O2 の人の発言・startup・clear → どれも `{kind:"origin-mismatch"}`、経路とセッションのファイルは前後でバイトまで同じ、ports の呼び出し 0 回。続く O2 の Stop → block なし・状態は同じ。続く O1 の Stop → `a1` で 1 回 block。
   - `origin-legacy-route`: `originHash` の無い 3B の形の経路で `sessionRef` が結ばれている → 前半は「確かめられない」で何も書かない（呼び出し元の値で上書きしない）。`sessionRef` が null の 3B の経路 → 今の起点を書いて区切る。
+  - `origin-legacy-dormant`（条件付き承認の回答 2）: `originHash` が無く `sessionRef` が結ばれた 3B の経路に、未報告の印 `a1` → 人の発言・clear を見送った（経路は変わらない）後、Stop → `a1` で block しない・確定もしない（古い印を復活させない）。人の発言を 3 回続けても経路は休止のまま。
   - `origin-control-reset`（対照）: 同じ起点 O1 で本人だけが違う B の clear → `resetAll` が書かれ、A の次の照合済みの処理で A に当たる。
   - `reset-shape`（Review Focus 6、turn-store）: `resetAll` が数値・空文字、`pendingReset` と `resetAll` の両方 → 経路を隔離。
   - `route-rebound-at-issue`: A が発行（経路は A）→ B が発行 → `route.sessionRef` が B、`stopTurn` が B の印。A の Stop → block なし。B の Stop → 1 回だけ block。
@@ -379,6 +409,8 @@
   ```
 - `reconcileBinding` は `teamId` を変える前に、`team` が欠けている印（`t.team === undefined`）すべてに旧い `binding.teamId` を書き、明示の null は変えない（決めること 2）。結果の状態を、照合値の変更と同じ 1 回の書き込みで保存する。
 - `issue`・`recordSummary`・`turnEnded` は、経路の鍵の中で経路の `originHash` とセッションの `binding.originHash` を今の値と照らし、違えば何もしない（決めること 1）。 compact / resume はセッションの鍵の中で `binding.originHash` を照らす。試験は `origin-mismatch-stop-issue` に compact・resume も入れる。
+- 世代（決めること 4）: `HandleContext` に `genValid(): boolean`（世代のファイルを読んで `startGen` と照らす。HTTP 0 回・キャッシュの鍵なし）を足す。`issue`・`recordSummary` は状態の鍵を取った後、書く前に `genValid()` を照らし、false なら書かない。`issue` は経路に `stopGen`（`startGen`）を書く。`turnEnded` は、経路の `stopGen` が今の世代（`genValid()` と同じ読み方）と違えば block しない。
+- 3B の形の経路の起点の補い（決めること 1）: `turnEnded` は、経路に `originHash` が無く、結ばれたセッションの `binding.originHash` が今の値と同じときだけ `originHash` を書き足し、その呼び出しでは block も確定もしない。
 - `issue` と `recordSummary` は、排他の中で `reconcileBinding` を当て、`mismatch` なら発行・記録をしない（3B どおり）。`key-rotated`・`team-changed` なら状態を書いてから続ける。
 - `turnEnded` が `onStop` に渡す `turnCommands` は、`ctx.capabilities.turnCommands` で、`latest` の印の `combo` が空でない文字列で `ctx.combo` と同じときだけ true（決めること 8）。
 - `executeTurn` は、印の `team`（`undefined` のときだけ保存した `binding.teamId`。null は null のまま）が今の `binding.teamId` と違えば `DENIED`。
@@ -396,6 +428,9 @@
   - `team-pin-null`: 明示の `team:null` の印 → t2 への付け替えの後も `null` のまま、操作は `DENIED`。`??` で書いた変異（Task 15 の 5）で落ちる。
   - `team-pin-queued`: `team` の無い送信待ちの印（`send:"queued"`）→ 付け替えの後に `team:"t1"`、`send` は変わらない。
   - `key-only-keeps-history`: 鍵だけの交換 → `seen`・`injected`・`displayGen` が前のまま。印の `team` も変わらない。
+  - `gen-check-before-write`（条件付き承認の条件 1）: `issue`・`recordSummary` の状態の鍵を待つ間に世代が変わる（同じ本人・所属の照合値のまま）→ 印・`stopTurn`・`injected` を書かない。Astra の追試の対照（書く前の確認あり）と同じく、`stopTurn` は null、`injected` は空。
+  - `stop-gen-mismatch`: 印を発行して経路に `stopGen` を書いた後、出力の前に世代が変わる → 続く Stop は block しない。後の発言が発行した印の Stop は、今の世代なので 1 回 block。
+  - `origin-fill-no-block`: 3B の形の経路で、結ばれたセッションの起点が今と同じ → Stop は `originHash` を書き足し、block も確定もしない。次の発言からは通常どおり。起点が違えば書き足さない。
   - `origin-mismatch-stop-issue`（再レビュー 1）: 経路の起点 O1 に対して、起点 O2 の Stop・発行・summary の記録 → 状態を変えず、block も印もない。
   - `rebind-refused`: 本人・接続先・起点のどれかが違えば付け替えず、印を出さない。
 - [ ] **Step 2: 失敗を確かめる** — `cd packages && npm test`
@@ -517,9 +552,12 @@
     read(now: number): { state: CacheState; identity: Identity | null; stamp: CacheStamp };
     /** withCacheLock の中で stamp が同じときだけ書く。書けなければ、先に書かれた値が本人・所属とも同じときだけ "same" */
     save(i: Identity, now: number, stamp: CacheStamp): Promise<"saved" | "same" | "rejected">;
-    /** 無効化の世代を原子的に切り替え、取れれば本体も消す。記録に失敗したら "failed" */
+    /** 世代のファイルを置換で切り替え、失敗したら世代のファイルを消す。どちらもできなければ "failed"（本体の削除は成功に数えない） */
     revoke(): Promise<"revoked" | "failed">;
-    genNow(): string;                                             // HTTP 0 回で今の無効化の世代を読む
+    /** withCacheLock の中で、gen が今の世代と違う本体だけを消す */
+    sweepStaleBody(): Promise<void>;
+    genNow(): string | null;                                      // HTTP 0 回で今の無効化の世代を読む（欠落・破損・読めなければ null = 本体を使わない）
+    establishGen(): Promise<string | null>;                       // /me の前に世代を確立する（無ければ O_EXCL で作る。競合したら先の値）
     offline(now: number): boolean; markOffline(now: number): void; clearOffline(): void;
   };
   function identityStore(paths: StatePaths, cfg: HookConfig): IdentityStore;
@@ -550,9 +588,16 @@
   - `revoke-while-locked`（再レビュー 2）: 別の接続がキャッシュの鍵を 50 ms を超えて持つ間に `revoke()` → `"revoked"`（無効化の世代は切り替わり、本体は残る）。直後の `read()` は `revoked`、その値で Stop は block しない。鍵を放した後に、無効化の前から待っていた遅い `/me` が戻る → `rejected`、古い値は保存も採用もされない。
   - `me-two-success-reversed`: 同じ世代から `/me` A（所属 t1）と B（所属 t2）を始め、B が先に戻って保存 → A が後で戻る → `rejected`、A の呼び出しは本人不明（t1 を使わない）、キャッシュは t2。A も t2 を返した場合は `same` で使える。
   - `revoke-during-lock-wait`: `save` がキャッシュの鍵を待つ間に `revoke()` → 鍵を取った後に世代が違うので書かない。
-  - `revoke-record-failed`: 無効化のファイルの置換と本体の削除の両方が失敗する差し替え → `"failed"`、その呼び出しは出力 0 件・診断 `REVOKE_FAILED`。置換だけが失敗し削除に成功 → 本体は `absent`。
+  - `revoke-record-failed` を 3 つに分ける（条件付き承認の条件 2）:
+    - `revoke-slow-me-no-body`: 本体の無い状態（世代 g0）で `/me` A を始める → 別の成功が本体を書く → 401 で世代の置換が失敗し、世代のファイルの削除で失効 → A が遅れて戻る → `rejected`（世代が g0 と違う）、A は使われない。次の Stop は block しない。
+    - `revoke-cache-dir-unwritable`: `cache/` だけを 0500 にして 401 → 世代の置換で `"revoked"`（本体は残る）。別プロセスの `read()` は `revoked`、旧い `/me` は `rejected`、次の Stop は block しない。
+    - `revoke-nothing-writable`: `v1/` も 0500 にする（世代の置換も削除もできない）→ `"failed"`。この呼び出しは中止され、試験はその保証（出力 0 件・後の通信 0 回・診断 `REVOKE_FAILED`）だけを確かめる。後のプロセスが旧いキャッシュを使いうることは既知の限界として記録する（試験では保証しない）。
+  - `gen-file-init-race`: 世代のファイルが無い状態で 2 つの処理が同時に確立 → 一方が作り、他方は作られた値を読み、上書きしない。
+  - `gen-file-missing`: 世代のファイルが欠けている・壊れている・読めない（0000）→ 既存の本体は `revoked` 扱いで使わない。発言では新しい一意の世代で確立し直してから `/me`。
+  - `save-same-gen-only`: 同じ世代で別の `/me` が同じ本人・所属を先に保存 → `same`。世代が変わった後に同じ値の保存 → `rejected`。
+  - `cleanup-keeps-new-body`: 世代の切り替えの後に別の `/me` が今の世代で本体を書く → 遅れて走った `sweepStaleBody` はその本体を消さない。旧い世代の本体だけを消す。
   - `cache-await`: `save`・`revoke` の戻り値を待たずに次へ進む呼び出しが無いこと（型の検査と、遅い `save` の後に `read()` が新しい値を返すこと）。
-  - `identity-temp-files`: 書き込みの失敗の後に自分の一時ファイルが残らない。他の書き手の一時ファイル（別の名前）は消さない。
+  - `identity-temp-files`: 書き込みの失敗の後に自分の一時ファイルが残らない。他の書き手の一時ファイル（別の名前）と世代のファイルは消さない。
   - `identity-me-404`（レビュー D）: 鍵あり・`/me` が 404 → `unknown:"unsupported"`、`/health` も鍵なしの要求も 0 回。
   - `offline-ttl`: 接続の確立の失敗の後、29,999 ms までは自動の通信 0 回、30,000 ms で試す。成功で記録を消す。応答が遅いだけ・500 の後は記録しない。
   - `offline-shared-across-projects`: プロジェクト demo で接続に失敗 → 同じ接続先と鍵の other でも 30 秒は自動の通信 0 回。本人のキャッシュは別。
@@ -563,10 +608,11 @@
   - `compat-old-shape`（レビュー D）: 互換 GET の 200 が旧版の形（`global_knowledge`・`team_knowledge`・`project_decisions`・`project_recent`・`total_tokens` だけ、行に `headline`・`review_flag` が無い）→ `my_todos` は空、`headline`・`review_flag` は null で `ok`。行の `headline` が数値 → `invalid`。同じ形の POST の 200 → `invalid`（省略は互換 GET だけ）。
   - `query-cut`・`exclude-ids-500`（前の版のまま）。
   - `owner-by-identity`（決めること 11）: 個人の鍵 → `owner` は `user_id`、git の差し替え口は 0 回。匿名・共有の管理者キー・`sharedAdmin:null` → git の差し替え口の値（起点を作業場所にして取る）。git が null → `owner` を送らない。
-  - `owner-my-todos-stub`: `memory-stub.ts` の規則（service-now.log と同じ結果になることを試験の中で表にして確かめる）で、個人の鍵・git のメールアドレスなし → t1 が返る。匿名・git なし → `my_todos` が無い。
+  - `owner-my-todos-stub`: `memory-stub.ts` の規則（service-now.log と同じ結果になることを試験の中で表にして確かめる）で、個人の鍵・git のメールアドレスなし → t1 が返る。匿名・git なし → `owner` を送らず、現行のサーバーと同じく `my_todos:[]`。
   - `context-invalid-body`（Review Focus 2）: 200 で `my_todos` が文字列 → `{kind:"invalid"}`。
   - `context-review-ids`: 4 層の要確認の ID を重複なく数え、`my_todos` の要確認は数えない。
   - `transport-connect-vs-response`: 接続が 1,000 ms 確立しない → `phase:"connect"`。接続した後に応答が無い → `phase:"response"`。リダイレクト → 失敗。どの場合も、試験の終わりに開いたソケット・タイマーが無い。
+  - `health-valid-success`: `/health` が 200 で本文が壊れている・`auth_required` が無い・500 → 到達とみなさない。期限は残り時間と 500 ms の短い方（残り 200 ms なら 200 ms で打ち切る）。
   - `context-silent-vs-slow`（再レビューの IF の食い違い。キャッシュあり・なしの 2 通りずつ）: (a) 接続は受けるが何も応答しないサービス、(b) `/context` だけが遅いサービス。キャッシュあり: (a) は `/health` も応答せず `reachable:false`、(b) は `/health` が応答して `reachable:true`。どちらも `/health` は 1 回だけ。キャッシュなし: (a) は `/me` が応答せず本人不明（`/context` 0 回）、(b) は `/me` が応答したので `/health` 0 回で `reachable:true`。接続の確立の失敗・401 / 403 の後は `/health` 0 回。
   - `context-connect-fail-after-me`: `/me` が成功した直後に `/context` の接続が失敗 → `unreachable`（index でも印なし）。
 - [ ] **Step 2: 失敗を確かめる** — `cd packages && npm test`
@@ -714,7 +760,7 @@
   7. `enqueue` に `"usage"` があれば `spawnBackground("usage")`。
 - SessionStart（HTTP 0 回）: startup / clear は、本人と関係なく前半 `beginBoundary(rc, source)` を行う。後半は本人のキャッシュ（`fresh`・`expired`）があるときだけ、その参照で `handle(..., { boundary })`。compact / resume はキャッシュの本人があるときだけ `handle`。
 - Stop（HTTP 0 回）: 本人のキャッシュ（`fresh`・`expired`）があるときだけ、その参照で `handle`。`ctx.combo` は今の組。
-- ports: `binding()` は 1 回目に手順 4 の結果を返し、2 回目以降（summary の `/context` の後の取り直し）はキャッシュを読む（HTTP を足さない。`revoked` なら `"unknown"`、世代が変わっていれば読み直した値）。`showStatus` は入口があるときだけで、本人不明・通信の抑制中では起動しない。`compatGet` は summary だけ。
+- ports: `binding()` は 1 回目に手順 4 の結果を返し、2 回目以降（通信の後の取り直し）はキャッシュを読む（HTTP を足さない）。世代が `startGen` と違う・確かめられない・`revoked` なら `"unknown"`（同じ本人を取り直していても、読み直した値を返さない。決めること 4）。`ctx.genValid` は Task 3 のとおり。`showStatus` は入口があるときだけで、本人不明・通信の抑制中では起動しない。`compatGet` は summary だけ。
 
 - [ ] **Step 1: 失敗する試験を書く**（一時 HOME、`memory-stub.ts`、試験用のマスク）
   - 区切り（レビュー A。経路のファイルを直接読んで `utterance`・`stopTurn` を確かめる）:
@@ -727,7 +773,8 @@
     - `origin-switch-hook`: 起点 O1 で印 `a1` → 同じ sessionId で `CLAUDE_PROJECT_DIR` を O2 にした人の発言・startup・clear・Stop → HTTP 0 回、出力なし、経路とセッションのファイルは前後で同じ。O1 に戻した Stop → `a1` で 1 回 block。
   - 所属と無効化（再レビュー 2・3）:
     - `team-change-first-context`: `injected:["m1"]` を持つセッション（所属 t1）に、`/me` が t2 を返す人の発言 → `/context` の本文に `exclude_ids` が無い。印の発行で `team` の固定と新しい世代が保存される。
-    - `stale-after-reacquire-hook`: summary の発言 1 の `/context` を止めておき、その間に別の処理が 401 で無効化 → 同じ本人を `/me` で取り直して保存 → 発言 1 の `/context` が戻る → 発言 1 は出力 0 件（状態表示の保留も捨てる）、古い値の再保存なし。続く Stop は旧い値で block しない。
+    - `stale-after-reacquire-hook`（条件付き承認の条件 1）: index と summary のそれぞれで、次の 2 か所に「別の処理の 401 → 同じ本人・同じ所属を `/me` で取り直して保存」を挟む: (a) 発言 1 の `/context` の最中、(b) 発言 1 の `issue`・`recordSummary` が状態の鍵を待つ間（鍵を別の接続で持っておく）。4 通りとも、発言 1 の出力 0 件（状態表示の保留も捨てる）、新しい印 0 件、発言 1 の応答からの `injected` の追加 0 件、古い値の再保存なし。続く Stop は block しない。summary では、次の発言の `/context` の `exclude_ids` に m1 が入らない。先に行った区切り（経路の `utterance` の更新）は残っている。
+    - `revoke-failed-hook`: 世代の置換も削除もできない状態の 401 → 出力 0 件、その呼び出しの後の通信 0 回、診断 `REVOKE_FAILED`。
   - `silent-vs-slow-hook`: Task 6 の `context-silent-vs-slow` の 4 通りを `runHook` の index で → (a) は案内なし、(b) は案内あり。どれも 5,000 ms の内。
   - B5〜B9 の表（events.md「発言時の案内」）の各行を `runHook` で 1 試験にする:
     - `b5-unwritable-todos`: 経路は書けて、セッションと予約に書けない（ディレクトリを 0500 にする）→ todo の t1 の行だけ、コマンドなし。Stop の前にディレクトリを 0700 に戻し、戻したことを試験の中で `accessSync(W_OK)` で確かめてから Stop → 出力なし。
@@ -783,6 +830,7 @@
   - `turn-cli-agent`: `--agent codex` → `DENIED`。省略 → `claude-code`。
   - `turn-cli-identity`: キャッシュが `expired` で保存と違う本人 → report は `DENIED`・HTTP 0 回。find は `/me` を呼び、違えば `DENIED`。キャッシュが `revoked` → report は受ける、find は `/me`。
   - `turn-cli-auth-codes`: `/me` の 401 → `AUTH`（終了 3）、403 → `DENIED`（終了 3）。find・read の本体の 401 → `AUTH`、403 → `DENIED`。どれもキャッシュが `revoked`。ローカルの照合の `DENIED` ではキャッシュは変わらない。
+  - `revoke-failed-cli`: 世代の置換も削除もできない状態で find の本体が 401 → `AUTH` の JSON、403 → `DENIED`、どちらも本文なし。
   - `stale-after-reacquire-read`（再レビュー 2）: read の本文の取得中に、別の処理が 401 で無効化 → 同じ本人を取り直して保存 → read が鍵を取り直した後の照合で、本文を返さず `DENIED`、`seen` に足さない、古い値の再保存なし。
   - `turn-cli-reissued-message`・`turn-cli-commit-after-write`・`turn-cli-save-unsupported`（前の版のまま）。
   - `explicit-ops-ignore-offline`: 通信失敗の記録がある間も、ターン付きの find は通信し、成功で記録を消す。
@@ -832,8 +880,8 @@
 - [ ] **Step 1: 失敗する試験を書く**（残ったプロセスは、受け口のスクリプトが書いた PID・PGID と、Hook の子の PID で確かめる。Linux だけ。macOS は ⚠️未検証として記録）
   - `process-normal`: 案内あり、終了 0、5,000 ms 未満。スタブが受けた POST に `X-Team-Id` が無い。
   - `process-notification`: HTTP 0 回、出力なし。
-  - `process-context-slow`: `/context` だけ 10 秒遅い → 接続済みなので案内あり、5,000 ms 未満。
-  - `process-unresponsive`: 接続は受けるが何も返さない → 案内なし、5,000 ms 未満。
+  - `process-context-slow`: `/context` だけ 10 秒遅い。キャッシュなし（`/me` が応答する）・キャッシュあり（`/health` が有効な成功応答を返す）の 2 通りで、どちらも案内あり。子の終了まで含めて 5,000 ms 未満。
+  - `process-unresponsive`: 接続は受けるが何も返さない。キャッシュなし・キャッシュあり（`/health` も応答しない）の 2 通りで、どちらも案内なし。子の終了まで含めて 5,000 ms 未満。
   - `process-offline`: 閉じたポート → 案内なし。続けて 30 秒以内の 2 回目は HTTP 0 回。
   - `process-old-service-summary`（レビュー D）: 旧版の形のスタブ・鍵なし・summary → POST 405 → GET 200 → 合成した記憶の本文が出る。GET の URL に `session_id` があり `owner` が無い。
   - `process-first-probe`: 判定のキャッシュが無い状態の最初の UserPromptSubmit → 判定と案内を合わせて 5,000 ms 未満。
@@ -859,14 +907,14 @@
 - **対応表**（レビュー C。キーは `(台本, 手順)`。対象を限り、表に無い手順は補わない）:
   - `permission_mode`: 3A の台本は UserPromptSubmit 31 件・Stop 21 件のすべてで無い（baseline.log）。確認済みの組で index を再現する手順にだけ、合成のモード・試行記録・Stop の登録・入口を補う。表に無い手順は欠けたまま流し、summary になることを確かめる。
   - find のスタブの行: `review_flag` が無い → null を補う（6 台本。補わなければ `INVALID_RESPONSE`）。
-  - `/context` の既定の応答: 7 台本すべてで `project_decisions[0].headline` も無い（再レビューの追試）。現行の POST 用の試験データとして `headline:null` を補う。`my_todos` の行も、Adapter が使う検証の項目（`id`・`content`、要確認の数え方に使う `review_flag`）に合わせて補う。匿名で git の email が無い手順は、現行のサーバーと同じく `my_todos:[]`（`memory-service/src/routes/context.ts` L239〜241）。turn-flow の read の行: `scope`・`scope_id`・`type`・`revision`・`review_flag`・`deprecated`・`provisional` を補う。
+  - `/context` の既定の応答: 7 台本すべてで `project_decisions[0].headline` も無い（再レビューの追試）。現行の POST 用の試験データとして `headline:null` を補う。`my_todos` の行も、Adapter が使う検証の項目（`id`・`content`、要確認の数え方に使う `review_flag`）に合わせて補う。`my_todos` は台本の合成済みの todo を保つ（空の配列に替えない）。3A の direct の記録には、`POST /context/replay` に `owner` が無く既定の todo の文が出る手順が 21 件あり（R305 の failures の unwritable-prompt を含む。条件付き承認の追試）、一律に空にすると todo だけの試験が消えるため。`owner` の有無で `my_todos` が変わる規則（匿名で git の email が無ければ `my_todos:[]`）は、再生ではなく Task 6 の `owner-my-todos-stub` で分けて試す。対応表には、この 21 件で todo を保つ理由（「owner の規則は Task 6」）を書く。turn-flow の read の行: `scope`・`scope_id`・`type`・`revision`・`review_flag`・`deprecated`・`provisional` を補う。
   - R132〜135 の `isac-curl` による read を、ターン付きの read に対応させる。
   - `/context` の既定の応答（5 層のうち 2 層だけ）: 現行のサーバー用のスタブとして、無い層を空の配列で補う。
   - 意図した異常の応答（形の違う本文・HTTP のエラー）、既存の golden、製品側の検証は変えない。補うたびに、対応表の行に理由（「3A の台本の省略」）を書く。
 - 対象は、UserPromptSubmit・Stop の手順と、legacy の `isac-memory-report` の手順（ターン付き操作に置き換える）。SessionStart は状態だけを比べる。
 - 比べ方は expectations.json の class ごと。
   - exact: 記号に置き換えた後の完全一致。
-  - semantic: 項目ごとの射影の一致。`http` は要求の method・path・数と、本文の `session_id`・`exclude_ids`・`max_tokens`・`record_access`・`owner` の有無（値は比べない。決めること 11）。ヘッダーは golden に無いので比べない（Task 6・13 で別に確かめる）。`stdout` は印の有無と数・見せた ID・要確認の印。`state` は印ごとの確定の区分・`seen`・`injected`。
+  - semantic: 項目ごとの射影の一致。`http` は要求の method・path・数と、本文の `session_id`・`exclude_ids`・`max_tokens`・`record_access`。`owner` は値も有無も比べない（legacy の上の 21 件は `owner` が無く、v1 は決めること 11 で送るため。規則は Task 6）。ヘッダーは golden に無いので比べない（Task 6・13 で別に確かめる）。`stdout` は印の有無と数・見せた ID・要確認の印。`state` は印ごとの確定の区分・`seen`・`injected`。
   - intended: legacy との一致は求めないが、**v1 側の期待値で検査する**。理由の文字列だけで合格にしない。
   - **分類の訂正（再レビュー）:** expectations.json の分類は変えない。R006（session-lifecycle の prompt-1、http）と R327（failures の find-locked、http）は intended、R008（session-lifecycle の find-1）は semantic、R290（failures の stop-locked）は exact。前の版で R008・R290 を intended に並べたのは誤り。分類に加えて、次の追加の検査を置く。
     - R006（intended）: v1 の `POST /context` の本文（`query`・`max_tokens`・`session_id`・`record_access:false`、`exclude_ids` の有無）。
@@ -884,6 +932,7 @@
   - `replay-v1:<scenario>:<step>`: 対象の手順ごとに上の比べ方で一致。
   - `replay-v1-adapt-table`: 対応表の各行が実在する手順を指し、補う項目が台本に無いこと（すでにある値を上書きしない）。対応表に無い find・read のスタブを製品の検証に通すと `INVALID_RESPONSE` のままであること（製品側を緩めていない）。
   - `replay-v1-intended-checked`: intended の行ごとに v1 の期待値があり、R006・R327 の上の条件を満たす。
+  - `replay-v1-todo-kept`: `owner` の無い 21 件の手順で、v1 の出力に合成済みの todo の行が出る（todo だけの試験が残る）。R305 は todo だけで、コマンドなし。
   - `replay-v1-classes`: R006・R327 が intended、R008 が semantic、R290 が exact のまま比べられ、R008 の送信の項目と R290 の block なしの追加の検査が通る。
   - `replay-v1-turn-flow-chain`: R129 → R132 → R136 の順に find・read・report が流れ、それぞれ semantic で一致。
   - `replay-v1-skip-usage`: turn-flow-skip と R303 で `send:"skip"`、usage の起動 0 回。
@@ -912,6 +961,7 @@
   - 決めること 15 項目と食い違い 8 件を「確定（Astra 2026-12-15）」として写す。「仕様の変更」の項目は、仕様の該当の節に「仕様の変更（3C、2026-12-15）」と理由を付ける。
   - verification-p03.md 193〜194 行目の「この印は確定済みです」「直していない」を、「操作開始時と異なる印です」に直す。
   - macOS は未検証。
+  - 3C の既知の限界（決めること 4）: 世代の置換も削除もできない場合、その呼び出しは中止するが、状態の置き場が書けるようになるまで、別のプロセスが旧いキャッシュを使いうる。
 - [ ] **Step 2: 後続のフェーズへの引き継ぎを書く**（下の表を verification-p03.md の各節に写す）。
 - [ ] **Step 3: 変異の確認**（CLAUDE.md・docs/TEST_DESIGN_GUIDE.md「変異の確認」）。次の 17 か所を 1 つずつ壊し、関係する試験が時間切れ付きで落ちることを確かめてから戻す。
   1. `turnEnded` で組の比較を外す（`combo-stop-mismatch`・`mode-change-stop`）。null どうしを一致とみなす（`combo-stop-null-pair`）。
@@ -931,7 +981,7 @@
   12. `save` で世代を比べない（`identity-no-resurrect`）。`invalid` を `expired` と同じに扱う（`identity-cache-states`・`stop-identity-cache`）。
   13. `showStatus` の `timed-out` を `failed` と同じに扱う（`b9-status-timed-out`・`status-outcome-stops-comm`）。`parseContext` で POST にも旧版の省略を許す（`compat-old-shape`）。
   14. 経路の `originHash` の照合を外す（`origin-mismatch-boundary`・`origin-switch-hook`）。
-  15. `revoke` で、鍵を取れなければ何もしない（`revoke-while-locked`）。`save` で本体の版を比べない（`me-two-success-reversed`）。出力の前の `startGen` の照合を外す（`stale-after-reacquire-hook`）。
+  15. `revoke` で、鍵を取れなければ何もしない（`revoke-while-locked`）。本体の削除を無効化の成功に数える（`revoke-slow-me-no-body`）。書く前の `genValid()` を外す（`gen-check-before-write`）。`turnEnded` の `stopGen` の照合を外す（`stop-gen-mismatch`）。`save` で本体の版を比べない（`me-two-success-reversed`）。出力の前の `startGen` の照合を外す（`stale-after-reacquire-hook`）。
   16. 403 を `AUTH` にする（`turnops-auth-codes`・`turn-cli-auth-codes`）。全体の無応答の `/health` を外す（`context-silent-vs-slow`）。
   17. グループの消滅を待たずに `ok` にする・期限の後の回収を `ok` にする（`status-closed-grandchild`・`status-late-reap`）。
 
@@ -947,7 +997,7 @@
 | 3D | Adapter の `spawnBackground("usage")` を送信役の起動にする。PostToolUse・PreCompact・SessionEnd の変換と、要約用の登録との担当の分け方 |
 | 3D | 送信の前の再照合: キャッシュに頼らず `/me` を呼び、本人が照合値と同じで、所属が印の `team` と同じときだけ送る。違えば保留し、照合値を書き換えない（決めること 2）。本人未確認で受けた報告（決めること 5）もここで照らす |
 | 3E | Adapter の `io.mask` に TypeScript のマスクを入れる。互換 GET の URL の上限を実際のマスクで試し直す。Task 13 の計測を実際のマスクで繰り返す |
-| 3F | `hook.mjs`・`turn.mjs` の生成と配布。`$ISAC_GLOBAL_DIR/bin/isac status` の本物の受け口（決めること 6 の取り決めに従う）と、旧 CLI にこの入力を送らないことの試験。確認記録のファイルの形と、版・許可・実際のパスを含む組の全体の識別（決めること 8）。Hook の登録の読み取り。案内の文の確定（決めること 13）。SessionStart の接続表示・更新通知・`/projects/suggest`（決めること 12）。`probeLockSupport` の配布時の動作。キャッシュの残った一時ファイルの掃除（決めること 4） |
+| 3F | `hook.mjs`・`turn.mjs` の生成と配布。`$ISAC_GLOBAL_DIR/bin/isac status` の本物の受け口（決めること 6 の取り決めに従う）と、旧 CLI にこの入力を送らないことの試験。確認記録のファイルの形と、版・許可・実際のパスを含む組の全体の識別（決めること 8）。Hook の登録の読み取り。案内の文の確定（決めること 13）。SessionStart の接続表示・更新通知・`/projects/suggest`（決めること 12）。`probeLockSupport` の配布時の動作。キャッシュの残った一時ファイルの掃除（世代のファイルは対象外。決めること 4）。無効化をどこにも記録できなかった後の復旧（再利用の前に無効化し、本人を確かめ直す方法。3C の既知の限界） |
 | 3F | 経路の索引（`state/runtime/refs/`）を作るなら、起点の解決（`SessionState.origin`）との関係を決める（決めること 9） |
 | 3F | 実機の Claude で、対話中の権限モードの切り替えと `permission_mode` の届き方を確かめ、Task 7・10 の合成の試験と分けて記録する |
 
@@ -957,7 +1007,7 @@
 - 型の名前: `Boundary`・`beginBoundary`・`RouteState.resetAll`（Task 2）、`reconcileBinding`・`TurnRecord.team`・`combo`（Task 1・3）、`Identity`・`localIdentity`・`identity`・`stillValid`（Task 4）、`CacheState`・`identityStore`・`resolveIdentity`・`health`・`ownerFor`（Task 6）、`StatusOutcome`（Task 1・8）、`EntryText`・`composeOutput`（Task 9）、`lockSupportFor`（Task 10）を、後の Task で同じ名前で使う。
 - 作る順: 各 Task の Consumes は、それより前の Task だけを指す。Task 12 は製品のコードを足さないので、Step 2 で変異を入れて落ちることを確かめる。
 - 「仕様の変更」の決めること（2・4・5・11・12）は、Task 15 で仕様に写すときにも印を残す。
-- 決めることの前の版からの主な変更: 1（参照ごとの表をやめ `resetAll`、区切りの前半を本人より先に）、2（鍵と所属を分け、summary でも付け替える。「8 日で expired」を巡回の動きに直した）、14（時間切れの後の `/health` をやめ、接続の確立で到達を決める）、15（principal が無いときに照合を省く案をやめた）。
+- 決めることの前の版からの主な変更: 1（参照ごとの表をやめ `resetAll`、区切りの前半を本人より先に）、2（鍵と所属を分け、summary でも付け替える。「8 日で expired」を巡回の動きに直した）、14（この版の時点では、時間切れの後の `/health` をやめ、接続の確立で到達を決めた。**この記述は 2 回目の点検の時点の履歴で、今の条件ではない**。今の `/health` の条件は決めること 14〔キャッシュを使い・この発言で応答が無く・index の `/context` が接続の後に時間切れのときだけ 1 回〕）、15（principal が無いときに照合を省く案をやめた）。
 - 仕様の文書は変えていない。Task 15 で写す。
 
 ### 3 回目の点検（Astra の再レビュー de0f5ad の後）
@@ -968,3 +1018,10 @@
 - 認証: `auth-failed` の 1 つの値をやめ、401 / 403 を最後まで分けた（型と手順に `auth-failed` が残っていないことを grep で確かめた）。
 - 再生: 分類を expectations.json に合わせて直し、追加の検査は残した。
 - 変異の確認は 17 か所。
+
+### 4 回目の点検（Astra の条件付き承認 a8e3343 の条件を反映した後）
+
+- 世代: 発言の開始時の世代を、通信の後の `binding()`・書く前の `genValid()`・最後の出力の前の 3 か所で照らし、Stop の対象に `stopGen` を添えた。どれもローカルで、キャッシュの鍵を入れ子にせず HTTP を足さない。
+- 無効化: 世代のファイルを `v1/` の直下に移し、本体の削除を無効化の成功に数えない。`same` は同じ世代のときだけ。どこにも記録できない場合だけを既知の限界として、Task 15 と 3F の引き継ぎに書いた。
+- 3B の形の経路は休止とし、補った Stop では block も確定もしない。
+- 再生では合成済みの todo を保ち、`owner` の規則は Task 6 に分けた。golden と比較の分類は変えていない。
