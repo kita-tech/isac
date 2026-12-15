@@ -499,6 +499,32 @@ test("find-identity-unavailable-other-principal: 本人が分からない find �
   assert.equal(readFileSync(sessionFile(w), "utf8"), before, "状態を変えない");
 });
 
+test("legacy-route-dormant-without-cache: 結ばれた 3B の形の経路（originHash なし）で本人のキャッシュも無い会話は休止のまま（決めること 1・§9.3。自動の復旧を前提にしない）", async () => {
+  const w = world();
+  await reach(w, "open");
+  // 3B の形の経路にする（sessionRef は結ばれたまま、originHash を外す）。本人のキャッシュも無い
+  const [routeName] = readdirSync(w.paths.routes);
+  const routeFile = join(w.paths.routes, routeName);
+  const r = JSON.parse(readFileSync(routeFile, "utf8"));
+  assert.equal(r.sessionRef, w.ref);
+  delete r.originHash;
+  writeFileSync(routeFile, JSON.stringify(r));
+  for (const f of Object.values(files(w)).filter((f) => f.endsWith(".json"))) rmSync(f, { force: true });
+  const routeBefore = readFileSync(routeFile, "utf8");
+  const sessionBefore = readFileSync(sessionFile(w), "utf8");
+  const before = w.stub.requests.length;
+  for (let i = 0; i < 2; i++) {
+    // 人の発言: 前半が起点を確かめられず終える（HTTP・表示 0 件。本人を取らないのでキャッシュも作られない）
+    assert.equal(await w.hook("UserPromptSubmit", ups(`作業 ${i}`)), "");
+    // Stop: 本人のキャッシュが無いので handle を呼ばない（補いもしない）
+    assert.equal(await w.hook("Stop", stopIn()), "");
+  }
+  assert.equal(w.stub.requests.length, before, "HTTP 0 回");
+  assert.equal(readFileSync(routeFile, "utf8"), routeBefore, "経路は変えない");
+  assert.equal(readFileSync(sessionFile(w), "utf8"), sessionBefore, "セッションも変えない（古い印を止めも確定もしない）");
+  assert.equal(storeOf(w).read(w.t).state, "absent", "キャッシュは作られない");
+});
+
 // ---- 401 / 403 ----
 test("turn-cli-auth-codes: /me・find・read の 401 は AUTH、403 は DENIED（終了 3）。どれもキャッシュは revoked", async () => {
   type Where = "me" | "find" | "read";
