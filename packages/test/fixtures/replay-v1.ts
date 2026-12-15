@@ -28,7 +28,7 @@ import { GUIDANCE_TEXT, handleDetailed } from "../../runtime/src/turn/handle";
 import { routeIndex } from "../../runtime/src/turn/ids";
 import type { RouteState, SessionState, TurnRecord } from "../../runtime/src/turn/model";
 import { lockFile, statePaths, type StatePaths } from "../../runtime/src/turn/store";
-import { COMBO, adaptScenario } from "./replay-v1-adapt";
+import { COMBO, adaptScenario, type AdaptRow } from "./replay-v1-adapt";
 
 // ---- 型と読み込み ----
 
@@ -483,6 +483,11 @@ export type ReplayRun = {
   /** 送信を止めた設定で作った印がすべて skipUsage */
   allSkipUsage: boolean;
   holder: { acquiredBeforeFind: boolean; heldThroughStop: boolean; released: boolean; through: string } | null;
+  /**
+   * 起動した別プロセス（鍵の保持者・状態表示の子と孫）を止めた・終わった後に、PID・PGID で消えたかを確かめた記録。
+   * pid はプロセス、pgid はプロセスグループ（kill(-pgid, 0) が ESRCH）。
+   */
+  children: { kind: "holder" | "status"; target: "pid" | "pgid"; id: number; gone: boolean }[];
   /** v1 の印・参照を基準データの記号にする */
   symbolize(s: string): string;
   cleanup(): void;
@@ -501,6 +506,20 @@ function readIf(p: string): string | null {
 }
 
 type Holder = { child: ChildProcess; file: string };
+/** kill(target, 0) が ESRCH か（target が負ならプロセスグループ）。1 以下の値・整数でない値は見ない（kill(0) にしない）。 */
+function goneNow(target: number): boolean {
+  if (!Number.isInteger(target) || Math.abs(target) <= 1) return false;
+  try { process.kill(target, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; }
+}
+/** 消えるのを ms まで待って確かめる。 */
+async function goneWithin(target: number, ms = 1000): Promise<boolean> {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (goneNow(target)) return true;
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
 async function startHolder(file: string): Promise<Holder> {
   const child = spawn(process.execPath, [HOLDER, file], { stdio: ["ignore", "pipe", "ignore"] });
   await new Promise<void>((resolve, reject) => {
@@ -514,10 +533,15 @@ async function startHolder(file: string): Promise<Holder> {
   });
   return { child, file };
 }
-async function stopHolder(h: Holder): Promise<void> {
-  const done = new Promise<void>((r) => h.child.once("exit", () => r()));
+/** 鍵の保持者を止め、exit を待ってから PID で消えたかを返す。 */
+async function stopHolder(h: Holder): Promise<boolean> {
+  const done = new Promise<void>((r) => {
+    if (h.child.exitCode !== null || h.child.signalCode !== null) r();
+    else h.child.once("exit", () => r());
+  });
   h.child.kill("SIGKILL");
   await done;
+  return h.child.pid === undefined ? false : goneWithin(h.child.pid);
 }
 /** 鍵を今取れるか（別の接続で BEGIN IMMEDIATE を試す）。 */
 async function lockFree(file: string): Promise<boolean> {
@@ -538,12 +562,15 @@ async function lockFree(file: string): Promise<boolean> {
 /**
  * 台本 1 本を v1 で流す（比べる手順だけ。範囲外の手順は流さない）。variant は対応表を当てる前の台本を変える試験用の口
  * （3A の台本に無い値で比較の側を確かめるときだけ使う。基準データは変えないので、legacy と同じ値を変えると比較は落ちる）。
+ * table は当てる対応表（既定は ADAPT_TABLE。行を外した表で、補わなかった場合の動きを確かめる試験だけが渡す）。
  */
-export async function replayV1(name: string, variant?: (scenario: Json & { steps: Json[] }) => void): Promise<ReplayRun> {
+export async function replayV1(
+  name: string, variant?: (scenario: Json & { steps: Json[] }) => void, table?: readonly AdaptRow[],
+): Promise<ReplayRun> {
   const raw = loadScenario(name);
   if (variant) variant(raw);
   for (const k of Object.keys(raw)) if (!SCENARIO_KEYS.has(k)) throw new Error(`知らない台本のキー: ${k}`);
-  const sc = adaptScenario(raw);
+  const sc = adaptScenario(raw, table);
   const golden = loadGolden(name);
   const sandbox = isRec(sc.sandbox) ? sc.sandbox : {};
   for (const k of Object.keys(sandbox)) if (k !== "send_enabled" && k !== "real_isac_bin") throw new Error(`知らない sandbox のキー: ${k}`);
@@ -580,7 +607,7 @@ export async function replayV1(name: string, variant?: (scenario: Json & { steps
     const scenarioEnv = isRec(sc.env) ? sc.env : {};
 
     const run: ReplayRun = {
-      scenario: name, order: [], steps: new Map(), links: {}, legacyOnly: [], allSkipUsage: true, holder: null, cleanup,
+      scenario: name, order: [], steps: new Map(), links: {}, legacyOnly: [], allSkipUsage: true, holder: null, children: [], cleanup,
       symbolize: (x: string) => symbolize(x),
     };
     const v1ToSym = new Map<string, string>();
@@ -700,6 +727,14 @@ export async function replayV1(name: string, variant?: (scenario: Json & { steps
           runStatus: async (file, req, o) => {
             const r = await runStatusChild(file, req, o);
             statusOutcome = r.outcome;
+            // 状態表示の子のグループと、受け口が書いた PID（"$HOME/pids"）が消えたか
+            if (r.pgid !== null) run.children.push({ kind: "status", target: "pgid", id: r.pgid, gone: await goneWithin(-r.pgid) });
+            for (const l of (readIf(join(home, "pids")) ?? "").split("\n").filter((x) => x.trim() !== "")) {
+              const pid = Number(l.trim().split(/\s+/)[1]);
+              if (!run.children.some((c) => c.kind === "status" && c.target === "pid" && c.id === pid)) {
+                run.children.push({ kind: "status", target: "pid", id: pid, gone: await goneWithin(pid) });
+              }
+            }
             return r;
           },
           gitEmail: async () => null,
@@ -787,7 +822,8 @@ export async function replayV1(name: string, variant?: (scenario: Json & { steps
       if (holder && directives.lockThrough === step) {
         const ref = refs.get("s1")!;
         run.holder!.heldThroughStop = !(await lockFree(lockFile(paths, "session", ref)));
-        await stopHolder(holder);
+        const pid = holder.child.pid ?? 0;
+        run.children.push({ kind: "holder", target: "pid", id: pid, gone: await stopHolder(holder) });
         holder = null;
         run.holder!.released = await lockFree(lockFile(paths, "session", ref));
         directives.lockThrough = null;

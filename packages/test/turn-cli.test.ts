@@ -13,6 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { nodeOriginFs } from "../adapters/claude/src/config";
 import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook";
 import { cacheFiles, identityStore, resolveIdentity, type IdentityStore } from "../adapters/claude/src/identity";
@@ -471,7 +473,23 @@ test("turn-cli-auth-codes: /me・find・read の 401 は AUTH、403 は DENIED�
       const path = where === "me" ? "/me" : where === "find" ? FIND_PATH : "/memory/m1";
       w.on = (q) => (q.path === path ? json({ detail: "x" }, status) : q.path === FIND_PATH ? json({ scene: [M1], extra: [] }) : undefined);
       const before = readFileSync(sessionFile(w), "utf8");
-      const r = await w.cli(where === "read" ? READ() : FIND());
+      // 無効化（世代のファイルの置換）の回数を数える。turnops の 1 回だけで、/me の側（Client）では無効化しない
+      const genFile = files(w).gen;
+      let revokes = 0;
+      const origRename = fs.renameSync;
+      (fs as { renameSync: unknown }).renameSync = (from: fs.PathLike, to: fs.PathLike) => {
+        if (String(to) === genFile) revokes++;
+        return origRename(from, to);
+      };
+      syncBuiltinESMExports();
+      let r: CliRun;
+      try {
+        r = await w.cli(where === "read" ? READ() : FIND());
+      } finally {
+        (fs as { renameSync: unknown }).renameSync = origRename;
+        syncBuiltinESMExports();
+      }
+      assert.equal(revokes, 1, `${where} ${status}: 無効化はちょうど 1 回`);
       const e = errOf(r);
       assert.deepEqual(e, status === 401
         ? { code: "AUTH", message: "authentication failed (401)", retryable: false }

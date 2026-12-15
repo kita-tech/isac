@@ -144,6 +144,9 @@ const human = (text = "設定の優先順を見直したい", statusRequested = 
   statusRequested ? { kind: "user_message", text, origin: "human", statusRequested: true } : { kind: "user_message", text, origin: "human" };
 const notify: EventBody = { kind: "user_message", text: "背景の処理が終わりました", origin: "notification" };
 const stop: EventBody = { kind: "turn_ended", stopHookActive: false };
+/** root はファイルの権限（chmod 000）を無視して読めるので、読めなくする試験は意味を持たない（CI は root でない）。 */
+const ROOT_SKIP = typeof process.getuid === "function" && process.getuid() === 0
+  ? "root はファイルの権限を無視するので、chmod 000 で読めなくする試験は意味を持たない（CI は root でない）" : false;
 const started = (reason: "startup" | "clear" | "compact" | "resume"): EventBody => ({ kind: "session_started", reason });
 
 /** 印を発行し、その印を返す。 */
@@ -640,6 +643,10 @@ test("handle-corrupt-state: セッションが壊れていると隔離して印�
   writeFileSync(join(env3.paths.routes, `${env3.ctx.routeIndex}.json`), "{", { mode: 0o600 });
   assert.deepEqual(await env3.send(human()), { enqueue: [] });
   assert.equal(env3.calls.context, 0);
+  // 壊れた経路は隔離し、今の起点で作り直す（起点が違うとは扱わない）
+  assert.ok(readdirSync(env3.paths.quarantine).some((f) => f.startsWith(`route-${env3.ctx.routeIndex}.`)));
+  assert.equal(routeOf(env3).originHash, env3.ctx.originHash);
+  assert.ok(!env3.diags.some((d) => (d as { reason?: string }).reason === "ORIGIN_MISMATCH"));
   assert.equal((await env3.send(human())).guidance?.mode, "index");
 });
 
@@ -1337,7 +1344,7 @@ test("boundary-interleave: N の 1 段目 → N+1 の 1 段目 → N の 2 段�
   assert.deepEqual(await env.send(stop), { block: { turn: tb, reason: "find" }, enqueue: [] });
 });
 
-test("summary-route-unreadable: 返す前の確認で経路のファイルを読めなければ（EACCES）、summary は案内も injected の更新もしない", async () => {
+test("summary-route-unreadable: 返す前の確認で経路のファイルを読めなければ（EACCES）、summary は案内も injected の更新もしない", { skip: ROOT_SKIP }, async () => {
   let env!: Env;
   const file = () => join(env.paths.routes, `${env.ctx.routeIndex}.json`);
   env = mkEnv({
@@ -1405,6 +1412,12 @@ test("status-outcome-stops-comm: summary で状態表示が timed-out・unreaped
     const env = mkEnv({ mode: "summary", ports: { showStatus: () => ({ ok: false, authFailed: outcome === "auth", outcome }) } });
     assert.deepEqual(await env.send(human("isac status", true)), { enqueue: [] }, outcome);
     assert.deepEqual([env.calls.status, env.calls.binding, env.calls.mask, env.calls.context, env.calls.compat], [1, 0, 0, 0, 0], outcome);
+  }
+  // outcome:"auth" だけでも止める（authFailed:false でも。authFailed に頼らず outcome を見る）
+  {
+    const env = mkEnv({ mode: "summary", ports: { showStatus: () => ({ ok: false, authFailed: false, outcome: "auth" }) } });
+    assert.deepEqual(await env.send(human("isac status", true)), { enqueue: [] }, "auth/authFailed:false");
+    assert.deepEqual([env.calls.status, env.calls.binding, env.calls.mask, env.calls.context, env.calls.compat], [1, 0, 0, 0, 0], "auth/authFailed:false");
   }
   for (const outcome of ["source-missing", "failed"] as const) {
     const env = mkEnv({ mode: "summary", ports: { showStatus: () => ({ ok: false, authFailed: false, outcome }) } });
@@ -1727,7 +1740,7 @@ test("route-rebound-at-issue: 後に発行した B が経路の Stop の対象�
   assert.equal((await envB.send(stop)).block, undefined, "1 回だけ");
 });
 
-test("origin-route-unreadable: 起点を照らす前半で経路のファイルを読めなければ（EACCES）、確かめられないとして何も書かない。照らさない 3B の呼び方は今までどおり 2 段目で切り離す", async () => {
+test("origin-route-unreadable: 起点を照らす前半で経路のファイルを読めなければ（EACCES）、確かめられないとして何も書かない。照らさない 3B の呼び方は今までどおり 2 段目で切り離す", { skip: ROOT_SKIP }, async () => {
   const env = mkEnv({ ports: { random: ["aaaa0001"] } });
   const a1 = await issued(env);
   const file = join(env.paths.routes, `${env.ctx.routeIndex}.json`);
@@ -1742,6 +1755,24 @@ test("origin-route-unreadable: 起点を照らす前半で経路のファイル�
   assert.equal(rawState(env), before);
   // 起点を照らさない 3B の呼び方（ctx.originHash なし）は Task 3 で無くなった（Ruling P4: originHash は必須）
   assert.equal(env.state()!.latest, a1);
+});
+
+test("stop-route-not-ok: Stop で経路が無い・壊れて隔離したなら、onStop を呼ばず（止めも確定もしない）、ORIGIN_MISMATCH の診断も残さない", async () => {
+  for (const how of ["absent", "corrupt"] as const) {
+    const env = mkEnv({ ports: { random: ["aaaa0001"] } });
+    const a1 = await issued(env);
+    const file = join(env.paths.routes, `${env.ctx.routeIndex}.json`);
+    if (how === "absent") rmSync(file);
+    else writeFileSync(file, "{", { mode: 0o600 });
+    const nd = env.diags.length;
+    assert.deepEqual(await env.send(stop), { enqueue: [] }, how);
+    assert.deepEqual(env.diags.slice(nd), [], `${how}: 診断を残さない`);
+    const s = env.state()!;
+    assert.equal(s.latest, a1, `${how}: latest はそのまま`);
+    assert.equal(s.turns[a1].blocked, false, `${how}: 止めていない`);
+    assert.equal(s.turns[a1].status, "open", `${how}: 確定していない`);
+    if (how === "corrupt") assert.ok(readdirSync(env.paths.quarantine).some((f) => f.startsWith("route-")), "壊れた経路は隔離する");
+  }
 });
 
 // ---- 照合値の付け替え・所属の変更・Stop の組と世代・起点の補い（Phase 3C Task 3。決めること 1・2・4・8） ----

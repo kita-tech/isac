@@ -40,7 +40,13 @@ const realKill = process.kill.bind(process);
 const gone = (target: number): boolean => {
   try { realKill(target, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; }
 };
+/** 送ってよい PID・PGID か（整数で 1 より大きい）。0・1・NaN・負の値に送ると、自分のグループや全プロセスに届く。 */
+const killable = (n: number): boolean => Number.isInteger(n) && n > 1;
 const killQuiet = (target: number): void => { try { realKill(target, "SIGKILL"); } catch { /* 既に無い */ } };
+/** PID に KILL を送る（不正な値なら送らない）。 */
+const killPid = (pid: number): void => { if (killable(pid)) killQuiet(pid); };
+/** プロセスグループに KILL を送る（不正な値なら送らない。kill(-0)・kill(-1) にしない）。 */
+const killGroup = (pgid: number): void => { if (killable(pgid)) killQuiet(-pgid); };
 
 // ---- 束ねた入口（試験の始めに 1 回だけ作る） ----
 const BUNDLE_DIR = mkdtempSync(join(tmpdir(), "isac-proc-bundle-"));
@@ -89,6 +95,19 @@ function writeLockCache(paths: StatePaths): void {
 /** 一時の世界を作る。試験の終わりに（失敗しても）サーバーを止め、記録した全プロセス・グループを KILL してから消す。 */
 async function world(t: TestContext, o: WorldOptions = {}): Promise<World> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "isac-proc-")));
+  // 片付けは、この後に何かが投げても動くように先に登録する（w・server はまだ無いことがある）
+  const spawned = new Set<number>();
+  let w: World | undefined;
+  let server: StubServer | undefined;
+  t.after(async () => {
+    for (const pid of spawned) { killGroup(pid); killPid(pid); }
+    if (w !== undefined) {
+      for (const p of childPids(w)) killPid(p);
+      for (const p of statusPids(w)) { killGroup(p.pgid); killPid(p.pid); }
+    }
+    if (server !== undefined) await server.stop().catch(() => undefined);
+    rmSync(dir, { recursive: true, force: true });
+  });
   const home = join(dir, "home");
   const gd = join(dir, "global");
   const origin = join(dir, "proj");
@@ -100,18 +119,10 @@ async function world(t: TestContext, o: WorldOptions = {}): Promise<World> {
   for (let p = paths.locks; p.length > gd.length - 1; p = dirname(p)) chmodSync(p, 0o700);
   if (!o.noLockCache) writeLockCache(paths);
   const key = o.key === undefined ? KEY : o.key;
-  const server = await startStubServer({
+  server = await startStubServer({
     version: o.version, mode: o.server ?? "normal",
     keys: { [KEY]: { userId: "u1", teamId: "t1", shared: false } },
     layers: o.layers ?? { project_recent: [{ id: "m1", content: "BODY-m1", headline: "H-m1" }] },
-  });
-  const spawned = new Set<number>();
-  t.after(async () => {
-    for (const pid of spawned) { killQuiet(-pid); killQuiet(pid); }
-    for (const p of childPids(w)) killQuiet(p);
-    for (const p of statusPids(w)) { killQuiet(-p.pgid); killQuiet(p.pid); }
-    await server.stop().catch(() => undefined);
-    rmSync(dir, { recursive: true, force: true });
   });
   const config: HookTestConfig = {
     holder: HOLDER, statusFile: o.statusFile ?? null, trial: TRIAL, stopRegistered: true, entryPresent: true,
@@ -126,11 +137,12 @@ async function world(t: TestContext, o: WorldOptions = {}): Promise<World> {
     MEMORY_SERVICE_URL: server.url, ISAC_HOOK_TEST_CONFIG: configFile,
   };
   if (key !== null) env.ISAC_MEMORY_API_KEY = key;
-  const w: World = {
+  const made: World = {
     dir, home, gd, origin, paths, env, server, config,
-    hook: (event, input) => runHookProcess(w, event, input, spawned),
+    hook: (event, input) => runHookProcess(made, event, input, spawned),
   };
-  return w;
+  w = made;
+  return made;
 }
 
 /** 入口を別プロセス（自分のプロセスグループ）で起動し、標準入力に input を書いて閉じ、終了まで待つ。 */
@@ -150,7 +162,7 @@ function runHookProcess(w: World, event: string, input: unknown, spawned: Set<nu
     let code: number | null = null;
     let signal: NodeJS.Signals | null = null;
     let closed = 0;
-    const hard = setTimeout(() => { killQuiet(-pid); killQuiet(pid); }, HARD_KILL_MS);
+    const hard = setTimeout(() => { killGroup(pid); killPid(pid); }, HARD_KILL_MS);
     child.stdout.on("data", (b: Buffer) => { out.push(b); lastByteAt = performance.now(); });
     child.stderr.on("data", () => { /* 診断は見ない（標準出力だけが Claude に渡る） */ });
     const finish = () => {
@@ -409,7 +421,7 @@ test("entry-probe-same-clock: 入口の io.probe は io.clock と同じ時計で
     }
     for (const l of readLines(pidFile)) assert.ok(gone(Number(l.split(" ")[1])), `保持者 ${l}`);
   } finally {
-    for (const l of readLines(join(dir, "child-pids"))) killQuiet(Number(l.split(" ")[1]));
+    for (const l of readLines(join(dir, "child-pids"))) killPid(Number(l.split(" ")[1]));
     rmSync(dir, { recursive: true, force: true });
   }
 });

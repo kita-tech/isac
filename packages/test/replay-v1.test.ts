@@ -161,6 +161,8 @@ test("replay-v1-modes: legacy が index で流した発言は組を補って ind
   }
   // Stop の down-stop も、補った組で index と決まる
   assert.equal((await run("failures")).steps.get("down-stop")!.capsMode, "index");
+  let stopSteps = 0;
+  let stopNoCombo = 0;
   for (const name of SCENARIO_NAMES) {
     const sc = loadScenario(name);
     const base = (sc.env as Json | undefined)?.ISAC_CONTEXT_MODE;
@@ -182,6 +184,40 @@ test("replay-v1-modes: legacy が index で流した発言は組を補って ind
       const skipped = prompt.startsWith("<task-notification>") || step === "down-prompt";
       assert.equal(v.mode === null, skipped, `${name}:${step} の handle`);
     }
+    // Stop も同じ: 組を補った手順は index、組の無い手順は summary（組が無ければ止めない）
+    for (const st of sc.steps as Json[]) {
+      const step = String(st.id);
+      if (!r.steps.has(step) || st.event !== "Stop") continue;
+      const combo = ADAPT_TABLE.some((x) => x.scenario === name && x.step === step && x.kind === "combo");
+      const v = r.steps.get(step)!;
+      if (!combo) {
+        assert.equal(v.capsMode, "summary", `${name}:${step} の mode（組なし）`);
+        assert.equal(v.stdout, "", `${name}:${step}: 組の無い Stop は止めない`);
+      } else {
+        assert.equal(v.capsMode, "index", `${name}:${step} の mode（組あり）`);
+      }
+      stopSteps++;
+      if (!combo) stopNoCombo++;
+    }
+  }
+  // 試験の前提: Stop の手順がある（3A の台本の Stop はどれも組を補っているので、組の無い Stop は下の変種で作る）
+  assert.ok(stopSteps > 0, `Stop ${stopSteps}・組なし ${stopNoCombo}`);
+  // 組を補うと止める Stop から、その組の行だけを外して流す。組が無ければ summary で、止めない
+  const tf = await run("turn-flow");
+  const blocking = (loadScenario("turn-flow").steps as Json[])
+    .filter((x) => x.event === "Stop" && tf.steps.get(String(x.id))?.stdout.includes('"decision":"block"'))
+    .map((x) => String(x.id));
+  assert.ok(blocking.length > 0, "前提: 組を補うと止める Stop がある");
+  const target = blocking[0];
+  const r2 = await replayV1("turn-flow", undefined,
+    ADAPT_TABLE.filter((x) => !(x.scenario === "turn-flow" && x.step === target && x.kind === "combo")));
+  try {
+    const v = r2.steps.get(target)!;
+    assert.equal(v.combo, false, `前提: ${target} に組を補っていない`);
+    assert.equal(v.capsMode, "summary", `${target}: 組の無い Stop は summary`);
+    assert.equal(v.stdout, "", `${target}: 組の無い Stop は止めない`);
+  } finally {
+    r2.cleanup();
   }
 });
 
@@ -302,6 +338,10 @@ test("replay-v1-directives: steps[].v1 の指示を持つ手順をすべて再�
   assert.equal(st.mode, "index");
   assert.equal(st.stdout, "");
   assert.deepEqual(st.requests, []);
+  // 状態表示の子: グループ（PGID）と受け口が書いた PID が、終わった後に消えている
+  const sc = pk.children.filter((c) => c.kind === "status");
+  assert.ok(sc.some((c) => c.target === "pgid") && sc.some((c) => c.target === "pid"), JSON.stringify(pk.children));
+  for (const c of sc) assert.ok(c.gone && c.id > 1, `状態表示の ${c.target} ${c.id} が残っている`);
   // R287・R290 holdSessionLockThrough:"stop-locked": find の前に別プロセスが v1 のセッションの鍵を取り、Stop の終わりまで持ち、最後に解放
   const fl = await run("failures");
   assert.ok(fl.holder, "鍵を持つ別プロセスを起動した");
@@ -309,6 +349,10 @@ test("replay-v1-directives: steps[].v1 の指示を持つ手順をすべて再�
     [fl.holder.acquiredBeforeFind, fl.holder.heldThroughStop, fl.holder.released, fl.holder.through],
     [true, true, true, "stop-locked"],
   );
+  // 鍵の保持者は止めた後に PID で消えている
+  const hc = fl.children.filter((c) => c.kind === "holder");
+  assert.equal(hc.length, 1, JSON.stringify(fl.children));
+  assert.ok(hc[0].gone && hc[0].id > 1, `鍵の保持者 ${hc[0].id} が残っている`);
   const find = fl.steps.get("find-locked")!;
   const res = find.response as { ok: boolean; error?: { code: string; reason?: string } };
   assert.deepEqual([res.ok, res.error?.code, res.error?.reason], [false, "CONFLICT", "LOCK_TIMEOUT"]);
