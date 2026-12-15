@@ -33,7 +33,7 @@ const ALL_CAPS: Capabilities = {
   sessionStart: true, userMessage: true, toolEvents: false, transcript: false, turnEnd: true, turnCommands: true,
   blockCompletion: true, contextInjection: true,
 };
-const T1 = { id: "t1", content: "設定の優先順を直す" };
+const T1 = { id: "t1", content: "設定の優先順を直す", review_flag: null };
 const M1 = { id: "m1", content: "接続先は端末の設定から決める。", headline: "接続先の決め方", review_flag: "needs_review" };
 const OK: ContextResult = { kind: "ok", todos: [T1], reviewIds: ["m1"], memories: [M1] };
 const OK_EMPTY: ContextResult = { kind: "ok", todos: [], reviewIds: [], memories: [] };

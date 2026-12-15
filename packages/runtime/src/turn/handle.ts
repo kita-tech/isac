@@ -17,11 +17,16 @@ import {
   applyPendingReset, beginHumanUtterance, issueTurn, onStop, pruneReservation, reconcileBinding, reserveTurn, startSession,
 } from "./transition";
 
+/**
+ * /context の結果。invalid は 200 でも本文の形が違う（案内なし・印なし）。timeout の reachable は、その要求の接続が確立し、
+ * 同じ呼び出しでサービスの応答を得た（/me か短い /health）ときだけ true（Phase 3C 決めること 14）。unreachable は接続の確立の失敗。
+ */
 export type ContextResult =
   | { kind: "ok"; todos: Todo[]; reviewIds: string[]; memories: ContextItem[] }
   | { kind: "http"; status: 401 | 403 | 405 | number }
   | { kind: "timeout"; reachable: boolean }
-  | { kind: "unreachable" };
+  | { kind: "unreachable" }
+  | { kind: "invalid" };
 
 /**
  * 状態表示の結果（Phase 3C 決めること 6）。auth（401・403）・timed-out（時間切れ）・unreaped（子を回収できない）なら、

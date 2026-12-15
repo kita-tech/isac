@@ -5,7 +5,7 @@ import {
   renameSync, unlinkSync, writeSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { IsacError } from "../../../client/src/errors";
 import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "./model";
 
@@ -126,6 +126,33 @@ function writeJson(dir: string, name: string, value: unknown, f?: StoreFaults): 
     // 異常終了の模擬では一時ファイルを残す（次の書き込みの sweepTemp が片付ける）
     if (e instanceof StoreCrash) throw e;
     // 書き切れなかった一時ファイルは置換せずに消す（前の状態をそのまま残す）
+    if (tmp !== undefined) { try { unlinkSync(tmp); } catch { /* 無くてよい */ } }
+    throw internal("書き込み", e);
+  }
+}
+
+/**
+ * text を path に、同じディレクトリの一時ファイル（書き手ごとに一意の名前: pid と乱数）から置換で書く（0600。ディレクトリが無ければ 0700 で作る）。
+ * 失敗したら自分の一時ファイルだけを消して IsacError(INTERNAL) を投げる。他の書き手の一時ファイルは消さない（sweepTemp を呼ばない。
+ * Phase 3C 決めること 4。異常終了で残った一時ファイルの掃除は 3F）。
+ */
+export function writeFileAtomic(path: string, text: string): void {
+  const dir = dirname(path);
+  let tmp: string | undefined;
+  try {
+    ensureDir(dir);
+    const name = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+    const fd = openSync(name, "wx", FILE_MODE);
+    tmp = name;
+    try {
+      writeFully(fd, text);
+      fchmodSafe(name);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    renameSync(name, path);
+    tmp = undefined;
+    fsyncDirBestEffort(dir);
+  } catch (e) {
     if (tmp !== undefined) { try { unlinkSync(tmp); } catch { /* 無くてよい */ } }
     throw internal("書き込み", e);
   }

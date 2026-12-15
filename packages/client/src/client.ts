@@ -36,7 +36,8 @@ export type Client = {
   /** ターン付きの read。?turn= を付け、応答の session_id を残す（欠けていれば null）。 */
   readTurn(id: string, turn: string): Promise<MemoryRow & { session_id: string | null }>;
   store(body: StoreBody): Promise<StoreResult>;
-  me(): Promise<{ user_id: string; team_id: string | null }>;
+  /** is_shared_admin_key が無い版は null（不明。Phase 3C 決めること 11）。 */
+  me(): Promise<{ user_id: string; team_id: string | null; is_shared_admin_key: boolean | null }>;
 };
 
 export type ClientOptions = {
@@ -176,7 +177,10 @@ export function createClient(opts: ClientOptions): Client {
     me: () =>
       call(false, "GET", "/me", undefined, (j) => {
         if (!isRec(j) || !isStr(j.user_id) || !isStrOrNull(j.team_id ?? null)) return null;
-        return { user_id: j.user_id, team_id: (j.team_id ?? null) as string | null };
+        // 共有の管理者キーか。無い版は null（false と決め打ちしない）。真偽値でも null でもなければ不正
+        const shared = j.is_shared_admin_key ?? null;
+        if (shared !== null && typeof shared !== "boolean") return null;
+        return { user_id: j.user_id, team_id: (j.team_id ?? null) as string | null, is_shared_admin_key: shared };
       }),
   };
 }

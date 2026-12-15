@@ -375,7 +375,7 @@ export class World {
     if (c === "review") {
       return {
         kind: "ok",
-        todos: [{ id: "t1", content: "設定の優先順位の試験を足す" }],
+        todos: [{ id: "t1", content: "設定の優先順位の試験を足す", review_flag: null }],
         // project_decisions と project_recent に同じ要確認 m1
         reviewIds: ["m1", "m1"],
         memories: [

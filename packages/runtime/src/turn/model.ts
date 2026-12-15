@@ -120,9 +120,15 @@ export type EventV1 = {
   body: EventBody;
 };
 
-/** 本人の todo の 1 行（表示を許した本文）。 */
-export type Todo = { id: string; content: string };
-/** 表示を許した記憶の本文（summary の注入）。要確認は review_flag で表示に添える。 */
+/**
+ * 本人の todo の 1 行（/context の my_todos の行のうち、表示に使う項目）。要確認は review_flag で該当する行に添える
+ * （記憶の要確認の件数には数えない。events.md「発言時の案内」4）。旧版の応答で無ければ null（互換 GET だけ）。
+ */
+export type Todo = { id: string; content: string; review_flag: string | null };
+/**
+ * 表示を許した記憶の本文（summary の注入。/context の 4 層の行のうち、表示に使う項目）。要確認は review_flag で表示に添える。
+ * headline・review_flag は旧版の応答で無ければ null（互換 GET だけ）。
+ */
 export type ContextItem = { id: string; content: string; headline: string | null; review_flag: string | null };
 
 export type Guidance =
