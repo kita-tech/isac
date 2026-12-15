@@ -180,6 +180,20 @@
 - `store-real-fsize` は `prlimit`（util-linux）を使う。無い環境（macOS など）では理由を出して skip する。この環境と ubuntu の CI にはあるので skip 0。macOS での結果と、そのとき `--strict` で失敗になるかは確かめていない ⚠️未検証。
 - Astra の `recheck.sh 378e488`（git archive の展開先・一時 HOME、Node v26.14.0）の観測: process-lock は `busy → LockTimeout → busy → acquired`。boundary-human / startup / clear は経路の Stop の対象が外れ、Stop は止めない。find-failure-first は 1 本目 UNAVAILABLE・false、2 本目 find・true、状態は open・候補 [m1]、Stop は report で止める。find-success-first は find・true の後に UNAVAILABLE・true、同じ状態。find-both-fail はどちらも false、免除のまま、再試行は CONFLICT（要否なし）、Stop は止めない。zero-none は空の find の後の none が `recorded:false, report_required:false`、報告の後も同じ。quarantine-recreate は掃除が 2 回とも 0 件、別のセッションは同じ印を使えない。binding-index / summary / summary-get は案内なし・`injected` は空。deadline-index / summary は案内なし・latest なし。summary-clear-timeout は案内なし。pending-find-clear / compact は shown の世代が開始時の 0 で `seen` は空、pending-find-resume は `seen` に m1。short-write は読み直せる。real-short-write は `INTERNAL` で読み直せる。salt-contest は戻り値・保存とも先着の値。issued-route / session / success は、どれも 24 時間後の巡回で interrupted の同じ本文になる（[3D への引き継ぎ](#3b-からの引き継ぎ3d)） ✅検証済
 
+##### 再レビュー（`f936e3e`）の A の修正
+
+2026-12-15、Astra が `f936e3e` を再レビューし、2 項目（A・B）を出した。ここは A（印の期限と発行の照合を操作間でそろえる）の分。B（clear / startup で鍵の待ちが時間切れになると表示履歴のリセットが失われる）は別に直す。Node v26.14.0。試験は 474 件 → 481 件（失敗・skip・todo 0） ✅検証済。仕様の変更は [IF-01](interfaces/operations.md) の「開始時の規則」「印の有効期限」「通信後の取り直しの規則」と、[IF-02](interfaces/events.md) の「状態を更新するときの順序」・遷移表の期限切れの行・利用報告の保管期間に書いた。
+
+| 指摘 | 足した試験 | 修正前の失敗 | 修正 | 変異（すべて落ちた ✅検証済） | コミット |
+|---|---|---|---|---|---|
+| A1　期限切れの印が巡回の前に再び使える | turnops `eight-days-expiry`（find・read・none・report を最後の更新から 8 日の 1 ms 前・ちょうど・1 ms 後で。巡回の `expired` と境界が同じことも見る）・`eight-days-late-report`、turn-find-race `expired-during-find`・`stop-after-expiry`、turn-transition `expired-turn-stop-and-boundary` | 足した 5 件がすべて落ちた（各試験の最初の失敗: `eight-days-expiry` はちょうど 8 日の find が通信 1 回、`eight-days-late-report` は提出からちょうど 8 日の report が成功、`expired-during-find` は期限の後の none が `recorded:true` で成功、`stop-after-expiry`・`expired-turn-stop-and-boundary` は検索前の期限切れの印で Stop が `block:find`）。read が本文を返し、none・report が更新日時を延ばし、延ばした後の find の成功が当たることは Astra の観測（`check26.log`） | 判定を `transition.ts` の `turnExpired`（最後の更新から 8 日以上）の 1 か所にし、巡回・操作の開始時・find の取り直し・Stop・区切りが使う。find・read・report・none は開始時に `CONFLICT`（通信 0 回・状態を変えない）。Stop は何もしない。区切りは確定せず `latest` だけ外す。破棄と件数は巡回だけ。24 時間の確定の基準（`DELAY_MS`）はそのまま | 開始時の期限の確認を外す → 3 件、境界を `>=` から `>` にする → 7 件（`sweep-expire`・`find-race-finalized-or-replaced` を含む）、Stop の確認を外す → 2 件、区切りの確認を外す → 1 件、find の取り直しで期限を見ない → 2 件 | `78369b9` |
+| A2　read の通信後に同じ発行かを確かめない | turnops `read-reissued・read-crossing-expiry`（通信中に同じ 8 桁で作り直す（発言・発行時刻の両方、片方だけ）、期限をまたぐ、期限をまたいで巡回・同じ 8 桁で再発行）・`read-not-latest`（後の発言で最新でなくなっただけなら返す。並行 find の失敗で免除になったら返さない） | `read-reissued・read-crossing-expiry` は最初の場合（別の発言・別の発行時刻で作り直す）で本文を返して落ちた。`read-not-latest` は修正前も通る（守る性質の回帰） | read も開始時に発行時刻と発言を控え、取り直しで開始時の規則（確定済み・失敗による免除・期限切れ）と同じ発行かを確かめる。違えば本文なしで `CONFLICT`。並行 find の例外は read に広げない | 取り直しの発行の照合を外す・発言を比べない・開始時に控えず取り直し時の値と比べる → それぞれ `read-reissued・read-crossing-expiry` が落ちる。取り直しで状態を確かめない → `read-not-latest` が落ちる | `028cf9a` |
+
+- 区切り（人の発言・startup・clear）でも期限切れの印を確定しないことにした。指摘は Stop だけを挙げていたが、同じ規則を全部の経路で使うため（[Hook の移行設計](03-hook-typescript.md) の「8 日以上なら確定・送信より先に期限切れとする」とも合う）。
+- 期限切れの印への開始時の `CONFLICT` の文は「この印は期限切れです」。取り直しで発行が違う・期限切れのときは、find と同じ「この印は確定済みです」。
+- Astra の `recheck.sh 028cf9a`（git archive の展開先・一時 HOME、Node v26.14.0）を `check.py` で判定: `26 results, 3 failed checks`。落ちたのは B の `display-after-clear busy=True`・`display-after-startup busy=True`・`clear-real-wait busy=True` だけで、A の `eight-days-find`・`eight-days-read`・`eight-days-none`・`eight-days-report`（どれも CONFLICT・通信 0 回・巡回の expired は前後とも 1）、`expired-during-find`（none も find も CONFLICT、候補なし）、`stop-after-expiry`（`{enqueue:[]}`）、`read-reissued`・`read-crossing-expiry`・`read-after-sweep-and-reissue`（CONFLICT・本文なし）は通った ✅検証済。probe.ts は変えずにそのまま動いた。
+- verification.md の例の検査（41 件・63 件）も通過 ✅検証済。
+
 ## 3C　Claude Adapter と通信
 
 - B5・B8　書き込み可能時に index は要確認の記憶を ID ごとに 1 件と数え、本文・見出しを出さない。summary は表示した行に付ける。印の保存だけを失敗させた場合は本人の todo だけ。該当 todo なし・本人不明なら表示なし。経路側に発言の変更を記録できた場合は状態の復旧後も古い印で止めない。
