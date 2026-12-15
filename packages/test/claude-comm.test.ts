@@ -1091,3 +1091,57 @@ test("cache-still-valid: 強制の /me が同じ本人・所属を書き直し�
 
 // 使わない import を型の検査で落とさない
 void (null as unknown as IdentityStoreOptions);
+
+// ---- 接続が確立しない（本物の送り口。修正 1 回目） ----
+
+/** 接続が確立しないソケットを差し込んだ本物の送り口（宛先には接続しない）。 */
+function neverConnects(): typeof fetch {
+  return createTransport({
+    connectTimeoutMs: CONNECT_TIMEOUT_MS,
+    connect: () => { const s = new Socket(); (s as unknown as { connecting: boolean }).connecting = true; return s; },
+  });
+}
+
+test("never-connect-offline: 接続が確立しなければ /me・鍵なしの /health・/context とも通信失敗を残す（本物の送り口）", async () => {
+  // 鍵あり: /me
+  {
+    const paths = mkPaths();
+    const cfg = cfgOf(paths);
+    const store = identityStore(paths, cfg);
+    const t = Date.now();
+    const r = await resolveIdentity(store, cfg, { now: () => T0, clock: Date.now, deadline: Date.now() + 4500, fetch: neverConnects() });
+    const spent = Date.now() - t;
+    assert.deepEqual(r, { kind: "unknown", reason: "unreachable" });
+    assert.ok(spent < CONNECT_TIMEOUT_MS + 500, `/me は 1 秒で諦める（${spent}）`);
+    assert.equal(store.offline(T0 + 1), true, "/me: 通信失敗を残す");
+  }
+  // 鍵なし: /health
+  {
+    const paths = mkPaths();
+    const cfg = cfgOf(paths, { apiKey: null, keyFingerprint: "none" });
+    const store = identityStore(paths, cfg);
+    const r = await resolveIdentity(store, cfg, { now: () => T0, clock: Date.now, deadline: Date.now() + 4500, fetch: neverConnects() });
+    assert.deepEqual(r, { kind: "unknown", reason: "unreachable" });
+    assert.equal(store.offline(T0 + 1), true, "/health: 通信失敗を残す");
+  }
+  // /context（新しいキャッシュで /me を省いた発言）
+  {
+    const paths = mkPaths();
+    const cfg = cfgOf(paths);
+    const store = identityStore(paths, cfg);
+    await seed(store, cfg, T0);
+    const k = comm(paths, cfg, neverConnects(), { now: T0 + 1, store, deadline: Date.now() + 4500 });
+    const f = await flow(k, "index");
+    assert.deepEqual(f.res, { kind: "unreachable" });
+    assert.equal(store.offline(T0 + 2), true, "/context: 通信失敗を残す");
+  }
+});
+
+test("never-connect-truncated: 全体の期限で接続の待ちが切られたときは通信失敗を残さない", async () => {
+  const paths = mkPaths();
+  const cfg = cfgOf(paths);
+  const store = identityStore(paths, cfg);
+  const r = await resolveIdentity(store, cfg, { now: () => T0, clock: Date.now, deadline: Date.now() + 200, fetch: neverConnects() });
+  assert.equal(r.kind, "unknown");
+  assert.equal(store.offline(T0 + 1), false, "1 秒の接続の待ちを確かめていない");
+});

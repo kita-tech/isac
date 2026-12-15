@@ -7,7 +7,7 @@ import type { ContextItem, SessionBinding, Todo } from "../../../runtime/src/tur
 import type { Identity } from "../../../runtime/src/turn/turnops";
 import type { HookConfig } from "./config";
 import {
-  health, ownerFor, resolveIdentity, toBinding, type IdentityStore, type ResolveResult,
+  CONNECT_TIMEOUT_MS, health, ownerFor, resolveIdentity, toBinding, type IdentityStore, type ResolveResult,
 } from "./identity";
 import { isTransportError } from "./transport";
 
@@ -126,6 +126,8 @@ async function sendContext(
   deadline: number, clock: () => number, compat: boolean,
 ): Promise<Sent> {
   const ms = deadline - clock();
+  // 接続の確立に 1,000 ms 以上を割り当てた要求で、接続の前に中断されたら接続の失敗に数える（identity.ts の connectFailed と同じ）
+  const full = ms >= CONNECT_TIMEOUT_MS;
   if (ms <= 0) return { result: { kind: "timeout", reachable: false }, connected: false, responded: false, connectFailed: false };
   const headers: Record<string, string> = { accept: "application/json" };
   if (init.apiKey !== null) headers["X-API-Key"] = init.apiKey;
@@ -142,7 +144,7 @@ async function sendContext(
   } catch (e) {
     if (isTransportError(e)) {
       if (e.phase === "connect") {
-        return { result: { kind: "unreachable" }, connected: false, responded: false, connectFailed: e.reason !== "aborted" };
+        return { result: { kind: "unreachable" }, connected: false, responded: false, connectFailed: e.reason !== "aborted" || full };
       }
       if (e.reason === "redirect") return { result: { kind: "invalid" }, connected: true, responded: true, connectFailed: false };
       // 接続した後の時間切れ・切断。到達したかは呼び出し元が決める

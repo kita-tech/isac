@@ -334,8 +334,13 @@ export type ResolveOptions = {
   revokeOnAuth?: boolean;
 };
 
-/** 接続の確立の失敗で、呼び出し元の中断でないもの（通信失敗として 30 秒残す）。 */
-const connectFailed = (e: TransportError | null): boolean => e !== null && e.phase === "connect" && e.reason !== "aborted";
+/**
+ * 接続の確立の失敗（通信失敗として 30 秒残す）。送り口の接続の時間切れ・誤りのほか、接続の確立の前に中断された場合も、
+ * その要求に割り当てた時間を全体の期限で削られずに使い切ったとき（full）は失敗に数える。/me は期限を 今 + 1,000 ms
+ * （接続の時間切れと同じ）にするので、呼び出し元の中断が送り口の接続の時間切れより先に来るため。全体の期限で削られた中断は数えない。
+ */
+const connectFailed = (e: TransportError | null, full: boolean): boolean =>
+  e !== null && e.phase === "connect" && (e.reason !== "aborted" || full);
 
 /**
  * 本人を決める。新しいキャッシュがあれば HTTP 0 回。無ければ（期限切れ・無効・壊れている・無い）世代を確立してから、
@@ -356,7 +361,8 @@ export async function resolveIdentity(
   if (gen === null) return { kind: "unknown", reason: "conflict" };
   const before = store.read(o.now());
   const stamp: CacheStamp = { gen, ver: before.stamp.ver };
-  const deadline = Math.min(o.deadline, o.clock() + CONNECT_TIMEOUT_MS);
+  const startedAt = o.clock();
+  const deadline = Math.min(o.deadline, startedAt + CONNECT_TIMEOUT_MS);
   // 残り時間が無ければ新しい通信を始めない
   if (deadline - o.clock() <= 0) return { kind: "unknown", reason: "slow" };
 
@@ -386,7 +392,7 @@ export async function resolveIdentity(
       }
       const f = failure as TransportError | null;
       if (f !== null) {
-        if (connectFailed(f)) {
+        if (connectFailed(f, deadline - startedAt >= CONNECT_TIMEOUT_MS)) {
           store.markOffline(o.now());
           return { kind: "unknown", reason: "unreachable" };
         }
@@ -401,7 +407,8 @@ export async function resolveIdentity(
     }
   } else {
     const h = await healthDetailed(o.fetch, cfg.baseUrl, deadline, o.clock);
-    if (connectFailed(h.failure)) store.markOffline(o.now());
+    // 鍵なしの /health は 500 ms まで。その 500 ms を削られずに使い切って接続できなければ失敗に数える
+    if (connectFailed(h.failure, deadline - startedAt >= HEALTH_TIMEOUT_MS)) store.markOffline(o.now());
     else if (h.result.kind === "ok" || h.result.kind === "invalid") store.clearOffline();
     switch (h.result.kind) {
       case "ok":
