@@ -768,6 +768,7 @@ test("eight-days-expiry: 最後の更新から 8 日以上の印（巡回の前�
       }
       const e = errOf(r);
       assert.deepEqual([e.code, "reason" in e, "report_required" in e, r.exit], ["CONFLICT", false, false, 5], label);
+      assert.equal(e.message, "この印は期限切れです", label);
       assert.equal(env.calls.length, 0, `${label}: 通信しない`);
       assert.equal(env.raw(), before, `${label}: 状態を変えない（更新日時を延ばさない）`);
       assert.equal(r.shown, undefined, label);
@@ -801,11 +802,12 @@ function reissueTurn(env: Env, utterance: string, at: number): void {
 }
 
 test("read-reissued・read-crossing-expiry: read の通信中に印が同じ 8 桁で作り直される・期限切れになると、本文を返さず CONFLICT", async () => {
-  const changes: [string, (env: Env) => void][] = [
-    ["別の発言・別の発行時刻", (env) => reissueTurn(env, "u2", T0 + 5)],
-    ["発行時刻だけ違う", (env) => reissueTurn(env, "u1", T0 + 5)],
-    ["発言だけ違う", (env) => reissueTurn(env, "u2", T0)],
-    ["期限をまたぐ", (env) => { const last = Date.parse(env.state()!.turns[TURN].updatedAt); env.ctx.now = () => last + EXPIRE_MS; }],
+  // 別の発行は「確定済み」、期限切れは開始時と同じ「期限切れ」
+  const changes: [string, (env: Env) => void, string][] = [
+    ["別の発言・別の発行時刻", (env) => reissueTurn(env, "u2", T0 + 5), "この印は確定済みです"],
+    ["発行時刻だけ違う", (env) => reissueTurn(env, "u1", T0 + 5), "この印は確定済みです"],
+    ["発言だけ違う", (env) => reissueTurn(env, "u2", T0), "この印は確定済みです"],
+    ["期限をまたぐ", (env) => { const last = Date.parse(env.state()!.turns[TURN].updatedAt); env.ctx.now = () => last + EXPIRE_MS; }, "この印は期限切れです"],
     ["期限をまたいで巡回・同じ 8 桁で再発行", (env) => {
       const s = env.state()!;
       const at = Date.parse(s.turns[TURN].updatedAt) + EXPIRE_MS;
@@ -813,15 +815,16 @@ test("read-reissued・read-crossing-expiry: read の通信中に印が同じ 8 �
       assert.equal(swept.expired, 1);
       env.put(issueTurn(swept.state, TURN, "u2", false, at));
       env.ctx.now = () => at;
-    }],
+    }, "この印は確定済みです"],
   ];
-  for (const [label, change] of changes) {
+  for (const [label, change, message] of changes) {
     let env!: Env;
     let after = "";
     env = mkEnv({ handler: () => { change(env); after = env.raw(); return json(row()); } });
     const r = await executeTurn(env.ctx, READ);
     const e = errOf(r);
     assert.deepEqual([e.code, "reason" in e, "report_required" in e, r.exit], ["CONFLICT", false, false, 5], label);
+    assert.equal(e.message, message, label);
     assert.ok(!JSON.stringify(r.response).includes("接続先"), `${label}: 本文を返さない`);
     assert.equal(env.raw(), after, `${label}: 状態を変えない`);
     assert.equal(env.calls.length, 1, label);

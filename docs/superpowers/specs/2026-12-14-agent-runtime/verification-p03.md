@@ -190,7 +190,8 @@
 | A2　read の通信後に同じ発行かを確かめない | turnops `read-reissued・read-crossing-expiry`（通信中に同じ 8 桁で作り直す（発言・発行時刻の両方、片方だけ）、期限をまたぐ、期限をまたいで巡回・同じ 8 桁で再発行）・`read-not-latest`（後の発言で最新でなくなっただけなら返す。並行 find の失敗で免除になったら返さない） | `read-reissued・read-crossing-expiry` は最初の場合（別の発言・別の発行時刻で作り直す）で本文を返して落ちた。`read-not-latest` は修正前も通る（守る性質の回帰） | read も開始時に発行時刻と発言を控え、取り直しで開始時の規則（確定済み・失敗による免除・期限切れ）と同じ発行かを確かめる。違えば本文なしで `CONFLICT`。並行 find の例外は read に広げない | 取り直しの発行の照合を外す・発言を比べない・開始時に控えず取り直し時の値と比べる → それぞれ `read-reissued・read-crossing-expiry` が落ちる。取り直しで状態を確かめない → `read-not-latest` が落ちる | `028cf9a` |
 
 - 区切り（人の発言・startup・clear）でも期限切れの印を確定しないことにした。指摘は Stop だけを挙げていたが、同じ規則を全部の経路で使うため（[Hook の移行設計](03-hook-typescript.md) の「8 日以上なら確定・送信より先に期限切れとする」とも合う）。
-- 期限切れの印への開始時の `CONFLICT` の文は「この印は期限切れです」。取り直しで発行が違う・期限切れのときは、find と同じ「この印は確定済みです」。
+- 期限切れの `CONFLICT` の文は、開始時も find・read の取り直しでも「この印は期限切れです」。取り直しで別の発行（同じ 8 桁で作り直された）なら「この印は確定済みです」。文は `eight-days-expiry`・`expired-during-find`・`find-race-finalized-or-replaced`・`read-reissued・read-crossing-expiry` で照合する（開始時・取り直しの期限切れの文を「確定済みです」に変えると、それぞれ 3 件・2 件が落ちる ✅検証済。修正 1 回目）。
+- 作り直された開いた印にも「この印は確定済みです」と返すが、直していない（仕様の例が持つ CONFLICT の文はこの 1 つだけで、文の完全一致は契約にしていないため）。
 - Astra の `recheck.sh 028cf9a`（git archive の展開先・一時 HOME、Node v26.14.0）を `check.py` で判定: `26 results, 3 failed checks`。落ちたのは B の `display-after-clear busy=True`・`display-after-startup busy=True`・`clear-real-wait busy=True` だけで、A の `eight-days-find`・`eight-days-read`・`eight-days-none`・`eight-days-report`（どれも CONFLICT・通信 0 回・巡回の expired は前後とも 1）、`expired-during-find`（none も find も CONFLICT、候補なし）、`stop-after-expiry`（`{enqueue:[]}`）、`read-reissued`・`read-crossing-expiry`・`read-after-sweep-and-reissue`（CONFLICT・本文なし）は通った ✅検証済。probe.ts は変えずにそのまま動いた。
 - verification.md の例の検査（41 件・63 件）も通過 ✅検証済。
 

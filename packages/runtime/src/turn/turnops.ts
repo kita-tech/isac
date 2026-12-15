@@ -83,9 +83,13 @@ function checkTurn(s: SessionState, turn: string, now: number): TurnRecord {
 type Issued = { createdAt: string; utterance: string };
 const issuanceOf = (t: TurnRecord): Issued => ({ createdAt: t.createdAt, utterance: t.utterance });
 
-/** 通信の前に控えた発行と同じ印で、期限切れでないか（最新の印かどうかは問わない）。 */
-function sameIssuance(t: TurnRecord, issued: Issued, now: number): boolean {
-  return t.createdAt === issued.createdAt && t.utterance === issued.utterance && !turnExpired(t, now);
+/**
+ * 通信の後の取り直しで、通信の前に控えた発行と同じ印で、期限切れでないかを確かめる（最新の印かどうかは問わない）。
+ * 別の発行（同じ 8 桁で作り直された）は「確定済み」、期限切れは開始時と同じ「期限切れ」の CONFLICT。
+ */
+function checkIssuance(t: TurnRecord, issued: Issued, now: number): void {
+  if (t.createdAt !== issued.createdAt || t.utterance !== issued.utterance) throw conflict("この印は確定済みです");
+  if (turnExpired(t, now)) throw conflict("この印は期限切れです");
 }
 
 function save(ctx: TurnContext, s: SessionState): void {
@@ -132,7 +136,7 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
     const now = ctx.now();
     // 通信の前に照らした印と同じ発行でなければ（消えた・期限切れ・同じ 8 桁で作り直された）、成功も失敗も当てない
     if (!s.turns[turn]) throw conflict("この印は発行されていません");
-    if (!sameIssuance(s.turns[turn], issued, now)) throw conflict("この印は確定済みです");
+    checkIssuance(s.turns[turn], issued, now);
     if (!found.ok) {
       // 失敗は免除済みでも CONFLICT にせず、読み直した状態から要否を決める（IF-01「検索失敗時」。
       // 並行した失敗の片方が先に免除を保存していれば report_required:false）
@@ -198,7 +202,7 @@ async function doRead(ctx: TurnContext, req: ReadReq): Promise<TurnResult> {
     // 同じ発行で期限内、かつ使える状態（確定済み・失敗による免除は不可。並行 find の例外は read に広げない）のときだけ返す。
     // 最新の印でなくなっただけ（後の発言が来た）なら返す
     const t = checkTurn(s, turn, now);
-    if (!sameIssuance(t, issued, now)) throw conflict("この印は確定済みです");
+    checkIssuance(t, issued, now);
     if (!readableTurn(s, row, me)) {
       throw new IsacError("DENIED", row.provisional ? "このセッションの記憶ではありません" : "この操作は許可されていません");
     }

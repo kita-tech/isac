@@ -200,14 +200,15 @@ function reissue(w: World, how: (t: SessionState["turns"][string]) => { utteranc
 }
 
 test("find-race-finalized-or-replaced: 受理済みの find の通信中に印が期限切れ・別の発行に替わると、失敗による免除の後でも成功を当てず CONFLICT", async () => {
-  const cases: [string, (w: World) => void][] = [
+  // 期限切れは開始時と同じ「期限切れ」、別の発行は「確定済み」の文
+  const cases: [string, (w: World) => void, string][] = [
     // 期限切れ（巡回の前でも、最後の更新から 8 日たった印は受けない）
-    ["expired", (w) => { w.tctx.now = () => T0 + EXPIRE_MS; }],
+    ["expired", (w) => { w.tctx.now = () => T0 + EXPIRE_MS; }, "この印は期限切れです"],
     // 同じ 8 桁で別の発行（消えた後に作り直された印）。発行時刻だけ、発言だけが違っても別の発行とみなす
-    ["reissued-later", (w) => reissue(w, (t) => ({ utterance: t.utterance, at: T0 + 5 }))],
-    ["reissued-other-utterance", (w) => reissue(w, (t) => ({ utterance: "other-utterance", at: Date.parse(t.createdAt) }))],
+    ["reissued-later", (w) => reissue(w, (t) => ({ utterance: t.utterance, at: T0 + 5 })), "この印は確定済みです"],
+    ["reissued-other-utterance", (w) => reissue(w, (t) => ({ utterance: "other-utterance", at: Date.parse(t.createdAt) })), "この印は確定済みです"],
   ];
-  for (const [name, change] of cases) {
+  for (const [name, change, message] of cases) {
     // 失敗による免除の後
     const w = await world();
     const { pb } = await failFirst(w);
@@ -215,14 +216,14 @@ test("find-race-finalized-or-replaced: 受理済みの find の通信中に印�
     const before = w.raw();
     w.answer("second", hit());
     const rb = await pb;
-    assert.deepEqual([errOf(rb).code, "report_required" in errOf(rb)], ["CONFLICT", false], name);
+    assert.deepEqual([errOf(rb).code, "report_required" in errOf(rb), errOf(rb).message], ["CONFLICT", false, message], name);
     assert.equal(rb.shown, undefined, name);
     assert.equal(w.raw(), before, `${name}: 状態を変えない`);
     // 免除の無い開いた印でも同じ
     let after = "";
     const w2 = await world(async () => { change(w2); after = w2.raw(); return hit(); });
     const r = await w2.find("only");
-    assert.deepEqual([errOf(r).code, "report_required" in errOf(r)], ["CONFLICT", false], `${name}（開いた印）`);
+    assert.deepEqual([errOf(r).code, "report_required" in errOf(r), errOf(r).message], ["CONFLICT", false, message], `${name}（開いた印）`);
     assert.equal(r.shown, undefined, name);
     assert.equal(w2.raw(), after, `${name}（開いた印）: 状態を変えない`);
   }
@@ -278,11 +279,11 @@ test("expired-during-find: 期限の 1 ms 前に受理した find の通信中�
   w.tctx.now = () => last + EXPIRE_MS + 1;
   const before = w.raw();
   const n = await executeTurn(w.tctx, { v: 1, op: "none", input: { turn: TURN } });
-  assert.deepEqual([errOf(n).code, "report_required" in errOf(n)], ["CONFLICT", false]);
+  assert.deepEqual([errOf(n).code, "report_required" in errOf(n), errOf(n).message], ["CONFLICT", false, "この印は期限切れです"]);
   assert.equal(w.raw(), before, "none は状態を変えない");
   w.answer("only", hit());
   const r = await pa;
-  assert.deepEqual([errOf(r).code, "report_required" in errOf(r)], ["CONFLICT", false]);
+  assert.deepEqual([errOf(r).code, "report_required" in errOf(r), errOf(r).message], ["CONFLICT", false, "この印は期限切れです"]);
   assert.equal(r.shown, undefined);
   assert.equal(w.raw(), before, "find も状態を変えない");
   assert.deepEqual(w.state().turns[TURN].candidates, []);
