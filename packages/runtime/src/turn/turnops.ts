@@ -142,6 +142,7 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
     // 入口を通った後に、並行した find の失敗だけで免除になった印は、同じ発行で未確定なら成功で置き換え、
     // 候補を残して report_required:true を返す（IF-02「通信失敗時も既に提示した ID の報告は残す」・判断 1）。
     // 確定済みだけを断る。免除の後に新しく始めた操作は入口の checkTurn で断っている。
+    // この確認は、applyFind が確定済みの印で状態を変えないとき（下の r.state === s）の CONFLICT と重なる防御。
     if (CLOSED_STATUS.has(s.turns[turn].status)) throw conflict("この印は確定済みです");
     const r = applyFind(s, turn, { scene: found.scene, extra: found.extra }, scenes, now);
     if (r.state === s) throw conflict("この印は確定済みです");
