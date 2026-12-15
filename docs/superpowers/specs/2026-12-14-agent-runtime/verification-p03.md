@@ -194,6 +194,19 @@
 - Astra の `recheck.sh 028cf9a`（git archive の展開先・一時 HOME、Node v26.14.0）を `check.py` で判定: `26 results, 3 failed checks`。落ちたのは B の `display-after-clear busy=True`・`display-after-startup busy=True`・`clear-real-wait busy=True` だけで、A の `eight-days-find`・`eight-days-read`・`eight-days-none`・`eight-days-report`（どれも CONFLICT・通信 0 回・巡回の expired は前後とも 1）、`expired-during-find`（none も find も CONFLICT、候補なし）、`stop-after-expiry`（`{enqueue:[]}`）、`read-reissued`・`read-crossing-expiry`・`read-after-sweep-and-reissue`（CONFLICT・本文なし）は通った ✅検証済。probe.ts は変えずにそのまま動いた。
 - verification.md の例の検査（41 件・63 件）も通過 ✅検証済。
 
+##### 再レビュー（`f936e3e`）の B の修正
+
+B（clear / startup で 2 段目の鍵の待ちが時間切れになると、表示の履歴のリセットが失われる）の分。Node v26.14.0。試験は 481 件 → 489 件（失敗・skip・todo 0） ✅検証済。仕様の変更は [IF-02](interfaces/events.md) の「Stop が対象にできる印」（区切りの 1 段目、「表示の履歴のリセットは 1 回だけ当てる」、2 段目の割り込み・時間切れ、表示の履歴のリセットの既知の限界）、遷移表の `session_started` の行、「表示予算と報告の有無」の世代の段落に書いた。
+
+| 指摘 | 足した試験 | 修正前の失敗 | 修正 | 変異（すべて落ちた ✅検証済） | コミット |
+|---|---|---|---|---|---|
+| B　2 段目の時間切れでリセットが失われる | turn-handle `display-reset-pending`（clear・startup をセッションの鍵の待ち 30 ms で、clear を通常の 2 秒の待ちで。Stop は止めず、前の報告は Stop で reported に確定、次の発言の後の世代 1・`seen`/`injected` 空、次の find で m1 を見せて seen_count 0）・`display-reset-resume`（対照。世代 0、`seen`/`injected` に m1、次の find は見せない）・`display-reset-survives-utterance`（間の人の発言も時間切れでも経路の予定が残る）・`display-reset-applied-by`（印を出さない人の発言の 2 段目、区切りでセッションに書けなかった後の印の発行）・`display-reset-summary`（summary の注入の記録の前に当て、後の Stop でもう一度当てない）・`display-reset-once`（clear・startup の 2 段目が遅れて戻っても、後の発言の `seen` を消さず世代は 1）・`display-reset-fresh-session`（セッションが無いときの startup の後の最初の Stop で消さない）、turn-store `store-pending-reset`（省略・null・正しい形は読み、形が違えば隔離） | 修正前のソースに足した試験を当てて流すと、`pending`・`survives-utterance`・`applied-by`・`summary`・`once`・`store-pending-reset` の 6 件が落ちた（`pending` は最初の Stop で前の印が確定せず、`once` は後の発言の `seen` が空になった）。`resume`・`fresh-session` は修正前も通る（守る性質の回帰） | startup / clear の 1 段目で経路に `pendingReset`（セッションの参照とリセットごとの値）を記録し、人の発言の 1 段目は引き継ぐ。2 段目か、経路 → セッションの鍵を取る次の処理（人の発言の 2 段目・印の発行・summary の記録・Stop）が、セッションの `resetApplied` と違う間だけ `applyPendingReset`（startup / clear と同じ内容）を当てて値を残す。遅れた 2 段目は当て済みなら何もしない。セッションが無ければ当て済みで作る。鍵の順と 1 回の withLocks は変えていない | 人の発言の 1 段目で予定を引き継がない → 5 件（`boundary-race`・`survives-utterance`・`applied-by`・`summary`・`once`）、startup / clear の 2 段目を従来の当て方に戻す → 2 件（`boundary-race`・`once`）、Stop で当てない → `pending`、summary の記録で当てない → `summary`、印の発行で当てない → `applied-by`、人の発言の 2 段目で当てない → `applied-by`、`resetApplied` を見ない → 5 件（`boundary-race`・`pending`・`survives-utterance`・`summary`・`once`。`applied-by`・`fresh-session` を足す前に測った）、新しいセッションを当て済みにしない → `fresh-session`、経路の予定の形を検査しない → `store-pending-reset`（同時に `lock-file-path` も落ちたが、変異の道具がソースの隣に置いた控えのファイルを拾ったため） | `b7750c6` |
+
+- 既存の試験は書き換えていない。`boundary-race` の「startup / clear は表示の履歴を空にする」は、割り込んだ後の発言の 2 段目が予定を当てるので、そのまま通る。
+- summary の注入の記録が予定を当てて前の印を確定した場合も、その印を送信待ちとして返すようにした（`recordSummary` の戻り値に enqueue を足した）。
+- Astra の `recheck.sh b7750c6`（git archive の展開先・一時 HOME、Node v26.14.0）を `check.py` で判定: `26 results, 0 failed checks` ✅検証済。`display-after-clear`・`display-after-startup` は busy の有無とも `stopped:false, gen:1, seen:[], injected:[], firstStatus:reported, shown:[m1], seen_count:0`、`clear-real-wait` も同じ（診断は `session_started`・`write`・`LOCK_TIMEOUT`・1 件）。対照の `display-after-resume` は busy の有無とも `gen:0`、`seen`/`injected` は m1、`shown:[]`、`seen_count:1`。probe.ts は変えずにそのまま動いた。
+- verification.md の例の検査（41 件・63 件）も通過 ✅検証済。
+
 ## 3C　Claude Adapter と通信
 
 - B5・B8　書き込み可能時に index は要確認の記憶を ID ごとに 1 件と数え、本文・見出しを出さない。summary は表示した行に付ける。印の保存だけを失敗させた場合は本人の todo だけ。該当 todo なし・本人不明なら表示なし。経路側に発言の変更を記録できた場合は状態の復旧後も古い印で止めない。
