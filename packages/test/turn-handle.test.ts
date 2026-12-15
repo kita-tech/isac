@@ -1106,6 +1106,71 @@ test("display-reset-summary: summary でも、時間切れの clear のリセッ
   assert.deepEqual(s.injected, ["m1", "t1"]);
 });
 
+test("display-reset-other-ref: 同じ sessionId で照合値が替わった（セッション参照が違う）セッションには、前の参照宛ての予定を当てない", async () => {
+  const envA = mkEnv();
+  const B2 = { ...BIND, principal: "user:u2" };
+  const refB = sessionRef({ url: B2.url, principal: B2.principal, projectId: "demo", agent: "claude-code", sessionId: "s1" });
+  assert.notEqual(refB, envA.ref, "試験の前提（参照が違う）");
+  const envB = mkEnv({
+    dir: envA.dir, ports: { binding: () => ({ ...B2 }), context: () => OK_EMPTY },
+    ctx: { session: { ref: refB, principalKey: principalKey(B2), httpSessionId: "s1", projectId: "demo" } },
+  });
+  const stateB = () => { const r = readSession(envB.paths, refB); assert.ok(r.kind === "ok"); return r.value; };
+  assert.equal((await envB.send(human("B の発言"))).guidance?.mode, "index");
+  writeSession(envB.paths, refB, { ...stateB(), seen: ["m7"] });
+  // A の参照宛ての clear（同じ経路に予定が残る）
+  await envA.send(started("clear"));
+  const route = readRoute(envA.paths, envA.ctx.routeIndex);
+  assert.ok(route.kind === "ok" && route.value.pendingReset?.sessionRef === envA.ref, "試験の前提（A 宛ての予定）");
+  await envB.send(stop);
+  const s = stateB();
+  assert.equal(s.displayGen, 0, "B には当てない");
+  assert.deepEqual(s.seen, ["m7"]);
+  assert.equal(s.resetApplied, undefined);
+});
+
+test("display-reset-summary-enqueue: summary の記録が予定を当てて前の印を確定したら、その印を送信待ちとして返す", async () => {
+  let h: { release(): void } | null = null;
+  const env = mkEnv({
+    ctx: { maxWaitMs: 30 },
+    ports: { random: ["aaaa0001"], context: () => { const r = h === null ? OK_EMPTY : OK; h?.release(); h = null; return r; } },
+  });
+  const ta = await issued(env, "前の発言");
+  shownAndUsed(env, ta);
+  h = hold(lockFile(env.paths, "session", env.ref));
+  await env.send(started("clear"));
+  const r = await env.send(human("次の発言"), { ctx: { mode: "summary", capabilities: { ...ALL_CAPS, turnCommands: false } } });
+  assert.equal(h, null, "試験の前提（/context の間に鍵が戻った）");
+  assert.equal(r.guidance?.mode, "summary");
+  assert.deepEqual(r.enqueue, [{ sessionRef: env.ref, turn: ta }], "記録で確定した前の印を返す");
+  const s = env.state()!;
+  assert.equal(s.turns[ta].status, "reported");
+  assert.equal(s.displayGen, 1);
+  assert.deepEqual(s.injected, ["m1", "t1"]);
+});
+
+test("display-reset-twice: 当て済みの予定の後の、もう一度の時間切れの clear は新しい予定を作り、2 回目のリセットも当たる", async () => {
+  const env = mkEnv({ ctx: { maxWaitMs: 30 }, ports: { random: ["aaaa0001", "bbbb0002", "cccc0003"], context: () => OK_EMPTY } });
+  const ta = await issued(env, "前の発言");
+  shownAndUsed(env, ta);
+  const clearBusy = async () => {
+    const h = hold(lockFile(env.paths, "session", env.ref));
+    try { await env.send(started("clear")); } finally { h.release(); }
+  };
+  await clearBusy();
+  assert.equal((await env.send(human("次の発言"))).guidance?.mode, "index");
+  assert.equal(env.state()!.displayGen, 1, "1 回目を当てた");
+  shownAndUsed(env, "bbbb0002");
+  await clearBusy();
+  const st = await env.send(stop);
+  assert.deepEqual(st.enqueue, [{ sessionRef: env.ref, turn: "bbbb0002" }]);
+  const s = env.state()!;
+  assert.equal(s.displayGen, 2, "2 回目も当たる");
+  assert.deepEqual(s.seen, []);
+  assert.deepEqual(s.injected, []);
+  assert.equal(s.turns.bbbb0002.status, "reported");
+});
+
 test("display-reset-once: clear の 2 段目が遅れて戻っても、先に当てた後の発言の表示の履歴をもう一度消さない", async () => {
   for (const kind of ["clear", "startup"] as const) {
     const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"], context: () => OK_EMPTY } });
