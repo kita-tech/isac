@@ -1,0 +1,671 @@
+// ターン付き CLI の試験用の入口（packages/cli/src/turn.ts。Phase 3C Task 11）。
+// 印とセッションは本物の Hook（runHook）で発行し、ターン付きの操作は runTurnCli に標準入力で渡す。
+// 一時の HOME と ISAC_GLOBAL_DIR、偽の Memory Service（fixtures/memory-stub.ts）、試験用のマスクだけを使い、本物のサービスには接続しない。
+import { installSqliteWarningFilter } from "../runtime/src/turn/lock";
+installSqliteWarningFilter();
+const { DatabaseSync } = await import("node:sqlite");
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { nodeOriginFs } from "../adapters/claude/src/config";
+import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook";
+import { cacheFiles, identityStore, resolveIdentity, type IdentityStore } from "../adapters/claude/src/identity";
+import type { ClaudeHookName } from "../adapters/claude/src/input";
+import { lockSupportFile } from "../adapters/claude/src/probe";
+import type { TrialRecord } from "../adapters/claude/src/trial";
+import { parseTurnArgs, runTurnCli, type TurnCliResult } from "../cli/src/turn";
+import { keyFingerprint, sessionRef } from "../runtime/src/turn/ids";
+import type { SessionState } from "../runtime/src/turn/model";
+import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
+import type { V1Response } from "../runtime/src/types";
+import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
+import { checkResponse, operationCases, turnOperationCases } from "./schema-check";
+
+const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
+const ROOT_SKIP = IS_ROOT ? "root はファイルの権限を無視するので、書けなくする試験は意味を持たない（CI は root でない）" : false;
+
+const T0 = Date.parse("2026-12-15T00:00:00Z");
+const URL_ = "http://stub.test";
+const KEY_A = "k-a-SYNTH";
+const SID = "sess-1";
+const AGENT = "claude-code";
+const TURN = "abcd1234";
+const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
+const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
+const M1 = { id: "m1", headline: "接続先は端末の設定から決める", review_flag: null, scenes: ["design"] };
+const M2 = { id: "m2", headline: "鍵は端末の設定から読む", review_flag: null, scenes: ["design"] };
+const row = (o: Record<string, unknown> = {}) => ({
+  id: "m1", scope: "project", scope_id: "demo", type: "knowledge", content: "接続先には利用者の設定を使う。",
+  headline: "接続先は端末の設定から決める", revision: 2, review_flag: "needs_review", deprecated: false,
+  provisional: false, session_id: null, access_count: 3, ...o,
+});
+const FIND_PATH = "/context/demo/find";
+
+const dirs: string[] = [];
+test.after(() => {
+  for (const d of dirs) {
+    const fix = (p: string) => {
+      try { chmodSync(p, 0o700); } catch { return; }
+      try { for (const e of readdirSync(p, { withFileTypes: true })) if (e.isDirectory()) fix(join(p, e.name)); } catch { /* 読めない */ }
+    };
+    fix(d);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+function deferred(): { promise: Promise<void>; resolve(): void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+async function until(cond: () => boolean, ms = 3000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error("待ちきれない");
+    await sleep(2);
+  }
+}
+function hold(file: string): { release(): void } {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout=0");
+  db.exec("BEGIN IMMEDIATE");
+  return { release() { db.exec("ROLLBACK"); db.close(); } };
+}
+
+type CliRun = TurnCliResult & { res: V1Response; http: string[] };
+type World = {
+  dir: string; gd: string; origin: string; paths: StatePaths; env: NodeJS.ProcessEnv;
+  keys: Record<string, StubUser>;
+  stub: ReturnType<typeof memoryStub>;
+  on: ((req: StubRequest) => StubAction | undefined) | null;
+  t: number;
+  /** Hook の random8 が順に返す印 */
+  ids: string[];
+  ref: string;
+  hook(name: ClaudeHookName, input: unknown): Promise<string>;
+  /** 標準入力に req を渡して runTurnCli を呼ぶ。args を省けば --json --session <ref> --agent claude-code */
+  cli(req: unknown, o?: { args?: string[]; cwd?: string; stdin?: string }): Promise<CliRun>;
+};
+
+function world(): World {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "isac-turn-cli-")));
+  dirs.push(dir);
+  const home = join(dir, "home");
+  const gd = join(dir, "global");
+  const origin = join(dir, "proj");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(origin, { recursive: true });
+  writeFileSync(join(origin, ".isac.yaml"), "project_id: demo\n");
+  const paths = statePaths(gd);
+  mkdirSync(paths.locks, { recursive: true, mode: 0o700 });
+  const st = statSync(paths.locks);
+  writeFileSync(lockSupportFile(paths), JSON.stringify({ realpath: realpathSync(paths.locks), dev: st.dev, ok: true, at: new Date(T0).toISOString() }));
+  const env: NodeJS.ProcessEnv = {
+    HOME: home, ISAC_GLOBAL_DIR: gd, CLAUDE_PROJECT_DIR: origin, ISAC_CONTEXT_MODE: "index", ISAC_V1_TURN_CLI: "1",
+    MEMORY_SERVICE_URL: URL_, ISAC_MEMORY_API_KEY: KEY_A, PATH: process.env.PATH,
+  };
+  const keys: Record<string, StubUser> = { [KEY_A]: { userId: "u1", teamId: "t1", shared: false } };
+  let n = 0;
+  const w: World = {
+    dir, gd, origin, paths, env, keys, on: null, t: T0, ids: [],
+    stub: memoryStub({ keys, on: (req) => w.on?.(req) }),
+    ref: sessionRef({ url: URL_, principal: "user:u1", projectId: "demo", agent: AGENT, sessionId: SID }),
+    async hook(name, input) {
+      const io: HookIo = {
+        stdin: JSON.stringify(input), env: w.env, fs: nodeConfigFs, originFs: nodeOriginFs,
+        now: () => w.t, clock: Date.now, fetch: w.stub.fetch, mask: async (s) => s,
+        random8: () => w.ids.shift() ?? (0xa0000000 + ++n).toString(16),
+        trial: () => TRIAL, stopRegistered: () => true, entryPresent: () => true,
+        style: "heredoc", entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
+        probe: async () => ({ ok: true }), spawnBackground: () => {}, diag: () => {},
+      };
+      const r = await runHook(name, io);
+      assert.equal(r.exitCode, 0);
+      return r.stdout;
+    },
+    async cli(req, o = {}) {
+      const before = w.stub.requests.length;
+      const text = o.stdin ?? JSON.stringify(req);
+      const r = await runTurnCli(o.args ?? ["--json", "--session", w.ref, "--agent", AGENT], {
+        stdin: Readable.from([Buffer.from(text, "utf8")]), env: w.env, cwd: o.cwd ?? w.origin,
+        mask: async (s) => s, fetch: w.stub.fetch, now: () => w.t,
+      });
+      const http = w.stub.requests.slice(before).map((q) => `${q.method} ${q.path}`);
+      assert.ok(r.stdout.endsWith("\n") && r.stdout.indexOf("\n") === r.stdout.length - 1, `標準出力は 1 行: ${JSON.stringify(r.stdout)}`);
+      const res = JSON.parse(r.stdout) as V1Response;
+      assert.deepEqual(checkResponse(res), [], "response.schema.json の形");
+      return { ...r, res, http };
+    },
+  };
+  return w;
+}
+
+const ups = (prompt: string) => ({ session_id: SID, prompt, permission_mode: "acceptEdits" });
+const stopIn = () => ({ session_id: SID, stop_hook_active: false, permission_mode: "acceptEdits" });
+const FIND = (o: Record<string, unknown> = {}) => ({ v: 1, op: "find", input: { scenes: ["design"], query: "記憶の取得を共通化する", turn: TURN, ...o } });
+const READ = (turn = TURN) => ({ v: 1, op: "read", input: { id: "m1", turn } });
+const REPORT = (use: string[] = ["m1"]) => ({ v: 1, op: "report", input: { turn: TURN, use, skip: [], unread: "rest" } });
+
+/** 人の発言で印を 1 つ発行する（random8 が turn を返す）。 */
+async function issue(w: World, turn = TURN, prompt = "作業"): Promise<void> {
+  w.ids.push(turn);
+  const out = await w.hook("UserPromptSubmit", ups(prompt));
+  assert.equal(TURN_RE.exec(out)?.[1], turn, `印が出る: ${out}`);
+}
+/** find の応答（scene・extra）を決める。 */
+function findReturns(w: World, scene: unknown[], extra: unknown[] = []): void {
+  const prev = w.on;
+  w.on = (q) => (q.path === FIND_PATH ? json({ scene, extra }) : prev?.(q));
+}
+const errOf = (r: CliRun) => {
+  assert.equal(r.res.ok, false, JSON.stringify(r.res));
+  return (r.res as Extract<V1Response, { ok: false }>).error;
+};
+const dataOf = (r: CliRun): any => {
+  assert.equal(r.res.ok, true, JSON.stringify(r.res));
+  return (r.res as any).data;
+};
+const sessionFile = (w: World) => join(w.paths.sessions, `${w.ref}.json`);
+const sessionOf = (w: World) => JSON.parse(readFileSync(sessionFile(w), "utf8")) as SessionState;
+function storeOf(w: World): IdentityStore {
+  return identityStore(w.paths, { baseUrl: URL_, keyFingerprint: keyFingerprint(fingerprintSalt(w.paths), KEY_A), projectId: "demo" });
+}
+const files = (w: World) => cacheFiles(w.paths, { baseUrl: URL_, keyFingerprint: keyFingerprint(fingerprintSalt(w.paths), KEY_A), projectId: "demo" });
+const readOr = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return null; } };
+/** 別の処理の 401 の後に、同じ本人・同じ所属を /me で取り直して保存する（世代が進む）。 */
+async function reacquire(w: World): Promise<void> {
+  const s = storeOf(w);
+  assert.equal(await s.revoke(), "revoked");
+  const r = await resolveIdentity(s, { baseUrl: URL_, apiKey: KEY_A }, {
+    now: () => w.t, clock: Date.now, deadline: Date.now() + 2000, fetch: w.stub.fetch, force: true,
+  });
+  assert.equal(r.kind, "ok");
+}
+
+// ---- 状態の前提（本物の Hook と CLI で作る） ----
+type Kind = "open" | "seenM1M2" | "shownM1" | "reportedM1" | "closed";
+async function reach(w: World, kind: Kind): Promise<void> {
+  if (kind === "seenM1M2") {
+    await issue(w, "aaaa0001", "前の作業");
+    const saved = w.on;
+    findReturns(w, [M1, M2]);
+    const r = await w.cli(FIND({ turn: "aaaa0001" }));
+    assert.equal(dataOf(r).scene.length, 2);
+    await r.afterWrite!();
+    w.on = saved;
+    await issue(w, TURN);
+    assert.deepEqual(sessionOf(w).seen, ["m1", "m2"]);
+    return;
+  }
+  await issue(w);
+  if (kind === "open") return;
+  const saved = w.on;
+  findReturns(w, [M1]);
+  const r = await w.cli(FIND());
+  assert.deepEqual(dataOf(r).scene, [M1]);
+  await r.afterWrite!();
+  w.on = saved;
+  if (kind === "shownM1") return;
+  assert.deepEqual(dataOf(await w.cli(REPORT())), { turn: TURN, recorded: true });
+  if (kind === "reportedM1") return;
+  assert.equal(await w.hook("Stop", stopIn()), "", "報告済みなので止めない");
+  assert.equal(sessionOf(w).turns[TURN].status, "reported");
+}
+
+// ---- turn-cli-contract（Ruling S11: 20 件を runTurnCli、none-no-session は単発の runCli = cli.test） ----
+const timeout = (): never => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); };
+type Case = { state: Kind; on?: (q: StubRequest) => StubAction | undefined; holdLock?: boolean; http: string[] };
+const findOne = (q: StubRequest) => (q.path === FIND_PATH ? json({ scene: [M1], extra: [] }) : undefined);
+const findEmpty = (q: StubRequest) => (q.path === FIND_PATH ? json({ scene: [], extra: [] }) : undefined);
+const findTimeout = (q: StubRequest) => (q.path === FIND_PATH ? timeout() : undefined);
+const readRow = (o: Record<string, unknown>) => (q: StubRequest) => (q.path === "/memory/m1" ? json(row(o)) : undefined);
+const POST_FIND = [`POST ${FIND_PATH}`];
+const CASES: Record<string, Case> = {
+  "none-before-find": { state: "open", http: [] },
+  "none-after-find": { state: "shownM1", http: [] },
+  "none-after-report": { state: "reportedM1", http: [] },
+  "none-closed": { state: "closed", http: [] },
+  "none-bad-turn": { state: "open", http: [] },
+  "none-no-input": { state: "open", http: [] },
+  "none-extra-key": { state: "open", http: [] },
+  "turn-find-hit": { state: "open", on: findOne, http: POST_FIND },
+  "turn-find-seen": { state: "seenM1M2", on: (q) => (q.path === FIND_PATH ? json({ scene: [M1, M2], extra: [M1] }) : undefined), http: POST_FIND },
+  "turn-find-empty": { state: "open", on: findEmpty, http: POST_FIND },
+  "turn-find-empty-after-hit": { state: "reportedM1", on: findEmpty, http: POST_FIND },
+  "turn-read-own-provisional": { state: "open", on: readRow({ provisional: true, session_id: SID }), http: ["GET /memory/m1"] },
+  "turn-read-other-provisional": { state: "open", on: readRow({ provisional: true, session_id: "sess-2" }), http: ["GET /memory/m1"] },
+  "turn-find-no-turn": { state: "open", http: [] },
+  "turn-find-closed": { state: "closed", on: findOne, http: [] },
+  "turn-find-locked": { state: "open", on: findOne, holdLock: true, http: [] },
+  "turn-save": { state: "open", http: [] },
+  "turn-find-timeout-first": { state: "open", on: findTimeout, http: POST_FIND },
+  "turn-find-timeout-pending": { state: "shownM1", on: findTimeout, http: POST_FIND },
+  "turn-find-timeout-reported": { state: "reportedM1", on: findTimeout, http: POST_FIND },
+  "report-local": { state: "shownM1", http: [] },
+  "report-overlap": { state: "shownM1", http: [] },
+  "report-closed": { state: "closed", http: [] },
+};
+const REPORT_CASES = ["report-local", "report-overlap", "report-closed"];
+const contractCases = [
+  ...turnOperationCases.filter((c) => c.name !== "none-no-session"),
+  ...operationCases.filter((c) => REPORT_CASES.includes(c.name)),
+];
+
+test("turn-cli-contract: runTurnCli で流すのは 20 + 3 件で、どれにも前提がある", () => {
+  assert.equal(turnOperationCases.length, 21);
+  assert.equal(contractCases.length, 23);
+  for (const c of contractCases) assert.ok(CASES[c.name], c.name);
+});
+
+for (const c of contractCases) {
+  test(`turn-cli-contract: ${c.name}`, async () => {
+    const k = CASES[c.name];
+    const w = world();
+    await reach(w, k.state);
+    w.on = k.on ?? null;
+    const before = readFileSync(sessionFile(w), "utf8");
+    const h = k.holdLock ? hold(lockFile(w.paths, "session", w.ref)) : null;
+    let r: CliRun;
+    try {
+      r = await w.cli(c.request);
+    } finally { h?.release(); }
+    const got = r.res;
+    assert.equal(got.ok, c.response.ok, `${c.name}: ${JSON.stringify(got)}`);
+    if (got.ok) {
+      assert.equal(got.op, c.response.op);
+      assert.deepStrictEqual(got.data, c.response.data, c.name);
+    } else {
+      const e = got.error as Record<string, unknown>;
+      for (const key of ["code", "reason", "retryable", "report_required", "message"]) assert.equal(e[key], c.response.error[key], `${c.name}: ${key}`);
+    }
+    assert.equal(r.exitCode, c.exit, c.name);
+    assert.deepEqual(r.http, k.http, `${c.name}: HTTP`);
+    if (!got.ok && (c.response.error.code === "CONFLICT" || c.exit === 2 || c.exit === 3)) {
+      assert.equal(readFileSync(sessionFile(w), "utf8"), before, "失敗で状態を変えない");
+    }
+  });
+}
+
+// ---- 引数 ----
+test("turn-cli-args: --json なし・--session の重複・形式違い・値の欠落は INVALID_INPUT（終了 2）、HTTP 0 回", async () => {
+  const w = world();
+  await issue(w);
+  const ref = w.ref;
+  const bad: string[][] = [
+    ["--session", ref],
+    ["--json", "--session", ref, "--session", ref],
+    ["--json", "--session", ref, `--session=${ref}`],
+    ["--json", `--session=${ref}`, `--session=${ref}`],
+    ["--json", "--session", ref.slice(1)],
+    ["--json", "--session", ref.toUpperCase()],
+    ["--json", "--session", ref + "a"],
+    ["--json", "--session"],
+    ["--json", "--session="],
+    ["--json"],
+    ["--json", "--session", ref, "--agent"],
+    ["--json", "--session", ref, "--agent", "gemini"],
+    ["--json", "--session", ref, "--agent", "codex", "--agent", "codex"],
+    ["--json", "--json", "--session", ref],
+    ["--json", "--session", ref, "--verbose"],
+  ];
+  for (const args of bad) {
+    const r = await w.cli(FIND(), { args });
+    assert.equal(errOf(r).code, "INVALID_INPUT", JSON.stringify(args));
+    assert.equal(r.exitCode, 2, JSON.stringify(args));
+    assert.deepEqual(r.http, [], JSON.stringify(args));
+    assert.throws(() => parseTurnArgs(args), (e: any) => e.code === "INVALID_INPUT", JSON.stringify(args));
+  }
+  assert.deepEqual(parseTurnArgs(["--json", "--session", ref]), { session: ref, agent: null });
+  assert.deepEqual(parseTurnArgs([`--session=${ref}`, "--json", "--agent=codex"]), { session: ref, agent: "codex" });
+  assert.deepEqual(parseTurnArgs(["--agent", "cli", "--json", "--session", ref]), { session: ref, agent: "cli" });
+});
+
+// ---- 解決の誤り（食い違い 5） ----
+test("turn-cli-resolve-errors: 無い参照・起点の無いセッション・判定のキャッシュが無い → CONFIG（終了 2）、HTTP 0 回", async () => {
+  const w = world();
+  await issue(w);
+  findReturns(w, [M1]);
+  const missing = await w.cli(FIND(), { args: ["--json", "--session", "f".repeat(64)] });
+  assert.deepEqual(errOf(missing), { code: "CONFIG", message: "参照のセッションが見つかりません", retryable: false });
+  assert.equal(missing.exitCode, 2);
+  assert.deepEqual(missing.http, []);
+
+  // 判定のキャッシュが無い・合わない
+  const lsf = lockSupportFile(w.paths);
+  const cache = readFileSync(lsf, "utf8");
+  unlinkSync(lsf);
+  const noLock = await w.cli(FIND());
+  assert.deepEqual(errOf(noLock), { code: "CONFIG", message: "排他を確かめられていません", retryable: false });
+  assert.equal(noLock.exitCode, 2);
+  assert.deepEqual(noLock.http, []);
+  writeFileSync(lsf, JSON.stringify({ ...JSON.parse(cache), ok: false }));
+  assert.equal(errOf(await w.cli(FIND())).code, "CONFIG", "前回 ok:false");
+  writeFileSync(lsf, JSON.stringify({ ...JSON.parse(cache), dev: -1 }));
+  assert.equal(errOf(await w.cli(FIND())).code, "CONFIG", "st_dev が違う");
+  writeFileSync(lsf, cache);
+  assert.equal(existsSync(lsf), true);
+  assert.equal(readFileSync(lsf, "utf8"), cache, "判定しない（キャッシュを書き換えない）");
+
+  // 起点の無いセッション（3B の形）
+  const s = sessionOf(w);
+  delete s.origin;
+  writeFileSync(sessionFile(w), JSON.stringify(s));
+  const noOrigin = await w.cli(FIND());
+  assert.equal(errOf(noOrigin).code, "CONFIG");
+  assert.equal(noOrigin.exitCode, 2);
+  assert.deepEqual(noOrigin.http, []);
+});
+
+test("turn-cli-resolve-errors: 壊れたセッション・未知の版 → INTERNAL（排他の中の readSession が隔離）。peekSession の段階ではファイルを動かさない", async () => {
+  for (const body of ["{", JSON.stringify({ v: 2 })]) {
+    const w = world();
+    await issue(w);
+    writeFileSync(sessionFile(w), body);
+    // 判定のキャッシュが無いと排他に入らないので、壊れたファイルはそのまま
+    const lsf = lockSupportFile(w.paths);
+    const cache = readFileSync(lsf, "utf8");
+    unlinkSync(lsf);
+    assert.equal(errOf(await w.cli(FIND())).code, "CONFIG");
+    assert.equal(readFileSync(sessionFile(w), "utf8"), body, "peek の段階では動かさない");
+    writeFileSync(lsf, cache);
+    const r = await w.cli(FIND());
+    assert.deepEqual(errOf(r), { code: "INTERNAL", message: "印の状態を読めませんでした", retryable: false });
+    assert.equal(r.exitCode, 5);
+    assert.deepEqual(r.http, []);
+    assert.equal(existsSync(sessionFile(w)), false, "排他の中で隔離した");
+    assert.equal(readdirSync(w.paths.quarantine).length, 1);
+  }
+});
+
+// ---- 起点 ----
+test("turn-cli-origin: 起点の下のサブディレクトリは通り、そこの .isac.yaml ではなく起点の設定を使う。起点の外は DENIED（HTTP 0 回）", async () => {
+  const w = world();
+  await issue(w);
+  const sub = join(w.origin, "sub", "deeper");
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(join(w.origin, "sub", ".isac.yaml"), "project_id: other\n");
+  findReturns(w, [M1]);
+  const r = await w.cli(FIND(), { cwd: sub });
+  assert.deepEqual(dataOf(r).scene, [M1]);
+  assert.deepEqual(r.http, [`POST ${FIND_PATH}`], "起点の project で送る");
+
+  const outside = join(w.dir, "elsewhere");
+  mkdirSync(outside);
+  writeFileSync(join(outside, ".isac.yaml"), "project_id: demo\n");
+  const before = readFileSync(sessionFile(w), "utf8");
+  for (const cwd of [outside, w.dir, `${w.origin}-twin`]) {
+    mkdirSync(cwd, { recursive: true });
+    const d = await w.cli(FIND(), { cwd });
+    assert.equal(errOf(d).code, "DENIED", cwd);
+    assert.equal(d.exitCode, 3);
+    assert.deepEqual(d.http, []);
+  }
+  assert.equal(readFileSync(sessionFile(w), "utf8"), before);
+});
+
+// ---- agent ----
+test("turn-cli-agent: --agent codex・cli は DENIED（HTTP 0 回）、省略は claude-code として通る", async () => {
+  const w = world();
+  await issue(w);
+  findReturns(w, [M1]);
+  for (const a of ["codex", "cli"]) {
+    const r = await w.cli(FIND(), { args: ["--json", "--session", w.ref, "--agent", a] });
+    assert.equal(errOf(r).code, "DENIED", a);
+    assert.equal(r.exitCode, 3);
+    assert.deepEqual(r.http, []);
+  }
+  const ok = await w.cli(FIND(), { args: ["--json", `--session=${w.ref}`] });
+  assert.deepEqual(dataOf(ok).scene, [M1]);
+});
+
+// ---- 本人 ----
+test("turn-cli-identity: 期限切れのキャッシュの本人が保存と違えば report は DENIED・HTTP 0 回。find は /me を呼び、違えば DENIED", async () => {
+  const w = world();
+  await reach(w, "shownM1");
+  const s = storeOf(w);
+  const before = s.read(w.t);
+  assert.equal(await s.save({ principal: "user:u9", userId: "u9", teamId: "t1", sharedAdmin: false }, w.t, before.stamp), "saved");
+  w.t += 300_000;
+  assert.equal(s.read(w.t).state, "expired");
+  const rep = await w.cli(REPORT());
+  assert.equal(errOf(rep).code, "DENIED");
+  assert.equal(rep.exitCode, 3);
+  assert.deepEqual(rep.http, []);
+  // /me も別人を返す
+  w.keys[KEY_A] = { userId: "u9", teamId: "t1", shared: false };
+  findReturns(w, [M1]);
+  const f = await w.cli(FIND());
+  assert.equal(errOf(f).code, "DENIED");
+  assert.deepEqual(f.http, ["GET /me"], "本文は取らない");
+});
+
+test("turn-cli-identity: キャッシュが revoked なら report は受け、find は /me を呼んでから検索する", async () => {
+  const w = world();
+  await reach(w, "shownM1");
+  assert.equal(await storeOf(w).revoke(), "revoked");
+  assert.equal(storeOf(w).read(w.t).state, "revoked");
+  const rep = await w.cli(REPORT());
+  assert.deepEqual(dataOf(rep), { turn: TURN, recorded: true });
+  assert.deepEqual(rep.http, []);
+  findReturns(w, [M2]);
+  const f = await w.cli(FIND());
+  assert.deepEqual(dataOf(f).scene, [M2]);
+  assert.deepEqual(f.http, ["GET /me", `POST ${FIND_PATH}`]);
+});
+
+// ---- 401 / 403 ----
+test("turn-cli-auth-codes: /me・find・read の 401 は AUTH、403 は DENIED（終了 3）。どれもキャッシュは revoked", async () => {
+  type Where = "me" | "find" | "read";
+  for (const where of ["me", "find", "read"] as Where[]) {
+    for (const status of [401, 403]) {
+      const w = world();
+      await reach(w, "open");
+      if (where === "me") w.t += 300_000;   // 期限切れ → /me
+      const path = where === "me" ? "/me" : where === "find" ? FIND_PATH : "/memory/m1";
+      w.on = (q) => (q.path === path ? json({ detail: "x" }, status) : q.path === FIND_PATH ? json({ scene: [M1], extra: [] }) : undefined);
+      const before = readFileSync(sessionFile(w), "utf8");
+      const r = await w.cli(where === "read" ? READ() : FIND());
+      const e = errOf(r);
+      assert.deepEqual(e, status === 401
+        ? { code: "AUTH", message: "authentication failed (401)", retryable: false }
+        : { code: "DENIED", message: "access denied (403)", retryable: false }, `${where} ${status}`);
+      assert.equal(r.exitCode, 3);
+      assert.equal(storeOf(w).read(w.t).state, "revoked", `${where} ${status}: 無効にする`);
+      assert.equal(readFileSync(sessionFile(w), "utf8"), before);
+    }
+  }
+});
+
+test("turn-cli-auth-codes: ローカルの照合の DENIED（agent・起点の外・別人の report）ではキャッシュは変わらない", async () => {
+  const w = world();
+  await reach(w, "shownM1");
+  const f = files(w);
+  const gen0 = readFileSync(f.gen, "utf8");
+  const body0 = readFileSync(f.body, "utf8");
+  assert.equal(errOf(await w.cli(FIND(), { args: ["--json", "--session", w.ref, "--agent", "codex"] })).code, "DENIED");
+  const out = join(w.dir, "out");
+  mkdirSync(out);
+  assert.equal(errOf(await w.cli(FIND(), { cwd: out })).code, "DENIED");
+  // 照合値の不一致（鍵が別）は loadVerified の DENIED。本人の確認の前なので HTTP 0 回
+  w.env.ISAC_MEMORY_API_KEY = "k-other-SYNTH";
+  const other = await w.cli(FIND());
+  assert.equal(errOf(other).code, "DENIED");
+  assert.deepEqual(other.http, []);
+  w.env.ISAC_MEMORY_API_KEY = KEY_A;
+  assert.equal(readFileSync(f.gen, "utf8"), gen0);
+  assert.equal(readFileSync(f.body, "utf8"), body0);
+  assert.equal(storeOf(w).read(w.t).state, "fresh");
+});
+
+test("revoke-failed-cli: 世代の置換も削除もできないとき、find の本体・/me の 401 は AUTH、403 は DENIED の JSON で本文なし", { skip: ROOT_SKIP }, async () => {
+  for (const where of ["find", "me"] as const) {
+    for (const status of [401, 403]) {
+      const w = world();
+      await reach(w, "open");
+      if (where === "me") w.t += 300_000;
+      const f = files(w);
+      const gen0 = readFileSync(f.gen, "utf8");
+      const path = where === "me" ? "/me" : FIND_PATH;
+      w.on = (q) => (q.path === path ? json({ detail: "x" }, status) : undefined);
+      chmodSync(w.paths.root, 0o500);
+      let r: CliRun;
+      try {
+        r = await w.cli(FIND());
+      } finally { chmodSync(w.paths.root, 0o700); }
+      assert.equal(readFileSync(f.gen, "utf8"), gen0, "世代は切り替わっていない（記録の失敗）");
+      assert.deepEqual(r.res, {
+        v: 1, ok: false,
+        error: status === 401
+          ? { code: "AUTH", message: "authentication failed (401)", retryable: false }
+          : { code: "DENIED", message: "access denied (403)", retryable: false },
+      }, `${where} ${status}`);
+      assert.equal(r.exitCode, 3);
+    }
+  }
+});
+
+// ---- 通信中の無効化・設定の変化 ----
+test("stale-after-reacquire-read: read の本文の取得中に 401 で無効化され、同じ本人を取り直して保存 → 本文を返さず DENIED、seen に足さない、古い値の再保存なし", async () => {
+  const w = world();
+  await reach(w, "shownM1");
+  const gate = deferred();
+  w.on = (q) => (q.path === "/memory/m1" ? { kind: "gate", wait: gate.promise, then: () => json(row()) } : undefined);
+  const p = w.cli(READ());
+  await until(() => w.stub.pending() === 1);
+  await reacquire(w);
+  const f = files(w);
+  const bodyAfter = readFileSync(f.body, "utf8");
+  const genAfter = readFileSync(f.gen, "utf8");
+  const sessBefore = readFileSync(sessionFile(w), "utf8");
+  gate.resolve();
+  const r = await p;
+  assert.deepEqual(errOf(r), { code: "DENIED", message: "このセッションの照合値が合いません", retryable: false });
+  assert.ok(!r.stdout.includes("接続先には利用者の設定を使う。"), "本文を返さない");
+  assert.equal(readFileSync(sessionFile(w), "utf8"), sessBefore, "seen・状態を変えない");
+  assert.equal(readFileSync(f.body, "utf8"), bodyAfter, "古い値を再保存しない");
+  assert.equal(readFileSync(f.gen, "utf8"), genAfter);
+});
+
+test("turn-cli-still-valid: team の read は本文の後に /me を強制し、同じ本人・所属を書き戻しても本文を返す", async () => {
+  const w = world();
+  await reach(w, "open");
+  w.on = (q) => (q.path === "/memory/m1" ? json(row({ scope: "team", scope_id: "t1" })) : undefined);
+  const f = files(w);
+  const ver0 = JSON.parse(readFileSync(f.body, "utf8")).ver;
+  const r = await w.cli(READ());
+  assert.equal(dataOf(r).content, "接続先には利用者の設定を使う。");
+  assert.deepEqual(r.http, ["GET /memory/m1", "GET /me"]);
+  assert.notEqual(JSON.parse(readFileSync(f.body, "utf8")).ver, ver0, "強制の /me で書き直した（版が進む）");
+  // 所属が変われば返さない（対照）
+  w.keys[KEY_A] = { userId: "u1", teamId: "t2", shared: false };
+  const d = await w.cli(READ());
+  assert.equal(errOf(d).code, "DENIED");
+});
+
+test("turn-cli-still-valid: 通信中に設定の接続先が変われば、設定を起点で解決し直して本文・見出しを返さず DENIED", async () => {
+  for (const op of ["find", "read"] as const) {
+    const w = world();
+    await reach(w, "open");
+    const gate = deferred();
+    const path = op === "find" ? FIND_PATH : "/memory/m1";
+    w.on = (q) => (q.path === path
+      ? { kind: "gate", wait: gate.promise, then: () => (op === "find" ? json({ scene: [M1], extra: [] }) : json(row())) }
+      : undefined);
+    const before = readFileSync(sessionFile(w), "utf8");
+    const p = w.cli(op === "find" ? FIND() : READ());
+    await until(() => w.stub.pending() === 1);
+    // 接続先の設定を替える（stillValid が起点で設定を解決し直して気づく。差し替えの印ではなく本物の解決）
+    w.env.MEMORY_SERVICE_URL = "http://stub2.test";
+    gate.resolve();
+    const r = await p;
+    assert.deepEqual(errOf(r), { code: "DENIED", message: "このセッションの照合値が合いません", retryable: false }, op);
+    assert.equal(r.afterWrite, undefined);
+    assert.equal(readFileSync(sessionFile(w), "utf8"), before, op);
+  }
+});
+
+// ---- 前の版のまま（G5） ----
+test("turn-cli-reissued-message: find・read の通信中に同じ 8 桁で作り直す → CONFLICT「操作開始時と異なる印です」、data なし", async () => {
+  for (const op of ["find", "read"] as const) {
+    const w = world();
+    await reach(w, "open");
+    const gate = deferred();
+    const path = op === "find" ? FIND_PATH : "/memory/m1";
+    w.on = (q) => (q.path === path
+      ? { kind: "gate", wait: gate.promise, then: () => (op === "find" ? json({ scene: [M1], extra: [] }) : json(row())) }
+      : undefined);
+    const p = w.cli(op === "find" ? FIND() : READ());
+    await until(() => w.stub.pending() === 1);
+    const s = sessionOf(w);
+    s.turns[TURN] = { ...s.turns[TURN], createdAt: new Date(T0 + 5).toISOString(), utterance: "re-issued" };
+    writeFileSync(sessionFile(w), JSON.stringify(s));
+    gate.resolve();
+    const r = await p;
+    assert.deepEqual(r.res, { v: 1, ok: false, error: { code: "CONFLICT", message: "操作開始時と異なる印です", retryable: false } }, op);
+    assert.equal(r.exitCode, 5);
+    assert.equal(r.afterWrite, undefined);
+  }
+});
+
+test("turn-cli-commit-after-write: afterWrite を呼ばない（書き込みの失敗）→ 次の find で同じ見出しが出る。呼ぶ → 出ない", async () => {
+  const w = world();
+  await reach(w, "open");
+  findReturns(w, [M1]);
+  const r1 = await w.cli(FIND());
+  assert.deepEqual(dataOf(r1).scene, [M1]);
+  assert.equal(typeof r1.afterWrite, "function");
+  assert.deepEqual(sessionOf(w).seen, [], "出力の前は seen に足さない");
+  const r2 = await w.cli(FIND());
+  assert.deepEqual(dataOf(r2).scene, [M1], "afterWrite を呼ばなければまた出る");
+  await r2.afterWrite!();
+  assert.deepEqual(sessionOf(w).seen, ["m1"]);
+  const r3 = await w.cli(FIND());
+  assert.deepEqual(dataOf(r3), { scene: [], extra: [], truncated: false, seen_count: 1, report_required: true });
+  assert.equal(r3.afterWrite, undefined, "見せていなければ afterWrite は無い");
+});
+
+test("turn-cli-save-unsupported: save → UNSUPPORTED「save は単発で実行してください」、HTTP 0 回", async () => {
+  const w = world();
+  await reach(w, "open");
+  const save = turnOperationCases.find((c) => c.name === "turn-save")!.request;
+  const r = await w.cli(save);
+  assert.deepEqual(r.res, { v: 1, ok: false, error: { code: "UNSUPPORTED", message: "save は単発で実行してください", retryable: false } });
+  assert.equal(r.exitCode, 2);
+  assert.deepEqual(r.http, []);
+});
+
+// ---- 通信失敗の記録 ----
+test("explicit-ops-ignore-offline: 通信失敗の記録がある間も、ターン付きの find は通信し、成功で記録を消す", async () => {
+  for (const expired of [true, false]) {
+    const w = world();
+    await reach(w, "open");
+    if (expired) w.t += 300_000;
+    const s = storeOf(w);
+    s.markOffline(w.t);
+    assert.equal(s.offline(w.t), true);
+    findReturns(w, [M1]);
+    const r = await w.cli(FIND());
+    assert.deepEqual(dataOf(r).scene, [M1]);
+    assert.deepEqual(r.http, expired ? ["GET /me", `POST ${FIND_PATH}`] : [`POST ${FIND_PATH}`]);
+    assert.equal(existsSync(files(w).offline), false, "成功で記録を消す");
+  }
+});
+
+// ---- 出力の形 ----
+test("turn-cli-stderr: 標準エラーは操作名と結果と時間の 1 行だけ（印・参照・本文を出さない）", async () => {
+  const w = world();
+  await reach(w, "open");
+  findReturns(w, [M1]);
+  const r = await w.cli(FIND());
+  assert.match(r.stderr, /^isac memory find ok \d+ms\n$/);
+  const bad = await w.cli(FIND(), { args: ["--json"] });
+  assert.match(bad.stderr, /^isac memory - INVALID_INPUT \d+ms\n$/);
+  assert.ok(!r.stderr.includes(w.ref) && !r.stderr.includes(TURN));
+});

@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import { checkResponse } from "./schema-check";
 import { buildHashFiles, computeBuildHash } from "../cli/src/buildhash";
+import { cacheFiles } from "../adapters/claude/src/identity";
+import { statePaths } from "../runtime/src/turn/store";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ISAC = resolve(PKG, "..");
@@ -386,6 +388,35 @@ test("cli-none-unsupported: 単発の none は UNSUPPORTED。--session は今と
     const rep = JSON.stringify({ v: 1, op: "report", input: { turn: "abcd1234", use: [], skip: [], unread: "rest" } });
     expectError(await run({ ...base, stdin: rep }), "UNSUPPORTED", 2);
     assert.equal(s.reqs.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test("oneshot-cli-ignores-offline: 通信失敗の記録がある一時 HOME でも、単発の find・read・save は通信し、記録のファイルは変わらない", async () => {
+  const s = await stub((r, res) => {
+    if (r.method === "POST" && r.url === "/store") return sendJson(res, { id: "mem_1", created: true, revision: 1, warnings: [] });
+    if (r.method === "GET" && r.url === "/memory/m1") {
+      return sendJson(res, {
+        id: "m1", scope: "project", scope_id: "demo", type: "knowledge", content: "本文", headline: "見出し",
+        revision: 1, review_flag: null, deprecated: false, provisional: false,
+      });
+    }
+    return findOneStub(r, res);
+  });
+  try {
+    const ws = workspace();
+    // Hook と同じ置き場・名前の記録（鍵なしの指紋は "none"）。30 秒の間は Hook なら通信を省く
+    const off = cacheFiles(statePaths(ws.globalDir), { baseUrl: s.url, keyFingerprint: "none", projectId: "demo" }).offline;
+    mkdirSync(dirname(off), { recursive: true });
+    const rec = JSON.stringify({ v: 1, at: Date.now() });
+    writeFileSync(off, rec);
+    const base = { ...ws, url: s.url, cwd: ws.proj };
+    assert.equal(parseOut(await run({ ...base, stdin: JSON.stringify(FIND_ONE) })).ok, true);
+    assert.equal(parseOut(await run({ ...base, stdin: JSON.stringify({ v: 1, op: "read", input: { id: "m1" } }) })).ok, true);
+    assert.equal(parseOut(await run({ ...base, stdin: JSON.stringify(SAVE_NEW) })).ok, true);
+    assert.deepEqual(s.reqs.map((x) => `${x.method} ${x.url}`), ["POST /context/demo/find", "GET /memory/m1", "POST /store"]);
+    assert.equal(readFileSync(off, "utf8"), rec, "記録のファイルは変わらない");
   } finally {
     await s.close();
   }

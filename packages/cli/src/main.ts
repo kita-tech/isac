@@ -1,9 +1,8 @@
 // isac memory --json の入口。標準入力の要求 1 件を execute に渡し、応答 1 件と改行を標準出力に書く。
 // 標準エラーには `isac memory <op|-> <ok|CODE> <ms>ms` の 1 行だけ（鍵・本文・検索語を出さない）。
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Readable } from "node:stream";
 import { createClient } from "../../client/src/client";
 import { IsacError, exitCodeOf } from "../../client/src/errors";
 import { validateRequest } from "../../runtime/src/validate";
@@ -13,6 +12,7 @@ import { execute, type RuntimeContext } from "../../runtime/src/execute";
 import { LIMITS } from "../../runtime/src/limits";
 import type { V1Response } from "../../runtime/src/types";
 import { computeBuildHash } from "./buildhash";
+import { fsReader, readStdin, type CliIo, type CliResult } from "./io";
 
 declare const __ISAC_BUILD_HASH__: string | undefined;
 
@@ -20,16 +20,7 @@ type Agent = RuntimeContext["agent"];
 const AGENTS: readonly Agent[] = ["cli", "claude-code", "codex"];
 const OPS = ["find", "read", "save", "report"];
 
-export type CliIo = {
-  stdin: Readable;
-  env: Record<string, string | undefined>;
-  cwd: string;
-  /** ISAC のソースのディレクトリ。省略時は dist/cli.mjs の実パスの 2 つ上。 */
-  isacDir?: string;
-  /** 生成物に埋めたハッシュ。省略時は __ISAC_BUILD_HASH__。 */
-  buildHash?: string | null;
-};
-export type CliResult = { stdout: string; stderr: string; exitCode: number };
+export type { CliIo, CliResult } from "./io";
 
 const invalid = (msg: string) => new IsacError("INVALID_INPUT", msg);
 
@@ -59,62 +50,10 @@ function parseArgs(argv: string[]): Agent {
   return (agent ?? "cli") as Agent;
 }
 
-/** 標準入力を上限 + 1 バイトまで読む。超えたら読むのをやめて INVALID_INPUT。 */
-async function readStdin(stdin: Readable): Promise<string> {
-  const limit = LIMITS.stdinBytes;
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of stdin) {
-    const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
-    chunks.push(b);
-    total += b.length;
-    if (total > limit) {
-      stdin.destroy();
-      throw invalid("入力が大きすぎます（1 MiB まで）");
-    }
-  }
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
-  } catch {
-    throw invalid("入力が UTF-8 ではありません");
-  }
-  if (text.startsWith("\uFEFF")) text = text.slice(1);
-  if (text.trim() === "") throw invalid("入力が空です");
-  return text;
-}
-
 function realIsacDir(): string {
   const self = realpathSync(fileURLToPath(import.meta.url));
   return resolve(dirname(self), "..", "..");
 }
-
-const fsReader = {
-  exists(p: string): boolean {
-    try {
-      lstatSync(p);
-      return true;
-    } catch (e) {
-      const c = (e as { code?: unknown }).code;
-      // 無いと確かめられたときだけ false。権限などで確かめられないときは「ある」として止める
-      return !(c === "ENOENT" || c === "ENOTDIR");
-    }
-  },
-  isFile(p: string): boolean {
-    try {
-      return statSync(p).isFile();
-    } catch {
-      return false;
-    }
-  },
-  readFile(p: string): string | null {
-    try {
-      return readFileSync(p, "utf8");
-    } catch {
-      return null;
-    }
-  },
-};
 
 /** 引数と標準入力から応答を作る。例外は投げない。 */
 export async function runCli(argv: string[], io: CliIo): Promise<CliResult> {
