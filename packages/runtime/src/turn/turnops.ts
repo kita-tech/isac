@@ -43,6 +43,8 @@ class FindFailed extends Error {
 }
 
 const conflict = (msg: string) => new IsacError("CONFLICT", msg);
+/** 同じ 8 桁で別の発行になった印の文（verification-p03.md 食い違い 4）。確定済みの「この印は確定済みです」とは分ける。 */
+export const REISSUED_MESSAGE = "操作開始時と異なる印です";
 const deniedBinding = () => new IsacError("DENIED", "このセッションの照合値が合いません");
 
 /** セッションの鍵だけを取って fn を実行する（経路・本人の鍵は使わない）。 */
@@ -53,11 +55,14 @@ function underLock<T>(ctx: TurnContext, budget: LockBudget, op: string, stage: L
 
 const LOCAL_KEYS = ["url", "keyFingerprint", "originHash", "agent", "projectId"] as const;
 
-/** 鍵の中で、セッションの状態を読み、照合値と照らす。無ければ印が未発行、壊れていれば INTERNAL。 */
+/**
+ * 鍵の中で、セッションの状態を読み、照合値と照らす。壊れていれば INTERNAL。
+ * 無ければ参照からセッションを解決できないので CONFIG（食い違い 5。照合済みのセッションの中の印の誤りだけが CONFLICT）。
+ */
 function loadVerified(ctx: TurnContext): SessionState {
   const r = readSession(ctx.paths, ctx.sessionRef);
   if (r.kind === "quarantined") throw new IsacError("INTERNAL", "印の状態を読めませんでした");
-  if (r.kind === "absent") throw conflict("この印は発行されていません");
+  if (r.kind === "absent") throw new IsacError("CONFIG", "参照のセッションが見つかりません");
   const s = r.value;
   const local = ctx.binding();
   if (s.sessionRef !== ctx.sessionRef || s.httpSessionId !== ctx.httpSessionId) throw deniedBinding();
@@ -85,10 +90,10 @@ const issuanceOf = (t: TurnRecord): Issued => ({ createdAt: t.createdAt, utteran
 
 /**
  * 通信の後の取り直しで、通信の前に控えた発行と同じ印で、期限切れでないかを確かめる（最新の印かどうかは問わない）。
- * 別の発行（同じ 8 桁で作り直された）は「確定済み」、期限切れは開始時と同じ「期限切れ」の CONFLICT。
+ * 別の発行（同じ 8 桁で作り直された）は REISSUED_MESSAGE、期限切れは開始時と同じ「期限切れ」の CONFLICT。
  */
 function checkIssuance(t: TurnRecord, issued: Issued, now: number): void {
-  if (t.createdAt !== issued.createdAt || t.utterance !== issued.utterance) throw conflict("この印は確定済みです");
+  if (t.createdAt !== issued.createdAt || t.utterance !== issued.utterance) throw conflict(REISSUED_MESSAGE);
   if (turnExpired(t, now)) throw conflict("この印は期限切れです");
 }
 

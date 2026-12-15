@@ -184,11 +184,13 @@ export function idsOf(sessionId: string): SessionIds {
 export type CtxOpts = {
   caps?: Partial<Capabilities>; now?: () => number; skipUsage?: boolean; maxWaitMs?: number; diag?: LockDiag; issueWrite?: IssueFaults;
 };
+/** 試験の起点の実体パス（合成した値）。 */
+const ORIGIN = "/synthetic/origin";
 /** handle の文脈を作る。呼び出しの期限は今から 60 秒、鍵の時計は実時間。 */
 export function handleContext(paths: StatePaths, ids: SessionIds, o: CtxOpts = {}): HandleContext {
   return {
     paths, capabilities: { ...ALL_CAPS, ...o.caps }, mode: "index", routeIndex: ids.route,
-    session: { ref: ids.ref, principalKey: ids.pk, httpSessionId: ids.sessionId, projectId: "demo" },
+    session: { ref: ids.ref, principalKey: ids.pk, httpSessionId: ids.sessionId, projectId: "demo" }, origin: ORIGIN,
     skipUsage: o.skipUsage ?? false, now: o.now ?? (() => T0), deadline: Date.now() + 60_000,
     lock: { now: Date.now, sleep, pollMs: 2 }, maxWaitMs: o.maxWaitMs ?? 2000, diag: o.diag ?? (() => {}),
     ...(o.issueWrite ? { issueWrite: o.issueWrite } : {}),
@@ -428,12 +430,13 @@ export class World {
     if (sc !== "absent") {
       ports.showStatus = async () => {
         this.obs.statusCalls++;
-        if (sc === "source-missing") return { ok: false, authFailed: false };
+        if (sc === "source-missing") return { ok: false, authFailed: false, outcome: "source-missing" };
         if (typeof sc === "number") {
-          if (sc === 401 || sc === 403) { this.identityValid = false; return { ok: false, authFailed: true }; }
-          return { ok: sc >= 200 && sc < 300, authFailed: false };
+          if (sc === 401 || sc === 403) { this.identityValid = false; return { ok: false, authFailed: true, outcome: "auth" }; }
+          const ok = sc >= 200 && sc < 300;
+          return { ok, authFailed: false, outcome: ok ? "ok" : "failed" };
         }
-        return { ok: true, authFailed: false };
+        return { ok: true, authFailed: false, outcome: "ok" };
       };
     }
     this.ports = ports;

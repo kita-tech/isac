@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   GUIDANCE_TEXT, handle, handleDetailed, pruneReservations, type ContextResult, type HandleContext, type HandlePorts,
+  type StatusOutcome,
 } from "../runtime/src/turn/handle";
 import type { Capabilities, Effect, EnqueuedTurn, EventBody, EventV1, SessionBinding, SessionState } from "../runtime/src/turn/model";
 import { principalKey, routeIndex, sessionRef } from "../runtime/src/turn/ids";
@@ -49,12 +50,14 @@ type PortsOpts = {
   binding?: () => SessionBinding | "unknown" | "denied";
   context?: (mode: "index" | "summary", q: string) => Promise<ContextResult> | ContextResult;
   compatGet?: ((q: string) => Promise<ContextResult> | ContextResult) | null;
-  showStatus?: (() => Promise<{ ok: boolean; authFailed: boolean }> | { ok: boolean; authFailed: boolean }) | null;
+  showStatus?: (() => Promise<StatusResult> | StatusResult) | null;
   mask?: (t: string) => Promise<string> | string;
   random?: string[] | (() => string);
 };
 
 type Sent = Omit<Effect, "enqueue"> & { enqueue: EnqueuedTurn[] };
+type StatusResult = { ok: boolean; authFailed: boolean; outcome: StatusOutcome };
+const ORIGIN = "/synthetic/origin-a";
 
 type Env = {
   dir: string; paths: StatePaths; calls: Calls; held: { n: number; sessions: number; maxSessions: number }; trace: string[];
@@ -96,11 +99,11 @@ function mkEnv(o: { dir?: string; sessionId?: string; ports?: PortsOpts; caps?: 
     ports.compatGet = async (q) => { free("compatGet"); calls.compat++; return p.compatGet ? p.compatGet(q) : OK; };
   }
   if (p.showStatus !== null) {
-    ports.showStatus = async () => { free("showStatus"); calls.status++; return p.showStatus ? p.showStatus() : { ok: true, authFailed: false }; };
+    ports.showStatus = async () => { free("showStatus"); calls.status++; return p.showStatus ? p.showStatus() : { ok: true, authFailed: false, outcome: "ok" }; };
   }
   const ctx: HandleContext = {
     paths, capabilities: { ...ALL_CAPS, ...o.caps }, mode: o.mode ?? "index", routeIndex: routeIndex("claude-code", sessionId),
-    session: { ref, principalKey: pk, httpSessionId: sessionId, projectId: "demo" },
+    session: { ref, principalKey: pk, httpSessionId: sessionId, projectId: "demo" }, origin: ORIGIN,
     skipUsage: false, now: () => T0, deadline: Date.now() + 60_000,
     lock: {
       now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2,
@@ -395,7 +398,7 @@ test("status-index: 前の印を外してから状態表示を 1 回だけ呼び
 });
 
 test("status-index-no-source: 状態表示が失敗しても index は /context を送らない", async () => {
-  const env = mkEnv({ ports: { showStatus: () => ({ ok: false, authFailed: false }) } });
+  const env = mkEnv({ ports: { showStatus: () => ({ ok: false, authFailed: false, outcome: "source-missing" }) } });
   assert.deepEqual(await env.send(human("isac status", true)), { enqueue: [] });
   assert.deepEqual([env.calls.status, env.calls.context], [1, 0]);
 });
@@ -411,7 +414,7 @@ test("status-summary: 状態表示の後も summary の注入を続ける。show
 
 test("status-unauthorized・全体の期限切れ: 両方式とも以後の通信を見送る", async () => {
   for (const mode of ["index", "summary"] as const) {
-    const env = mkEnv({ mode, ports: { showStatus: () => ({ ok: false, authFailed: true }) } });
+    const env = mkEnv({ mode, ports: { showStatus: () => ({ ok: false, authFailed: true, outcome: "auth" }) } });
     assert.deepEqual(await env.send(human("isac status", true)), { enqueue: [] }, mode);
     assert.deepEqual([env.calls.status, env.calls.context, env.calls.binding], [1, 0, 0], mode);
   }
@@ -1333,4 +1336,72 @@ test("summary-route-unreadable: 返す前の確認で経路のファイルを読
   } finally { chmodSync(file(), 0o600); }
   assert.deepEqual(e, { enqueue: [] });
   assert.deepEqual(env.state()?.injected ?? [], []);
+});
+
+// ---- Phase 3C Task 1 ----
+
+/** 状態のファイル（セッション・経路）の今の内容。無ければ空。 */
+function rawState(env: Env): string {
+  const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
+  return read(join(env.paths.sessions, `${env.ref}.json`)) + "|" + read(join(env.paths.routes, `${env.ctx.routeIndex}.json`));
+}
+
+test("event-ctx-mismatch: sessionId か projectId が ctx と違う人の発言・startup・Stop は、状態を変えず ports を呼ばず鍵も取らない", async () => {
+  const bodies: [string, EventBody][] = [["human", human()], ["startup", started("startup")], ["clear", started("clear")], ["stop", stop]];
+  const wrongs: [string, Partial<EventV1>][] = [["sessionId", { sessionId: "s9" }], ["projectId", { projectId: "other" }]];
+  for (const [bn, body] of bodies) {
+    for (const [wn, wrong] of wrongs) {
+      const label = `${bn}/${wn}`;
+      // 状態がある（発行済み）
+      const env = mkEnv();
+      await issued(env);
+      const before = rawState(env);
+      const calls = { ...env.calls };
+      const trace = env.trace.length;
+      const r = await handleDetailed(env.ctx, env.ports, { ...ev(env.sessionId, body), ...wrong });
+      assert.deepEqual(r, { effect: { enqueue: [] }, queued: [] }, label);
+      assert.equal(rawState(env), before, `${label}: 状態を変えない`);
+      assert.deepEqual(env.calls, calls, `${label}: ports を呼ばない`);
+      assert.equal(env.trace.length, trace, `${label}: 鍵を取らない`);
+      // 状態が無い：鍵のファイルも状態のディレクトリも作らない
+      const fresh = mkEnv();
+      await handleDetailed(fresh.ctx, fresh.ports, { ...ev(fresh.sessionId, body), ...wrong });
+      assert.equal(existsSync(fresh.paths.root), false, `${label}: 何も作らない`);
+      assert.deepEqual(fresh.calls, { binding: 0, context: 0, compat: 0, status: 0, mask: 0, random: 0 }, label);
+    }
+  }
+  // 合っていれば今までどおり処理する（照らす値が ctx 側であること）
+  const env = mkEnv();
+  assert.equal((await env.send(human())).guidance?.mode, "index");
+});
+
+test("new-session-origin: 新しいセッションの状態に ctx.origin が入る（index の発行・summary の記録のどちらでも）", async () => {
+  const env = mkEnv();
+  await issued(env);
+  assert.equal(env.state()!.origin, ORIGIN);
+  const env2 = mkEnv({ mode: "summary", ctx: { origin: "/synthetic/origin-b" } });
+  assert.equal((await env2.send(human())).guidance?.mode, "summary");
+  assert.equal(env2.state()!.origin, "/synthetic/origin-b");
+});
+
+test("status-outcome-stops-comm: summary で状態表示が timed-out・unreaped・auth なら /context 0 回・案内なし。source-missing・failed は /context 1 回・注入あり", async () => {
+  const stops: StatusOutcome[] = ["timed-out", "unreaped", "auth"];
+  for (const outcome of stops) {
+    const env = mkEnv({ mode: "summary", ports: { showStatus: () => ({ ok: false, authFailed: outcome === "auth", outcome }) } });
+    assert.deepEqual(await env.send(human("isac status", true)), { enqueue: [] }, outcome);
+    assert.deepEqual([env.calls.status, env.calls.binding, env.calls.mask, env.calls.context, env.calls.compat], [1, 0, 0, 0, 0], outcome);
+  }
+  for (const outcome of ["source-missing", "failed"] as const) {
+    const env = mkEnv({ mode: "summary", ports: { showStatus: () => ({ ok: false, authFailed: false, outcome }) } });
+    assert.deepEqual(await env.send(human("isac status", true)), { guidance: { mode: "summary", memories: [M1], todos: [T1] }, enqueue: [] }, outcome);
+    assert.deepEqual([env.calls.status, env.calls.context], [1, 1], outcome);
+  }
+  // ok も続ける。index はどの結果でもそこで終える（3B どおり）
+  const ok = mkEnv({ mode: "summary" });
+  assert.equal((await ok.send(human("isac status", true))).guidance?.mode, "summary");
+  for (const outcome of ["ok", "source-missing", "failed", "timed-out"] as const) {
+    const env = mkEnv({ ports: { showStatus: () => ({ ok: outcome === "ok", authFailed: false, outcome }) } });
+    assert.deepEqual(await env.send(human("isac status", true)), { enqueue: [] }, `index/${outcome}`);
+    assert.equal(env.calls.context, 0, `index/${outcome}`);
+  }
 });

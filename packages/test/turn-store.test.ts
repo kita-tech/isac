@@ -40,7 +40,7 @@ import { withWriteFaults } from "./fixtures/write-faults";
 import { IsacError } from "../client/src/errors";
 import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "../runtime/src/turn/model";
 import {
-  StoreCrash, lockFile, readPrincipal, readRoute, readSession, writePrincipal, writeRoute, writeSession,
+  StoreCrash, lockFile, peekSession, readPrincipal, readRoute, readSession, writePrincipal, writeRoute, writeSession,
 } from "../runtime/src/turn/store";
 
 const REF = "a".repeat(64);
@@ -296,6 +296,8 @@ test("lock-file-path: lockFile のパスと、store.ts 以外に鍵のパスの�
   assert.equal(lockFile(p, "session", REF), `/g/state/runtime/v1/locks/${REF}.sqlite`);
   assert.equal(lockFile(p, "route", "r1"), "/g/state/runtime/v1/locks/route-r1.sqlite");
   assert.equal(lockFile(p, "principal", "k1"), "/g/state/runtime/v1/locks/principal-k1.sqlite");
+  assert.equal(lockFile(p, "cache", "c1"), "/g/state/runtime/v1/locks/cache-c1.sqlite");
+  assert.throws(() => lockFile(p, "cache", "../x"), (e) => e instanceof IsacError);
   assert.throws(() => lockFile(p, "session", "../x"), (e) => e instanceof IsacError);
   const dir = fileURLToPath(new URL("../runtime/src/turn/", import.meta.url));
   assert.ok(readdirSync(dir).includes("lock.ts"), "排他（lock.ts）も検査の対象に入る");
@@ -304,4 +306,65 @@ test("lock-file-path: lockFile のパスと、store.ts 以外に鍵のパスの�
     const src = readFileSync(join(dir, f), "utf8");
     assert.ok(!/["'`][^"'`\n]*(locks\/|\.sqlite)/.test(src), `${f} に鍵のパスの文字列がある`);
   }
+});
+
+test("store-optional-fields: セッションの origin、印の combo・team は文字列・null（combo・team）・無しなら読め、数値なら隔離する", () => {
+  const sessionCases: [string, Record<string, unknown>, boolean][] = [
+    ["origin-absent", {}, true],
+    ["origin-string", { origin: "/synthetic/origin" }, true],
+    ["origin-number", { origin: 1 }, false],
+    ["origin-null", { origin: null }, false],
+  ];
+  const turnCases: [string, Record<string, unknown>, boolean][] = [
+    ["absent", {}, true],
+    ["combo-string", { combo: "combo-1" }, true],
+    ["combo-null", { combo: null }, true],
+    ["combo-number", { combo: 1 }, false],
+    ["team-string", { team: "t1" }, true],
+    ["team-null", { team: null }, true],
+    ["team-number", { team: 1 }, false],
+    ["both", { combo: "combo-1", team: null }, true],
+  ];
+  const all: [string, SessionState, boolean][] = [
+    ...sessionCases.map(([n, extra, ok]): [string, SessionState, boolean] => [`session/${n}`, { ...session(), ...extra } as SessionState, ok]),
+    ...turnCases.map(([n, extra, ok]): [string, SessionState, boolean] => [`turn/${n}`, session({ turns: { "0123abcd": { ...turn, ...extra } as TurnRecord } }), ok]),
+  ];
+  for (const [name, v, ok] of all) {
+    const p = statePaths(tmp());
+    mkdirSync(p.sessions, { recursive: true });
+    writeFileSync(join(p.sessions, `${REF}.json`), JSON.stringify(v));
+    const r = readSession(p, REF);
+    assert.equal(r.kind, ok ? "ok" : "quarantined", name);
+    if (ok) assert.deepEqual(r.kind === "ok" ? r.value : null, v, `${name}: 値をそのまま読む`);
+  }
+  // 書いて読み直しても項目が残る
+  const p = statePaths(tmp());
+  const s = session({ origin: "/synthetic/origin", turns: { "0123abcd": { ...turn, combo: "combo-1", team: null } } });
+  writeSession(p, REF, s);
+  assert.deepEqual(readSession(p, REF), { kind: "ok", value: s });
+});
+
+test("peek-session-no-side-effect: peekSession は壊れたファイルを corrupt と返し、動かさず隔離のファイルも作らない", () => {
+  const cases: [string, string][] = [
+    ["truncated", JSON.stringify(session()).slice(0, 40)],
+    ["v2", JSON.stringify({ ...session(), v: 2 })],
+    ["bad-origin", JSON.stringify({ ...session(), origin: 5 })],
+  ];
+  for (const [name, text] of cases) {
+    const p = statePaths(tmp());
+    mkdirSync(p.sessions, { recursive: true });
+    const file = join(p.sessions, `${REF}.json`);
+    writeFileSync(file, text);
+    assert.deepEqual(peekSession(p, REF), { kind: "corrupt" }, name);
+    assert.equal(readFileSync(file, "utf8"), text, `${name}: 元の場所のまま`);
+    assert.equal(existsSync(p.quarantine), false, `${name}: 隔離のファイルを作らない`);
+    // 2 回目も同じ（読むだけ）
+    assert.deepEqual(peekSession(p, REF), { kind: "corrupt" }, name);
+  }
+  const p = statePaths(tmp());
+  assert.deepEqual(peekSession(p, REF), { kind: "absent" });
+  assert.equal(existsSync(p.root), false, "無いときもディレクトリを作らない");
+  writeSession(p, REF, session({ origin: "/synthetic/origin" }));
+  assert.deepEqual(peekSession(p, REF), { kind: "ok", value: session({ origin: "/synthetic/origin" }) });
+  assert.throws(() => peekSession(p, "../x"), (e) => e instanceof IsacError);
 });

@@ -20,7 +20,7 @@ import { lockFile, readSession, statePaths, writeSession, type StatePaths } from
 import {
   applyFind, applyReport, commitShown as commitShownState, issueTurn, onStop, startSession, sweep, EXPIRE_MS,
 } from "../runtime/src/turn/transition";
-import { commitShown, executeTurn, type TurnContext, type TurnResult } from "../runtime/src/turn/turnops";
+import { REISSUED_MESSAGE, commitShown, executeTurn, type TurnContext, type TurnResult } from "../runtime/src/turn/turnops";
 import { validateTurnRequest } from "../runtime/src/turn/validate-turn";
 import { checkResponse, operationCases, turnOperationCases } from "./schema-check";
 import { withWriteFaults } from "./fixtures/write-faults";
@@ -666,8 +666,9 @@ test("report: 未知の ID・未分類・検索前は状態を変えず断る", 
   assert.equal(errOf(await executeTurn(env2.ctx, REPORT([]))).code, "CONFLICT");
   // 未発行の印・状態が無いセッション
   assert.equal(errOf(await executeTurn(env2.ctx, { ...NONE, input: { turn: "00000000" } })).code, "CONFLICT");
+  // 参照のセッションが無いのは解決の誤り（食い違い 5。turnops-session-absent-config）
   const env3 = mkEnv({ state: null });
-  assert.equal(errOf(await executeTurn(env3.ctx, NONE)).code, "CONFLICT");
+  assert.equal(errOf(await executeTurn(env3.ctx, NONE)).code, "CONFIG");
 });
 
 test("report-after-empty-find: 空の find の後、過去に提示した ID の報告を受ける。未知の ID は断り、none だけの印は検索前で CONFLICT", async () => {
@@ -802,11 +803,11 @@ function reissueTurn(env: Env, utterance: string, at: number): void {
 }
 
 test("read-reissued・read-crossing-expiry: read の通信中に印が同じ 8 桁で作り直される・期限切れになると、本文を返さず CONFLICT", async () => {
-  // 別の発行は「確定済み」、期限切れは開始時と同じ「期限切れ」
+  // 別の発行は「操作開始時と異なる印」（食い違い 4）、期限切れは開始時と同じ「期限切れ」
   const changes: [string, (env: Env) => void, string][] = [
-    ["別の発言・別の発行時刻", (env) => reissueTurn(env, "u2", T0 + 5), "この印は確定済みです"],
-    ["発行時刻だけ違う", (env) => reissueTurn(env, "u1", T0 + 5), "この印は確定済みです"],
-    ["発言だけ違う", (env) => reissueTurn(env, "u2", T0), "この印は確定済みです"],
+    ["別の発言・別の発行時刻", (env) => reissueTurn(env, "u2", T0 + 5), "操作開始時と異なる印です"],
+    ["発行時刻だけ違う", (env) => reissueTurn(env, "u1", T0 + 5), "操作開始時と異なる印です"],
+    ["発言だけ違う", (env) => reissueTurn(env, "u2", T0), "操作開始時と異なる印です"],
     ["期限をまたぐ", (env) => { const last = Date.parse(env.state()!.turns[TURN].updatedAt); env.ctx.now = () => last + EXPIRE_MS; }, "この印は期限切れです"],
     ["期限をまたいで巡回・同じ 8 桁で再発行", (env) => {
       const s = env.state()!;
@@ -815,7 +816,7 @@ test("read-reissued・read-crossing-expiry: read の通信中に印が同じ 8 �
       assert.equal(swept.expired, 1);
       env.put(issueTurn(swept.state, TURN, "u2", false, at));
       env.ctx.now = () => at;
-    }, "この印は確定済みです"],
+    }, "操作開始時と異なる印です"],
   ];
   for (const [label, change, message] of changes) {
     let env!: Env;
@@ -825,6 +826,7 @@ test("read-reissued・read-crossing-expiry: read の通信中に印が同じ 8 �
     const e = errOf(r);
     assert.deepEqual([e.code, "reason" in e, "report_required" in e, r.exit], ["CONFLICT", false, false, 5], label);
     assert.equal(e.message, message, label);
+    assert.ok(!("data" in r.response), `${label}: data を返さない`);
     assert.ok(!JSON.stringify(r.response).includes("接続先"), `${label}: 本文を返さない`);
     assert.equal(env.raw(), after, `${label}: 状態を変えない`);
     assert.equal(env.calls.length, 1, label);
@@ -855,4 +857,44 @@ test("read-not-latest: read の通信中に後の発言が来て最新の印で�
   const r2 = await executeTurn(env2.ctx, READ);
   assert.equal(errOf(r2).code, "CONFLICT");
   assert.ok(!JSON.stringify(r2.response).includes("接続先"));
+});
+
+test("reissued-message-constant: 作り直された印の文は定数で、確定済みの文とは別", () => {
+  assert.equal(REISSUED_MESSAGE, "操作開始時と異なる印です");
+});
+
+test("turnops-session-absent-config: 参照のセッションが無ければ find・read・report・none のどれも CONFIG（終了 2）・HTTP 0 回。印の無い・期限切れ・確定済みは CONFLICT のまま", async () => {
+  const ops: [string, unknown][] = [["find", FIND()], ["read", READ], ["report", REPORT()], ["none", NONE]];
+  for (const [name, req] of ops) {
+    const env = mkEnv({ state: null, handler: findOne });
+    const r = await executeTurn(env.ctx, req);
+    const e = errOf(r);
+    assert.deepEqual([e.code, r.exit, "reason" in e, "report_required" in e], ["CONFIG", 2, false, false], name);
+    assert.equal(env.calls.length, 0, `${name}: HTTP 0 回`);
+    assert.equal(env.raw(), "", `${name}: セッションを作らない`);
+  }
+  // セッションはある（照合済み）：印が無い・期限切れ・確定済みは CONFLICT（終了 5）
+  const expiredEnv = () => {
+    const env = mkEnv({ state: stateOf("open"), handler: findOne });
+    env.ctx.now = () => T0 + EXPIRE_MS;
+    return env;
+  };
+  const conflicts: [string, () => Env, unknown, string][] = [
+    ["no-turn", () => mkEnv({ state: stateOf("open"), handler: findOne }), FIND({ turn: "00000000" }), "この印は発行されていません"],
+    ["expired", expiredEnv, FIND(), "この印は期限切れです"],
+    ["closed", () => mkEnv({ state: stateOf("closed"), handler: findOne }), FIND(), "この印は確定済みです"],
+    ["closed-none", () => mkEnv({ state: stateOf("closed") }), NONE, "この印は確定済みです"],
+  ];
+  for (const [name, make, req, message] of conflicts) {
+    const env = make();
+    const r = await executeTurn(env.ctx, req);
+    assert.deepEqual([errOf(r).code, errOf(r).message, r.exit], ["CONFLICT", message, 5], name);
+    assert.equal(env.calls.length, 0, `${name}: HTTP 0 回`);
+  }
+  // 通信の間にセッションが消えた（取り直しの loadVerified）も CONFIG
+  let env!: Env;
+  env = mkEnv({ handler: () => { rmSync(join(env.paths.sessions, `${SREF}.json`)); return json({ scene: [M1], extra: [] }); } });
+  const r = await executeTurn(env.ctx, FIND());
+  assert.deepEqual([errOf(r).code, r.exit, r.shown], ["CONFIG", 2, undefined]);
+  assert.equal(env.calls.length, 1);
 });

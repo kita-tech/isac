@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { IsacError } from "../../../client/src/errors";
-import { lockFile, statePaths, writeFully } from "./store";
+import { lockFile, statePaths, writeFully, type StatePaths } from "./store";
 
 export type LockStage = "before-request" | "reacquire" | "stop" | "sweep" | "issue" | "write";
 type LockName = "route" | "principal" | "session";
@@ -55,8 +55,11 @@ export type LockSet = { route?: string; principal?: string; session?: string };
 const ORDER: readonly LockName[] = ["route", "principal", "session"];
 const SQLITE_BUSY = 5;
 
-/** 今の非同期の流れで withLocks の鍵を持っているか（入れ子の withLocks の検査用）。 */
-const holding = new AsyncLocalStorage<true>();
+/**
+ * 今の非同期の流れで持っている鍵（withLocks の組か、withCacheLock のキャッシュの鍵）。入れ子の検査用。
+ * 鍵を持っている間に別の鍵（withLocks・withCacheLock のどちらでも）を取ろうとしたら断る。
+ */
+const holding = new AsyncLocalStorage<"locks" | "cache">();
 
 let sqliteMod: Promise<typeof import("node:sqlite")> | undefined;
 function loadSqlite(): Promise<typeof import("node:sqlite")> {
@@ -170,9 +173,66 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
       emit(o, "LOCK_ERROR");
       throw new IsacError("INTERNAL", "鍵を取れませんでした");
     }
-    return names.length > 0 ? await holding.run(true, fn) : await fn();
+    return names.length > 0 ? await holding.run("locks", fn) : await fn();
   } finally {
     releaseAll();
+  }
+}
+
+/** キャッシュの鍵の待ちの上限（Phase 3C 決めること 4）。 */
+export const CACHE_LOCK_MAX_WAIT_MS = 50;
+
+export type CacheLockOptions = {
+  /** 呼び出しの絶対の期限（now と同じ時計） */
+  deadline: number;
+  /** 待ちの上限。既定 50 ms。50 ms より長い値は 50 ms にする */
+  maxWaitMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  pollMs?: number; // 既定 10
+};
+
+/**
+ * 本人のキャッシュ専用の鍵（lockFile の "cache"）を単独で取り、fn を実行して放す（Phase 3C 決めること 4）。
+ * 待ちは min(50 ms, 期限までの残り)。待ちきれなければ LockTimeout（fn は走らない）。
+ * withLocks の鍵を持っている間に呼ぶと INTERNAL、fn の中で withLocks・withCacheLock を呼んでも INTERNAL（同じ非同期の流れで数える）。
+ */
+export async function withCacheLock<T>(paths: StatePaths, key: string, o: CacheLockOptions, fn: () => Promise<T> | T): Promise<T> {
+  if (holding.getStore()) {
+    throw new IsacError("INTERNAL", "鍵の取り方が不正です（鍵を持ったまま別の鍵を取ろうとした）");
+  }
+  const file = lockFile(paths, "cache", key);
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const pollMs = o.pollMs ?? 10;
+  const budget = newLockBudget({ deadline: o.deadline, maxWaitMs: Math.min(o.maxWaitMs ?? CACHE_LOCK_MAX_WAIT_MS, CACHE_LOCK_MAX_WAIT_MS) });
+  let db: DatabaseSync | undefined;
+  try {
+    try {
+      const sqlite = await loadSqlite();
+      let waited = false;
+      for (;;) {
+        const a = tryAcquire(sqlite, file);
+        if (a.kind === "ok") {
+          db = a.db;
+          if (waited && now() >= budget.deadline) throw new LockTimeout();
+          break;
+        }
+        const wait = remainingWait(budget, now());
+        if (wait <= 0) throw new LockTimeout();
+        const ms = Math.min(pollMs, wait);
+        const before = now();
+        await sleep(ms);
+        waited = true;
+        budget.spentMs += Math.max(ms, now() - before);
+      }
+    } catch (e) {
+      if (e instanceof LockTimeout) throw e;
+      throw new IsacError("INTERNAL", "鍵を取れませんでした");
+    }
+    return await holding.run("cache", fn);
+  } finally {
+    if (db) release(db);
   }
 }
 

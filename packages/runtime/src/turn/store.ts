@@ -40,8 +40,11 @@ export function statePaths(globalDir: string): StatePaths {
   };
 }
 
-/** 鍵のファイルのパス。鍵のパスはここだけで作る（別のパスだと別々の鍵が取れてしまう）。 */
-export function lockFile(p: StatePaths, kind: "route" | "principal" | "session", id: string): string {
+/**
+ * 鍵のファイルのパス。鍵のパスはここだけで作る（別のパスだと別々の鍵が取れてしまう）。
+ * "cache" は本人のキャッシュ専用の鍵（lock.ts の withCacheLock だけが取る。withLocks の種類には入れない）。
+ */
+export function lockFile(p: StatePaths, kind: "route" | "principal" | "session" | "cache", id: string): string {
   checkId(id);
   return join(p.locks, kind === "session" ? `${id}.sqlite` : `${kind}-${id}.sqlite`);
 }
@@ -188,6 +191,7 @@ function isTurn(v: unknown): v is TurnRecord {
     && isNum(v.displayGen) && isStrArr(v.scenes) && isStrArr(v.candidates) && matchedOk && isStrArr(v.overflow)
     && ["searched", "emptyReport", "blocked", "skipUsage"].every((k) => typeof v[k] === "boolean")
     && repOk && strOrNull(v.finalizedAt)
+    && (v.combo === undefined || strOrNull(v.combo)) && (v.team === undefined || strOrNull(v.team))
     && ["open", "reported", "forced", "missing", "interrupted", "exempt"].includes(v.status as string)
     && ["none", "queued", "skip"].includes(v.send as string);
 }
@@ -199,6 +203,7 @@ export function checkSession(v: unknown): "ok" | "corrupt" | "unknown-format" {
   const ok = isStr(o.sessionRef) && isBinding(o.binding) && isStr(o.httpSessionId) && strOrNull(o.latest)
     && isNum(o.displayGen) && isStrArr(o.seen) && isStrArr(o.injected) && isStr(o.updatedAt)
     && (o.resetApplied === undefined || isStr(o.resetApplied))
+    && (o.origin === undefined || isStr(o.origin))
     && isObj(o.turns) && Object.values(o.turns).every(isTurn);
   return ok ? "ok" : "corrupt";
 }
@@ -223,6 +228,25 @@ export function checkPrincipal(v: unknown): "ok" | "corrupt" | "unknown-format" 
 /** セッション状態を読む。壊れていれば隔離して quarantined を返す。 */
 export function readSession(p: StatePaths, ref: string): ReadResult<SessionState> {
   return readJson<SessionState>(p, p.sessions, "session", ref, checkSession);
+}
+/**
+ * セッション状態を読むだけ（排他の外で使う。ファイルを動かさず、隔離もディレクトリの作成もしない）。
+ * 壊れている・形式が違う（未知の版を含む）は corrupt。読めない（ENOENT 以外）は IsacError("INTERNAL")。
+ */
+export function peekSession(p: StatePaths, ref: string): { kind: "ok"; value: SessionState } | { kind: "absent" } | { kind: "corrupt" } {
+  checkId(ref);
+  let text: string;
+  try {
+    text = readFileSync(join(p.sessions, `${ref}.json`), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { kind: "absent" };
+    throw internal("読み込み", e);
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (checkSession(parsed) === "ok") return { kind: "ok", value: parsed as SessionState };
+  } catch { /* 途中で切れた JSON など */ }
+  return { kind: "corrupt" };
 }
 /** セッション状態を書く。失敗は IsacError("INTERNAL")。 */
 export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults): void {

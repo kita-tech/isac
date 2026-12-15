@@ -21,6 +21,14 @@ export type ContextResult =
   | { kind: "timeout"; reachable: boolean }
   | { kind: "unreachable" };
 
+/**
+ * 状態表示の結果（Phase 3C 決めること 6）。auth（401・403）・timed-out（時間切れ）・unreaped（子を回収できない）なら、
+ * このイベントの以後の通信をしない。source-missing（入口が無い）・failed（それ以外の失敗）は summary を続ける。
+ */
+export type StatusOutcome = "ok" | "source-missing" | "auth" | "failed" | "timed-out" | "unreaped";
+/** 以後の通信をしない状態表示の結果。 */
+const STATUS_STOPS: ReadonlySet<StatusOutcome> = new Set(["auth", "timed-out", "unreaped"]);
+
 export type HandlePorts = {
   /** 今の照合値（本人は /me かそのキャッシュ）。鍵を持たない状態で呼ぶ。 */
   binding(): Promise<SessionBinding | "unknown" | "denied">;
@@ -28,8 +36,8 @@ export type HandlePorts = {
   context(mode: "index" | "summary", query: string): Promise<ContextResult>;
   /** summary だけが 405 の後に 1 回呼ぶ互換 GET。URL の上限（2,048 バイト）の判定は Adapter。 */
   compatGet?(query: string): Promise<ContextResult>;
-  /** 固定の status を 1 回だけ実行する。無ければ状態表示を省く。 */
-  showStatus?(): Promise<{ ok: boolean; authFailed: boolean }>;
+  /** 固定の status を 1 回だけ実行する。無ければ状態表示を省く。outcome で以後の通信を続けるかを決める。 */
+  showStatus?(): Promise<{ ok: boolean; authFailed: boolean; outcome: StatusOutcome }>;
   mask(text: string): Promise<string>;
   random8(): string;
 };
@@ -43,6 +51,8 @@ export type HandleContext = {
   mode: "index" | "summary";
   routeIndex: string;
   session: { ref: string; principalKey: string; httpSessionId: string; projectId: string };
+  /** 起点の実体パス（Phase 3C 決めること 9）。新しく作るセッションの状態に残す */
+  origin: string;
   /** 発言を作ったときの送信禁止の設定 */
   skipUsage: boolean;
   /** 状態に残す時刻（試験の時計） */
@@ -115,7 +125,7 @@ async function currentBinding(ctx: HandleContext, ports: HandlePorts, event: Eve
 function newSession(ctx: HandleContext, b: SessionBinding, now: number): SessionState {
   return {
     v: 1, sessionRef: ctx.session.ref, binding: { ...b }, httpSessionId: ctx.session.httpSessionId, latest: null,
-    displayGen: 0, seen: [], injected: [], turns: {}, updatedAt: iso(now),
+    displayGen: 0, seen: [], injected: [], turns: {}, updatedAt: iso(now), origin: ctx.origin,
   };
 }
 
@@ -429,9 +439,10 @@ async function userMessage(ctx: HandleContext, ports: HandlePorts, budget: LockB
   // 2. 状態表示（鍵を持たずに 1 回だけ）。index はここで終える
   if (statusRequested) {
     if (ports.showStatus) {
-      let r: { ok: boolean; authFailed: boolean };
-      try { r = await ports.showStatus(); } catch { r = { ok: false, authFailed: false }; }
-      if (r.authFailed || expired(ctx)) return none(enqueue);
+      let r: { ok: boolean; authFailed: boolean; outcome: StatusOutcome };
+      try { r = await ports.showStatus(); } catch { r = { ok: false, authFailed: false, outcome: "failed" }; }
+      // 401・403・時間切れ・回収できない子では、以後の通信をしない（source-missing・failed は summary を続ける）
+      if (STATUS_STOPS.has(r.outcome) || r.authFailed || expired(ctx)) return none(enqueue);
     }
     if (index) return none(enqueue);
   }
@@ -537,6 +548,8 @@ const START_REASONS = new Set<unknown>(["startup", "clear", "compact", "resume"]
 
 async function dispatch(ctx: HandleContext, ports: HandlePorts, event: EventV1): Promise<Outcome> {
   if (!event || event.v !== 1 || !event.body || !KINDS.has(event.body.kind)) return none();
+  // 別のセッション・プロジェクトのイベントは、鍵を取らず ports も呼ばずに何もしない（ctx は Adapter がこのイベントから作る）
+  if (event.sessionId !== ctx.session.httpSessionId || event.projectId !== ctx.session.projectId) return none();
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   const body = event.body;
   switch (body.kind) {

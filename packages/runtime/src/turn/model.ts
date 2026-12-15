@@ -34,6 +34,10 @@ export type TurnRecord = {
   finalizedAt: string | null;
   send: "none" | "queued" | "skip";
   skipUsage: boolean;
+  /** 発行時の組（Hook・CLI の組み合わせ）の識別子（Phase 3C 決めること 8）。無ければ undefined（3B の形）。 */
+  combo?: string | null;
+  /** 発行時の所属（null は所属なし。Phase 3C 決めること 2）。無ければ undefined（3B の形）で、null とは区別する。 */
+  team?: string | null;
 };
 
 export type SessionState = {
@@ -49,6 +53,8 @@ export type SessionState = {
   updatedAt: string;
   /** 最後に当てた startup/clear のリセットの値（経路の pendingReset.id）。同じリセットを 2 回当てないため。 */
   resetApplied?: string;
+  /** 起点の実体パス（Phase 3C 決めること 9。ターン付き CLI の解決に使う）。無ければ undefined（3B の形）。 */
+  origin?: string;
 };
 
 /**

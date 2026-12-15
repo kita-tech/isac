@@ -200,13 +200,13 @@ function reissue(w: World, how: (t: SessionState["turns"][string]) => { utteranc
 }
 
 test("find-race-finalized-or-replaced: 受理済みの find の通信中に印が期限切れ・別の発行に替わると、失敗による免除の後でも成功を当てず CONFLICT", async () => {
-  // 期限切れは開始時と同じ「期限切れ」、別の発行は「確定済み」の文
+  // 期限切れは開始時と同じ「期限切れ」、別の発行は「操作開始時と異なる印です」（食い違い 4）
   const cases: [string, (w: World) => void, string][] = [
     // 期限切れ（巡回の前でも、最後の更新から 8 日たった印は受けない）
     ["expired", (w) => { w.tctx.now = () => T0 + EXPIRE_MS; }, "この印は期限切れです"],
     // 同じ 8 桁で別の発行（消えた後に作り直された印）。発行時刻だけ、発言だけが違っても別の発行とみなす
-    ["reissued-later", (w) => reissue(w, (t) => ({ utterance: t.utterance, at: T0 + 5 })), "この印は確定済みです"],
-    ["reissued-other-utterance", (w) => reissue(w, (t) => ({ utterance: "other-utterance", at: Date.parse(t.createdAt) })), "この印は確定済みです"],
+    ["reissued-later", (w) => reissue(w, (t) => ({ utterance: t.utterance, at: T0 + 5 })), "操作開始時と異なる印です"],
+    ["reissued-other-utterance", (w) => reissue(w, (t) => ({ utterance: "other-utterance", at: Date.parse(t.createdAt) })), "操作開始時と異なる印です"],
   ];
   for (const [name, change, message] of cases) {
     // 失敗による免除の後
@@ -218,6 +218,7 @@ test("find-race-finalized-or-replaced: 受理済みの find の通信中に印�
     const rb = await pb;
     assert.deepEqual([errOf(rb).code, "report_required" in errOf(rb), errOf(rb).message], ["CONFLICT", false, message], name);
     assert.equal(rb.shown, undefined, name);
+    assert.ok(!("data" in rb.response), `${name}: data を返さない`);
     assert.equal(w.raw(), before, `${name}: 状態を変えない`);
     // 免除の無い開いた印でも同じ
     let after = "";
@@ -225,6 +226,7 @@ test("find-race-finalized-or-replaced: 受理済みの find の通信中に印�
     const r = await w2.find("only");
     assert.deepEqual([errOf(r).code, "report_required" in errOf(r), errOf(r).message], ["CONFLICT", false, message], `${name}（開いた印）`);
     assert.equal(r.shown, undefined, name);
+    assert.ok(!("data" in r.response), `${name}（開いた印）: data を返さない`);
     assert.equal(w2.raw(), after, `${name}（開いた印）: 状態を変えない`);
   }
 });

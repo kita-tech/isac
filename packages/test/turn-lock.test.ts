@@ -25,7 +25,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { IsacError } from "../client/src/errors";
 import {
-  LockTimeout, newLockBudget, probeLockSupport, remainingWait, withLocks,
+  LockTimeout, newLockBudget, probeLockSupport, remainingWait, withCacheLock, withLocks,
   type LockOptions, type LockStage,
 } from "../runtime/src/turn/lock";
 import { lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
@@ -639,6 +639,77 @@ test("probe-error: 子が起動しない・時間切れ・例外 → error。子
     const r = await probeLockSupport(join(blocked, "locks"), { cacheFile, now, spawnHolder: () => { throw new Error("unreached"); } });
     assert.deepEqual(r, { ok: false, reason: "error" });
   }
+});
+
+// ---- キャッシュ専用の鍵（決めること 4） ----
+const CK = "e".repeat(64);
+
+test("cache-lock-exclusive: 別の接続が同じキャッシュの鍵を持つ間は本体を走らせず、50 ms で LockTimeout。放した後は取れる。残りが 20 ms なら 20 ms で諦める", async () => {
+  const p = paths();
+  const f = lockFile(p, "cache", CK);
+  writeFileSync(f, "");
+  const h = hold(f);
+  let ran = 0;
+  const t0 = Date.now();
+  await assert.rejects(withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => { ran++; }), (e) => e instanceof LockTimeout);
+  const took = Date.now() - t0;
+  assert.equal(ran, 0, "持たれている間は本体を走らせない");
+  assert.ok(took >= 45 && took < 50 + 300, `待ち ${took} ms`);
+  // 時計を差し替えて、待ちの合計を正確に見る（既定 50 ms・残り 20 ms・maxWaitMs で短く）
+  for (const [label, deadlineIn, maxWaitMs, want] of [["既定", 60_000, undefined, 50], ["残り 20 ms", 20, undefined, 20], ["maxWaitMs 30", 60_000, 30, 30]] as const) {
+    let clock = 1_000_000;
+    const slept: number[] = [];
+    await assert.rejects(
+      withCacheLock(p, CK, {
+        deadline: clock + deadlineIn, ...(maxWaitMs !== undefined ? { maxWaitMs } : {}),
+        now: () => clock, sleep: async (ms) => { slept.push(ms); clock += ms; },
+      }, () => { ran++; }),
+      (e) => e instanceof LockTimeout, label,
+    );
+    assert.equal(slept.reduce((a, b) => a + b, 0), want, `${label}: 待ちの合計`);
+    assert.equal(ran, 0, label);
+  }
+  h.release();
+  assert.equal(await withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => { ran++; return "got"; }), "got");
+  assert.equal(ran, 1);
+  // 抜けた後は別の接続で取れる（鍵を放している）
+  assert.ok(canTake(f));
+  // 持っている間は、別の接続から取れない
+  let release!: () => void;
+  const holding = withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => new Promise<void>((r) => { release = r; }));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(canTake(f), false, "withCacheLock の間は別の接続が BUSY");
+  // 別のキャッシュの鍵は別のファイルなので同時に取れる（別の非同期の流れ）
+  assert.equal(await withCacheLock(p, "f".repeat(64), { deadline: Date.now() + 60_000 }, () => 2), 2);
+  release();
+  await holding;
+  assert.ok(canTake(f));
+});
+
+test("cache-lock-no-mix: withLocks の中で withCacheLock、withCacheLock の中で withLocks・withCacheLock は INTERNAL で本体を走らせない。鍵は放される", async () => {
+  const p = paths();
+  const sf = lockFile(p, "session", S1);
+  const cf = lockFile(p, "cache", CK);
+  let ran = 0;
+  await assert.rejects(
+    withLocks({ session: sf }, budget(), realOpts(), () => withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => { ran++; })),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  assert.equal(ran, 0);
+  await assert.rejects(
+    withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => withLocks({ session: sf }, budget(), realOpts(), () => { ran++; })),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  assert.equal(ran, 0);
+  await assert.rejects(
+    withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => withCacheLock(p, "f".repeat(64), { deadline: Date.now() + 60_000 }, () => { ran++; })),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  assert.equal(ran, 0);
+  assert.ok(canTake(sf) && canTake(cf), "外の鍵も放される");
+  // 抜けた後は同じ流れで両方とも取れる
+  assert.equal(await withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => 1), 1);
+  assert.equal(await withLocks({ session: sf }, budget(), realOpts(), () => 2), 2);
 });
 
 }
