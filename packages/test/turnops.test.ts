@@ -737,7 +737,7 @@ test("find-concurrent-failures: 新しい印で find 2 つが両方 503 → ど�
   assert.equal(env.calls.length, 2);
 });
 
-// ---- 8 日の有効期限（PR #207 再レビュー A1） ----
+// ---- 8 日の有効期限（PR #207 再レビュー A1）と read の通信後の照合（同 A2） ----
 
 /** 印の最後の更新から offset ms の時計にした環境。 */
 function envAtAge(kind: Kind, offset: number, handler?: Handler): { env: Env; last: number } {
@@ -791,4 +791,65 @@ test("eight-days-late-report: 期限内の遅延報告と再提出は受け、�
   assert.equal((await executeTurn(env.ctx, REPORT())).response.ok, true);
   env.ctx.now = () => last + 2 * EXPIRE_MS - 2 + EXPIRE_MS;
   assert.equal(errOf(await executeTurn(env.ctx, REPORT())).code, "CONFLICT");
+});
+
+/** TURN を消して、同じ 8 桁で作り直す。 */
+function reissueTurn(env: Env, utterance: string, at: number): void {
+  const s = env.state()!;
+  const { [TURN]: _drop, ...rest } = s.turns;
+  env.put(issueTurn({ ...s, turns: rest }, TURN, utterance, false, at));
+}
+
+test("read-reissued・read-crossing-expiry: read の通信中に印が同じ 8 桁で作り直される・期限切れになると、本文を返さず CONFLICT", async () => {
+  const changes: [string, (env: Env) => void][] = [
+    ["別の発言・別の発行時刻", (env) => reissueTurn(env, "u2", T0 + 5)],
+    ["発行時刻だけ違う", (env) => reissueTurn(env, "u1", T0 + 5)],
+    ["発言だけ違う", (env) => reissueTurn(env, "u2", T0)],
+    ["期限をまたぐ", (env) => { const last = Date.parse(env.state()!.turns[TURN].updatedAt); env.ctx.now = () => last + EXPIRE_MS; }],
+    ["期限をまたいで巡回・同じ 8 桁で再発行", (env) => {
+      const s = env.state()!;
+      const at = Date.parse(s.turns[TURN].updatedAt) + EXPIRE_MS;
+      const swept = sweep(s, at);
+      assert.equal(swept.expired, 1);
+      env.put(issueTurn(swept.state, TURN, "u2", false, at));
+      env.ctx.now = () => at;
+    }],
+  ];
+  for (const [label, change] of changes) {
+    let env!: Env;
+    let after = "";
+    env = mkEnv({ handler: () => { change(env); after = env.raw(); return json(row()); } });
+    const r = await executeTurn(env.ctx, READ);
+    const e = errOf(r);
+    assert.deepEqual([e.code, "reason" in e, "report_required" in e, r.exit], ["CONFLICT", false, false, 5], label);
+    assert.ok(!JSON.stringify(r.response).includes("接続先"), `${label}: 本文を返さない`);
+    assert.equal(env.raw(), after, `${label}: 状態を変えない`);
+    assert.equal(env.calls.length, 1, label);
+  }
+});
+
+test("read-not-latest: read の通信中に後の発言が来て最新の印でなくなっても、同じ発行で期限内なら本文を返す。失敗による免除になったら返さない", async () => {
+  let env!: Env;
+  env = mkEnv({
+    handler: () => {
+      const s = env.state()!;
+      env.put(issueTurn({ ...s, latest: null }, "bbbb0002", "u2", false, T0 + 5));
+      return json(row());
+    },
+  });
+  const r = await executeTurn(env.ctx, READ);
+  assert.equal(dataOf(r).content, "接続先には利用者の設定を使う。");
+  assert.equal(env.state()!.latest, "bbbb0002");
+  // 並行 find の失敗による免除は read には広げない（開始後に免除になれば CONFLICT）
+  let env2!: Env;
+  env2 = mkEnv({
+    handler: () => {
+      const s = env2.state()!;
+      env2.put({ ...s, turns: { ...s.turns, [TURN]: { ...s.turns[TURN], status: "exempt", emptyReport: false } } });
+      return json(row());
+    },
+  });
+  const r2 = await executeTurn(env2.ctx, READ);
+  assert.equal(errOf(r2).code, "CONFLICT");
+  assert.ok(!JSON.stringify(r2.response).includes("接続先"));
 });

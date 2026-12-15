@@ -186,16 +186,19 @@ function readableTurn(s: SessionState, row: MemoryRow & { session_id: string | n
 async function doRead(ctx: TurnContext, req: ReadReq): Promise<TurnResult> {
   const { id, turn } = req.input;
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
-  await underLock(ctx, budget, "read", "before-request", () => {
-    checkTurn(loadVerified(ctx), turn, ctx.now());
-  });
+  // 通信の後に同じ発行かを確かめるため、発行の識別（発行時刻・発言）を控える（find と同じ。IF-02「状態を更新するときの順序」）
+  const issued = await underLock(ctx, budget, "read", "before-request", () => issuanceOf(checkTurn(loadVerified(ctx), turn, ctx.now())));
   const row = await ctx.client.readTurn(id, turn);
   if (row.id !== id) throw new IsacError("INVALID_RESPONSE", "invalid response from memory service");
   // team の記憶だけ、鍵を放した状態で本人と今の所属を得る
   const me = row.scope === "team" ? await ctx.me() : null;
   return underLock(ctx, budget, "read", "reacquire", (): TurnResult => {
     const s = loadVerified(ctx);
-    checkTurn(s, turn, ctx.now());
+    const now = ctx.now();
+    // 同じ発行で期限内、かつ使える状態（確定済み・失敗による免除は不可。並行 find の例外は read に広げない）のときだけ返す。
+    // 最新の印でなくなっただけ（後の発言が来た）なら返す
+    const t = checkTurn(s, turn, now);
+    if (!sameIssuance(t, issued, now)) throw conflict("この印は確定済みです");
     if (!readableTurn(s, row, me)) {
       throw new IsacError("DENIED", row.provisional ? "このセッションの記憶ではありません" : "この操作は許可されていません");
     }
