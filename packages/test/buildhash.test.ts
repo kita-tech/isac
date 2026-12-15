@@ -19,6 +19,7 @@ const FILES = [
   "packages/runtime/src/a.ts",
   "packages/cli/src/a.ts",
   "packages/init/src/x.ts",
+  "packages/adapters/claude/src/input.ts",
   "templates/agents/memory-common.md",
 ];
 
@@ -82,6 +83,26 @@ test("対象が欠けていれば null", () => {
   const d = tree();
   try {
     rmSync(join(d, OPS));
+    assert.equal(computeBuildHash(d), null);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("buildhash-adapters: packages/adapters/claude/src の .ts が対象に入る", () => {
+  const d = tree();
+  try {
+    assert.ok(buildHashFiles(d).includes("packages/adapters/claude/src/input.ts"));
+    const base = computeBuildHash(d);
+    assert.ok(base);
+    appendFileSync(join(d, "packages/adapters/claude/src/input.ts"), "y");
+    assert.notEqual(computeBuildHash(d), base);
+    // .ts 以外は対象外
+    writeFileSync(join(d, "packages/adapters/claude/src/input.ts"), "x");
+    writeFileSync(join(d, "packages/adapters/claude/src/n.md"), "z");
+    assert.equal(computeBuildHash(d), base);
+    // ディレクトリが無ければ null
+    rmSync(join(d, "packages/adapters"), { recursive: true });
     assert.equal(computeBuildHash(d), null);
   } finally {
     rmSync(d, { recursive: true, force: true });

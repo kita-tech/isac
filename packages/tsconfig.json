@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["client", "runtime", "cli", "init", "test"]
+  "include": ["client", "runtime", "cli", "init", "adapters", "test"]
 }
