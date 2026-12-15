@@ -84,6 +84,16 @@ export function startSession(s: SessionState, reason: "startup" | "clear" | "com
   return { ...r, seen: [], injected: [], displayGen: r.displayGen + 1, updatedAt: iso(now) };
 }
 
+/**
+ * startup/clear の 1 段目で経路に記録したリセット（id）を、このセッションにまだ当てていなければ当てる（startup/clear と同じ:
+ * 直前の印を確定または切り離し、seen・injected を空にして表示用の世代を 1 つ進める）。当て済みなら同じオブジェクトを返す。
+ * 当てるのは、そのリセットの後の印の発行より前（発行がこれを先に当てる）なので、latest はいつもリセットより前の印。
+ */
+export function applyPendingReset(s: SessionState, id: string, now: number): SessionState {
+  if (s.resetApplied === id) return s;
+  return { ...startSession(s, "clear", now), resetApplied: id };
+}
+
 /** 人の発言が届いたとき、直前の印を確定または切り離す。 */
 export function beginHumanUtterance(s: SessionState, now: number): SessionState {
   if (s.latest === null) return s;

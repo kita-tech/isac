@@ -117,6 +117,29 @@ test("store-corrupt: 経路と予約も隔離する。隔離は積み上がり�
   assert.equal(readdirSync(p.quarantine).length, 3);
 });
 
+test("store-pending-reset: 経路の pendingReset とセッションの resetApplied は省略・正しい形を読み、形が違えば隔離する（PR #207 再レビュー B）", () => {
+  const route = { v: 1, utterance: "u", sessionRef: null, stopTurn: null, updatedAt: "2026-12-15T00:00:00.000Z" };
+  const routeCases: [string, unknown, boolean][] = [
+    ["absent", route, true],
+    ["null", { ...route, pendingReset: null }, true],
+    ["ok", { ...route, pendingReset: { sessionRef: REF, id: "abc" } }, true],
+    ["no-id", { ...route, pendingReset: { sessionRef: REF } }, false],
+    ["string", { ...route, pendingReset: "abc" }, false],
+  ];
+  for (const [name, v, ok] of routeCases) {
+    const p = statePaths(tmp());
+    mkdirSync(p.routes, { recursive: true });
+    writeFileSync(join(p.routes, "r1.json"), JSON.stringify(v));
+    assert.equal(readRoute(p, "r1").kind, ok ? "ok" : "quarantined", `route/${name}`);
+  }
+  for (const [name, extra, ok] of [["absent", {}, true], ["ok", { resetApplied: "abc" }, true], ["number", { resetApplied: 1 }, false]] as const) {
+    const p = statePaths(tmp());
+    mkdirSync(p.sessions, { recursive: true });
+    writeFileSync(join(p.sessions, `${REF}.json`), JSON.stringify({ ...session(), ...extra }));
+    assert.equal(readSession(p, REF).kind, ok ? "ok" : "quarantined", `session/${name}`);
+  }
+});
+
 test("store-crash-points: rename 前は前の状態、後は新しい状態。一時ファイルは次の書き込みで片付く", () => {
   const p = statePaths(tmp());
   writeSession(p, REF, session());

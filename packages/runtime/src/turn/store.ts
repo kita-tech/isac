@@ -198,6 +198,7 @@ export function checkSession(v: unknown): "ok" | "corrupt" | "unknown-format" {
   if (typeof o === "string") return o;
   const ok = isStr(o.sessionRef) && isBinding(o.binding) && isStr(o.httpSessionId) && strOrNull(o.latest)
     && isNum(o.displayGen) && isStrArr(o.seen) && isStrArr(o.injected) && isStr(o.updatedAt)
+    && (o.resetApplied === undefined || isStr(o.resetApplied))
     && isObj(o.turns) && Object.values(o.turns).every(isTurn);
   return ok ? "ok" : "corrupt";
 }
@@ -206,7 +207,9 @@ export function checkSession(v: unknown): "ok" | "corrupt" | "unknown-format" {
 export function checkRoute(v: unknown): "ok" | "corrupt" | "unknown-format" {
   const o = versioned(v);
   if (typeof o === "string") return o;
-  return isStr(o.utterance) && strOrNull(o.sessionRef) && strOrNull(o.stopTurn) && isStr(o.updatedAt) ? "ok" : "corrupt";
+  const pr = o.pendingReset;
+  const prOk = pr === undefined || pr === null || (isObj(pr) && isStr(pr.sessionRef) && isStr(pr.id));
+  return isStr(o.utterance) && strOrNull(o.sessionRef) && strOrNull(o.stopTurn) && isStr(o.updatedAt) && prOk ? "ok" : "corrupt";
 }
 
 /** 本人ごとの予約の構造を検査する。 */

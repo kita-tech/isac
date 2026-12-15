@@ -47,9 +47,20 @@ export type SessionState = {
   injected: string[];
   turns: Record<string, TurnRecord>;
   updatedAt: string;
+  /** 最後に当てた startup/clear のリセットの値（経路の pendingReset.id）。同じリセットを 2 回当てないため。 */
+  resetApplied?: string;
 };
 
-export type RouteState = { v: 1; utterance: string; sessionRef: string | null; stopTurn: string | null; updatedAt: string };
+/**
+ * startup/clear の 1 段目（経路の鍵だけ）で記録する、表示の履歴のリセットの予定。sessionRef のセッションに、
+ * id がそのセッションの resetApplied と違う間だけ 1 回当てる（PR #207 再レビュー B）。人の発言の区切りでは消さない。
+ */
+export type PendingReset = { sessionRef: string; id: string };
+
+export type RouteState = {
+  v: 1; utterance: string; sessionRef: string | null; stopTurn: string | null; updatedAt: string;
+  pendingReset?: PendingReset | null;
+};
 
 export type PrincipalTurns = { v: 1; reserved: Record<string, { sessionRef: string; at: string }> };
 
