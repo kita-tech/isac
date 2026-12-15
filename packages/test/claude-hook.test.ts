@@ -360,6 +360,24 @@ test("boundary-passed-once: 人の発言の前半の結果を handle に 1 回�
   assert.equal(routeOf(w)!.resetAll, calls[0]!.boundary!.utterance);
 });
 
+test("boundary-null-utterance: 区切りの前半が発言を記録できなかった（utterance:null）なら、経路の値が null でも出力しない", async () => {
+  const w = world();
+  await issueOne(w);
+  // handle の中で、前半の結果を「経路に書けなかった」（utterance:null）にし、経路の値も null にする。
+  // 案内（todos）を返しても、記録できていない発言の出力は出さない
+  const spy: typeof handleDetailed = async (_ctx, _ports, _ev, o) => {
+    o!.boundary!.utterance = null;
+    const f = join(w.paths.routes, `${RIDX}.json`);
+    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), utterance: null }), { mode: 0o600 });
+    return { effect: { guidance: { mode: "todos", todos: [{ id: "t1", content: "TODO-SHOULD-NOT-SHOW", review_flag: null }] }, enqueue: [] }, queued: [] } as never;
+  };
+  assert.equal(await w.run("UserPromptSubmit", ups("作業 2"), { handle: spy }), "");
+  // 対照: 前半の値と経路の値が同じ文字列なら出す
+  const spy2: typeof handleDetailed = async () =>
+    ({ effect: { guidance: { mode: "todos", todos: [{ id: "t1", content: "TODO-SHOWN", review_flag: null }] }, enqueue: [] }, queued: [] }) as never;
+  assert.match(await w.run("UserPromptSubmit", ups("作業 3"), { handle: spy2 }), /TODO-SHOWN/);
+});
+
 test("session-start-boundary: キャッシュが無い clear は経路だけ（stopTurn null・新しい resetAll・HTTP 0）。キャッシュがあればその参照に当てる。compact・resume は経路に触れない", async () => {
   const w = world();
   assert.equal(await w.run("SessionStart", ssIn("clear")), "");

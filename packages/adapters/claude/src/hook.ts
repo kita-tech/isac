@@ -264,6 +264,8 @@ async function userMessage(
   // 6. 出力の前の照合。401 / 403 の後・無効化の世代や本人が変わった・後の発言が経路を進めた → 状態表示を含めて出力 0 件
   if (comm.state.stopped || statusAuth) return "";
   if (!cacheStillValid(store, { gen: startGen, identity: r0.identity }, io.now())) return "";
+  // 前半で発言を記録できなかった（utterance:null）なら、今の発言だと確かめられないので出さない（経路の値が null でも一致とみなさない）
+  if (boundary.utterance === null) return "";
   if (peekRouteUtterance(paths, rc.routeIndex) !== boundary.utterance) return "";
   const g = r.effect.guidance;
   const text = g === undefined ? null

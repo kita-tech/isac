@@ -35,8 +35,12 @@ function entryWord(e: EntryText): string {
   return e.kind === "path" ? "isac" : shQuote(e.file);
 }
 
-/** 1 つのコマンド（style の書き方）。JSON はキーの順を固定した 1 行。 */
+// sessionRef は引用せずにコマンドへ入れるので、IF-02 の形（SHA-256 の小文字 16 進 64 桁）だけを受ける
+const SESSION_REF_RE = /^[0-9a-f]{64}$/;
+
+/** 1 つのコマンド（style の書き方）。JSON はキーの順を固定した 1 行。sessionRef の形が違えば投げる（案内を出さない）。 */
 function command(req: unknown, sessionRef: string, style: CommandStyle, entry: EntryText): string {
+  if (!SESSION_REF_RE.test(sessionRef)) throw new Error("sessionRef の形が違います");
   const head = `${entryWord(entry)} memory --json --session ${sessionRef} --agent claude-code`;
   const json = JSON.stringify(req);
   return style === "heredoc"

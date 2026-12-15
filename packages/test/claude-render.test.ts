@@ -149,10 +149,27 @@ test("render-block: 1 行の JSON で decision:block。reason に --session と�
   }
   assert.ok(JSON.parse(renderBlock({ turn: "abcd1234", reason: "find" }, REF, "heredoc", PATH)).reason.includes('"op":"none"'));
   assert.ok(!JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, REF, "heredoc", PATH)).reason.includes('"op":"none"'));
-  const odd = JSON.parse(renderBlock({ turn: "abcd1234", reason: "find" }, 'r"e\nf\\', "pipe", { kind: "absolute", file: "/t m/\"q\"\n'x" }));
+  const odd = JSON.parse(renderBlock({ turn: "abcd1234", reason: "find" }, REF, "pipe", { kind: "absolute", file: "/t m/\"q\"\n'x" }));
   assert.equal(odd.decision, "block");
-  assert.ok(odd.reason.includes('r"e\nf\\'));
+  assert.ok(odd.reason.includes(`--session ${REF}`));
   assert.ok(odd.reason.includes("| '/t m/\"q\"\n'\\''x' memory --json") || odd.reason.includes("'/t m/\"q\"\n'\\''x' memory --json"));
+});
+
+test("render-session-ref-shape: sessionRef が 64 桁の小文字 16 進でなければ、案内も block も組まずに投げる（引用せずにコマンドへ入れるため）", () => {
+  const bad = ["", "a".repeat(63), "a".repeat(65), "A".repeat(64), "g".repeat(64), `${"a".repeat(63)};`, `${"a".repeat(32)} $(touch x)${"a".repeat(19)}`,
+    'r"e\nf\\', `${"a".repeat(64)}\n`, ` ${"a".repeat(64)}`];
+  for (const ref of bad) {
+    for (const style of ["heredoc", "pipe"] as const) {
+      assert.throws(() => renderIndex(idx({ sessionRef: ref }), style, PATH), /sessionRef/, `index ${JSON.stringify(ref)} ${style}`);
+      for (const reason of ["find", "report"] as const) {
+        assert.throws(() => renderBlock({ turn: "abcd1234", reason }, ref, style, PATH), /sessionRef/, `block ${JSON.stringify(ref)} ${reason} ${style}`);
+      }
+    }
+  }
+  // 正しい形は通る（0〜9・a〜f の 64 桁）
+  const ok = "0123456789abcdef".repeat(4);
+  assert.ok(renderIndex(idx({ sessionRef: ok }), "heredoc", PATH).includes(`--session ${ok} `));
+  assert.ok(JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, ok, "pipe", PATH)).reason.includes(`--session ${ok} `));
 });
 
 test("render-block-style: block の reason も style の書き方に従う", () => {

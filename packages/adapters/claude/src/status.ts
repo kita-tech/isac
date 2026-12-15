@@ -122,6 +122,9 @@ export async function runStatusChild(file: string, req: StatusRequest, o: Status
 
   // 1. 期限まで、先頭の終了と EOF（または出力の上限超え）を待つ。
   await waitUntil(() => (exited && eof) || overflow, endAt);
+  // ok の条件の 3 つ（先頭の終了・EOF・グループの消滅）は、どれも endAt までに分かったものだけを数える。
+  // 先頭の終了と EOF は、ここ（endAt まで待った後）で分かっていなければ、止めた後に来ても ok にしない
+  const exitEofByEnd = exited && eof && o.now() <= endAt;
   // 2. 先頭が終わって EOF なら、グループが消えるのを groupWaitMs まで（期限を上限に）待つ。
   let reaped = false;
   if (exited && eof && !overflow) reaped = await waitUntil(groupGone, Math.min(o.now() + groupWaitMs, endAt));
@@ -141,6 +144,8 @@ export async function runStatusChild(file: string, req: StatusRequest, o: Status
 
   if (!reaped) return { outcome: "unreaped", output: "", pgid };
   if (reapedAt > endAt) return { outcome: "timed-out", output: "", pgid };
+  // 回収は endAt までだが、先頭の終了・EOF が endAt の後に分かった（止めた後に来た）→ 期限切れ
+  if (!exitEofByEnd && !overflow) return { outcome: "timed-out", output: "", pgid };
   if (!exited || !eof || overflow || exitSignal !== null) return { outcome: "failed", output: "", pgid };
   const code = exitCode as number | null;
   if (code === 3) return { outcome: "auth", output: "", pgid };

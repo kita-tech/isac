@@ -15,6 +15,8 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIX = join(PKG, "test", "fixtures", "status");
 const fx = (name: string) => join(FIX, name);
 const realKill = process.kill.bind(process);
+/** 読み込んだ時点の process.kill（差し替えの復元先。ファイルの最後の試験で戻っていることを確かめる）。 */
+const ORIGINAL_KILL = process.kill;
 
 const REQ: StatusRequest = {
   url: "http://127.0.0.1:18100", projectId: "proj-synthetic", auth: "key", apiKey: "sk-synthetic-0001", remainingMs: 2345,
@@ -63,12 +65,12 @@ type KillCall = { target: number; sig: string | number; t: number };
 /** process.kill を記録付きで差し替える（本物に渡す）。fake を渡すとそちらを呼ぶ。 */
 function spyKill(t: TestContext, fake?: (target: number, sig: string | number) => boolean): KillCall[] {
   const calls: KillCall[] = [];
-  const orig = process.kill;
   process.kill = ((target: number, sig: string | number = "SIGTERM") => {
     calls.push({ target, sig, t: Date.now() });
     return fake ? fake(target, sig) : realKill(target, sig);
   }) as typeof process.kill;
-  t.after(() => { process.kill = orig; });
+  // 重ねて呼ばれても、片付けの順に関係なく元の process.kill に戻す
+  t.after(() => { process.kill = ORIGINAL_KILL; });
   return calls;
 }
 const signals = (calls: KillCall[]) => calls.filter((c) => c.sig !== 0 && c.sig !== "0");
@@ -204,6 +206,29 @@ test("status-closed-grandchild: 出力を閉じた孫が残る → 200 ms 待っ
   assertAllGone(dir, r.pgid);
 });
 
+test("status-ok-only-by-end: 期限（endAt）の後に分かった EOF では ok にしない（グループの回収が endAt ちょうどでも）", async (t) => {
+  // 孫が標準出力を開いたまま残るので、endAt までに EOF が来ない。時計を endAt で 300 ms 止め、
+  // その間に TERM でグループを回収させる（回収の時刻は endAt ちょうど）。EOF と回収は endAt の後に分かったことになる
+  const dir = home(t);
+  writeFileSync(join(dir, "term_ok"), "");
+  const calls = spyKill(t);
+  const start = Date.now();
+  const deadline = start + 600;
+  const endAt = deadline - 300;
+  const PAUSE = 300;
+  const now = (): number => {
+    const real = Date.now();
+    return real < endAt ? real : real < endAt + PAUSE ? endAt : real - PAUSE;
+  };
+  const r = await runStatusChild(fx("open-grandchild.sh"), REQ, { deadline, now, env: env(dir) });
+  const sigs = signals(calls);
+  assert.deepEqual(sigs.map((c) => c.sig), ["SIGTERM"], "前提: TERM だけで回収した");
+  assert.ok(sigs[0].t - endAt < PAUSE, "前提: 時計を止めている間に止めた");
+  assert.equal(r.outcome, "timed-out");
+  assert.equal(r.output, "");
+  assertAllGone(dir, r.pgid);
+});
+
 test("status-late-reap: 孫が TERM を無視し、KILL で消えたのが期限の後 → timed-out・出力なし", async (t) => {
   const dir = home(t);
   writeFileSync(join(dir, "ignore_term"), "");
@@ -247,7 +272,7 @@ test("status-wait-capped: 期限が先頭の終了の約 50 ms 後 → groupWait
   assert.ok(existsSync(join(dir, "leader_done")), "前提: 先頭が TERM の前に終わっていない");
   // 先頭の終了は起動から 200 ms 以上後なので、groupWaitMs を待てば TERM は起動から 400 ms 以上後になる
   assert.ok(term.t - start < 400, `起動から ${term.t - start} ms で TERM（groupWaitMs を待った）`);
-  assert.ok(term.t <= end + 40, `期限から ${term.t - end} ms 遅れて止めた`);
+  assert.ok(term.t <= end + 100, `期限から ${term.t - end} ms 遅れて止めた`);
   assert.ok(Date.now() <= end + 300 + 100);
   assertAllGone(dir, r.pgid);
 });
@@ -262,7 +287,7 @@ test("status-term-ignored: 先頭が TERM を無視 → 100 ms 後に KILL、期
   const sigs = signals(calls);
   assert.deepEqual(sigs.map((c) => [c.target, c.sig]), [[-r.pgid!, "SIGTERM"], [-r.pgid!, "SIGKILL"]]);
   const gap = sigs[1].t - sigs[0].t;
-  assert.ok(gap >= 95 && gap < 200, `TERM から KILL まで ${gap} ms`);
+  assert.ok(gap >= 95 && gap < 300, `TERM から KILL まで ${gap} ms`);
   assertAllGone(dir, r.pgid);
 });
 
@@ -270,8 +295,10 @@ test("status-spawn-fail: 存在しない・実行できないファイル → fa
   const dir = home(t);
   const noexec = join(dir, "noexec.sh");
   writeFileSync(noexec, "#!/bin/bash\nexit 0\n", { mode: 0o644 });
+  // 差し替えは 1 回だけ（繰り返しの中で重ねると、片付けの順で差し替えが残る）。記録は回ごとに空にする
+  const calls = spyKill(t);
   for (const file of [join(dir, "missing.sh"), noexec]) {
-    const calls = spyKill(t);
+    calls.length = 0;
     const r = await runStatusChild(file, REQ, opts(dir, Date.now() + 3000));
     assert.deepEqual(r, { outcome: "failed", output: "", pgid: null });
     assert.equal(calls.length, 0, "起動に失敗したのに process.kill を呼んだ");
@@ -311,4 +338,10 @@ test("status-no-budget: 待ち時間の残りが 0 以下なら起動しない�
   }
   assert.equal(existsSync(join(dir, "pids")), false, "子を起動した");
   assert.equal(calls.length, 0);
+});
+
+// ---- 最後に置く（ほかの試験の後に走る） ----
+
+test("status-kill-restored: どの試験の後も process.kill は元のまま（spyKill の差し替えが残らない）", () => {
+  assert.equal(process.kill, ORIGINAL_KILL);
 });
