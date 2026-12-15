@@ -336,10 +336,15 @@ function writeCache(file: string, value: Record<string, unknown>): void {
   }
 }
 
+/** 最後の子の回収の待ちの下限（ms）。期限ちょうどで段階が 0 ms になっても、止めた子の exit を少しは待つ。 */
+export const PROBE_FINAL_KILL_FLOOR_MS = 50;
+
 /**
  * 実際の locksDir で排他が使えるかを確かめる。別プロセスが鍵を持つ間はこちらが BUSY になり、
  * そのプロセスを止めた後は同じファイルで取れること。判定できなければ ok:false（v1 を始めない）。
- * どの場合も、子を止めて回収してから返す。
+ * どの場合も、子を止めて回収してから返す（最後の回収の待ちは残りの時間、ただし PROBE_FINAL_KILL_FLOOR_MS 以上。
+ * そのため deadline を渡したときの合計は、最大で deadline − 開始 + PROBE_FINAL_KILL_FLOOR_MS になりうる）。
+ * deadline を渡して、判定の途中か書く時点で期限を過ぎたら、判定の結果をキャッシュに書かない（§9.5「排他の判定」）。
  */
 export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promise<ProbeResult> {
   const timeoutMs = o.timeoutMs ?? 2000;
@@ -349,6 +354,13 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
   if (o.deadline !== undefined && stage() <= 0) return { ok: false, reason: "error" };
   let result: ProbeResult = { ok: false, reason: "error" };
   let holder: LockHolder | undefined;
+  // どこかの段階の待ちを期限で短くした（timeoutMs より短い）か
+  let cut = false;
+  const stageCut = (): number => {
+    const ms = stage();
+    if (o.deadline !== undefined && ms < timeoutMs) cut = true;
+    return ms;
+  };
   try {
     if (!existsSync(locksDir)) {
       mkdirSync(locksDir, { recursive: true, mode: 0o700 });
@@ -358,12 +370,12 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
     const file = probeLockFile(locksDir);
     prepareLockFile(file);
     holder = o.spawnHolder(file);
-    await within(holder.ready, stage());
-    if (!(await pollUntil(sqlite, file, false, stage()))) {
+    await within(holder.ready, stageCut());
+    if (!(await pollUntil(sqlite, file, false, stageCut()))) {
       result = { ok: false, reason: "no-contention" };
     } else {
-      await within(holder.kill(), stage());
-      result = (await pollUntil(sqlite, file, true, stage())) ? { ok: true } : { ok: false, reason: "no-recovery" };
+      await within(holder.kill(), stageCut());
+      result = (await pollUntil(sqlite, file, true, stageCut())) ? { ok: true } : { ok: false, reason: "no-recovery" };
     }
   } catch {
     result = { ok: false, reason: "error" };
@@ -371,10 +383,13 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
     // どの場合も、子を止めて exit を待ってから返す（kill 自体が終わらないときだけ時間切れで諦める）
     if (holder) {
       holder.ready.catch(() => { /* 起動の失敗は上で判定済み */ });
-      // 期限の後でも止める指示は出す（kill を呼ぶ）。待つのは残りの時間まで
-      try { await within(holder.kill(), stage()); } catch { /* 止められなかった */ }
+      // 期限の後でも止める指示は出す（kill を呼ぶ）。待つのは残りの時間まで（ただし下限 PROBE_FINAL_KILL_FLOOR_MS）
+      try { await within(holder.kill(), Math.max(PROBE_FINAL_KILL_FLOOR_MS, stage())); } catch { /* 止められなかった */ }
     }
   }
+  // 期限で切られた判定（期限で短くした段階があって ok にならなかった）・書く時点で期限を過ぎた判定は残さない
+  // （次のイベントでもう一度確かめる）。期限で短くしても全段階が済んで ok なら、その判定は正しいので残す
+  if (o.deadline !== undefined && ((cut && !result.ok) || o.now() >= o.deadline)) return result;
   try {
     const st = statSync(locksDir);
     writeCache(o.cacheFile, {
