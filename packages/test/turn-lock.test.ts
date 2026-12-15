@@ -641,6 +641,43 @@ test("probe-error: 子が起動しない・時間切れ・例外 → error。子
   }
 });
 
+test("probe-overall-deadline: deadline を渡すと、どの段階も応答しない保持者でも、合計が deadline − 開始 + 100 ms 以内で ok:false", async () => {
+  // ready も kill も決して終わらない偽の保持者（子は本物で、試験の最後に止める）。段階ごとの既定 2,000 ms は deadline で削られる
+  for (const budgetMs of [300, 50]) {
+    const { p, cacheFile } = probeEnv();
+    let real: Holder | undefined;
+    const t0 = Date.now();
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now: () => Date.now(), deadline: t0 + budgetMs,
+      spawnHolder: (file) => { real = startHolder(file); return { pid: real.pid, ready: new Promise<void>(() => {}), kill: () => new Promise<void>(() => {}) }; },
+    });
+    const took = Date.now() - t0;
+    assert.equal(r.ok, false, `${budgetMs}`);
+    assert.ok(took <= budgetMs + 100, `合計 ${took} ms（期限 ${budgetMs} ms）`);
+    await real!.kill();
+    assert.ok(gone(real!.pid));
+  }
+  // 期限が既に過ぎていれば、子を起動せずに ok:false
+  {
+    const { p, cacheFile } = probeEnv();
+    let spawned = 0;
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now: () => Date.now(), deadline: Date.now() - 1,
+      spawnHolder: () => { spawned++; throw new Error("unreached"); },
+    });
+    assert.equal(r.ok, false);
+    assert.equal(spawned, 0);
+  }
+  // deadline を渡さなければ 3B のまま（段階ごとの timeoutMs だけ）
+  {
+    const { p, cacheFile, now } = probeEnv();
+    const pids: number[] = [];
+    const r = await probeLockSupport(p.locks, { cacheFile, now, spawnHolder: (file) => { const h = startHolder(file); pids.push(h.pid); return h; } });
+    assert.deepEqual(r, { ok: true });
+    assert.ok(gone(pids[0]));
+  }
+});
+
 // ---- キャッシュ専用の鍵（決めること 4） ----
 const CK = "e".repeat(64);
 

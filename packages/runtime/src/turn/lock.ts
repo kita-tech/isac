@@ -269,6 +269,11 @@ export type ProbeOptions = {
   cacheFile: string;
   now: () => number;
   timeoutMs?: number; // 既定 2000（段階ごと）
+  /**
+   * 全体の期限（now と同じ時計。Phase 3C 決めること 3）。あれば各段階の待ちを min(timeoutMs, deadline − now()) にし、
+   * 残りが 0 以下なら子を起動しない。無ければ 3B のまま（段階ごとの timeoutMs だけ）。
+   */
+  deadline?: number;
 };
 
 class ProbeTimeout extends Error {}
@@ -338,6 +343,10 @@ function writeCache(file: string, value: Record<string, unknown>): void {
  */
 export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promise<ProbeResult> {
   const timeoutMs = o.timeoutMs ?? 2000;
+  // 段階ごとの待ち。deadline があれば残りで削る（0 以下なら待たない）
+  const stage = (): number => (o.deadline === undefined ? timeoutMs : Math.max(0, Math.min(timeoutMs, o.deadline - o.now())));
+  // 始める前に期限を過ぎていれば、判定せず（キャッシュも残さず）ok:false
+  if (o.deadline !== undefined && stage() <= 0) return { ok: false, reason: "error" };
   let result: ProbeResult = { ok: false, reason: "error" };
   let holder: LockHolder | undefined;
   try {
@@ -349,12 +358,12 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
     const file = probeLockFile(locksDir);
     prepareLockFile(file);
     holder = o.spawnHolder(file);
-    await within(holder.ready, timeoutMs);
-    if (!(await pollUntil(sqlite, file, false, timeoutMs))) {
+    await within(holder.ready, stage());
+    if (!(await pollUntil(sqlite, file, false, stage()))) {
       result = { ok: false, reason: "no-contention" };
     } else {
-      await within(holder.kill(), timeoutMs);
-      result = (await pollUntil(sqlite, file, true, timeoutMs)) ? { ok: true } : { ok: false, reason: "no-recovery" };
+      await within(holder.kill(), stage());
+      result = (await pollUntil(sqlite, file, true, stage())) ? { ok: true } : { ok: false, reason: "no-recovery" };
     }
   } catch {
     result = { ok: false, reason: "error" };
@@ -362,7 +371,8 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
     // どの場合も、子を止めて exit を待ってから返す（kill 自体が終わらないときだけ時間切れで諦める）
     if (holder) {
       holder.ready.catch(() => { /* 起動の失敗は上で判定済み */ });
-      try { await within(holder.kill(), timeoutMs); } catch { /* 止められなかった */ }
+      // 期限の後でも止める指示は出す（kill を呼ぶ）。待つのは残りの時間まで
+      try { await within(holder.kill(), stage()); } catch { /* 止められなかった */ }
     }
   }
   try {

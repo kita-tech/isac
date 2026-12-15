@@ -39,10 +39,13 @@ const STATUS_STOPS: ReadonlySet<StatusOutcome> = new Set(["auth", "timed-out", "
 export type HandlePorts = {
   /** 今の照合値（本人は /me かそのキャッシュ）。鍵を持たない状態で呼ぶ。 */
   binding(): Promise<SessionBinding | "unknown" | "denied">;
-  /** /context の POST。405 の互換 GET を送るかは Adapter（3C）。 */
-  context(mode: "index" | "summary", query: string): Promise<ContextResult>;
-  /** summary だけが 405 の後に 1 回呼ぶ互換 GET。URL の上限（2,048 バイト）の判定は Adapter。 */
-  compatGet?(query: string): Promise<ContextResult>;
+  /**
+   * /context の POST。405 の互換 GET を送るかは Adapter（3C）。excludeIds は区切りの 2 段目（経路 → セッションの鍵の中）で読んだ
+   * このセッションの injected（古い順。Ruling P7）。保存した照合値の所属が今の本人の所属と違えば空（決めること 2）。
+   */
+  context(mode: "index" | "summary", query: string, excludeIds?: string[]): Promise<ContextResult>;
+  /** summary だけが 405 の後に 1 回呼ぶ互換 GET。URL の上限（2,048 バイト）の判定は Adapter。excludeIds は context と同じ。 */
+  compatGet?(query: string, excludeIds?: string[]): Promise<ContextResult>;
   /** 固定の status を 1 回だけ実行する。無ければ状態表示を省く。outcome で以後の通信を続けるかを決める。 */
   showStatus?(): Promise<{ ok: boolean; authFailed: boolean; outcome: StatusOutcome }>;
   mask(text: string): Promise<string>;
@@ -407,23 +410,31 @@ function renewRoute(rc: RouteCore, prev: ReturnType<typeof readRoute>, now: numb
 
 // ---- user_message ----
 
-/** utterance は 1 段目で記録した発言。stale は 2 段目までに後の発言が割り込んだこと。 */
-type Detached = { utterance: string | null; usable: boolean; stale: boolean; enqueue: EnqueuedTurn[] };
+/**
+ * utterance は 1 段目で記録した発言。stale は 2 段目までに後の発言が割り込んだこと。stored は 2 段目で読んだセッションの
+ * injected と照合値の所属（/context の exclude_ids の元。セッションが無い・読めなければ null。Ruling P7）。
+ */
+type Detached = {
+  utterance: string | null; usable: boolean; stale: boolean; enqueue: EnqueuedTurn[];
+  stored: { injected: string[]; teamId: string | null } | null;
+};
 
 /** 人の発言の区切り。経路の発言を替えて Stop の対象を外し、直前の印を確定または切り離す（マスク・通信より前）。 */
 async function detach(ctx: HandleContext, budget: LockBudget, boundary?: Marked): Promise<Detached | null> {
   const m = boundary ?? await ownBoundary(ctx, budget, "user_message");
   // 起点が違う・確かめられない：経路もセッションも変えず、このイベントでは何もしない（ports も呼ばない）
   if (m === "origin-mismatch") return null;
-  if (m === null) return { utterance: null, usable: false, stale: false, enqueue: [] };
+  if (m === null) return { utterance: null, usable: false, stale: false, enqueue: [], stored: null };
   const out = await confirmUtterance(ctx, budget, "user_message", "before-request", m, (r, current, route): Detached => {
-    const d: Detached = { utterance: m.utterance, usable: m.routeUsable, stale: !current, enqueue: [] };
+    const d: Detached = { utterance: m.utterance, usable: m.routeUsable, stale: !current, enqueue: [], stored: null };
     // 後の発言が割り込んでいれば、セッション側はその発言の処理に任せる（後の印を外さない）
     if (!current) return d;
     if (r.kind === "quarantined") d.usable = false;
     if (r.kind === "ok") {
       // 前の startup/clear のリセットが残っていれば先に当てる（前の報告はそこで確定する）
       const next = beginHumanUtterance(withPendingReset(ctx, route, r.value, ctx.now()), ctx.now());
+      // リセットを当てた後の injected（書けなくても、当てた後の値を送る。次の発行・記録が同じリセットを当てる）
+      d.stored = { injected: [...next.injected], teamId: next.binding.teamId };
       if (next !== r.value) {
         try {
           writeSession(ctx.paths, ctx.session.ref, next);
@@ -437,7 +448,7 @@ async function detach(ctx: HandleContext, budget: LockBudget, boundary?: Marked)
     return d;
   });
   // セッションの鍵を取れなくても、経路の Stop の対象は 1 段目で外れている。セッションを確かめられないので印は出さない
-  if (out === "timeout") return { utterance: m.utterance, usable: false, stale: false, enqueue: [] };
+  if (out === "timeout") return { utterance: m.utterance, usable: false, stale: false, enqueue: [], stored: null };
   return out;
 }
 
@@ -626,12 +637,14 @@ async function userMessage(
   if (!b) return none(enqueue);
   let query: string;
   try { query = await ports.mask(text); } catch { return none(enqueue); }
-  let res = await callContext(() => ports.context(index ? "index" : "summary", query));
+  // 保存した照合値の所属が今の本人の所属と違えば、旧い所属の injected を送らない（決めること 2。鍵だけの交換では送る）
+  const exclude = d.stored !== null && d.stored.teamId === b.teamId ? d.stored.injected : [];
+  let res = await callContext(() => ports.context(index ? "index" : "summary", query, exclude));
 
   if (!index) {
     if (res.kind === "http" && res.status === 405 && ports.compatGet) {
       const get = ports.compatGet;
-      res = await callContext(() => get(query));
+      res = await callContext(() => get(query, exclude));
     }
     if (res.kind !== "ok") return none(enqueue);
     // 通信の間に本人・所属・設定が変わった・分からなくなったら出さない（index と同じ再照合。通常の POST と互換 GET の両方）

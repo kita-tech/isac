@@ -1,0 +1,280 @@
+// Claude Code の Hook の本体（Phase 3C Task 10）。入力を IF-02 のイベントにし、区切りの前半（本人より先）・本人の確認・
+// handle・出力の組み立てを 1 回の呼び出しで行う。どの失敗でも終了 0 で、標準出力は Claude に見せる文か Stop の JSON だけ。
+//
+// UserPromptSubmit（人の発言）:
+//   1. 入力の変換。skip・背景の通知・マスクの差し替え口が無い → 何もしない（経路にも触れない）
+//   2. 設定・排他の確認（lockSupportFor。判定できなければ何もしない）・試行条件（permission_mode はこの入力のもの）
+//   3. 区切りの前半 beginBoundary（決めること 1）。鍵を取れない・起点が違う → 終える（HTTP 0 回）
+//   4. 鍵を持たずに本人を確かめる（新しいキャッシュか /me・/health）。分からない・401 / 403 → 終える（前半の記録は残る）
+//   5. 本人から ctx.session を作り、前半の結果を渡して handle（前半は 1 回だけ）
+//   6. 出力の前に、無効化の世代・本人が開始時のままで、経路の発言が前半の値のままかを照らす（違えば出力 0 件。決めること 4）
+//   7. 確定して送信待ちに入った印があれば spawnBackground("usage")
+// SessionStart（HTTP 0 回）: startup / clear は本人と関係なく前半を行い、キャッシュの本人（fresh・expired）があればその参照で後半。
+//   compact / resume はキャッシュの本人があるときだけ。
+// Stop（HTTP 0 回）: キャッシュの本人（fresh・expired）があるときだけ、その参照で handle。組は今の入力の permission_mode から。
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import type { ConfigFs } from "../../../runtime/src/config";
+import {
+  beginBoundary, handleDetailed, type Boundary, type HandleContext, type HandlePorts, type HandleResult, type RouteContext,
+} from "../../../runtime/src/turn/handle";
+import { principalKey, routeIndex, sessionRef } from "../../../runtime/src/turn/ids";
+import { CACHE_LOCK_MAX_WAIT_MS, type LockDiag, type ProbeResult } from "../../../runtime/src/turn/lock";
+import type { Effect, EventV1 } from "../../../runtime/src/turn/model";
+import { fingerprintSalt, statePaths, type StatePaths } from "../../../runtime/src/turn/store";
+import type { Identity } from "../../../runtime/src/turn/turnops";
+import { resolveHookConfig, type HookConfig, type OriginFs } from "./config";
+import { createCommPorts } from "./context";
+import { cacheStillValid, identityStore, toBinding, type IdentityStore } from "./identity";
+import { CLAUDE_AGENT, parseHookInput, type ClaudeHookName } from "./input";
+import { lockSupportFor } from "./probe";
+import { composeOutput, renderBlock, renderIndex, renderSummary, renderTodos, type EntryText } from "./render";
+import { runStatusChild } from "./status";
+import { capabilitiesFor, optInFromEnv, type CommandStyle, type TrialRecord } from "./trial";
+
+/** 呼び出しの期限（起動から。出力と終了に 500 ms を残す。決めること 10）。 */
+export const HOOK_DEADLINE_MS = 4_500;
+
+/** 本物のファイルシステムの ConfigFs。 */
+export const nodeConfigFs: ConfigFs = {
+  exists(p) {
+    try { statSync(p); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ENOENT" && (e as NodeJS.ErrnoException).code !== "ENOTDIR"; }
+  },
+  isFile(p) {
+    try { return statSync(p).isFile(); } catch { return false; }
+  },
+  readFile(p) {
+    try { return readFileSync(p, "utf8"); } catch { return null; }
+  },
+};
+
+/** Hook の 1 回の呼び出しの差し替え口。 */
+export type HookIo = {
+  /** 標準入力（文字列か、読んだままのバイト列） */
+  stdin: string | Uint8Array;
+  env: NodeJS.ProcessEnv;
+  fs: ConfigFs;
+  /** 起点の解決（Ruling S5） */
+  originFs: OriginFs;
+  /** 鍵の指紋の塩（既定 fingerprintSalt。準備に失敗したら投げてよい: 終了 0・出力なしになる） */
+  salt?: (paths: StatePaths) => Buffer;
+  /** 状態に残す時計 */
+  now(): number;
+  /** 期限の時計（鍵の待ち・通信・子の期限） */
+  clock(): number;
+  /** 送り口。試験は偽の fetch。既定は createTransport */
+  fetch: typeof fetch;
+  /** マスク（Ruling S10。無ければ v1 を始めない。Adapter は既定のマスクを持たない） */
+  mask?: (text: string) => Promise<string>;
+  random8(): string;
+  trial(): TrialRecord | null;
+  stopRegistered(): boolean | null;
+  entryPresent(): boolean;
+  style: CommandStyle;
+  entry: EntryText;
+  /** 状態表示の起動先（無ければ状態表示を省く） */
+  statusFile: string | null;
+  /** 状態表示の子の起動（既定 runStatusChild。試験の差し替え口） */
+  runStatus?: typeof runStatusChild;
+  /** 起点を作業場所にした git config user.email（無ければ null） */
+  gitEmail(cwd: string): Promise<string | null>;
+  /** 排他の判定（判定のキャッシュを書く）。期限は lockSupportFor が渡す */
+  probe(locksDir: string, deadline: number): Promise<ProbeResult>;
+  /** 3D で送信役を起動する。3C は記録だけ */
+  spawnBackground(kind: "usage"): void;
+  /** 診断（操作名・理由・件数だけ） */
+  diag(d: { op: string; reason: string; count: 1 }): void;
+  /** handle の差し替え口（試験で呼び出しを数える。既定 handleDetailed） */
+  handle?: typeof handleDetailed;
+};
+
+/** Hook を 1 回処理する。どの失敗でも終了 0・出力なし。 */
+export async function runHook(name: ClaudeHookName, io: HookIo): Promise<{ stdout: string; exitCode: 0 }> {
+  try {
+    return { stdout: await run(name, io), exitCode: 0 };
+  } catch {
+    return { stdout: "", exitCode: 0 };
+  }
+}
+
+/** 経路のファイルの発言の値を、隔離などの副作用なしに読む（読めなければ undefined）。 */
+function peekRouteUtterance(paths: StatePaths, index: string): string | null | undefined {
+  try {
+    const j = JSON.parse(readFileSync(join(paths.routes, `${index}.json`), "utf8")) as { utterance?: unknown };
+    return typeof j.utterance === "string" ? j.utterance : null;
+  } catch {
+    return undefined;
+  }
+}
+
+async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
+  const deadline = io.clock() + HOOK_DEADLINE_MS;
+  const mask = io.mask;
+  // マスクの差し替え口が無ければ v1 を始めない（経路にも触れない）
+  if (typeof mask !== "function") return "";
+  const parsed = parseHookInput(name, io.stdin, { projectId: "", now: io.now, env: io.env });
+  if (parsed.kind === "skip") return "";
+  const body = parsed.event.body;
+  // 背景の通知は、通信・案内・状態表示 0 回で、経路にも前の印にも触れない
+  if (body.kind === "user_message" && body.origin !== "human") return "";
+  const resolved = resolveHookConfig(io.env, io.fs, io.salt ?? fingerprintSalt, io.originFs);
+  if ("skip" in resolved) return "";
+  const cfg: HookConfig = resolved;
+  const event: EventV1 = { ...parsed.event, projectId: cfg.projectId };
+  const paths = statePaths(cfg.globalDir);
+
+  // 排他の確認（決めること 3）。判定できなければ出力も通信もしない
+  const source = body.kind === "session_started" ? body.reason : null;
+  if (!(await lockSupportFor(name, source, paths, io, deadline))) return "";
+
+  // 試行条件（permission_mode はこのイベントの入力のもの。SessionStart の値を使い回さない）
+  const caps = capabilitiesFor({
+    optIn: optInFromEnv(io.env), trial: io.trial(), permissionMode: parsed.permissionMode, style: io.style, entry: io.entry.kind,
+    entryPresent: io.entryPresent(), stopRegistered: io.stopRegistered(), lockSupported: true, contextMode: cfg.contextMode,
+  });
+
+  const diag = (d: { op: string; reason: string; count: 1 }): void => {
+    try { io.diag({ op: d.op, reason: d.reason, count: 1 }); } catch { /* 診断の失敗は結果を変えない */ }
+  };
+  const lockDiag: LockDiag = (d) => diag({ op: d.op, reason: d.reason, count: 1 });
+  const lock = { now: io.clock, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
+  const rc: RouteContext = {
+    paths, routeIndex: routeIndex(CLAUDE_AGENT, event.sessionId), lock, diag: lockDiag, deadline, now: io.now, originHash: cfg.originHash,
+  };
+  const store = identityStore(paths, cfg, {
+    clock: io.clock, deadline: () => Math.min(io.clock() + CACHE_LOCK_MAX_WAIT_MS, deadline), diag,
+  });
+  const handleFn = io.handle ?? handleDetailed;
+
+  const ctxFor = (identity: Identity, startGen: string): HandleContext => ({
+    paths, capabilities: caps.capabilities, mode: caps.mode, routeIndex: rc.routeIndex,
+    session: {
+      ref: sessionRef({ url: cfg.baseUrl, principal: identity.principal, projectId: cfg.projectId, agent: CLAUDE_AGENT, sessionId: event.sessionId }),
+      principalKey: principalKey({ url: cfg.baseUrl, principal: identity.principal }),
+      httpSessionId: event.sessionId,
+      projectId: cfg.projectId,
+    },
+    origin: cfg.origin, originHash: cfg.originHash,
+    gen: { start: startGen, now: () => store.genNow() },
+    combo: caps.combo, skipUsage: cfg.skipUsage, now: io.now, deadline, lock, diag: lockDiag,
+  });
+
+  const spawnIfQueued = (e: Effect): void => {
+    if (!e.enqueue.includes("usage")) return;
+    try { io.spawnBackground("usage"); } catch { /* 起動の失敗は結果を変えない */ }
+  };
+
+  if (body.kind === "user_message") {
+    return userMessage(io, cfg, paths, rc, store, event, mask, caps.mode, deadline, ctxFor, handleFn, spawnIfQueued, diag);
+  }
+
+  // ---- SessionStart・Stop（HTTP 0 回） ----
+  let boundary: Boundary | undefined;
+  if (body.kind === "session_started" && (body.reason === "startup" || body.reason === "clear")) {
+    // 本人と関係なく前半を行う（stopTurn を外し、resetAll を書く。決めること 12）
+    const b = await beginBoundary(rc, body.reason);
+    if (b === null || b.kind === "origin-mismatch") return "";
+    boundary = b;
+  }
+  if (body.kind !== "session_started" && body.kind !== "turn_ended") return "";
+  const c = cachedIdentity(store, io.now());
+  if (c === null) return "";
+  const ctx = ctxFor(c.identity, c.gen);
+  const ports: HandlePorts = {
+    binding: async () => toBinding(cfg, c.identity),
+    context: async () => ({ kind: "unreachable" }),
+    mask, random8: io.random8,
+  };
+  const r: HandleResult = await handleFn(ctx, ports, event, boundary ? { boundary } : undefined);
+  spawnIfQueued(r.effect);
+  if (body.kind !== "turn_ended" || !r.effect.block) return "";
+  // 出力の前に、無効化の世代が使い始めたときのままかを照らす（決めること 4）
+  if (store.genNow() !== c.gen) return "";
+  return renderBlock(r.effect.block, ctx.session.ref, io.style, io.entry);
+}
+
+/** HTTP を使わない処理（Stop・SessionStart の後半）が使えるキャッシュの本人（fresh・expired だけ。決めること 5）。 */
+function cachedIdentity(store: IdentityStore, now: number): { identity: Identity; gen: string } | null {
+  const r = store.read(now);
+  if ((r.state === "fresh" || r.state === "expired") && r.identity !== null && r.stamp.gen !== "") {
+    return { identity: r.identity, gen: r.stamp.gen };
+  }
+  return null;
+}
+
+async function userMessage(
+  io: HookIo, cfg: HookConfig, paths: StatePaths, rc: RouteContext, store: IdentityStore, event: EventV1,
+  mask: (text: string) => Promise<string>, mode: "index" | "summary", deadline: number,
+  ctxFor: (identity: Identity, startGen: string) => HandleContext, handleFn: typeof handleDetailed,
+  spawnIfQueued: (e: Effect) => void, diag: (d: { op: string; reason: string; count: 1 }) => void,
+): Promise<string> {
+  // 3. 区切りの前半（本人より先。鍵を持ったまま /me を呼ばない）
+  const b0 = await beginBoundary(rc, "user_message");
+  if (b0 === null || b0.kind === "origin-mismatch") return "";
+  const boundary: Boundary = b0;
+
+  // 4. 本人。無効にした本体が残っていれば、/me の前に掃除する（キャッシュの鍵は単独で取る。ほかの鍵は持っていない）
+  if (store.read(io.now()).state === "revoked") await store.sweepStaleBody();
+  const comm = createCommPorts({
+    cfg, store, fetch: io.fetch, sessionId: event.sessionId, now: io.now, clock: io.clock, deadline,
+    gitEmail: () => io.gitEmail(cfg.origin), diag,
+  });
+  const first = await comm.binding();
+  const r0 = comm.state.first;
+  if (typeof first !== "object" || r0 === null || r0.kind !== "ok") return "";
+  const startGen = r0.gen;
+  const ctx = ctxFor(r0.identity, startGen);
+
+  // 5. ports。binding は 1 回目に手順 4 の結果を返し、2 回目以降はキャッシュを読む（HTTP 0 回。世代・本人が違えば unknown）
+  let firstBinding = true;
+  let statusOutput: string | null = null;
+  let statusAuth = false;
+  const ports: HandlePorts = {
+    binding: async () => {
+      if (firstBinding) {
+        firstBinding = false;
+        return first;
+      }
+      return comm.binding();
+    },
+    context: (m, q, ex) => comm.context(m, q, ex),
+    mask, random8: io.random8,
+  };
+  if (mode === "summary") ports.compatGet = (q, ex) => comm.compatGet(q, ex);
+  const statusFile = io.statusFile;
+  if (statusFile !== null) {
+    ports.showStatus = async () => {
+      // 本人の取得の後の通信の抑制中（無効化・接続の失敗の記録）では起動しない
+      if (comm.state.stopped || store.offline(io.now())) return { ok: false, authFailed: false, outcome: "failed" };
+      const runStatus = io.runStatus ?? runStatusChild;
+      // 受け口には照合済みの値（この呼び出しで解決した cfg）を渡す。起動の直前に設定を読み直さない
+      const res = await runStatus(statusFile, {
+        url: cfg.baseUrl, projectId: cfg.projectId, auth: cfg.apiKey === null ? "anonymous" : "key", apiKey: cfg.apiKey,
+        remainingMs: deadline - io.clock(),
+      }, { deadline, now: io.clock, env: io.env });
+      if (res.outcome === "auth") {
+        statusAuth = true;
+        let rv: "revoked" | "failed";
+        try { rv = await store.revoke(); } catch { rv = "failed"; }
+        if (rv === "failed") diag({ op: "status", reason: "REVOKE_FAILED", count: 1 });
+      }
+      if (res.outcome === "ok") statusOutput = res.output;
+      return { ok: res.outcome === "ok", authFailed: res.outcome === "auth", outcome: res.outcome };
+    };
+  }
+
+  const r = await handleFn(ctx, ports, event, { boundary });
+  // 無効化を記録できなかった呼び出しは、その後の処理を起こさない
+  if (!comm.state.aborted) spawnIfQueued(r.effect);
+
+  // 6. 出力の前の照合。401 / 403 の後・無効化の世代や本人が変わった・後の発言が経路を進めた → 状態表示を含めて出力 0 件
+  if (comm.state.stopped || statusAuth) return "";
+  if (!cacheStillValid(store, { gen: startGen, identity: r0.identity }, io.now())) return "";
+  if (peekRouteUtterance(paths, rc.routeIndex) !== boundary.utterance) return "";
+  const g = r.effect.guidance;
+  const text = g === undefined ? null
+    : g.mode === "index" ? renderIndex(g, io.style, io.entry)
+      : g.mode === "todos" ? renderTodos(g)
+        : renderSummary(g);
+  return composeOutput(statusOutput, text);
+}
