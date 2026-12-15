@@ -200,6 +200,7 @@ PY
 - `advanceHours` は試験時計を進める。`flush` は期限切れの確認と送信、`send` は送信結果を表す。明記のない送信は受理。`timeout-after-accept` は受理後に応答が失われたケース。
 - `usage-batch` の初期時刻は `2026-12-14T00:00:00Z`。時計は `advanceHours` だけで進め、非同期送信の予約は最後の `flush` まで実行しない。`usageBody` は 1 回の `POST /usage/report` の本文。発言の順だけを無視し、`session_id, turn` の組で重複・欠落と全項目を照合する。実サービス相当の試験では案内時刻を試験日基準に置き換える。
 - `expect.blocks` は停止理由の順序。`status` は指定された印（省略なら最初の印）の最終報告状態、null は免除または印なし。`received` はサーバーが保存した一意の発言数。追加の期待値は記載した項目だけ比較する。
+- `expect.states` は手順ごとの状態で、手順と同じ数だけ並べる。各要素は `latest`、印ごとの `status` と `blocked`（`turns`）、送信待ちの印の数（`queued`）。`unchanged:true` の手順は状態のファイル（セッション・経路・予約）を 1 バイトも変えない。どの手順でも、その手順の対象でない印の記録は変わらない。`replay-find-locked-chain`（3A の `failures` の `find-locked` から `stop-before-unwritable` まで）で使う。
 
 ## 実装フェーズの検証
 

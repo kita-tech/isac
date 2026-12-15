@@ -1,0 +1,628 @@
+// turns.json のシナリオを再生する試験用の世界（verification.md「イベント列の読み方」）。
+// 時計・find の結果・/context・本人・状態表示・鍵の保持者・送信の受け手だけを差し替え、状態と排他は一時ディレクトリの
+// 本物（store.ts・lock.ts）を使う。イベントは handleDetailed、find・report・none は executeTurn と commitShown に渡す。
+// 送信（3D）は、確定済みの印から buildUsageRequests で組んだ本文を偽の受け手に渡すだけで代える。
+// 手順・期待値のキーは下の一覧だけを解釈し、知らないキー・値が来たら例外にする（黙って読み飛ばさない）。
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createClient } from "../../client/src/client";
+import { handleDetailed, type ContextResult, type HandleContext, type HandlePorts, type IssueFaults } from "../../runtime/src/turn/handle";
+import { installSqliteWarningFilter, LockTimeout, newLockBudget, withLocks, type LockDiag } from "../../runtime/src/turn/lock";
+import type {
+  Capabilities, EnqueuedTurn, EventBody, EventV1, Guidance, SessionBinding, SessionState, TurnRecord,
+} from "../../runtime/src/turn/model";
+import { principalKey, routeIndex, sessionRef } from "../../runtime/src/turn/ids";
+import { lockFile, readSession, statePaths, writeSession, type StatePaths } from "../../runtime/src/turn/store";
+import { sweep } from "../../runtime/src/turn/transition";
+import { commitShown, executeTurn, type TurnContext, type TurnResult } from "../../runtime/src/turn/turnops";
+import { buildUsageRequests, type UsageTurnBody } from "../../runtime/src/turn/usage";
+import type { V1Response } from "../../runtime/src/types";
+import { UsageReportModel, validate } from "../../../memory-service/src/core/validate";
+
+/** 試験時計の初期値（usage-batch の案内時刻）。時計は advanceHours だけで進める。 */
+export const T0 = Date.parse("2026-12-14T00:00:00Z");
+export const URL_ = "http://stub.test";
+export const BIND: SessionBinding = {
+  url: URL_, keyFingerprint: "none", originHash: "o1", agent: "claude-code", projectId: "demo", principal: "user:u1", teamId: null,
+};
+export const ALL_CAPS: Capabilities = {
+  sessionStart: true, userMessage: true, toolEvents: true, transcript: true, turnEnd: true, turnCommands: true,
+  blockCompletion: true, contextInjection: true,
+};
+const TEXT = "設定の優先順を見直したい";
+const QUERY = "設定の優先順を見直す";
+/** 手順に turn が無いのに乱数が要るときの値。これで印が出れば試験を落とす。 */
+const UNDECLARED = "0f0f0f0f";
+
+export type Step = Record<string, unknown>;
+export type Scenario = { name: string; steps: Step[]; expect: Record<string, unknown>; capabilities?: Partial<Capabilities> };
+
+/** 手順の種類ごとに許すキー（verification.md「イベント列の読み方」）。 */
+const STEP_KEYS: Record<string, readonly string[]> = {
+  "event:user_message": ["turn", "origin", "text", "mask", "identity", "context", "reachable", "compatGet", "statusCli", "issueWrite"],
+  "event:turn_ended": ["turnCommands", "lockTimeout"],
+  "event:session_started": ["reason"],
+  "op:find": ["turn", "scene", "extra", "error", "lockTimeout"],
+  "op:report": ["turn", "use", "skip", "unread"],
+  "op:none": ["turn"],
+  advanceHours: [],
+  flush: ["expectReceived"],
+  send: [],
+  lockOwner: [],
+  skipUsage: [],
+};
+/** 期待値のキー。states は replay-find-locked-chain で足した手順ごとの状態（verification.md）。 */
+export const EXPECT_KEYS = new Set([
+  "blocks", "status", "turn", "items", "matched", "reportRequired", "send", "received", "lastFind", "lastError", "findCalls",
+  "contextCalls", "statusCalls", "latest", "mode", "todoIds", "reviewCount", "reviewIds", "seen", "injected", "identityCached",
+  "lockTimeouts", "queue", "usageBody", "states",
+]);
+
+/** 手順の種類（event:<kind>・op:<op>・単独のキー）を返す。種類が 1 つに決まらなければ例外。 */
+export function stepKind(step: Step): string {
+  const kinds: string[] = [];
+  if ("event" in step) kinds.push(`event:${String(step.event)}`);
+  if ("op" in step) kinds.push(`op:${String(step.op)}`);
+  for (const k of ["advanceHours", "flush", "send", "lockOwner", "skipUsage"]) if (k in step) kinds.push(k);
+  if (kinds.length !== 1 || !(kinds[0] in STEP_KEYS)) throw new Error(`解釈できない手順: ${JSON.stringify(step)}`);
+  const head = kinds[0].includes(":") ? kinds[0].split(":")[0] : kinds[0];
+  const allowed = new Set([head, ...STEP_KEYS[kinds[0]]]);
+  for (const k of Object.keys(step)) if (!allowed.has(k)) throw new Error(`解釈できないキー ${k}: ${JSON.stringify(step)}`);
+  return kinds[0];
+}
+
+const fail = (what: string, v: unknown): never => { throw new Error(`解釈できない値 ${what}: ${JSON.stringify(v)}`); };
+const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+let sqliteMod: Promise<typeof import("node:sqlite")> | undefined;
+function sqlite(): Promise<typeof import("node:sqlite")> {
+  installSqliteWarningFilter();
+  sqliteMod ??= import("node:sqlite");
+  return sqliteMod;
+}
+
+/** 同じプロセスの別の接続で鍵を持つ（その手順だけの排他の時間切れ）。返す関数で放す。 */
+export async function holdHere(file: string): Promise<() => void> {
+  const { DatabaseSync } = await sqlite();
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout=0");
+  db.exec("BEGIN IMMEDIATE");
+  return () => { db.exec("ROLLBACK"); db.close(); };
+}
+
+/** 別の接続で鍵を取れるかを 1 回だけ試す。 */
+export async function canTake(file: string): Promise<boolean> {
+  const { DatabaseSync } = await sqlite();
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA busy_timeout=0");
+    db.exec("BEGIN IMMEDIATE");
+    db.exec("ROLLBACK");
+    return true;
+  } catch (e) {
+    if ((e as { errcode?: number }).errcode === 5) return false;
+    throw e;
+  } finally { db.close(); }
+}
+
+// ---- 別プロセス（鍵の保持者・試験の子） ----
+
+const children = new Set<ChildProcess>();
+/** 起動した子が残っていないか（試験の終わりに確かめる）。残っていれば止めて回収し、false を返す。 */
+export async function reapChildren(): Promise<boolean> {
+  let clean = true;
+  for (const c of children) {
+    if (c.exitCode === null && c.signalCode === null) {
+      clean = false;
+      const done = new Promise((r) => c.once("exit", r));
+      c.kill("SIGKILL");
+      await done;
+    }
+  }
+  children.clear();
+  return clean;
+}
+
+export type Child = { pid: number; lines: string[]; waitLine(re: RegExp, ms?: number): Promise<string>; kill(): Promise<void>; exited(): Promise<number | null> };
+/** 子を起動し、標準出力の行を集める。kill は SIGKILL して exit を待つ。 */
+export function startChild(args: string[], env: NodeJS.ProcessEnv = process.env): Child {
+  const c = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  children.add(c);
+  const lines: string[] = [];
+  let buf = "";
+  let err = "";
+  const waiters: (() => void)[] = [];
+  c.stdout!.on("data", (b) => {
+    buf += b;
+    let i: number;
+    while ((i = buf.indexOf("\n")) >= 0) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    for (const w of waiters.splice(0)) w();
+  });
+  c.stderr!.on("data", (b) => { err += b; });
+  const exit = new Promise<number | null>((r) => c.once("exit", (code) => { for (const w of waiters.splice(0)) w(); r(code); }));
+  return {
+    pid: c.pid!, lines,
+    async waitLine(re, ms = 5000) {
+      const end = Date.now() + ms;
+      for (;;) {
+        const hit = lines.find((l) => re.test(l));
+        if (hit !== undefined) return hit;
+        if (c.exitCode !== null || c.signalCode !== null) throw new Error(`子が終わった（${re}）: ${lines.join("|")} ${err}`);
+        if (Date.now() > end) throw new Error(`子の行を待てなかった（${re}）: ${lines.join("|")} ${err}`);
+        await Promise.race([new Promise<void>((r) => waiters.push(r)), sleep(20)]);
+      }
+    },
+    async kill() {
+      if (c.exitCode !== null || c.signalCode !== null) return;
+      const done = new Promise<void>((r) => c.once("exit", () => r()));
+      c.kill("SIGKILL");
+      await done;
+    },
+    exited: () => exit,
+  };
+}
+
+const HOLDER = fileURLToPath(new URL("../test/fixtures/lock-holder.mjs", import.meta.url));
+
+// ---- 1 つのセッションの handle の文脈 ----
+
+export type SessionIds = { sessionId: string; ref: string; pk: string; route: string };
+export function idsOf(sessionId: string): SessionIds {
+  return {
+    sessionId,
+    ref: sessionRef({ url: BIND.url, principal: BIND.principal, projectId: "demo", agent: "claude-code", sessionId }),
+    pk: principalKey(BIND),
+    route: routeIndex("claude-code", sessionId),
+  };
+}
+
+export type CtxOpts = {
+  caps?: Partial<Capabilities>; now?: () => number; skipUsage?: boolean; maxWaitMs?: number; diag?: LockDiag; issueWrite?: IssueFaults;
+};
+/** handle の文脈を作る。呼び出しの期限は今から 60 秒、鍵の時計は実時間。 */
+export function handleContext(paths: StatePaths, ids: SessionIds, o: CtxOpts = {}): HandleContext {
+  return {
+    paths, capabilities: { ...ALL_CAPS, ...o.caps }, mode: "index", routeIndex: ids.route,
+    session: { ref: ids.ref, principalKey: ids.pk, httpSessionId: ids.sessionId, projectId: "demo" },
+    skipUsage: o.skipUsage ?? false, now: o.now ?? (() => T0), deadline: Date.now() + 60_000,
+    lock: { now: Date.now, sleep, pollMs: 2 }, maxWaitMs: o.maxWaitMs ?? 2000, diag: o.diag ?? (() => {}),
+    ...(o.issueWrite ? { issueWrite: o.issueWrite } : {}),
+  };
+}
+
+/** 固定の ports（本人は BIND、/context は空の成功、マスクはそのまま）。乱数は列の先頭から順に、最後の値を繰り返す。 */
+export function simplePorts(random: string[]): HandlePorts {
+  const seq = [...random];
+  return {
+    binding: async () => ({ ...BIND }),
+    context: async () => ({ kind: "ok", todos: [], reviewIds: [], memories: [] }),
+    mask: async (t) => t,
+    random8: () => (seq.length > 1 ? seq.shift()! : seq[0]),
+  };
+}
+
+export function event(sessionId: string, body: EventBody, at = T0): EventV1 {
+  return { v: 1, agent: "claude-code", sessionId, projectId: "demo", occurredAt: new Date(at).toISOString(), body };
+}
+export const humanBody = (text = TEXT): EventBody => ({ kind: "user_message", text, origin: "human" });
+export const stopBody = (stopHookActive = false): EventBody => ({ kind: "turn_ended", stopHookActive });
+
+/** 状態のディレクトリ（セッション・経路・予約）の中身をまとめて読む（状態の全体の比較用）。 */
+export function rawState(paths: StatePaths): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const dir of [paths.sessions, paths.routes, paths.principals]) {
+    if (!existsSync(dir)) continue;
+    for (const f of readdirSync(dir).sort()) out[join(dir, f)] = readFileSync(join(dir, f), "utf8");
+  }
+  return out;
+}
+
+// ---- 送信の受け手 ----
+
+/** 偽の受け手。POST の本文をすべて残し、session_id と turn の組で重複を除いて受理を数える。 */
+export class Receiver {
+  posts: { turns: UsageTurnBody[] }[] = [];
+  private accepted = new Set<string>();
+  receive(body: { turns: UsageTurnBody[] }): string[] {
+    const v = validate(UsageReportModel, body);
+    if (!v.ok) throw new Error(`受け手の検証に通らない本文: ${JSON.stringify(v)}`);
+    this.posts.push(body);
+    const keys = body.turns.map((t) => `${t.session_id}\u0000${t.turn}`);
+    for (const k of keys) this.accepted.add(k);
+    return keys;
+  }
+  get received(): number { return this.accepted.size; }
+}
+
+// ---- 世界 ----
+
+export type Observed = {
+  blocks: string[];
+  reportRequired: (boolean | null)[];
+  lastFind: unknown;
+  lastError: { response: V1Response; exit: number } | null;
+  findCalls: number;
+  contextCalls: number;
+  statusCalls: number;
+  lastMode: string | null;
+  lastGuidance: Guidance | null;
+  identityCached: boolean | null;
+  lockTimeouts: number;
+  /** 確定して送信待ちに入った印（handle と巡回）。同じ印が 2 回入れば二重の確定 */
+  finalized: string[];
+  /** 手順ごとの状態の射影と生の中身（states の比較用） */
+  trace: { projection: Projection; raw: Record<string, string>; state: SessionState | null }[];
+};
+export type Projection = { latest: string | null; turns: Record<string, { status: string; blocked: boolean }>; queued: number };
+
+export function project(s: SessionState | null): Projection {
+  const turns: Projection["turns"] = {};
+  let queued = 0;
+  for (const t of Object.values(s?.turns ?? {})) {
+    turns[t.turn] = { status: t.status, blocked: t.blocked };
+    if (t.send === "queued") queued++;
+  }
+  return { latest: s?.latest ?? null, turns, queued };
+}
+
+/** シナリオ 1 件の世界。一時ディレクトリを ISAC_GLOBAL_DIR に見立てて、セッション s1 の手順を流す。 */
+export class World {
+  readonly paths: StatePaths;
+  readonly ids = idsOf("s1");
+  readonly receiver = new Receiver();
+  private clock = T0;
+  private skipUsage = false;
+  private acked = new Set<string>();
+  private holder: Child | null = null;
+  private lastTurn: string | null = null;
+  private stoppedSinceHuman = false;
+  private identityValid = true;
+  readonly obs: Observed = {
+    blocks: [], reportRequired: [], lastFind: undefined, lastError: null, findCalls: 0, contextCalls: 0, statusCalls: 0,
+    lastMode: null, lastGuidance: null, identityCached: null, lockTimeouts: 0, finalized: [], trace: [],
+  };
+
+  constructor(readonly dir: string, readonly caps: Partial<Capabilities> = {}) {
+    this.paths = statePaths(dir);
+  }
+
+  private diag: LockDiag = (d) => { if (d.reason === "LOCK_TIMEOUT") this.obs.lockTimeouts++; };
+  private get sessionLock(): string { return lockFile(this.paths, "session", this.ids.ref); }
+  state(): SessionState | null {
+    const r = readSession(this.paths, this.ids.ref);
+    return r.kind === "ok" ? r.value : null;
+  }
+
+  /** シナリオの手順を順に流す。各手順の後の状態を trace に残す。 */
+  async run(steps: Step[]): Promise<void> {
+    try {
+      for (const step of steps) {
+        await this.step(step);
+        const s = this.state();
+        this.obs.trace.push({ projection: project(s), raw: rawState(this.paths), state: s });
+      }
+    } finally {
+      await this.holder?.kill();
+      this.holder = null;
+    }
+  }
+
+  private async step(step: Step): Promise<void> {
+    const kind = stepKind(step);
+    switch (kind) {
+      case "event:user_message": return this.userMessage(step);
+      case "event:turn_ended": return this.turnEnded(step);
+      case "event:session_started": return this.sessionStarted(step);
+      case "op:find": case "op:report": case "op:none": return this.op(kind.slice(3) as "find" | "report" | "none", step);
+      case "advanceHours":
+        if (typeof step.advanceHours !== "number" || step.advanceHours < 0) fail("advanceHours", step.advanceHours);
+        this.clock += (step.advanceHours as number) * 3_600_000;
+        return;
+      case "flush": return this.flush(step);
+      case "send": {
+        if (step.send !== "accepted" && step.send !== "timeout-after-accept") fail("send", step.send);
+        this.deliver(step.send === "accepted", new Set());
+        return;
+      }
+      case "lockOwner": return this.lockOwner(step.lockOwner);
+      case "skipUsage":
+        if (typeof step.skipUsage !== "boolean") fail("skipUsage", step.skipUsage);
+        this.skipUsage = step.skipUsage as boolean;
+        return;
+    }
+  }
+
+  private ctx(o: CtxOpts = {}): HandleContext {
+    return handleContext(this.paths, this.ids, {
+      caps: { ...this.caps, ...o.caps }, now: () => this.clock, skipUsage: this.skipUsage, diag: this.diag,
+      maxWaitMs: o.maxWaitMs ?? (this.holder ? 50 : 2000), issueWrite: o.issueWrite,
+    });
+  }
+
+  private async send(body: EventBody, o: CtxOpts = {}) {
+    const r = await handleDetailed(this.ctx(o), this.ports ?? simplePorts([UNDECLARED]), event(this.ids.sessionId, body, this.clock));
+    // IF-02 の Effect: 送信待ちに入った印があれば "usage" だけ
+    const want = r.queued.length > 0 ? ["usage"] : [];
+    if (JSON.stringify(r.effect.enqueue) !== JSON.stringify(want)) throw new Error(`Effect.enqueue が queued と合わない: ${JSON.stringify(r)}`);
+    this.noteQueued(r.queued);
+    if (r.effect.block) this.obs.blocks.push(r.effect.block.reason);
+    return r.effect;
+  }
+  private ports: HandlePorts | null = null;
+
+  private noteQueued(q: EnqueuedTurn[]): void {
+    for (const e of q) this.obs.finalized.push(`${e.sessionRef}:${e.turn}`);
+  }
+
+  private contextResult(step: Step): ContextResult {
+    const c = step.context;
+    if (c === undefined || c === 200) return { kind: "ok", todos: [], reviewIds: [], memories: [] };
+    if (c === "review") {
+      return {
+        kind: "ok",
+        todos: [{ id: "t1", content: "設定の優先順位の試験を足す" }],
+        // project_decisions と project_recent に同じ要確認 m1
+        reviewIds: ["m1", "m1"],
+        memories: [
+          { id: "m1", content: "設定は端末の設定から決める", headline: "設定の決め方", review_flag: "needs_review" },
+          { id: "m2", content: "鍵は端末の設定から読む", headline: "鍵の読み方", review_flag: null },
+        ],
+      };
+    }
+    if (c === "timeout") {
+      if (typeof step.reachable !== "boolean") fail("reachable", step.reachable);
+      return { kind: "timeout", reachable: step.reachable as boolean };
+    }
+    if (typeof c === "number" && Number.isInteger(c) && c >= 300) return { kind: "http", status: c };
+    return fail("context", c);
+  }
+
+  private async userMessage(step: Step): Promise<void> {
+    const origin = step.origin ?? "human";
+    if (origin !== "human" && origin !== "notification") fail("origin", origin);
+    if (step.text !== undefined && typeof step.text !== "string") fail("text", step.text);
+    const text = (step.text as string | undefined) ?? TEXT;
+    if (step.mask !== undefined && step.mask !== "error") fail("mask", step.mask);
+    if (step.identity !== undefined && step.identity !== "unknown") fail("identity", step.identity);
+    if (step.issueWrite !== undefined && step.issueWrite !== "error") fail("issueWrite", step.issueWrite);
+    if (step.compatGet !== undefined && step.compatGet !== 200) fail("compatGet", step.compatGet);
+    if (step.reachable !== undefined && step.context !== "timeout") fail("reachable", step.reachable);
+    const declared = step.turn as string | undefined;
+    if (declared !== undefined && (typeof declared !== "string" || !/^[0-9a-f]{8}$/.test(declared))) fail("turn", declared);
+    const ctxResult = this.contextResult(step);
+    // Adapter の変換: 人の「isac status」だけを状態表示にする（接頭辞・複数行・引数付きは通常の発言）
+    const statusRequested = origin === "human" && text.trim() === "isac status";
+    const sc = step.statusCli;
+    if (sc !== undefined && sc !== "absent" && sc !== "source-missing" && typeof sc !== "number") fail("statusCli", sc);
+
+    const ports: HandlePorts = {
+      binding: async () => {
+        if (step.identity === "unknown") return "unknown";
+        // 本人情報のキャッシュが無ければ /me で取り直す（Adapter の役。ここでは成功する）
+        this.identityValid = true;
+        return { ...BIND };
+      },
+      context: async () => {
+        this.obs.contextCalls++;
+        // 401 / 403 は本人情報のキャッシュを捨てる（Adapter の役）
+        if (ctxResult.kind === "http" && (ctxResult.status === 401 || ctxResult.status === 403)) this.identityValid = false;
+        return ctxResult;
+      },
+      mask: async (t) => {
+        if (step.mask === "error") throw new Error("mask");
+        return t;
+      },
+      random8: () => declared ?? UNDECLARED,
+    };
+    if (step.compatGet === 200) {
+      ports.compatGet = async () => { this.obs.contextCalls++; return { kind: "ok", todos: [], reviewIds: [], memories: [] }; };
+    } else {
+      // 互換 GET は想定しない。呼ばれたら回数に出る
+      ports.compatGet = async () => { this.obs.contextCalls++; return { kind: "http", status: 500 }; };
+    }
+    if (sc !== "absent") {
+      ports.showStatus = async () => {
+        this.obs.statusCalls++;
+        if (sc === "source-missing") return { ok: false, authFailed: false };
+        if (typeof sc === "number") {
+          if (sc === 401 || sc === 403) { this.identityValid = false; return { ok: false, authFailed: true }; }
+          return { ok: sc >= 200 && sc < 300, authFailed: false };
+        }
+        return { ok: true, authFailed: false };
+      };
+    }
+    this.ports = ports;
+    const body: EventBody = statusRequested
+      ? { kind: "user_message", text, origin: "human", statusRequested: true }
+      : { kind: "user_message", text, origin: origin as "human" | "notification" };
+    const effect = await this.send(body, step.issueWrite === "error" ? { issueWrite: { failWrite: true } } : {});
+    this.ports = null;
+    if (origin === "human") this.stoppedSinceHuman = false;
+    const g = effect.guidance ?? null;
+    this.obs.lastMode = g?.mode ?? null;
+    this.obs.lastGuidance = g;
+    this.obs.identityCached = this.identityValid;
+    if (g?.mode === "index") {
+      if (declared === undefined || g.turn !== declared) throw new Error(`手順に無い印を案内した: ${JSON.stringify(g)}`);
+    }
+    if (declared !== undefined) this.lastTurn = declared;
+  }
+
+  private async turnEnded(step: Step): Promise<void> {
+    if (step.turnCommands !== undefined && step.turnCommands !== false) fail("turnCommands", step.turnCommands);
+    if (step.lockTimeout !== undefined && step.lockTimeout !== "before") fail("lockTimeout", step.lockTimeout);
+    const caps = step.turnCommands === false ? { turnCommands: false } : {};
+    // 同じ発言での 2 回目以降の Stop は再入（stopHookActive）
+    const body = stopBody(this.stoppedSinceHuman);
+    this.stoppedSinceHuman = true;
+    this.ports = { ...simplePorts([UNDECLARED]), binding: async () => { this.identityValid = true; return { ...BIND }; } };
+    let release: (() => void) | null = null;
+    if (step.lockTimeout === "before" && !this.holder) release = await holdHere(this.sessionLock);
+    try {
+      await this.send(body, { caps, maxWaitMs: step.lockTimeout ? 50 : undefined });
+    } finally {
+      release?.();
+      this.ports = null;
+    }
+  }
+
+  private async sessionStarted(step: Step): Promise<void> {
+    const reason = step.reason;
+    if (reason !== "startup" && reason !== "clear" && reason !== "compact" && reason !== "resume") fail("reason", reason);
+    await this.send({ kind: "session_started", reason: reason as "startup" });
+  }
+
+  private turnCtx(handler: (url: string, init: RequestInit) => Promise<Response>, maxWaitMs: number): TurnContext {
+    const fetchFn = (async (url: unknown, init: RequestInit) => handler(String(url).replace(URL_, ""), init)) as typeof fetch;
+    const client = createClient({ baseUrl: URL_, apiKey: null, fetch: fetchFn, deadline: Date.now() + 10_000, now: Date.now, actor: "agent:claude-code" });
+    return {
+      projectId: "demo", projectSource: "local", client, agent: "claude-code", writable: true, mask: async (t) => t,
+      sessionRef: this.ids.ref, httpSessionId: this.ids.sessionId, paths: this.paths,
+      binding: () => ({ ...BIND }),
+      me: async () => ({ principal: BIND.principal, teamId: BIND.teamId }),
+      lock: { now: Date.now, sleep, pollMs: 2 }, maxWaitMs, deadline: Date.now() + 60_000, now: () => this.clock, diag: this.diag,
+    };
+  }
+
+  private hit(id: unknown, inScene: boolean) {
+    if (typeof id !== "string") fail("id", id);
+    return { id, headline: `見出し ${id as string}`, review_flag: null, scenes: inScene ? ["design"] : ["build"] };
+  }
+
+  private async op(op: "find" | "report" | "none", step: Step): Promise<void> {
+    const turn = (step.turn as string | undefined) ?? this.lastTurn;
+    if (turn === null) throw new Error(`印の無い操作: ${JSON.stringify(step)}`);
+    let req: unknown;
+    if (op === "find") req = { v: 1, op: "find", input: { scenes: ["design"], query: QUERY, turn } };
+    else if (op === "report") {
+      for (const k of ["use", "skip"]) if (!Array.isArray(step[k])) fail(k, step[k]);
+      if (step.unread !== "rest" && !Array.isArray(step.unread)) fail("unread", step.unread);
+      req = { v: 1, op: "report", input: { turn, use: step.use, skip: step.skip, unread: step.unread } };
+    } else req = { v: 1, op: "none", input: { turn } };
+    if (step.lockTimeout !== undefined && step.lockTimeout !== "before" && step.lockTimeout !== "after") fail("lockTimeout", step.lockTimeout);
+    if (step.error !== undefined && step.error !== "UNAVAILABLE") fail("error", step.error);
+
+    const holds: (() => void)[] = [];
+    const handler = async (url: string): Promise<Response> => {
+      if (!url.endsWith("/find")) throw new Error(`想定しない通信: ${url}`);
+      this.obs.findCalls++;
+      // 成功応答・失敗応答の後の取り直しで時間切れにする
+      if (step.lockTimeout === "after") holds.push(await holdHere(this.sessionLock));
+      if (step.error === "UNAVAILABLE") return json({ error: "unavailable" }, 503);
+      if (!Array.isArray(step.scene) || !Array.isArray(step.extra)) throw new Error(`find の結果が手順に無い: ${JSON.stringify(step)}`);
+      return json({ scene: step.scene.map((id) => this.hit(id, true)), extra: step.extra.map((id) => this.hit(id, false)) });
+    };
+    const ctx = this.turnCtx(handler, step.lockTimeout ? 50 : this.holder ? 50 : 2000);
+    if (step.lockTimeout === "before" && !this.holder) holds.push(await holdHere(this.sessionLock));
+    let r: TurnResult;
+    try {
+      r = await executeTurn(ctx, req);
+    } finally {
+      for (const h of holds.splice(0)) h();
+    }
+    // 出力に成功したとみなして seen に足す（CLI が標準出力に書けた後の通知）
+    if (r.shown) await commitShown(ctx, r.shown);
+    const res = r.response;
+    if (op === "find" || op === "none") {
+      const rr = res.ok ? (res.data as { report_required?: boolean }).report_required : (res.error as { report_required?: boolean }).report_required;
+      this.obs.reportRequired.push(rr ?? null);
+    }
+    if (res.ok && op === "find") this.obs.lastFind = res.data;
+    if (!res.ok) this.obs.lastError = { response: res, exit: r.exit };
+  }
+
+  private async lockOwner(v: unknown): Promise<void> {
+    if (v === "hold") {
+      if (this.holder) throw new Error("保持者が既にいる");
+      mkdirSync(this.paths.locks, { recursive: true, mode: 0o700 });
+      const h = startChild([HOLDER, this.sessionLock]);
+      await h.waitLine(/^locked$/);
+      this.holder = h;
+      return;
+    }
+    if (v === "kill") {
+      if (!this.holder) throw new Error("保持者がいない");
+      await this.holder.kill();
+      this.holder = null;
+      return;
+    }
+    fail("lockOwner", v);
+  }
+
+  /** 巡回と送信。セッションごとに鍵を取って 24 時間・8 日の確認をし、取れたセッションの送信待ちを受け手に渡す。 */
+  private async flush(step: Step): Promise<void> {
+    const locked = new Set<string>();
+    const refs = existsSync(this.paths.sessions)
+      ? readdirSync(this.paths.sessions).filter((f) => /^[0-9a-f]{64}\.json$/.test(f)).map((f) => f.slice(0, 64)) : [];
+    for (const ref of refs) {
+      const budget = newLockBudget({ deadline: Date.now() + 60_000, maxWaitMs: this.holder ? 50 : 2000 });
+      try {
+        await withLocks({ session: lockFile(this.paths, "session", ref) }, budget,
+          { now: Date.now, sleep, pollMs: 2, op: "flush", stage: "sweep", diag: this.diag }, () => {
+            const r = readSession(this.paths, ref);
+            if (r.kind !== "ok") return;
+            const next = sweep(r.value, this.clock).state;
+            if (next === r.value) return;
+            writeSession(this.paths, ref, next);
+            const q: EnqueuedTurn[] = [];
+            for (const t of Object.values(next.turns)) {
+              const prev = r.value.turns[t.turn];
+              if (t.send === "queued" && t.finalizedAt !== null && (!prev || prev.finalizedAt === null)) q.push({ sessionRef: ref, turn: t.turn });
+            }
+            this.noteQueued(q);
+          });
+      } catch (e) {
+        if (!(e instanceof LockTimeout)) throw e;
+        locked.add(ref); // 巡回は該当分を保留する
+      }
+    }
+    this.deliver(true, locked);
+    if ("expectReceived" in step) {
+      if (this.receiver.received !== step.expectReceived) {
+        throw new Error(`flush の時点の受理数 ${this.receiver.received} が ${JSON.stringify(step.expectReceived)} と違う`);
+      }
+    }
+  }
+
+  /** 送信待ち（確定済み・未受理）を buildUsageRequests で本文にし、受け手に渡す。ack が false なら受理後に応答を失う。 */
+  private deliver(ack: boolean, skipRefs: Set<string>): void {
+    const sources = [];
+    const refs = existsSync(this.paths.sessions)
+      ? readdirSync(this.paths.sessions).filter((f) => /^[0-9a-f]{64}\.json$/.test(f)).map((f) => f.slice(0, 64)) : [];
+    for (const ref of refs) {
+      if (skipRefs.has(ref)) continue;
+      const r = readSession(this.paths, ref);
+      if (r.kind !== "ok") continue;
+      for (const t of Object.values(r.value.turns)) {
+        if (!this.acked.has(`${r.value.httpSessionId}\u0000${t.turn}`)) sources.push({ target: this.ids.pk, state: r.value, turn: t });
+      }
+    }
+    for (const req of buildUsageRequests(sources)) {
+      const keys = this.receiver.receive(req.body);
+      if (ack) for (const k of keys) this.acked.add(k);
+    }
+  }
+
+  /** 試験の終わりに残った送信待ち（確定済み・未受理）と未確定の印の数。 */
+  queue(): number {
+    const s = this.state();
+    let n = 0;
+    for (const t of Object.values(s?.turns ?? {})) {
+      if (t.status === "open") n++;
+      else if (t.send === "queued" && !this.acked.has(`${s!.httpSessionId}\u0000${t.turn}`)) n++;
+    }
+    return n;
+  }
+
+  /** 印 1 件の、送るときの本文（送信待ちに入っていなければ null）。 */
+  usageOf(t: TurnRecord): UsageTurnBody | null {
+    const s = this.state()!;
+    const r = buildUsageRequests([{ target: "t", state: s, turn: t }]);
+    return r.length === 1 ? r[0].body.turns[0] : null;
+  }
+}

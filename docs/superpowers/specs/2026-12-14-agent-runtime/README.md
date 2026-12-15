@@ -1,6 +1,6 @@
 # ISAC の記憶を複数の AI で使うための開発目次
 
-2026-12-15 更新 · **Phase 3A の比較試験まで main に統合済み。次は [B1〜B9 の契約案](03-runtime.md#4-3a-の結果を受けた契約案) のレビュー。**
+2026-12-15 更新 · **Phase 3A の比較試験まで main に統合済み。Phase 3B（ターン付き操作と状態。試験専用）を実装し、[結果と 3C・3D・3F への引き継ぎ](verification-p03.md#3b-の結果2026-12-15) を残した。次は 3C（Claude Adapter と通信）。**
 
 [Phase 1 の記録](baseline-p01.md) と [Phase 2 の実機記録](verification-p02.md) を基に、#201 マージ後の `1e811de` で [実装と性能を再確認](baseline-p03.md) した。次に読むのは [Phase 3 の判断と確認事項](03-runtime.md)、[Hook 詳細設計](03-hook-typescript.md)、[受け入れ試験](verification-p03.md)。
 

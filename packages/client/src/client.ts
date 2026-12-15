@@ -29,8 +29,12 @@ export type StoreBody = {
 export type StoreResult = { id: string; created: boolean; revision: number; warnings: string[] };
 
 export type Client = {
-  find(projectId: string, body: { scenes: string[]; query: string; extra: number }): Promise<{ scene: Hit[]; extra: Hit[] }>;
+  /** session_id はターン付きの find だけが付ける（照合済みの値）。 */
+  find(projectId: string, body: { scenes: string[]; query: string; extra: number; session_id?: string }): Promise<{ scene: Hit[]; extra: Hit[] }>;
+  /** 単発の read。session_id は返さない。 */
   read(id: string): Promise<MemoryRow>;
+  /** ターン付きの read。?turn= を付け、応答の session_id を残す（欠けていれば null）。 */
+  readTurn(id: string, turn: string): Promise<MemoryRow & { session_id: string | null }>;
   store(body: StoreBody): Promise<StoreResult>;
   me(): Promise<{ user_id: string; team_id: string | null }>;
 };
@@ -131,6 +135,20 @@ export function createClient(opts: ClientOptions): Client {
     return out;
   }
 
+  function parseRow(j: unknown): MemoryRow | null {
+    if (!isRec(j)) return null;
+    if (
+      !isStr(j.id) || !isStr(j.scope) || !isStrOrNull(j.scope_id) || !isStr(j.type) || !isStr(j.content) ||
+      !isStrOrNull(j.headline) || !Number.isInteger(j.revision) || !isStrOrNull(j.review_flag) ||
+      typeof j.deprecated !== "boolean" || typeof j.provisional !== "boolean"
+    ) return null;
+    return {
+      id: j.id, scope: j.scope, scope_id: j.scope_id, type: j.type, content: j.content,
+      headline: j.headline, revision: j.revision as number, review_flag: j.review_flag,
+      deprecated: j.deprecated, provisional: j.provisional,
+    };
+  }
+
   return {
     find: (projectId, body) =>
       call(false, "POST", `/context/${encodeURIComponent(projectId)}/find`, body, (j) => {
@@ -139,19 +157,14 @@ export function createClient(opts: ClientOptions): Client {
         const extra = parseHits(j.extra);
         return scene && extra ? { scene, extra } : null;
       }),
-    read: (id) =>
-      call(false, "GET", `/memory/${encodeURIComponent(id)}`, undefined, (j): MemoryRow | null => {
-        if (!isRec(j)) return null;
-        if (
-          !isStr(j.id) || !isStr(j.scope) || !isStrOrNull(j.scope_id) || !isStr(j.type) || !isStr(j.content) ||
-          !isStrOrNull(j.headline) || !Number.isInteger(j.revision) || !isStrOrNull(j.review_flag) ||
-          typeof j.deprecated !== "boolean" || typeof j.provisional !== "boolean"
-        ) return null;
-        return {
-          id: j.id, scope: j.scope, scope_id: j.scope_id, type: j.type, content: j.content,
-          headline: j.headline, revision: j.revision as number, review_flag: j.review_flag,
-          deprecated: j.deprecated, provisional: j.provisional,
-        };
+    read: (id) => call(false, "GET", `/memory/${encodeURIComponent(id)}`, undefined, parseRow),
+    readTurn: (id, turn) =>
+      call(false, "GET", `/memory/${encodeURIComponent(id)}?turn=${encodeURIComponent(turn)}`, undefined, (j) => {
+        const row = parseRow(j);
+        if (row === null || !isRec(j)) return null;
+        const sid = j.session_id ?? null;
+        if (!isStrOrNull(sid)) return null;
+        return { ...row, session_id: sid };
       }),
     store: (body) =>
       call(true, "POST", "/store", body, (j): StoreResult | null => {

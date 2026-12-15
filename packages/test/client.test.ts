@@ -197,3 +197,49 @@ test("本物のサーバーが 302 を返したら read=INVALID_RESPONSE・store
     srv.close();
   }
 });
+
+const turnRow = {
+  id: "m1", scope: "project", scope_id: "demo", type: "knowledge", content: "c", headline: "h", revision: 2,
+  review_flag: null, deprecated: false, provisional: true, session_id: "s1", access_count: 1,
+};
+
+test("client-turn-requests: 印付きの read は ?turn=、find の本文に session_id。応答の session_id は内部の結果に残る", async () => {
+  const a = mk(() => json(turnRow));
+  const r = await a.client.readTurn("m1", "abcd1234");
+  assert.equal(a.calls[0].url, "http://x.test/memory/m1?turn=abcd1234");
+  assert.equal(a.calls[0].init.method, "GET");
+  assert.equal(r.session_id, "s1");
+  // 欠けていれば null。文字列でも null でもなければ不正な応答
+  const { session_id: _drop, ...noSid } = turnRow;
+  assert.equal((await mk(() => json(noSid)).client.readTurn("m1", "abcd1234")).session_id, null);
+  assert.equal(await code(mk(() => json({ ...turnRow, session_id: 1 })).client.readTurn("m1", "abcd1234")), "INVALID_RESPONSE");
+  assert.equal(await code(mk(() => json({ id: "m1" })).client.readTurn("m1", "abcd1234")), "INVALID_RESPONSE");
+  // 単発の read は ?turn= を付けない
+  const b = mk(() => json(turnRow));
+  await b.client.read("m1");
+  assert.equal(b.calls[0].url, "http://x.test/memory/m1");
+  // find：ターン付きは session_id を送り、単発は送らない
+  const f = mk(() => json({ scene: [], extra: [] }));
+  await f.client.find("demo", { scenes: ["design"], query: "q", extra: 1, session_id: "s1" });
+  await f.client.find("demo", { scenes: ["design"], query: "q", extra: 1 });
+  assert.deepEqual(JSON.parse(String(f.calls[0].init.body)), { scenes: ["design"], query: "q", extra: 1, session_id: "s1" });
+  assert.deepEqual(JSON.parse(String(f.calls[1].init.body)), { scenes: ["design"], query: "q", extra: 1 });
+});
+
+test("client-turn-requests: 単発の execute は find に session_id を付けず、read の出力に session_id を出さない", async () => {
+  const { execute } = await import("../runtime/src/execute");
+  const m = mk((url) => (url.includes("/find") ? json({ scene: [], extra: [] }) : json({ ...turnRow, provisional: false })));
+  const ctx = { projectId: "demo", projectSource: "local" as const, client: m.client, agent: "codex" as const, writable: true, mask: async (t: string) => t };
+  const f = await execute(ctx, { v: 1, op: "find", input: { scenes: ["design"], query: "q", extra: 1 } });
+  assert.equal(f.ok, true);
+  assert.equal("session_id" in JSON.parse(String(m.calls[0].init.body)), false);
+  const r = await execute(ctx, { v: 1, op: "read", input: { id: "m1" } });
+  assert.equal(r.ok, true);
+  assert.equal(m.calls[1].url, "http://x.test/memory/m1");
+  assert.equal(JSON.stringify(r).includes("session_id"), false);
+});
+
+test("client-read-unchanged: 単発の read の結果のキーは今のまま（session_id を足さない）", async () => {
+  const r = await mk(() => json(turnRow)).client.read("m1");
+  assert.deepEqual(Object.keys(r).sort(), ["content", "deprecated", "headline", "id", "provisional", "review_flag", "revision", "scope", "scope_id", "type"]);
+});

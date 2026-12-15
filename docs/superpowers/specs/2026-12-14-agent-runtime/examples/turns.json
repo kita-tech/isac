@@ -2171,5 +2171,182 @@
       "statusCalls": 0,
       "contextCalls": 1
     }
+  },
+  {
+    "name": "replay-find-locked-chain",
+    "steps": [
+      {
+        "skipUsage": true
+      },
+      {
+        "event": "user_message",
+        "turn": "abcd1234"
+      },
+      {
+        "lockOwner": "hold"
+      },
+      {
+        "op": "find",
+        "lockTimeout": "before"
+      },
+      {
+        "event": "turn_ended",
+        "lockTimeout": "before"
+      },
+      {
+        "lockOwner": "kill"
+      },
+      {
+        "event": "user_message",
+        "turn": "efef1234"
+      },
+      {
+        "op": "find",
+        "scene": [
+          "m1",
+          "m2"
+        ],
+        "extra": []
+      },
+      {
+        "op": "report",
+        "use": [
+          "m1"
+        ],
+        "skip": [],
+        "unread": "rest"
+      },
+      {
+        "event": "turn_ended"
+      }
+    ],
+    "expect": {
+      "blocks": [],
+      "status": "open",
+      "latest": null,
+      "findCalls": 1,
+      "lastError": "turn-find-locked",
+      "lockTimeouts": 2,
+      "received": 0,
+      "queue": 1,
+      "states": [
+        {
+          "latest": null,
+          "turns": {},
+          "queued": 0,
+          "unchanged": true
+        },
+        {
+          "latest": "abcd1234",
+          "turns": {
+            "abcd1234": {
+              "status": "open",
+              "blocked": false
+            }
+          },
+          "queued": 0
+        },
+        {
+          "latest": "abcd1234",
+          "turns": {
+            "abcd1234": {
+              "status": "open",
+              "blocked": false
+            }
+          },
+          "queued": 0,
+          "unchanged": true
+        },
+        {
+          "latest": "abcd1234",
+          "turns": {
+            "abcd1234": {
+              "status": "open",
+              "blocked": false
+            }
+          },
+          "queued": 0,
+          "unchanged": true
+        },
+        {
+          "latest": "abcd1234",
+          "turns": {
+            "abcd1234": {
+              "status": "open",
+              "blocked": false
+            }
+          },
+          "queued": 0,
+          "unchanged": true
+        },
+        {
+          "latest": "abcd1234",
+          "turns": {
+            "abcd1234": {
+              "status": "open",
+              "blocked": false
+            }
+          },
+          "queued": 0,
+          "unchanged": true
+        },
+        {
+          "latest": "efef1234",
+          "turns": {
+            "abcd1234": {
+              "status": "open",
+              "blocked": false
+            },
+            "efef1234": {
+              "status": "open",
+              "blocked": false
+            }
+          },
+          "queued": 0
+        },
+        {
+          "latest": "efef1234",
+          "turns": {
+            "abcd1234": {
+              "status": "open",
+              "blocked": false
+            },
+            "efef1234": {
+              "status": "open",
+              "blocked": false
+            }
+          },
+          "queued": 0
+        },
+        {
+          "latest": "efef1234",
+          "turns": {
+            "abcd1234": {
+              "status": "open",
+              "blocked": false
+            },
+            "efef1234": {
+              "status": "open",
+              "blocked": false
+            }
+          },
+          "queued": 0
+        },
+        {
+          "latest": null,
+          "turns": {
+            "abcd1234": {
+              "status": "open",
+              "blocked": false
+            },
+            "efef1234": {
+              "status": "reported",
+              "blocked": false
+            }
+          },
+          "queued": 0
+        }
+      ]
+    }
   }
 ]

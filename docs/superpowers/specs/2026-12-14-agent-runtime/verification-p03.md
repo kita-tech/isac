@@ -2,7 +2,7 @@
 
 [開発目次](README.md) · [分割順](03-runtime.md) · [詳細設計](03-hook-typescript.md) · [現行の実測](baseline-p03.md) · [共通の検査手順](verification.md)
 
-**これは実装後に使う判定表。** 2026-12-14 時点で v1 の試験は未実施。スタブで確かめる状態・副作用と、実 Claude でしか判断できない許可・出力・再開を分けて記録する。
+**これは実装後に使う判定表。** 2026-12-15 時点で、3B は試験専用の実装の結果を [3B の結果](#3b-の結果2026-12-15) に残した。3C 以降の v1 の試験は未実施。スタブで確かめる状態・副作用と、実 Claude でしか判断できない許可・出力・再開を分けて記録する。
 
 ## 3A　今の動作を再生できるようにする
 
@@ -122,6 +122,93 @@
 
 2026-12-15、Linux で Node 24.0.0 と 26.14.0 を使用。別プロセスが `BEGIN IMMEDIATE` で保持している間は `SQLITE_BUSY`、保持元を SIGKILL で終了して待った後は同じ接続で再取得できた（各 5 回）。Node 24.0.0 は ExperimentalWarning を標準エラーに出した。macOS と実際の v1 の処理は未検証。
 
+### 3B の結果（2026-12-15）
+
+3B は試験専用。`packages/runtime/src/turn/` に状態遷移・永続化・排他・ターン付き操作・イベント処理・利用報告の組み立てを置き、試験から直接呼んだ。配布版の CLI は `--session` を受け付けない（今までどおり `INVALID_INPUT`）。単発の CLI の変更は、`none` を `UNSUPPORTED`（終了 2）にしたことだけ。
+
+**前提**　基準は `origin/main` の `bb0451f`（#206 のマージ。計画の基準 `471c9e1` の後に計画を足したもの）。OS は Linux（WSL2）。
+
+| 項目 | 結果 |
+|---|---|
+| Node 26 | 開発は Node v26.14.0。最後のコードのコミット `e7147f7` の後、試験の強化 1 件を足して `cd packages && npm test` が 436 件すべて通過。全体のレビューと `/code-review` の指摘を直した後は 439 件すべて通過（失敗・todo・skip 0）。`bash tests/run_all_tests.sh --strict` もすべて成功 ✅検証済。[Astra レビュー（#207）の修正](#astra-レビュー207の修正) の後（コードの最後の変更はコメント 1 行を足した wave D）は 472 件すべて通過（失敗・todo・skip 0） ✅検証済。その後、文書の対応で試験を 2 件足して 474 件すべて通過 ✅検証済。`d077d6b`（その後は文書だけ）で `bash tests/run_all_tests.sh --strict` もすべて成功（API・権限・単体・Cloudflare・管理画面・フック・統合・Todo・CLI・Workflow、SKIPPED 0） ✅検証済。再レビュー（`f936e3e`）の A・B の修正の後、`92ddbf6` で 492 件すべて通過（失敗・todo・skip 0）、`--strict` もすべて成功（SKIPPED 0）、Astra の `recheck.sh 92ddbf6 \| check.py` は 26 件の結果で失敗 0 ✅検証済 |
+| Node 24 | 独立した検査環境（HEAD を一時ディレクトリに取り出し、チェックサムを確かめた Node 24.0.0 / npm 11.3.0 で `npm ci && npm test`、一時 HOME、環境変数を空にして実行。コミット前の変更は含まない）で、`4333be9`（排他の追加後）268/268、`a722ccc`（排他の修正後）268/268、`e7147f7`（コードの完成後）436/436、`0a8f194`（全体のレビューの修正後）438/438、`68c43cf`（`/code-review` の修正後）439/439、どれも終了 0、失敗・skip・todo 0 ✅検証済。Astra レビュー（#207）の修正後は `378e488` で、Astra の検査（Node 24.0.0）が終了 0、472/472、skip・todo 0、SQLite の警告 0 件。`store-real-fsize` も Node 24 で通過 ✅検証済。文書と試験 2 件を足した後の `d077d6b` でも、同じ検査が終了 0、474/474、skip・todo 0 ✅検証済。ログに出る「ExperimentalWarning」の語はフィルタの試験の名前だけで、SQLite の警告そのものは出ていない ✅検証済。再レビューの修正の後の `92ddbf6` でも、同じ検査が終了 0、492/492、skip・todo 0、SQLite の警告 0 件 ✅検証済（予備試験で Node 24.0.0 が出した警告は、`installSqliteWarningFilter` で抑えられている）。PR の最終の HEAD での結果は PR の説明に書く |
+| 追加した試験 | 222 件 → 439 件（+217）。新しい 7 ファイルで 213 件（状態遷移 23・永続化 8・排他 17・ターン付き操作 49・利用報告 5・イベント処理 40・イベント列の再生 71＝固定の 14 と、シナリオごとの 57）、既存の client と cli の試験に 4 件 ✅検証済。Astra レビュー（#207）の修正で 472 件（+33）。新しい 8 ファイルで 246 件（状態遷移 23・永続化 13・排他 21・ターン付き操作 52・利用報告 5・イベント処理 52・並行 find 9・イベント列の再生 71） ✅検証済。文書の対応で状態遷移に 2 件を足して 474 件 ✅検証済 |
+| 鍵の試験の繰り返し | 排他の試験の中で、保持元の SIGKILL からの復旧を 5 回（各 100 ms 以内）、経路・本人・セッションの 3 組を同時に 15 回ずつ取り合う ✅検証済。排他の試験のファイル全体を 20 回続けて流し 20 回とも通過、イベント処理と再生の試験を 5 回続けて流し 5 回とも通過 ✅検証済。別プロセスの試験の後に子が残っていないことを、試験の終わりの `process.kill(pid, 0)` の ESRCH で確かめる ✅検証済 |
+| 再生したシナリオ | [turns.json](examples/turns.json) の 63 件のうち 57 件を、一時領域の本物の状態と排他で再生した ✅検証済。`replay-find-locked-chain` は 3B で足した 1 件 |
+| 再生しなかったシナリオ | `rollback-open-turn-only`・`rollback-open-turn-reported`・`rollback-open-turn-fresh`・`rollback-exact-24h`・`rollback-exact-8d`・`skip-at-creation` の 6 件。どれも切り戻し（`rollback`・`drain`）の手順を含み、3F の配布と切り戻しで確かめる。除外の一覧と「切り戻しの手順を含むもの」が一致することを試験で確かめる ✅検証済 |
+| 経路にもセッションにも書けない | 経路とセッションのディレクトリを書けなくした発言では、印も todo も出さず、`/context` も送らず、状態は変わらない ✅検証済。経路だけ書けてセッションと予約に書けないときは本人の todo だけ（`mode:"todos"`） ✅検証済。**既知の限界（直していない）**: 両方が書けない発言の後に両方が直ってから Stop が来ると、前の発言の古い印で `block:{reason:"find"}` を返す。試験で観測した動きで（[停止対象](interfaces/events.md#stop-が対象にできる印) の限界どおり。試験は観測した結果を固定しているだけで、正しい動きとして検証済みにしない）。同じ仲間の条件（区切りの 1 段目で経路に書けず、2 段目でもセッションに書けない・鍵が混む。失敗で免除した印の Stop でセッションに書けない）は [停止対象](interfaces/events.md#stop-が対象にできる印) の既知の限界に書いた。コードを読んだ推定で、試験では再現していない ⚠️未検証 |
+| ロック用ファイルの量 | 見積もり: 1 セッションに 2 ファイル（セッションと経路の鍵）、本人ごとに 1 ファイル、どれも 0 バイト・0600。3B・3F とも自動では消さない ⚠️未検証（見積もり。0 バイト・0600 であることは試験で確かめた ✅検証済） |
+| macOS | ⚠️未検証 |
+
+**実装中に決めたこと**（計画・仕様に無い、または計画と違う点）
+
+- `LockOptions` に `op` と `stage` を必須で、`diag` を任意で持たせた（仕様の診断に操作名と段階が要るため。計画の関数の形とは違う） ✅検証済（診断は失敗した 1 回の取得につき 1 件、を試験で確かめた）
+- `Effect.enqueue` は IF-02 の型（`("usage" | "summary" | "backup")[]`）のまま。新しく確定して送信待ちに入った印が 1 件以上なら `["usage"]`。印の一覧は内部の `handleDetailed()` で返す ✅検証済
+- handle の呼び出しの期限は、鍵の待ちと同じ時計（`ctx.lock.now`）で比べる。期限を過ぎたら印を発行せず、summary も注入しない（[events.md](interfaces/events.md) の全体の期限切れ） ✅検証済
+- 空報告の印（候補が 0 件の find、または `none`）は、Stop・人の発言・startup・clear・24 時間の巡回で reported として確定し、送信待ちに入れる（[遷移表](interfaces/events.md#遷移表)）。検索の失敗による免除は確定も送信もしない。再生（Task 7）で見つけて `transition.ts` を直した ✅検証済
+- 予約の掃除は、隔離した持ち主のセッションを「読めない」と扱い、予約を外さない（計画の「印がセッションに確実に無いときだけ外す」）。その予約は時刻でも外さないので残り続ける。手での片付けは 3F の見直しの対象 ✅検証済（外さないことを確かめた）。当初は持ち主のファイルが無いときだけ隔離を見ていたので、同じ参照で作り直すと隔離前の印の予約が外れた。Astra の指摘 6 で直し、作り直した後も隔離が残る間は外さない（`quarantine-recreate`）✅検証済
+- 仕様に書かれていなかった選択 ✅検証済（どれも試験で固定した）:
+  - 検索の前の report は CONFLICT。
+  - セッションの状態が無ければ CONFLICT、隔離されていれば INTERNAL。
+  - 検索の失敗で免除した印には、find・read・report・none が通信の前に CONFLICT。
+  - 空報告で免除した印は find で開き直せる。その印への `none` は `recorded:false`。
+  - 単発の `none` は要求の検証で `UNSUPPORTED`。
+  - 空報告の印（候補 0 件の find の後で未確定）への report は受ける（[遷移表](interfaces/events.md#遷移表) の `report`「検索後かつ未確定の印にのみ記録」）。過去の発言で提示済みの ID を use / skip に書け、印は報告ありの未確定に戻り、Stop・区切り・巡回で items つきの reported（止めた後なら forced）に確定する。確定前は再提出できる。その後の `none` は報告を保つ（`recorded:false`）。`none` だけの印（検索前）への report は検索前の CONFLICT、失敗による免除への report は CONFLICT のまま。
+- 取り直した後の find の失敗が、すでに免除した印に当たった場合は `report_required:false` を返す（[operations.md](interfaces/operations.md) の報告要否） ✅検証済
+- 予約の保存からセッションの保存までは、経路・本人・セッションの鍵を放さない。変異の確認で、間で鍵を放しても既存の試験が通ったため、セッションの保存の時点で本人の鍵が取れないことを確かめる試験を足した ✅検証済
+
+#### Astra レビュー（#207）の修正
+
+2026-12-15、Astra が PR #207 の `54bdb3c` を確かめ、7 件の指摘と判断 2 件、引き継ぎを出した。指摘ごとに、再現の試験を先に足して修正前に落ちることを確かめ、直してから、直した行を戻すと落ちること（変異）を確かめた。Node v26.14.0。試験は 439 件 → 472 件（失敗・skip・todo 0） ✅検証済。文書の対応で 2 件を足して 474 件 ✅検証済。仕様の変更は [IF-01](interfaces/operations.md) と [IF-02](interfaces/events.md) に書いた。
+
+| 指摘 | 足した試験 | 修正前の失敗 | 修正 | 変異（すべて落ちた ✅検証済） | コミット |
+|---|---|---|---|---|---|
+| 1　P1　同じプロセスの別の接続が鍵を外し、別プロセスが同時に取れる | turn-lock `lock-same-process-contender`（A が保持 → 別プロセス C は busy → 同じプロセスの B が待ちなしで LockTimeout → C はなお busy → A の解放後だけ C が取れる。鍵のファイルの inode が変わらないことも見る） | B の失敗の後に C が取れた（`acquired`） | 鍵のファイルは無いときだけ `"wx"`・0600 で作り、既にあれば開かずに SQLite に渡す | `"wx"` を `"a"` に戻す → この試験だけが落ちる | `812a1a9` |
+| 3　P1　途中までしか書けなくても置換する | turn-store `store-short-write-resume`・`store-short-write-stuck`・`salt-short-write`・`store-real-fsize`、turn-lock `probe-cache-short-write`、turn-handle `issue-short-write`、turnops `report-short-write` | 本物のファイル上限（4,096 バイト）で 11,055 バイトの状態を書くと正常に戻り、次の読み込みで隔離された。0 バイトの書き込みでも成功で戻った。発行では index の案内が出て、報告は `recorded:true` を返した | 最後まで書いてから置換する（短い書き込みは書き足す）。書き切れなければ置換せず、一時ファイルを消して `INTERNAL`、前の状態を残す。発行は印を案内せず、報告は `INTERNAL`（終了 5）。塩は公開せず、判定のキャッシュは置かない | 戻り値を見ない → 7 件、書き足さずに投げる → 5 件、0 バイトを進んだとみなす → 5 件、一時ファイルを消さない → 状態 2 件・塩 1 件、判定のキャッシュを素の `writeSync` に戻す → 1 件 | `d286f54` |
+| 2　P1　セッションの鍵だけが混むと前の印で Stop が止まる | turn-handle `boundary-session-contended`・`boundary-race`・`boundary-report-kept`・`boundary-route-unwritable`・`boundary-interleave` | 人の発言・startup・clear の後も経路の Stop の対象が前の印のまま。後の発言が割り込むと、前の処理が後の印を外して自分の印を出した。`boundary-report-kept`・`boundary-route-unwritable` は修正前も通る（守る性質の回帰） | 区切りを 2 段にした（[停止対象](interfaces/events.md#stop-が対象にできる印)）。この修正では Stop の処理を変えていない（B4 の Stop の時間切れの試験も通る） | 2 段目で経路を照らさない、stale での早期終了を外す、stale でもセッション側を当てる、startup / clear の stale でそのまま当てる・何もしない、1 段目でセッションの鍵も取る、経路に書けないとき目印を null にする | `a6b4756`、`8b3c82d` |
+| 4　P1　summary で本人・発言を確かめられなくても古い案内を返す | turn-handle `summary-binding-recheck`・`summary-utterance-unconfirmed`・`summary-history-unsaved`・`summary-route-unreadable` | `/context` の間に本人を替えても案内が返った。区切りの経路の鍵を取れなくても案内が返った。`summary-history-unsaved` は修正前も通る（分け方の回帰） | POST・互換 GET の後に照合値を取り直す。履歴の記録を recorded / unsaved / stale / unverified に分け、前の 2 つだけ案内する | 再照合を外す、本人だけを比べる、区切りを記録できなくても返す、unsaved でも案内しない、鍵の時間切れ・発言の入れ替わり・経路の読み取りの例外を unsaved にする | `ceea060`、`8b3c82d` |
+| 5　P2　鍵を待って全体の期限を過ぎても印・summary を返す | turn-lock `lock-deadline-after-wait`、turn-handle `deadline-after-lock-wait`、turnops `find-deadline-after-wait`・`find-deadline-uncontended` | 待った後の取得で時間切れにならなかった。index は印を保存して案内し、summary も案内した | 待った後に取れたときだけ、状態を変える前に全体の期限を見直す。待たずに取れる鍵は期限の後でも 1 回試せる | 待ったかを見ずに期限を見る、見直しを外す、summary の時間切れを成功扱いに戻す | `efb2bfc` |
+| 6　P2　隔離後に同じセッションを作り直すと予約が消える | turn-handle `quarantine-recreate`（隔離した直後と作り直した後の両方） | 作り直した後の掃除で予約が 1 件外れた | 持ち主に隔離したファイルが残る間は、読めないと扱って掃除しない | 隔離を持ち主のファイルが無いときだけ見る形に戻す | `cf2324c` |
+| 7　P2　同じ印の並行 find（判断 1） | turn-find-race `find-race-failure-first`・`success-first`・`both-fail`・`empty-success`・`stop-between`・`utterance-switch`・`finalized-or-replaced`・`failure-after-replaced` | 失敗が先だと後の成功が `CONFLICT`（免除済み）で候補 0 件。通信中に作り直された印にも結果を当てた。`success-first`・`both-fail` は修正前も通る | [IF-01](interfaces/operations.md) の開始時と取り直しの規則。失敗で免除した印が latest の Stop は latest だけを外す | 成功の取り直しで免除を断る、同じ発行の確認を外す、その期限・発行時刻・発言の比較をそれぞれ外す、Stop で latest を外さない | `93dd3fd` |
+| 引き継ぎ　表示用の世代 | turn-find-race `pending-find-reset`（通信中に clear・compact・resume） | 通信中に clear が来ると、リセット後の世代で新しい `seen` に足した | find の開始時の世代を `shown` に載せる | 取り直し時の世代に戻す、`seen` の反映で世代を比べない、resume でも世代を進める | `378e488` |
+| 引き継ぎ　塩の競合 | turn-store `salt-contest-ordered`（自分の一時ファイルの fsync の直後に先着の値を置く） | 修正前から通る（ソースは変えない） | — | `linkSync` を `renameSync` にする → 落ちる | `51cd056` |
+
+- 既存の試験の書き換え: turn-transition の `stop-once`・`empty-report-finalize` の「失敗による免除で Stop は同じ状態を返す」を「block なし・latest だけ null」にした（指摘 7）。
+- レビューで足したもの: 判定のキャッシュの一時ファイルは `"wx"` で作れたものだけを失敗時に消す（turn-lock `probe-cache-tmp-collision`。open の前に名前を決める形に戻すと落ちる ✅検証済）。`turnops.ts` の取り直しの確定済みの確認は、`applyFind` が状態を変えないときの `CONFLICT` と重なる防御とコメントした（wave D。コメントだけ）。
+- 判断 2（`none` の要否）: コードは変えていない。[報告要否の表](interfaces/operations.md#報告要否の読み方) に 2 行足した。空報告済みの印への `none` が `recorded:false`（turn-transition `none-table`・`empty-report-finalize`）、以前の発言で見せた ID の明示報告の後の `none` が `recorded:false, report_required:false` で、Stop の後に `items` に used が残る（turn-transition `report-after-empty-find`） ✅検証済。候補 0 件の find による自動の空報告の後の `none` も、状態を変えず `recorded:false, report_required:false`（turn-transition `none-after-auto-empty-report`。applyNone の空報告済みの行を外すと、この試験と `none-table`・`empty-report-finalize` が落ちる） ✅検証済。
+- 空の成功と失敗の順序: 失敗が先なら、空の成功で空報告の免除になる（`find-race-empty-success`）。空の成功が先なら、後の失敗は状態を変えず false を返す。どちらの順でも最後の状態が同じこと（turn-transition `empty-success-and-failure-order`。applyFindFailure の免除済みの行を外すと、この試験だけが落ちる） ✅検証済。
+- `store-real-fsize` は `prlimit`（util-linux）を使う。無い環境（macOS など）では理由を出して skip する。この環境と ubuntu の CI にはあるので skip 0。macOS での結果と、そのとき `--strict` で失敗になるかは確かめていない ⚠️未検証。
+- Astra の `recheck.sh 378e488`（git archive の展開先・一時 HOME、Node v26.14.0）の観測: process-lock は `busy → LockTimeout → busy → acquired`。boundary-human / startup / clear は経路の Stop の対象が外れ、Stop は止めない。find-failure-first は 1 本目 UNAVAILABLE・false、2 本目 find・true、状態は open・候補 [m1]、Stop は report で止める。find-success-first は find・true の後に UNAVAILABLE・true、同じ状態。find-both-fail はどちらも false、免除のまま、再試行は CONFLICT（要否なし）、Stop は止めない。zero-none は空の find の後の none が `recorded:false, report_required:false`、報告の後も同じ。quarantine-recreate は掃除が 2 回とも 0 件、別のセッションは同じ印を使えない。binding-index / summary / summary-get は案内なし・`injected` は空。deadline-index / summary は案内なし・latest なし。summary-clear-timeout は案内なし。pending-find-clear / compact は shown の世代が開始時の 0 で `seen` は空、pending-find-resume は `seen` に m1。short-write は読み直せる。real-short-write は `INTERNAL` で読み直せる。salt-contest は戻り値・保存とも先着の値。issued-route / session / success は、どれも 24 時間後の巡回で interrupted の同じ本文になる（[3D への引き継ぎ](#3b-からの引き継ぎ3d)） ✅検証済
+
+##### 再レビュー（`f936e3e`）の A の修正
+
+2026-12-15、Astra が `f936e3e` を再レビューし、2 項目（A・B）を出した。ここは A（印の期限と発行の照合を操作間でそろえる）の分。B（clear / startup で鍵の待ちが時間切れになると表示履歴のリセットが失われる）は別に直す。Node v26.14.0。試験は 474 件 → 481 件（失敗・skip・todo 0） ✅検証済。仕様の変更は [IF-01](interfaces/operations.md) の「開始時の規則」「印の有効期限」「通信後の取り直しの規則」と、[IF-02](interfaces/events.md) の「状態を更新するときの順序」・遷移表の期限切れの行・利用報告の保管期間に書いた。
+
+| 指摘 | 足した試験 | 修正前の失敗 | 修正 | 変異（すべて落ちた ✅検証済） | コミット |
+|---|---|---|---|---|---|
+| A1　期限切れの印が巡回の前に再び使える | turnops `eight-days-expiry`（find・read・none・report を最後の更新から 8 日の 1 ms 前・ちょうど・1 ms 後で。巡回の `expired` と境界が同じことも見る）・`eight-days-late-report`、turn-find-race `expired-during-find`・`stop-after-expiry`、turn-transition `expired-turn-stop-and-boundary` | 足した 5 件がすべて落ちた（各試験の最初の失敗: `eight-days-expiry` はちょうど 8 日の find が通信 1 回、`eight-days-late-report` は提出からちょうど 8 日の report が成功、`expired-during-find` は期限の後の none が `recorded:true` で成功、`stop-after-expiry`・`expired-turn-stop-and-boundary` は検索前の期限切れの印で Stop が `block:find`）。read が本文を返し、none・report が更新日時を延ばし、延ばした後の find の成功が当たることは Astra の観測（`check26.log`） | 判定を `transition.ts` の `turnExpired`（最後の更新から 8 日以上）の 1 か所にし、巡回・操作の開始時・find の取り直し・Stop・区切りが使う。find・read・report・none は開始時に `CONFLICT`（通信 0 回・状態を変えない）。Stop は何もしない。区切りは確定せず `latest` だけ外す。破棄と件数は巡回だけ。24 時間の確定の基準（`DELAY_MS`）はそのまま | 開始時の期限の確認を外す → 3 件、境界を `>=` から `>` にする → 7 件（`sweep-expire`・`find-race-finalized-or-replaced` を含む）、Stop の確認を外す → 2 件、区切りの確認を外す → 1 件、find の取り直しで期限を見ない → 2 件 | `78369b9` |
+| A2　read の通信後に同じ発行かを確かめない | turnops `read-reissued・read-crossing-expiry`（通信中に同じ 8 桁で作り直す（発言・発行時刻の両方、片方だけ）、期限をまたぐ、期限をまたいで巡回・同じ 8 桁で再発行）・`read-not-latest`（後の発言で最新でなくなっただけなら返す。並行 find の失敗で免除になったら返さない） | `read-reissued・read-crossing-expiry` は最初の場合（別の発言・別の発行時刻で作り直す）で本文を返して落ちた。`read-not-latest` は修正前も通る（守る性質の回帰） | read も開始時に発行時刻と発言を控え、取り直しで開始時の規則（確定済み・失敗による免除・期限切れ）と同じ発行かを確かめる。違えば本文なしで `CONFLICT`。並行 find の例外は read に広げない | 取り直しの発行の照合を外す・発言を比べない・開始時に控えず取り直し時の値と比べる → それぞれ `read-reissued・read-crossing-expiry` が落ちる。取り直しで状態を確かめない → `read-not-latest` が落ちる | `028cf9a` |
+
+- 区切り（人の発言・startup・clear）でも期限切れの印を確定しないことにした。指摘は Stop だけを挙げていたが、同じ規則を全部の経路で使うため（[Hook の移行設計](03-hook-typescript.md) の「8 日以上なら確定・送信より先に期限切れとする」とも合う）。
+- 期限切れの `CONFLICT` の文は、開始時も find・read の取り直しでも「この印は期限切れです」。取り直しで別の発行（同じ 8 桁で作り直された）なら「この印は確定済みです」。文は `eight-days-expiry`・`expired-during-find`・`find-race-finalized-or-replaced`・`read-reissued・read-crossing-expiry` で照合する（開始時・取り直しの期限切れの文を「確定済みです」に変えると、それぞれ 3 件・2 件が落ちる ✅検証済。修正 1 回目）。
+- 作り直された開いた印にも「この印は確定済みです」と返すが、直していない（仕様の例が持つ CONFLICT の文はこの 1 つだけで、文の完全一致は契約にしていないため）。
+- Astra の `recheck.sh 028cf9a`（git archive の展開先・一時 HOME、Node v26.14.0）を `check.py` で判定: `26 results, 3 failed checks`。落ちたのは B の `display-after-clear busy=True`・`display-after-startup busy=True`・`clear-real-wait busy=True` だけで、A の `eight-days-find`・`eight-days-read`・`eight-days-none`・`eight-days-report`（どれも CONFLICT・通信 0 回・巡回の expired は前後とも 1）、`expired-during-find`（none も find も CONFLICT、候補なし）、`stop-after-expiry`（`{enqueue:[]}`）、`read-reissued`・`read-crossing-expiry`・`read-after-sweep-and-reissue`（CONFLICT・本文なし）は通った ✅検証済。probe.ts は変えずにそのまま動いた。
+- verification.md の例の検査（41 件・63 件）も通過 ✅検証済。
+
+##### 再レビュー（`f936e3e`）の B の修正
+
+B（clear / startup で 2 段目の鍵の待ちが時間切れになると、表示の履歴のリセットが失われる）の分。Node v26.14.0。試験は 481 件 → 489 件（失敗・skip・todo 0） ✅検証済。仕様の変更は [IF-02](interfaces/events.md) の「Stop が対象にできる印」（区切りの 1 段目、「表示の履歴のリセットは 1 回だけ当てる」、2 段目の割り込み・時間切れ、表示の履歴のリセットの既知の限界）、遷移表の `session_started` の行、「表示予算と報告の有無」の世代の段落に書いた。
+
+| 指摘 | 足した試験 | 修正前の失敗 | 修正 | 変異（すべて落ちた ✅検証済） | コミット |
+|---|---|---|---|---|---|
+| B　2 段目の時間切れでリセットが失われる | turn-handle `display-reset-pending`（clear・startup をセッションの鍵の待ち 30 ms で、clear を通常の 2 秒の待ちで。Stop は止めず、前の報告は Stop で reported に確定、次の発言の後の世代 1・`seen`/`injected` 空、次の find で m1 を見せて seen_count 0）・`display-reset-resume`（対照。世代 0、`seen`/`injected` に m1、次の find は見せない）・`display-reset-survives-utterance`（間の人の発言も時間切れでも経路の予定が残る）・`display-reset-applied-by`（印を出さない人の発言の 2 段目、区切りでセッションに書けなかった後の印の発行）・`display-reset-summary`（summary の注入の記録の前に当て、後の Stop でもう一度当てない）・`display-reset-once`（clear・startup の 2 段目が遅れて戻っても、後の発言の `seen` を消さず世代は 1）・`display-reset-fresh-session`（セッションが無いときの startup の後の最初の Stop で消さない）、turn-store `store-pending-reset`（省略・null・正しい形は読み、形が違えば隔離） | 修正前のソースに足した試験を当てて流すと、`pending`・`survives-utterance`・`applied-by`・`summary`・`once`・`store-pending-reset` の 6 件が落ちた（`pending` は最初の Stop で前の印が確定せず、`once` は後の発言の `seen` が空になった）。`resume`・`fresh-session` は修正前も通る（守る性質の回帰） | startup / clear の 1 段目で経路に `pendingReset`（セッションの参照とリセットごとの値）を記録し、人の発言の 1 段目は引き継ぐ。2 段目か、経路 → セッションの鍵を取る次の処理（人の発言の 2 段目・印の発行・summary の記録・Stop）が、セッションの `resetApplied` と違う間だけ `applyPendingReset`（startup / clear と同じ内容）を当てて値を残す。遅れた 2 段目は当て済みなら何もしない。セッションが無ければ当て済みで作る。鍵の順と 1 回の withLocks は変えていない | 人の発言の 1 段目で予定を引き継がない → 5 件（`boundary-race`・`survives-utterance`・`applied-by`・`summary`・`once`）、startup / clear の 2 段目を従来の当て方に戻す → 2 件（`boundary-race`・`once`）、Stop で当てない → `pending`、summary の記録で当てない → `summary`、印の発行で当てない → `applied-by`、人の発言の 2 段目で当てない → `applied-by`、`resetApplied` を見ない → 5 件（`boundary-race`・`pending`・`survives-utterance`・`summary`・`once`。`applied-by`・`fresh-session` を足す前に測った）、新しいセッションを当て済みにしない → `fresh-session`、経路の予定の形を検査しない → `store-pending-reset`（同時に `lock-file-path` も落ちたが、変異の道具がソースの隣に置いた控えのファイルを拾ったため） | `b7750c6` |
+
+- 独立レビューの後の修正 1 回目: 生き残った 3 つの変異を落とす試験を turn-handle に足した（489 → 492 件 ✅検証済）。`display-reset-other-ref`（同じ sessionId で照合値が替わり参照が違うセッションに、前の参照宛ての予定を当てない。予定の参照の照合を外すと落ちる）、`display-reset-summary-enqueue`（summary の記録が予定を当てて確定した前の印を enqueue に返す。返さない変異で落ちる）、`display-reset-twice`（当て済みの予定の後の、もう一度の時間切れの clear で世代 2・`seen`/`injected` 空。1 段目で既にある予定を残す変異で落ちる）。修正前のコードでも通る（試験の強化だけ）。
+- 既存の試験は書き換えていない。`boundary-race` の「startup / clear は表示の履歴を空にする」は、割り込んだ後の発言の 2 段目が予定を当てるので、そのまま通る。
+- summary の注入の記録が予定を当てて前の印を確定した場合も、その印を送信待ちとして返すようにした（`recordSummary` の戻り値に enqueue を足した）。
+- Astra の `recheck.sh b7750c6`（git archive の展開先・一時 HOME、Node v26.14.0）を `check.py` で判定: `26 results, 0 failed checks` ✅検証済。`display-after-clear`・`display-after-startup` は busy の有無とも `stopped:false, gen:1, seen:[], injected:[], firstStatus:reported, shown:[m1], seen_count:0`、`clear-real-wait` も同じ（診断は `session_started`・`write`・`LOCK_TIMEOUT`・1 件）。対照の `display-after-resume` は busy の有無とも `gen:0`、`seen`/`injected` は m1、`shown:[]`、`seen_count:1`。probe.ts は変えずにそのまま動いた。
+- verification.md の例の検査（41 件・63 件）も通過 ✅検証済。
+
 ## 3C　Claude Adapter と通信
 
 - B5・B8　書き込み可能時に index は要確認の記憶を ID ごとに 1 件と数え、本文・見出しを出さない。summary は表示した行に付ける。印の保存だけを失敗させた場合は本人の todo だけ。該当 todo なし・本人不明なら表示なし。経路側に発言の変更を記録できた場合は状態の復旧後も古い印で止めない。
@@ -134,6 +221,22 @@
 - 本人情報の保持期限の前後、401 / 403、接続不能の直後と保持期限後を試す。自動通信を抑制中も単発・ターン付きの明示検索は試行できる。通信中断後も Claude を継続する。index で context だけ遅いときは案内あり、全体が無応答なら案内なし。どちらも 5 秒未満。
 - [計測方法](03-hook-typescript.md#計測方法と時間プロセスの確認) に沿って、通常・通知・遅延・オフラインを比較する。ホストの時間内に出力とプロセス終了が済み、同期の子や開いた標準入出力が残らないこと。
 
+### 3B からの引き継ぎ（3C）
+
+- 状態表示のプロセスグループが空になったことを、`process.kill(-pgid, 0)` の ESRCH で確かめる。
+- 状態表示の子に `GIT_TERMINAL_PROMPT=0` を渡す。
+- `probeLockSupport` を呼ぶ時期を決める。初回の利用前と保存先の変更時を基本にし、発言のたびに別プロセスを起動しない。判定できなければ v1 を始めない。
+- [replay-p03a.md](replay-p03a.md) の `replay-find-locked-chain` の差の表を、再生比較で認める唯一の状態の差として使う。
+- `--session` の CLI への接続は、Adapter と一緒に試験の中で行う。利用者への配布は 3F。
+- 本人の変化: 3B では sessionRef を本人から作るので、本人が替わると別のセッションに見え、`DENIED` ではなく CONFLICT・印なしになる。Adapter は今の `/me` から `ctx.session.ref` と `principalKey` を作り、本人の変化が `DENIED` として出るようにする。
+- 鍵の付け替え: 保存した照合値は鍵の指紋を含むので、鍵を替えたセッションではもう印を発行しない。新しいセッションとして扱うか、開いた印が無ければ照合値を付け替えるかを決める。
+- `model.ts` の `Todo`・`ContextItem` は最小の仮の形。`/context` の応答に合わせる。
+- 互換 GET の URL の上限（2,048 バイト）の判定は、Adapter の `compatGet` に任せている。
+- detach と sessionStarted は、`event.sessionId`・`projectId` を ctx と照らす前に `ctx.session.ref` のセッションを変える。Adapter は食い違いの無い ctx を渡す。
+- 再生で本人情報のキャッシュを捨てる部分（`identityCached`）は、世界の模型が代わりにしている。本物の Adapter の動きで確かめる。
+- summary は `/context` の後に照合値を取り直す（Astra 指摘 4）。3B では同じ `ports.binding()` を 2 回呼ぶ。3C で有効なキャッシュを使い、毎回の追加 HTTP にしない。
+- v1 は経路とセッションの両方に書けないと、todo も `/context` も出さない。legacy の R305（todo だけ）に当たるのは「経路は書けて、セッションと予約に書けない」場合。比べるときは書けなくする場所をそろえる。
+
 ### 旧版の /context との互換性
 
 2026-12-15、POST 導入直前の `00cc84f` の `memory-service/` を一時領域に展開し、Python 3.14.4・FastAPI 0.168.0・httpx 0.29.0 の TestClient で `main.app` に直接要求した。空の一時 DB、認証なし、合成した query を使用。`/context/replay` は POST が 405（Allow は GET）、GET が 200。これは旧実装 1 版のルートを確認した結果。旧版の全機能や v1 の動作は保証しない。
@@ -145,6 +248,13 @@
 - [編集](../../../../.claude/hooks/post-edit.sh) は自動要約が有効なら保存 0 回。無効で成功時だけ work・importance 0.3・build・hook:post-edit・分類・タグ・session_id・ファイル情報を照合する。除外ファイル、編集失敗、再入は保存 0 回。保存応答を失っても再送しない。
 - 要約の二つの設定元、Stop の登録順の入れ替え、stop_hook_active、ワーカー内の呼び出し、バックアップの 24 時間境界を試す。登録数と実際の起動回数を別に数える。SessionStart の要約起動は 0 回。
 - B3　3B の 4 発言で HTTP 本文を再確認し、受理と拒否が混在しても 1 発言ごとに照合する。送信禁止を作成時・送信時に別々に指定。報告 20 / 21 件、items 100 / 101 件、matched 500 / 501 件、要求のバイト上限、結果の欠落・順序逆転・一部拒否・422・受理後切断を試す。同じ印を分割せず、再送後もサーバーでの受理は一意。
+
+### 3B からの引き継ぎ（3D）
+
+- 件数と形の検査は通るのに、サーバーで変換した後に `USAGE_MAX_REPORT_BYTES`（1,000,000）を超える本文がある。例: 4 場面、各発言に matched 500・items 100、8 桁の ID、20 発言で 777,591 バイトの本文が、変換後の上限で 422 になり、保存は 0 件。同じ本文の先頭 1 発言だけなら 200 で受理された（Astra の追試）。422 は発言ごとに切り分け、確定済みの本文は変えない（[usage.ts](../../../../memory-service/src/routes/usage.ts)）。
+- 再生の flush は、確定した差分の取り出しを試験の側で作り直しており、送付済みの数（acked）も世界の模型が覚えている。本物の巡回の入口と送付済みの状態に置き換える。
+- 一度も案内しなかった印（セッションの保存の直後の異常終了や、経路だけの書き込みの失敗）はセッションに残り、24 時間の巡回で `matched:[]` の interrupted として送られる。Astra の追試（経路の最後の保存だけ失敗・セッションの保存の直後に異常終了）では、次の人の発言を経て 24 時間と 1 ms 後の巡回と送信本文の組み立てで、正常に案内して中断した印と同じ interrupted の本文になった。**Astra の推奨どおり、発行を終えていない印は集計の対象外にする。** 送信の直前に最新の経路と比べるだけでは、正しく案内した過去の中断と区別できない。3D で発行の保存が終わったことを印で見分けられるようにしてから、送信を有効にする。
+- 利用報告の本文: `Object.entries(matched)` は整数に見えるキーを先に並べ替える（500 件で切るとき、ID の形で残る件が変わりうる）。同じ出どころの重複は除いていない（サーバーは先に書いた方を使う）。
 
 ## 3E　マスクと検索の差
 
@@ -163,6 +273,19 @@
 | PATH の先頭を配布先、対応済みソース bin、変更前の bin に切り替える。下位ディレクトリと別の起点で実行 | 同じ起点なら対応済みの二つは同じ版へ到達。起点外からは拒否。旧 bin では実行できると誤認しない。引数順・等号形式・不正値も確認し、単発への誤転送や再帰なし |
 | ソースの変更・ブランチ切替・移動・削除、古い dist、固定版の破損、記録片側の欠落 | 通常のリンク先にある配布済みの Hook とターン操作はソースなしで動く。単発と update は終了 2。新しいソースの `bash bin/isac install` から復旧できる。固定版の破損時は別の版・legacy への自動送信なし |
 | 新規を legacy に戻し、両形式の送信待ち、未確定だけ、24 時間の前後と 8 日の前後、送信不能を再現 | 形式ごとに担当が一つ。遅延報告を受け、期限どおりに確定・送信または破棄。期限を延ばさず、件数だけ残す。記録を読めない場合は削除しない |
+
+### 3B からの引き継ぎ（3F）
+
+- ロック用ファイルは自動では消さない。増える量（[3B の結果](#3b-の結果2026-12-15) の見積もり）と、手で保守する必要があるかを見直す。install / update と既存の v1 は並行して動きうる。開いているファイルを消して同じパスに作り直すと、別々のファイルで双方が鍵を取れてしまう。IF-02 の「排他と異常終了からの復旧」を保つ。
+- 隔離した持ち主のセッションに付いた予約は、時刻でも外さないので残り続ける。上のロック用ファイル・状態ファイルの管理の見直しに含める（ロック用ファイルを自動で消さない決まりは変えない）。3B では、隔離が残る間はその持ち主の予約をすべて掃除しない（同じ参照で作り直した後に新しく発行した印の予約も外れない）。隔離した時刻より前の `at` の予約だけを保留する案を検討する。
+- `skip-at-creation` と切り戻しを含む 6 件のシナリオ（[3B の結果](#3b-の結果2026-12-15)）を再生する。
+- `probeLockSupport` の配布時の動作を確かめる。
+- 本人の予約の索引が壊れたときに、手元に残るセッションの状態から作り直す手順を決める（3B では、索引が隔離されている間はその本人の発行を止めるだけ）。
+- 鍵の指紋の salt のファイルが不正な長さだと、その端末では以後ずっと INTERNAL になる。作り直し・修復の手順を決める。
+
+### 範囲外の気づき
+
+- [初期化](../../../../packages/init/src/main.ts) の `writeSync` の繰り返しは、0 バイトを返されると抜けない。3B の範囲外なので別の issue で扱う。
 
 ### 実ファイルとリンクの混在
 

@@ -41,7 +41,8 @@ const ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const HEADLINE_RE = new RegExp("^[^\\r\\n\\u0085\\u2028\\u2029]+$");
 const NONSPACE_RE = /\S/;
 
-function validateFind(i: Obj): FindInput {
+/** find の入力（turn を除く）を検証する。 */
+export function validateFind(i: Obj): FindInput {
   checkKeys(i, ["scenes", "query", "extra"], ["scenes", "query"], "find の入力");
   const scenes = enumArray<Scene>(i.scenes, SCENES, 1, SCENES.length, "scenes");
   const query = str(i.query, 1, LIMITS.query, "query");
@@ -55,7 +56,8 @@ function validateFind(i: Obj): FindInput {
   return { scenes, query, extra };
 }
 
-function validateRead(i: Obj): ReadInput {
+/** read の入力（turn を除く）を検証する。 */
+export function validateRead(i: Obj): ReadInput {
   checkKeys(i, ["id"], ["id"], "read の入力");
   if (typeof i.id !== "string" || !ID_RE.test(i.id)) return bad("id の形が正しくありません");
   return { id: i.id };
@@ -100,6 +102,8 @@ export function validateRequest(raw: unknown): V1Request {
   if (!isObj(raw)) return bad("要求は JSON のオブジェクトにしてください");
   // report は Phase 3 まで未提供（入力の正しさに関わらず）
   if (raw.op === "report") throw new IsacError("UNSUPPORTED", "report はまだ使えません");
+  // none はターン付き（--session あり）だけの操作（入力の正しさに関わらず）
+  if (raw.op === "none") throw new IsacError("UNSUPPORTED", "none は --session を付けたときだけ使えます");
   if (raw.v !== 1) bad("v は 1 にしてください");
   if (raw.op !== "find" && raw.op !== "read" && raw.op !== "save") bad("op が正しくありません");
   checkKeys(raw, ["v", "op", "input"], ["v", "op", "input"], "要求");
