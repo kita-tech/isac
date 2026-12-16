@@ -10,7 +10,7 @@ import type {
 } from "./model";
 import { principalKey as principalKeyOf, sessionRef as sessionRefOf, pickTurn } from "./ids";
 import {
-  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, peekPrincipal, readForDrain, readOriginRecord, readPrincipal, readRoute, readSession,
+  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, peekPrincipal, peekRoute, readForDrain, readOriginRecord, readPrincipal, readRoute, readSession,
   removeRoute, writeOriginRecord, writePrincipal, writeRoute, writeSession,
   type StatePaths, type StoreFaults,
 } from "./store";
@@ -345,6 +345,29 @@ export async function beginBoundary(rc: RouteContext, kind: Boundary["kind"]): P
   if (m === null) return null;
   if (m === "origin-mismatch") return { kind: "origin-mismatch" };
   return { ...m, budget, kind };
+}
+
+/**
+ * 編集の記録の前に、会話の起点を確かめる（Phase 3D 決めること 10）。経路の鍵の中で経路と起点の記録を読むだけで、何も書かない
+ * （起点の新設・修復・隔離をしない）。鍵は戻る前に放す。
+ * - mismatch: どちらかの起点が rc.originHash と違う。
+ * - unavailable: あるのに読めない、起点の値を持たない経路しか無い、鍵を取れない。
+ * - ok: 起点が合う。どちらも無い初回も ok。
+ */
+export async function checkEditOrigin(rc: RouteContext): Promise<"ok" | "mismatch" | "unavailable"> {
+  const budget = newLockBudget({ deadline: rc.deadline, maxWaitMs: rc.maxWaitMs });
+  const set = { route: lockFile(rc.paths, "route", rc.routeIndex) };
+  const out = await guarded(() => withLocks(set, budget, lockOpts(rc, "edit", "before-request"), (): "ok" | "mismatch" | "unavailable" => {
+    const route = peekRoute(rc.paths, rc.routeIndex);
+    const rec = readOriginRecord(rc.paths, rc.routeIndex);
+    const pinned = route.kind === "ok" ? route.value.originHash : undefined;
+    if ((rec.kind === "ok" && rec.value.originHash !== rc.originHash) || (pinned !== undefined && pinned !== rc.originHash)) return "mismatch";
+    if (route.kind === "unusable" || rec.kind === "unusable") return "unavailable";
+    if (route.kind === "ok" && pinned === undefined && rec.kind === "absent") return "unavailable";
+    return "ok";
+  }), "unavailable");
+  if (out === "mismatch") note(rc, "edit", "before-request", "ORIGIN_MISMATCH");
+  return out;
 }
 
 /** handle が自分で行う前半（boundary を渡さない呼び出し）。beginBoundary と同じく ctx.originHash と経路の起点を照らす。 */

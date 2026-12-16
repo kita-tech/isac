@@ -1,6 +1,8 @@
 // Claude Code の Hook の本体（Phase 3C Task 10）。入力を IF-02 のイベントにし、区切りの前半（本人より先）・本人の確認・
 // handle・出力の組み立てを 1 回の呼び出しで行う。どの失敗でも終了 0 で、標準出力は Claude に見せる文か Stop の JSON だけ。
 //
+// PostToolUse（Edit / Write）は handle を通さず、元のファイル名で除外してから設定を解決し、編集の記録を保存する（edit.ts）。出力はしない。
+// PreCompact・SessionEnd は設定の解決より前に終える（Phase 3D。要約は別の登録の担当で、v1 は何もしない）。
 // index の案内を出すときだけ afterWrite を返す。入口は標準出力に書けた後にだけ呼び、印に shown を残す（Phase 3D）。
 //
 // UserPromptSubmit（人の発言）:
@@ -15,9 +17,10 @@
 //   compact / resume はキャッシュの本人があるときだけ。
 // Stop（HTTP 0 回）: キャッシュの本人（fresh・expired）があるときだけ、その参照で handle。組は今の入力の permission_mode から。
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fsReader } from "../../../cli/src/io";
 import type { ConfigFs } from "../../../runtime/src/config";
+import { isExcludedFile } from "../../../runtime/src/edit";
 import {
   beginBoundary, handleDetailed, recordGuidanceShown, type Boundary, type HandleContext, type HandlePorts, type HandleResult,
   type RouteContext,
@@ -29,6 +32,7 @@ import { fingerprintSalt, statePaths, type StatePaths } from "../../../runtime/s
 import type { Identity } from "../../../runtime/src/turn/turnops";
 import { resolveHookConfig, type HookConfig, type OriginFs } from "./config";
 import { createCommPorts } from "./context";
+import { recordEdit } from "./edit";
 import { cacheStillValid, identityStore, toBinding, type IdentityStore } from "./identity";
 import { CLAUDE_AGENT, parseHookInput, type ClaudeHookName } from "./input";
 import { lockSupportFor } from "./probe";
@@ -124,11 +128,19 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   const body = parsed.event.body;
   // 背景の通知は、通信・案内・状態表示 0 回で、経路にも前の印にも触れない
   if (body.kind === "user_message" && body.origin !== "human") return "";
+  // 要約の区切りは別の登録（on-auto-summary.sh）の担当。設定も状態も読まずに終える
+  if (body.kind === "context_compacting" || body.kind === "session_ended") return "";
+  // 除外するファイル名は、マスクより先に元の名前で決める
+  if (body.kind === "file_changed" && isExcludedFile(basename(body.path))) return "";
   let salt: Buffer | null = null;
   const resolved = resolveHookConfig(io.env, io.fs, (p) => (salt = (io.salt ?? fingerprintSalt)(p)), io.originFs);
   if ("skip" in resolved) return "";
   const cfg: HookConfig = resolved;
   const event: EventV1 = { ...parsed.event, projectId: cfg.projectId };
+  if (body.kind === "file_changed") {
+    await recordEdit(io, cfg, event, deadline);
+    return "";
+  }
   const paths = statePaths(cfg.globalDir);
 
   // 排他の確認（決めること 3）。判定できなければ出力も通信もしない

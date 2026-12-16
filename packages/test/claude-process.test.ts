@@ -439,6 +439,25 @@ test("process-stop-block: 未報告の印の Stop の出力は 1 行の JSON（d
   assertNoLeftovers(w, r, "stop");
 });
 
+test("compact-end-noop: PreCompact・SessionEnd は要約の有効・無効に関わらず、出力・HTTP・起動・状態の変更が 0 で、1,500 ms 未満で終わる", async (t) => {
+  const w = await world(t);
+  const listing = () => readdirSync(w.gd, { recursive: true }).map(String).sort();
+  const before = listing();
+  for (const enabled of ["1", "0"]) {
+    w.env.ISAC_AUTO_SUMMARY = enabled;
+    for (const event of ["PreCompact", "SessionEnd"]) {
+      const r = await w.hook(event, { session_id: SID, trigger: "auto", reason: "clear" });
+      const label = `${event} ${enabled}`;
+      assert.deepEqual([r.code, r.signal, r.stdout], [0, null, ""], label);
+      assert.ok(r.ms < 1_500, `${label}: 起動から終了まで ${r.ms.toFixed(0)} ms`);
+      assertNoLeftovers(w, r, label);
+    }
+  }
+  assert.equal(w.server.connections(), 0);
+  assert.deepEqual(readLines(w.config.spawnedFile!), []);
+  assert.deepEqual(listing(), before);
+});
+
 // ---- 入口の組み立て（同じプロセスで。HOOK_DEADLINE_MS と判定の時計） ----
 
 test("entry-probe-same-clock: 入口の io.probe は io.clock と同じ時計で期限を見る（時計がずれた入口でも、判定は期限の内で ok）", async () => {

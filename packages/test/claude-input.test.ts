@@ -55,10 +55,53 @@ test("input-events: SessionStart の source が 4 種類以外なら unsupported
   assert.deepEqual(parse("SessionStart", base({ source: 1 })), { kind: "skip", reason: "invalid-input" });
 });
 
-test("input-events: PostToolUse・PreCompact・SessionEnd は unsupported-event（入力が正しくても・壊れていても）", () => {
+test("input-events: PostToolUse の Edit / Write は file_changed、PreCompact・SessionEnd は context_compacting・session_ended", () => {
+  const path = "/w/src/a b.ts";
+  for (const tool of ["Edit", "Write"] as const) {
+    const input = base({ tool_name: tool, tool_input: { file_path: path, content: "x" }, permission_mode: "acceptEdits" });
+    assert.deepEqual(parse("PostToolUse", input), {
+      kind: "event", event: ev({ kind: "file_changed", tool, path }), permissionMode: "acceptEdits",
+    }, tool);
+  }
+  assert.deepEqual(parse("PreCompact", base({ trigger: "auto" })), { kind: "event", event: ev({ kind: "context_compacting" }), permissionMode: null });
+  assert.deepEqual(parse("SessionEnd", base({ reason: "clear" })), { kind: "event", event: ev({ kind: "session_ended" }), permissionMode: null });
+});
+
+test("input-events: PostToolUse の失敗の応答と、Edit・Write 以外の道具は unsupported-event。欠落・成功の形は受ける", () => {
+  const input = (over: Record<string, unknown>) => base({ tool_name: "Edit", tool_input: { file_path: "/w/a.ts" }, ...over });
+  for (const tool_name of ["Read", "MultiEdit", "edit", "", undefined, 1]) {
+    assert.deepEqual(parse("PostToolUse", input({ tool_name })), { kind: "skip", reason: "unsupported-event" }, String(tool_name));
+  }
+  for (const tool_response of ["failed", "", { success: false }, { is_error: true }, { filePath: "/w/a.ts", success: false }]) {
+    assert.deepEqual(parse("PostToolUse", input({ tool_response })), { kind: "skip", reason: "unsupported-event" }, String(JSON.stringify(tool_response)));
+  }
+  for (const tool_response of [undefined, {}, { filePath: "/w/a.ts", type: "create" }, { success: true }, { is_error: false }]) {
+    assert.equal(parse("PostToolUse", input({ tool_response })).kind, "event", String(JSON.stringify(tool_response)));
+  }
+});
+
+test("input-events: PostToolUse のパスが空・文字列でない・絶対パスでない・対になっていないサロゲート → invalid-input", () => {
+  const input = (tool_input: unknown) => base({ tool_name: "Write", tool_input });
+  for (const file_path of ["", undefined, null, 1, ["/w/a"], "a.ts", "./a.ts", "../a.ts", "/w/a\udc00.ts", "/w/\ud800"]) {
+    assert.deepEqual(parse("PostToolUse", input({ file_path })), { kind: "skip", reason: "invalid-input" }, String(JSON.stringify(file_path)));
+  }
+  for (const tool_input of [undefined, null, "/w/a.ts", ["/w/a.ts"]]) {
+    assert.deepEqual(parse("PostToolUse", input(tool_input)), { kind: "skip", reason: "invalid-input" }, String(JSON.stringify(tool_input)));
+  }
+  // 対になったサロゲート（絵文字）は通る
+  assert.equal(parse("PostToolUse", input({ file_path: "/w/😀.ts" })).kind, "event");
+});
+
+test("input-events: 知らない Hook 名は unsupported-event。PostToolUse・PreCompact・SessionEnd も入力と session_id を確かめる", () => {
+  for (const n of ["PostToolUseFailure", "Notification", "SubagentStop"]) {
+    assert.deepEqual(parse(n as ClaudeHookName, base({ tool_name: "Edit", tool_input: { file_path: "/w/a" } })),
+      { kind: "skip", reason: "unsupported-event" }, n);
+  }
   for (const n of ["PostToolUse", "PreCompact", "SessionEnd"] as const) {
-    assert.deepEqual(parse(n, base({ tool_name: "Edit" })), { kind: "skip", reason: "unsupported-event" }, n);
-    assert.deepEqual(parse(n, "not json"), { kind: "skip", reason: "unsupported-event" }, n);
+    assert.deepEqual(parse(n, "not json"), { kind: "skip", reason: "invalid-input" }, n);
+    assert.deepEqual(parse(n, { session_id: "a/b" }), { kind: "skip", reason: "invalid-session-id" }, n);
+    assert.deepEqual(parse(n, {}), { kind: "skip", reason: "invalid-input" }, n);
+    assert.deepEqual(parse(n, base(), { env: { ISAC_AUTO_SUMMARY_WORKER: "1" } }), { kind: "skip", reason: "worker" }, n);
   }
 });
 
@@ -247,6 +290,7 @@ test("config: 起点は CLAUDE_PROJECT_DIR の実体パス、originHash はそ�
   assert.deepEqual(c, {
     origin: "/w", originHash: sha("/w"), baseUrl: "http://m:1", apiKey: "k1", keyFingerprint: keyFingerprint(SALT, "k1"),
     projectId: "demo", projectSource: "local", globalDir: GD, maxTokens: 2000, contextMode: "index", skipUsage: false,
+    autoSummary: false, backupEnabled: true,
   });
   assert.deepEqual(x.salted, [statePaths(GD)]);
   // 鍵が無ければ指紋は "none"
@@ -362,4 +406,47 @@ test("config-skip-usage: ISAC_SKIP_USAGE_SEND=1 だけが skipUsage:true", () =>
   for (const v of [undefined, "0", "", "true", "yes", " 1", "1 "]) {
     assert.equal(ok(cfgOf(henv({ ISAC_SKIP_USAGE_SEND: v }), files)).skipUsage, false, JSON.stringify(v));
   }
+});
+
+test("config-auto-summary: ISAC_AUTO_SUMMARY（空なら無視）→ config.yaml の auto_summary_enabled の最初の行が 1・true・yes のときだけ有効", () => {
+  const local = { "/w/.isac.yaml": "project_id: demo\n" };
+  const of = (env: Record<string, string | undefined>, cfg?: string | null, odd: string[] = []) => {
+    const files: Record<string, string | null> = { ...local };
+    if (cfg !== undefined) files[CFG] = cfg;
+    return ok(cfgOf(henv(env), files, OFS, odd)).autoSummary;
+  };
+  for (const v of ["1", "true", "yes"]) assert.equal(of({ ISAC_AUTO_SUMMARY: v }), true, v);
+  for (const v of ["0", "TRUE", "on", " 1", "no"]) assert.equal(of({ ISAC_AUTO_SUMMARY: v }, "auto_summary_enabled: true\n"), false, v);
+  assert.equal(of({ ISAC_AUTO_SUMMARY: "" }, "auto_summary_enabled: true\n"), true, "空の環境変数は無いのと同じ");
+  assert.equal(of({}), false);
+  assert.equal(of({}, "auto_summary_enabled: \"yes\"  # c\n"), true);
+  assert.equal(of({}, "auto_summary_enabled: 1\r\n"), true);
+  assert.equal(of({}, "auto_summary_enabled: false\nauto_summary_enabled: true\n"), false, "最初の行");
+  assert.equal(of({}, "auto_summary_enabled: true\nauto_summary_enabled: false\n"), true, "最初の行");
+  assert.equal(of({}, "  auto_summary_enabled: true\n"), false, "行頭だけ");
+  assert.equal(of({}, "auto_summary_enabled: true#x\n"), false);
+  // 値が読めない config.yaml は、要約の登録（grep）と同じく「無い」
+  const env = { ISAC_CONTEXT_MODE: "summary", MEMORY_SERVICE_URL: "http://e", ISAC_MEMORY_API_KEY: "k" };
+  assert.equal(of(env, null), false);
+  assert.equal(of(env, undefined, [CFG]), false);
+});
+
+test("config-backup: memory_backup_enabled が false でなく、ISAC_SKIP_BACKUP が 1 でないときだけ有効", () => {
+  const local = { "/w/.isac.yaml": "project_id: demo\n" };
+  const of = (env: Record<string, string | undefined>, cfg?: string | null) => {
+    const files: Record<string, string | null> = { ...local };
+    if (cfg !== undefined) files[CFG] = cfg;
+    return ok(cfgOf(henv(env), files)).backupEnabled;
+  };
+  assert.equal(of({}), true);
+  assert.equal(of({}, "memory_backup_enabled: true\n"), true);
+  assert.equal(of({}, "memory_backup_enabled: false\n"), false);
+  assert.equal(of({}, "memory_backup_enabled: 'false' # c\r\n"), false);
+  assert.equal(of({}, "memory_backup_enabled: 0\n"), true, "false だけが無効");
+  assert.equal(of({}, "memory_backup_enabled: FALSE\n"), true);
+  assert.equal(of({ ISAC_SKIP_BACKUP: "1" }), false);
+  assert.equal(of({ ISAC_SKIP_BACKUP: "1" }, "memory_backup_enabled: true\n"), false);
+  for (const v of ["0", "", "true", " 1"]) assert.equal(of({ ISAC_SKIP_BACKUP: v }), true, JSON.stringify(v));
+  const env = { ISAC_CONTEXT_MODE: "summary", MEMORY_SERVICE_URL: "http://e", ISAC_MEMORY_API_KEY: "k" };
+  assert.equal(of(env, null), true, "読めない config.yaml は「無い」");
 });

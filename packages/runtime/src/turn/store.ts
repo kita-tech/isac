@@ -430,6 +430,24 @@ export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: St
 export function readRoute(p: StatePaths, index: string): ReadResult<RouteState> {
   return readJson<RouteState>(p, p.routes, "route", index, checkRoute);
 }
+/**
+ * 経路を読むだけ（Phase 3D。経路の鍵を持って呼ぶ）。readRoute と違って隔離もディレクトリの作成もしない。
+ * unusable は「あるが使えない」（読めない・壊れている・知らない版・リンク・ふつうのファイルでない）で、無いこととは区別する。
+ */
+export function peekRoute(p: StatePaths, index: string): { kind: "ok"; value: RouteState } | { kind: "absent" } | { kind: "unusable" } {
+  checkId(index);
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(p.routes, `${index}.json`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return { kind: "unusable" };
+    const v: unknown = JSON.parse(readFileSync(fd, "utf8"));
+    return checkRoute(v) === "ok" ? { kind: "ok", value: v as RouteState } : { kind: "unusable" };
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "unusable" };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
 /** 経路状態を書く。 */
 export function writeRoute(p: StatePaths, index: string, r: RouteState, f?: StoreFaults): void {
   checkId(index);
