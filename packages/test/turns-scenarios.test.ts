@@ -18,7 +18,7 @@ import { handleDetailed, pruneReservations, type IssueFaults } from "../runtime/
 import type { SessionState } from "../runtime/src/turn/model";
 import { lockFile, readPrincipal, readRoute, readSession, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import {
-  EXPECT_KEYS, World, canTake, event, handleContext, humanBody, idsOf, reapChildren, simplePorts, startChild, stepKind, stopBody,
+  EXPECT_KEYS, T0, World, canTake, event, handleContext, humanBody, idsOf, reapChildren, simplePorts, startChild, stepKind, stopBody,
   type Child, type Scenario, type SessionIds, type Step,
 } from "./fixtures/scenario-world";
 import { turnOperationCases } from "./schema-check";
@@ -248,6 +248,23 @@ test("response-lost: 受理の後に応答を失った分を送り直しても�
   assert.equal(w.receiver.posts.length, 2, "同じ本文を 2 回送った");
   assert.deepEqual(w.receiver.posts[0], w.receiver.posts[1], "修正せず同じ確定内容で送り直す");
   assert.equal(w.receiver.received, 1);
+  // 受理の後の時間切れでは queued のままで、次の send で sent になる
+  const first = new World(mkdir(), sc.capabilities ?? {});
+  await first.run(sc.steps.slice(0, -1));
+  assert.equal(first.state()!.turns.abcd1234.send, "queued");
+  await first.run(sc.steps.slice(-1));
+  assert.equal(first.state()!.turns.abcd1234.send, "sent");
+});
+
+test("scenario-drain-real: flush と send はどちらも本物の drainUsage を通り、世界の側に送付済みの模型や自前の送信が無い", async () => {
+  const sc = scenarios.find((s) => s.name === "response-lost")!;
+  const w = new World(mkdir(), sc.capabilities ?? {});
+  await w.run([...sc.steps, { flush: true }]);
+  assert.equal(w.drains, 3, "send が 2 回と flush が 1 回");
+  const source = readFileSync(fileURLToPath(new URL("../test/fixtures/scenario-world.ts", import.meta.url)), "utf8");
+  assert.equal(/\backed\b|runtime\/src\/turn\/transition/.test(source), false, "送付済みの模型と自前の巡回が無い");
+  assert.equal(source.match(/receiver\.receive\(/g)!.length, 1, "受け手に渡すのは DrainPorts.send だけ");
+  assert.match(source, /await drainUsage\(/);
 });
 
 // ---- replay-find-locked-chain の続き ----
@@ -340,7 +357,7 @@ test("stop-concurrent: 同じセッションに Stop を 2 つ同時に流すと
 
 const pruneCtx = (paths: StatePaths, maxWaitMs = 2000) => ({
   paths, lock: { now: Date.now, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), pollMs: 2 },
-  maxWaitMs, diag: () => {}, deadline: Date.now() + 60_000,
+  maxWaitMs, diag: () => {}, deadline: Date.now() + 60_000, now: () => T0,
 });
 function sessionOf(paths: StatePaths, ids: SessionIds): SessionState | null {
   const r = readSession(paths, ids.ref);
@@ -511,8 +528,10 @@ test("issue-prune-race: 持ち主のセッションが読めない（壊れて�
   writeFileSync(join(paths.sessions, `${a.ref}.json`), '{"v":1,"sessionRef":', { mode: 0o600 });
   assert.deepEqual(await pruneReservations(pruneCtx(paths), a.pk), { removed: 0 }, "読めない持ち主の予約は外さない");
   assert.deepEqual(reserved(paths, a), { [X]: a.ref });
-  // 1 回目の読み込みでセッションは quarantine/ に移る。隔離したセッションに印があったかもしれないので、2 回目以降も外さない
-  // （予約は時間では外さないので、この持ち主の予約は残り続ける）
+  // 掃除の読み取りはファイルを隔離しない（Phase 3D）。発言の処理の読み込みでセッションは quarantine/ に移る。
+  // 隔離したセッションに印があったかもしれないので、その後の掃除でも外さない（予約は時間では外さないので、この持ち主の予約は残り続ける）
+  assert.equal(fs.existsSync(paths.quarantine), false, "掃除は隔離しない");
+  assert.equal(readSession(paths, a.ref).kind, "quarantined");
   assert.ok(fs.readdirSync(paths.quarantine).some((f) => f.startsWith(`session-${a.ref}.`)));
   for (let i = 0; i < 2; i++) {
     assert.deepEqual(await pruneReservations(pruneCtx(paths), a.pk), { removed: 0 }, `隔離の後の掃除 ${i + 1} 回目`);

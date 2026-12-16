@@ -29,7 +29,7 @@ export type StubServer = {
   start(): Promise<void>;
 };
 
-export type StubServerOptions = Omit<StubOptions, "on" | "clock"> & { mode?: ServerMode; slowMs?: number };
+export type StubServerOptions = Omit<StubOptions, "clock"> & { mode?: ServerMode; slowMs?: number };
 
 /** 本文を読み切る（上限 2 MiB。超えたら捨てる）。 */
 function readBody(req: IncomingMessage): Promise<string> {
@@ -52,7 +52,7 @@ export async function startStubServer(o: StubServerOptions = {}, port = 0): Prom
   const requests: StubRequest[] = [];
   let conns = 0;
   const sockets = new Set<Socket>();
-  const stub = memoryStub({ version: o.version, authRequired: o.authRequired, keys: o.keys, todos: o.todos, layers: o.layers });
+  const stub = memoryStub({ version: o.version, authRequired: o.authRequired, keys: o.keys, todos: o.todos, layers: o.layers, on: o.on });
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const ac = new AbortController();

@@ -64,7 +64,7 @@ function mkPaths(): StatePaths {
 function cfgOf(paths: StatePaths, o: Partial<HookConfig> = {}): HookConfig {
   return {
     origin: "/synthetic/origin-a", originHash: "o1", baseUrl: URL_, apiKey: KEY, keyFingerprint: "fp1", projectId: "demo",
-    projectSource: "local", globalDir: paths.root, maxTokens: 2000, contextMode: "index", skipUsage: false, ...o,
+    projectSource: "local", globalDir: paths.root, maxTokens: 2000, contextMode: "index", skipUsage: false, autoSummary: false, backupEnabled: true, ...o,
   };
 }
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

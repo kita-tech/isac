@@ -14,6 +14,7 @@ import {
   applyReport,
   beginHumanUtterance,
   commitShown,
+  confirmGuidance,
   headlineLineBytes,
   issueTurn,
   onStop,
@@ -264,7 +265,10 @@ test("report-after-empty-find: 空の find の後でも、過去に提示した 
   const ft = done.state.turns.aaaaaaaa;
   assert.deepEqual([ft.status, ft.send, done.state.latest], ["reported", "queued", null]);
   assert.deepEqual(done.state.injected, ["old1", "old2"]);
-  const body = buildUsageRequests([{ target: "x", state: done.state, turn: ft }])[0].body.turns[0];
+  // 案内を出せたことを記録していない印は送らない。記録した後で本文になる
+  assert.deepEqual(buildUsageRequests([{ target: "x", state: done.state, turn: ft }]), []);
+  const shown = confirmGuidance(done.state, { sessionRef: "ref", turn: "aaaaaaaa", createdAt: ft.createdAt, utterance: ft.utterance });
+  const body = buildUsageRequests([{ target: "x", state: shown, turn: shown.turns.aaaaaaaa }])[0].body.turns[0];
   assert.deepEqual([body.status, body.matched, body.items], ["reported", [], [{ memory_id: "old1", outcome: "used" }, { memory_id: "old2", outcome: "skipped" }]]);
   // 再度の空の find は報告を保ち、確定でも items が残る
   const refind = applyFind(again, "aaaaaaaa", { scene: [], extra: [] }, ["build"], T0 + 4).state;

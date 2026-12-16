@@ -21,6 +21,10 @@ export type HookConfig = {
   contextMode: "index" | "summary";
   /** ISAC_SKIP_USAGE_SEND === "1" */
   skipUsage: boolean;
+  /** 自動要約が有効（要約の登録 on-auto-summary.sh と同じ判定）。有効なら編集の記録を保存しない */
+  autoSummary: boolean;
+  /** SessionStart のバックアップを起こしてよい設定（memory_backup_enabled が false でなく、ISAC_SKIP_BACKUP が 1 でない） */
+  backupEnabled: boolean;
 };
 
 /**
@@ -73,6 +77,9 @@ const sha256 = (s: string): string => createHash("sha256").update(s, "utf8").dig
  * - 接続先・鍵・プロジェクト: 起点を作業場所として resolveConfig（.isac.yaml → CLAUDE_PROJECT → default_project）。
  * - contextMode: ISAC_CONTEXT_MODE → config.yaml の context_mode。"summary" のときだけ summary、ほかはすべて index。
  *   config.yaml を読む必要があり、あって使えなければ config。
+ * - autoSummary: ISAC_AUTO_SUMMARY（空なら無視）→ config.yaml の auto_summary_enabled の最初の行が 1・true・yes。
+ * - backupEnabled: config.yaml の memory_backup_enabled の最初の行が false でなく、ISAC_SKIP_BACKUP が 1 でない。
+ *   この 2 つは、読めない config.yaml を legacy のフック（grep）と同じく「値が無い」とする。
  * CONFIG の失敗は { skip: "config" }。塩の準備の失敗（状態の書き込み）は投げる（呼び出し側が終了 0 にする）。
  */
 export function resolveHookConfig(
@@ -97,6 +104,15 @@ export function resolveHookConfig(
     throw e;
   }
 
+  const optional = (key: string): string => {
+    try {
+      return noQuotes(lineValue(readGlobalConfig(resolved.globalDir, fs), key, true) ?? "");
+    } catch (e) {
+      if (e instanceof IsacError && e.code === "CONFIG") return "";
+      throw e;
+    }
+  };
+
   return {
     origin,
     originHash: sha256(origin),
@@ -110,5 +126,7 @@ export function resolveHookConfig(
     maxTokens: maxTokensOf(env.MEMORY_MAX_TOKENS),
     contextMode,
     skipUsage: env.ISAC_SKIP_USAGE_SEND === "1",
+    autoSummary: ["1", "true", "yes"].includes(env.ISAC_AUTO_SUMMARY || optional("auto_summary_enabled")),
+    backupEnabled: env.ISAC_SKIP_BACKUP !== "1" && optional("memory_backup_enabled") !== "false",
   };
 }

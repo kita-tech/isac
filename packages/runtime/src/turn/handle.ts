@@ -6,16 +6,17 @@ import { randomBytes } from "node:crypto";
 import { IsacError } from "../../../client/src/errors";
 import { LockTimeout, newLockBudget, withLocks, type LockBudget, type LockDiag, type LockOptions, type LockStage } from "./lock";
 import type {
-  Capabilities, ContextItem, Effect, EnqueuedTurn, EventV1, PrincipalTurns, RouteState, SessionBinding, SessionState, Todo,
+  Capabilities, ContextItem, Effect, EnqueuedTurn, EventV1, IssuedRef, PrincipalTurns, RouteState, SessionBinding, SessionState, Todo,
 } from "./model";
 import { principalKey as principalKeyOf, sessionRef as sessionRefOf, pickTurn } from "./ids";
 import {
-  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, readOriginRecord, readPrincipal, readRoute, readSession, removeRoute, writeOriginRecord,
-  writePrincipal, writeRoute, writeSession,
+  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, peekPrincipal, peekRoute, readForDrain, readOriginRecord, readPrincipal, readRoute, readSession,
+  removeRoute, writeOriginRecord, writePrincipal, writeRoute, writeSession,
   type StatePaths, type StoreFaults,
 } from "./store";
 import {
-  applyPendingReset, beginHumanUtterance, issueTurn, onStop, pruneReservation, reconcileBinding, reserveTurn, startSession,
+  applyPendingReset, beginHumanUtterance, confirmGuidance, issueTurn, onStop, pruneReservation, reconcileBinding, reserveTurn, sameIssue,
+  startSession,
 } from "./transition";
 
 /**
@@ -107,8 +108,11 @@ const TURN_RE = /^[0-9a-f]{8}$/;
 const CLOSED = new Set(["reported", "forced", "missing", "interrupted"]);
 const BINDING_KEYS = ["url", "keyFingerprint", "originHash", "agent", "projectId", "principal", "teamId"] as const;
 const iso = (ms: number): string => new Date(ms).toISOString();
-/** 内部の結果。enqueue はこのイベントで確定して送信待ちに入った印（Effect では "usage" 1 つにまとめる）。 */
-type Outcome = Omit<Effect, "enqueue"> & { enqueue: EnqueuedTurn[] };
+/**
+ * 内部の結果。enqueue はこのイベントで確定して送信待ちに入った印（Effect では "usage" 1 つにまとめる）。
+ * issued は index の案内を返すときの発行の参照（出力できた後に recordGuidanceShown に渡す）。
+ */
+type Outcome = Omit<Effect, "enqueue"> & { enqueue: EnqueuedTurn[]; issued?: IssuedRef };
 const none = (enqueue: EnqueuedTurn[] = []): Outcome => ({ enqueue });
 
 function sameBinding(a: SessionBinding, b: SessionBinding): boolean {
@@ -343,6 +347,29 @@ export async function beginBoundary(rc: RouteContext, kind: Boundary["kind"]): P
   return { ...m, budget, kind };
 }
 
+/**
+ * 編集の記録の前に、会話の起点を確かめる（Phase 3D 決めること 10）。経路の鍵の中で経路と起点の記録を読むだけで、何も書かない
+ * （起点の新設・修復・隔離をしない）。鍵は戻る前に放す。
+ * - mismatch: どちらかの起点が rc.originHash と違う。
+ * - unavailable: あるのに読めない、起点の値を持たない経路しか無い、鍵を取れない。
+ * - ok: 起点が合う。どちらも無い初回も ok。
+ */
+export async function checkEditOrigin(rc: RouteContext): Promise<"ok" | "mismatch" | "unavailable"> {
+  const budget = newLockBudget({ deadline: rc.deadline, maxWaitMs: rc.maxWaitMs });
+  const set = { route: lockFile(rc.paths, "route", rc.routeIndex) };
+  const out = await guarded(() => withLocks(set, budget, lockOpts(rc, "edit", "before-request"), (): "ok" | "mismatch" | "unavailable" => {
+    const route = peekRoute(rc.paths, rc.routeIndex);
+    const rec = readOriginRecord(rc.paths, rc.routeIndex);
+    const pinned = route.kind === "ok" ? route.value.originHash : undefined;
+    if ((rec.kind === "ok" && rec.value.originHash !== rc.originHash) || (pinned !== undefined && pinned !== rc.originHash)) return "mismatch";
+    if (route.kind === "unusable" || rec.kind === "unusable") return "unavailable";
+    if (route.kind === "ok" && pinned === undefined && rec.kind === "absent") return "unavailable";
+    return "ok";
+  }), "unavailable");
+  if (out === "mismatch") note(rc, "edit", "before-request", "ORIGIN_MISMATCH");
+  return out;
+}
+
 /** handle が自分で行う前半（boundary を渡さない呼び出し）。beginBoundary と同じく ctx.originHash と経路の起点を照らす。 */
 async function ownBoundary(ctx: HandleContext, budget: LockBudget, kind: Boundary["kind"]): Promise<Marked | "origin-mismatch" | null> {
   const [op, stage] = BOUNDARY_STAGE[kind];
@@ -558,7 +585,7 @@ async function detach(ctx: HandleContext, budget: LockBudget, agent: string, bou
 }
 
 type Issued =
-  | { kind: "issued"; turn: string; enqueue: EnqueuedTurn[] }
+  | { kind: "issued"; turn: string; ref: IssuedRef; enqueue: EnqueuedTurn[] }
   | { kind: "write-failed"; enqueue: EnqueuedTurn[] }
   | { kind: "stale" | "unavailable" };
 
@@ -643,7 +670,7 @@ async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget,
     const nextRoute: RouteState = { ...route.value, sessionRef: ctx.session.ref, stopTurn: turn, stopGen: ctx.gen.start, updatedAt: iso(now) };
     // 経路の最後の保存が終わらない印は Stop の対象にならない（stopTurn が null のまま）
     if (!tryWrite(() => writeRoute(ctx.paths, ctx.routeIndex, nextRoute, faultsFor(ctx, "route")))) return { kind: "write-failed", enqueue };
-    return { kind: "issued", turn, enqueue };
+    return { kind: "issued", turn, ref: { sessionRef: ctx.session.ref, turn, createdAt: iso(now), utterance }, enqueue };
   }), { kind: "unavailable" });
 }
 
@@ -788,7 +815,10 @@ async function userMessage(
   // 4. 印の発行（一続きの排他）
   const r = await issue(ctx, ports, budget, d.utterance!, b, todos);
   if (r.kind === "issued") {
-    return { guidance: { mode: "index", sessionRef: ctx.session.ref, turn: r.turn, todos, reviewCount }, enqueue: [...enqueue, ...r.enqueue] };
+    return {
+      guidance: { mode: "index", sessionRef: ctx.session.ref, turn: r.turn, todos, reviewCount }, enqueue: [...enqueue, ...r.enqueue],
+      issued: r.ref,
+    };
   }
   if (r.kind === "write-failed") {
     const all = [...enqueue, ...r.enqueue];
@@ -859,7 +889,8 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
 
 const KINDS = new Set(["session_started", "user_message", "file_changed", "turn_ended", "context_compacting", "session_ended"]);
 
-export type HandleResult = { effect: Effect; queued: EnqueuedTurn[] };
+/** issued は index の案内を返すときだけある（Effect には載せない）。 */
+export type HandleResult = { effect: Effect; queued: EnqueuedTurn[]; issued?: IssuedRef };
 
 /** handle の任意の引数。boundary は同じイベントの区切りの前半（beginBoundary）の結果。 */
 export type HandleOptions = { boundary?: Boundary };
@@ -874,9 +905,10 @@ export async function handle(ctx: HandleContext, ports: HandlePorts, event: Even
 
 /** handle と同じ処理で、このイベントで確定して送信待ちに入った印（queued）も返す（試験と送信役の起動の判断用）。 */
 export async function handleDetailed(ctx: HandleContext, ports: HandlePorts, event: EventV1, o?: HandleOptions): Promise<HandleResult> {
-  const { enqueue: queued, ...rest } = await dispatch(ctx, ports, event, o?.boundary);
+  const { enqueue: queued, issued, ...rest } = await dispatch(ctx, ports, event, o?.boundary);
   // 要約は Phase 3 の既存登録が担うので "summary" は返さない（events.md の遷移表）
-  return { effect: { ...rest, enqueue: queued.length > 0 ? ["usage"] : [] }, queued };
+  const effect: Effect = { ...rest, enqueue: queued.length > 0 ? ["usage"] : [] };
+  return issued === undefined ? { effect, queued } : { effect, queued, issued };
 }
 
 const START_REASONS = new Set<unknown>(["startup", "clear", "compact", "resume"]);
@@ -916,31 +948,55 @@ async function dispatch(ctx: HandleContext, ports: HandlePorts, event: EventV1, 
   }
 }
 
+// ---- 案内を出力できた記録 ----
+
+/**
+ * index の案内を標準出力に書けた後に、同一の発行の印に shown を付ける（Phase 3D）。セッションの鍵だけを取る。
+ * 付いた（付いていた）ら true。鍵の時間切れ・読み書きの失敗・状態が無い・別の発行なら false（例外は投げない。試験用の異常終了の模擬だけは通す）。
+ */
+export async function recordGuidanceShown(
+  ctx: Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | "diag" | "deadline">, issued: IssuedRef,
+): Promise<boolean> {
+  const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
+  return guarded(() => withLocks(
+    { session: lockFile(ctx.paths, "session", issued.sessionRef) }, budget, lockOpts(ctx, "guidance_shown", "write"),
+    (): boolean => {
+      const r = readSession(ctx.paths, issued.sessionRef);
+      if (r.kind !== "ok" || !sameIssue(r.value, issued)) return false;
+      const next = confirmGuidance(r.value, issued);
+      if (next !== r.value) writeSession(ctx.paths, issued.sessionRef, next);
+      return true;
+    },
+  ), false);
+}
+
 // ---- 予約の掃除 ----
 
-export type PruneContext = Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | "diag" | "deadline">;
+export type PruneContext = Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | "diag" | "deadline" | "now">;
 
 /**
  * 本人ごとの印の予約のうち、持ち主のセッションに無い印を外す（巡回の一部）。持ち主ごとに、本人と持ち主のセッションの鍵を
  * 1 回の withLocks で取り、読み直してから pruneReservation を当てる。持ち主が読めない・隔離済み（同じ参照で作り直した後も、
  * 隔離したファイルが残る間）なら外さない（時間では外さない）。索引が壊れていれば何もしない。
+ * 読み取りはファイルを動かさない（持ち主は readForDrain、索引は peekPrincipal）。期限に達したら次の持ち主へ進まない。
  */
 export async function pruneReservations(ctx: PruneContext, key: string): Promise<{ removed: number }> {
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   const opts = (stage: LockStage): LockOptions => ({ ...ctx.lock, op: "prune", stage, diag: ctx.diag });
   const principal = lockFile(ctx.paths, "principal", key);
   const owners = await guarded(() => withLocks({ principal }, budget, opts("sweep"), () => {
-    const r = readPrincipal(ctx.paths, key);
+    const r = peekPrincipal(ctx.paths, key);
     return r.kind === "ok" ? [...new Set(Object.values(r.value.reserved).map((e) => e.sessionRef))] : [];
   }), [] as string[]);
   let removed = 0;
   for (const owner of owners) {
+    if (ctx.lock.now() >= ctx.deadline) break;
     removed += await guarded(() => withLocks({ principal, session: lockFile(ctx.paths, "session", owner) }, budget, opts("sweep"), () => {
-      const r = readPrincipal(ctx.paths, key);
+      const r = peekPrincipal(ctx.paths, key);
       if (r.kind !== "ok") return 0;
       let state: "absent" | "unreadable" | { turns: ReadonlySet<string> };
       try {
-        const s = readSession(ctx.paths, owner);
+        const s = readForDrain(ctx.paths, owner, ctx.now());
         // 隔離した持ち主のセッションはその印を持っていたかもしれないので、無いと確かめられない（読めないと同じに扱う）。
         // 同じ参照で作り直した正常なファイルがあっても、隔離が残る間は、そこに印が無いことだけでは外さない（掃除を保留する）
         state = hasQuarantined(ctx.paths, "session", owner) ? "unreadable"

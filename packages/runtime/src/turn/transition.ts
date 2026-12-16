@@ -6,6 +6,7 @@ import {
   DELAY_MS,
   DISPLAY_BUDGET,
   EXPIRE_MS,
+  type IssuedRef,
   type MatchScene,
   type PrincipalTurns,
   type SessionBinding,
@@ -27,6 +28,14 @@ const CLOSED_STATUS = new Set(["reported", "forced", "missing", "interrupted"]);
  */
 export function turnExpired(t: TurnRecord, now: number): boolean {
   return now - Date.parse(t.updatedAt) >= EXPIRE_MS;
+}
+
+/**
+ * 8 日の破棄で消すと、利用報告が未送信のまま失われる印か: 案内を出せて（shown）送信禁止でない、
+ * 未確定の送信対象（open と空報告の exempt）か送信待ち（queued）。
+ */
+export function isUnsentLoss(t: TurnRecord): boolean {
+  return t.shown === true && !t.skipUsage && (t.status === "open" || emptyReported(t) || t.send === "queued");
 }
 
 /** 見出し 1 行の UTF-8 バイト数。連続する CR・LF は空白 1 つにし、要確認の印と末尾 LF を含める。 */
@@ -366,6 +375,23 @@ export function sweep(s: SessionState, now: number): { state: SessionState; inte
     }
   }
   return { state: st, interrupted, expired };
+}
+
+/** 同一の発行（sessionRef・turn・createdAt・utterance がすべて一致する印）。無ければ null。 */
+export function sameIssue(s: SessionState, r: IssuedRef): TurnRecord | null {
+  if (s.sessionRef !== r.sessionRef) return null;
+  const t = s.turns[r.turn];
+  return t && t.turn === r.turn && t.createdAt === r.createdAt && t.utterance === r.utterance ? t : null;
+}
+
+/**
+ * 案内を出力できた発行に shown を付ける。違う発行・付いている印なら同じオブジェクトを返す。
+ * 確定済みの印にも付け、状態も updatedAt（印・セッション）も変えない（保管期限を延ばさない）。
+ */
+export function confirmGuidance(s: SessionState, r: IssuedRef): SessionState {
+  const t = sameIssue(s, r);
+  if (!t || t.shown) return s;
+  return withTurn(s, { ...t, shown: true }, {});
 }
 
 /** 印の予約を足す。 */

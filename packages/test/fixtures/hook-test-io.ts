@@ -6,11 +6,13 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import { nodeOriginFs } from "../../adapters/claude/src/config";
 import { nodeConfigFs, type HookIo } from "../../adapters/claude/src/hook";
 import { CONNECT_TIMEOUT_MS } from "../../adapters/claude/src/identity";
 import { nodeProbe } from "../../adapters/claude/src/probe";
 import type { EntryText } from "../../adapters/claude/src/render";
+import { launchBackground } from "../../adapters/claude/src/spawn";
 import { createTransport } from "../../adapters/claude/src/transport";
 import type { CommandStyle, TrialRecord } from "../../adapters/claude/src/trial";
 
@@ -31,8 +33,12 @@ export type HookTestConfig = {
   timesFile: string | null;
   /** spawnBackground の種類を 1 行ずつ追記する */
   spawnedFile: string | null;
+  /** あれば spawnBackground が本物の起動をする（送信役の起動先。バックアップは global の道具）。無ければ記録だけ */
+  launch?: { execPath: string; drainEntry: string } | null;
   /** 診断（操作名・理由だけ）を 1 行ずつ追記する */
   diagFile: string | null;
+  /** 入口が afterWrite を呼ぶたびに 1 行追記する（無ければ記録しない） */
+  afterWriteFile?: string | null;
 };
 
 /** 試験用のマスク（Global Constraints「実際の発言を送らない」）。 */
@@ -88,7 +94,12 @@ export function createTestHookIo(o: {
     gitEmail: (cwd: string) => gitEmail(cwd, o.env, (pid) => note(c.pidFile, `git ${pid}`)),
     // 期限は lockSupportFor が clock で作る。判定も同じ clock で残りを見る
     probe: nodeProbe(c.holder, clock, (pid) => note(c.pidFile, `holder ${pid}`)),
-    spawnBackground: (kind: "usage") => note(c.spawnedFile, kind),
+    spawnBackground: (kind) => {
+      note(c.spawnedFile, kind);
+      if (!c.launch) return;
+      const globalDir = o.env.ISAC_GLOBAL_DIR || join(o.env.HOME ?? "", ".isac");
+      launchBackground(kind, { ...c.launch, globalDir, env: o.env });
+    },
     diag: (d) => note(c.diagFile, `${d.op} ${d.reason}`),
   };
 }

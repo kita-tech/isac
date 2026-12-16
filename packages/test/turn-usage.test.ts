@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Hit } from "../runtime/src/types";
 import type { SessionState, TurnRecord } from "../runtime/src/turn/model";
-import { applyFind, applyReport, beginHumanUtterance, issueTurn, onStop, sweep } from "../runtime/src/turn/transition";
-import { buildUsageRequests, type UsageSource } from "../runtime/src/turn/usage";
+import { applyFind, applyReport, beginHumanUtterance, confirmGuidance, issueTurn, onStop, sweep } from "../runtime/src/turn/transition";
+import { applyUsageResult, buildUsageRequests, matchUsageResults, type UsageResult, type UsageSource } from "../runtime/src/turn/usage";
+import { checkSession } from "../runtime/src/turn/store";
 import { USAGE_MAX_ITEMS, USAGE_MAX_MATCHED, USAGE_MAX_TURNS } from "../../memory-service/src/core/constants";
 import { UsageReportModel, validate } from "../../memory-service/src/core/validate";
 
@@ -23,10 +24,16 @@ const empty = (): SessionState => ({
   updatedAt: new Date(T0).toISOString(),
 });
 
+/** 案内を出せた（shown）ことを明示して記録する。送る対象は shown の印だけ。 */
+function show(s: SessionState, turn: string): SessionState {
+  const t = s.turns[turn];
+  return confirmGuidance(s, { sessionRef: s.sessionRef, turn, createdAt: t.createdAt, utterance: t.utterance });
+}
+
 // turns.json の usage-batch を Task 1 の遷移だけで再現する（時計は T0 のまま、最後に 25 時間進める）。
 function batchState(): SessionState {
   let s = empty();
-  const user = (turn: string) => { s = issueTurn(beginHumanUtterance(s, T0), turn, `u-${turn}`, false, T0); };
+  const user = (turn: string) => { s = show(issueTurn(beginHumanUtterance(s, T0), turn, `u-${turn}`, false, T0), turn); };
   const find = (turn: string, id: string) => { s = applyFind(s, turn, { scene: [hit(id)], extra: [] }, ["design"], T0).state; };
   const report = (turn: string, use: string[], skip: string[]) => {
     const r = applyReport(s, turn, { use, skip, unread: "rest" }, T0);
@@ -76,7 +83,7 @@ function bulk(turn: string, createdAt: number, nUse: number, nSkip = 0, nMatched
     turn, createdAt: new Date(createdAt).toISOString(), updatedAt: new Date(createdAt).toISOString(), utterance: "u", displayGen: 1,
     scenes: ["design"], candidates: Object.keys(matched), matched, overflow: [], searched: true,
     report: { use: ids("u", nUse), skip: ids("k", nSkip), unread: "rest", at: new Date(createdAt).toISOString() },
-    emptyReport: false, blocked: false, status: "reported", finalizedAt: new Date(createdAt).toISOString(), send: "queued", skipUsage: false,
+    emptyReport: false, blocked: false, status: "reported", finalizedAt: new Date(createdAt).toISOString(), send: "queued", skipUsage: false, shown: true,
   };
 }
 const hex = (i: number) => i.toString(16).padStart(8, "0");
@@ -124,7 +131,7 @@ test("usage-missing-keeps-matched", () => {
   assert.deepEqual(byTurn.aaaa1234.scenes, ["design"]);
   assert.deepEqual(byTurn.aaaa1234.items, []);
   // 検索後の missing
-  let s = issueTurn(empty(), "11111111", "u", false, T0);
+  let s = show(issueTurn(empty(), "11111111", "u", false, T0), "11111111");
   s = applyFind(s, "11111111", { scene: [hit("m9")], extra: [] }, ["design"], T0).state;
   s = onStop(s, { canBlock: false, turnCommands: true, utteranceOk: true, routeStopTurn: "11111111" }, T0).state;
   const m = buildUsageRequests(src(s))[0].body.turns[0];
@@ -148,6 +155,157 @@ test("usage-skip", () => {
   assert.notEqual(reqs[0].target, reqs[1].target);
   for (const r of reqs) assert.equal(new Set(r.body.turns.map((x) => (x as { turn: string }).turn)).size, r.body.turns.length);
   // 未確定の印は含めない
-  const open = issueTurn(empty(), "22222222", "u", false, T0);
+  const open = show(issueTurn(empty(), "22222222", "u", false, T0), "22222222");
   assert.deepEqual(buildUsageRequests(src(open)), []);
+});
+
+test("usage-unshown-excluded: shown の無い確定済みの 4 状態は本文に入らない", () => {
+  const s = empty();
+  const statuses = ["reported", "forced", "missing", "interrupted"] as const;
+  const unshown = statuses.map((status, i) => {
+    const { shown: _drop, ...t } = bulk(hex(i), T0 + i, 1);
+    return { target: "t", state: s, turn: { ...t, status } as TurnRecord };
+  });
+  assert.deepEqual(buildUsageRequests(unshown), []);
+  // 同じ印に shown を付ければ 4 件とも入る
+  const shown = unshown.map((x) => ({ ...x, turn: { ...x.turn, shown: true as const } }));
+  assert.deepEqual(buildUsageRequests(shown)[0].body.turns.map((t) => t.status), [...statuses]);
+  // 一部だけ shown でも、ほかの印は混ざらない
+  const mixed = [shown[1], unshown[0], unshown[2], shown[3]];
+  assert.deepEqual(buildUsageRequests(mixed)[0].body.turns.map((t) => t.turn), [hex(1), hex(3)]);
+});
+
+/** candidates の順と matched の挿入順が同じで、status は reported の印。 */
+function ordered(candidates: string[], extraKeys: string[] = []): TurnRecord {
+  const matched: TurnRecord["matched"] = {};
+  for (const id of candidates.concat(extraKeys)) matched[id] = ["design"];
+  return { ...bulk("aaaaaaaa", T0, 0), candidates, matched };
+}
+
+test("usage-matched-order: matched は candidates の順。候補に無いキーは後ろに足し、501 件では 501 番目の候補だけが落ちる", () => {
+  const s = empty();
+  const ids = (turn: TurnRecord) => buildUsageRequests([{ target: "t", state: s, turn }])[0].body.turns[0].matched.map((m) => m.memory_id);
+  assert.deepEqual(ids(ordered(["abcd1234", "12345678", "00000012"])), ["abcd1234", "12345678", "00000012"]);
+  // 数字だけのキーは Object.entries が先に並べるので、候補順の指定が効く
+  assert.deepEqual(ids(ordered(["abcd1234", "2"], ["12345678", "efef0000"])), ["abcd1234", "2", "12345678", "efef0000"]);
+  // 候補にあるが matched に無い ID は入れない
+  const t = ordered(["abcd1234", "12345678"]);
+  assert.deepEqual(ids({ ...t, candidates: ["ffff0000", ...t.candidates] }), ["abcd1234", "12345678"]);
+  // 501 番目が数字だけの ID（Object.entries では先頭に来る）
+  const cands = Array.from({ length: USAGE_MAX_MATCHED }, (_, i) => (i % 7 === 3 ? String(10000000 + i) : `a${hex(i).slice(1)}`)).concat("99999999");
+  const r = buildUsageRequests([{ target: "t", state: s, turn: ordered(cands) }])[0];
+  assert.deepEqual(r.body.turns[0].matched.map((m) => m.memory_id), cands.slice(0, USAGE_MAX_MATCHED));
+  assert.deepEqual(r.omitted, { items: 0, matched: 1 });
+});
+
+test("usage-item-dup: 同じ memory_id の items は最初の 1 つだけ（used が先）", () => {
+  const s = empty();
+  const turn = { ...bulk("aaaaaaaa", T0, 0), report: { use: ["m1", "m2", "m1"], skip: ["m2", "m3", "m3"], unread: "rest" as const, at: new Date(T0).toISOString() } };
+  const r = buildUsageRequests([{ target: "t", state: s, turn }])[0];
+  assert.deepEqual(r.body.turns[0].items, [
+    { memory_id: "m1", outcome: "used" }, { memory_id: "m2", outcome: "used" }, { memory_id: "m3", outcome: "skipped" },
+  ]);
+  assert.deepEqual(r.omitted, { items: 0, matched: 0 });
+  // 重複は省略件数に数えず、101 件目の一意な ID だけを数える
+  const many = Array.from({ length: USAGE_MAX_ITEMS + 1 }, (_, i) => `u${i}`);
+  const big = { ...turn, report: { ...turn.report, use: [...many, ...many], skip: [] } };
+  const b = buildUsageRequests([{ target: "t", state: s, turn: big }])[0];
+  assert.equal(b.body.turns[0].items.length, USAGE_MAX_ITEMS);
+  assert.equal(b.omitted.items, 1);
+});
+
+test("usage-key-dup: 1 要求に同じ（session_id, turn）を 2 つ入れず、後の方は次の要求に残す", () => {
+  const a = empty();
+  const b = { ...empty(), sessionRef: "ref2" }; // httpSessionId は同じ s1
+  const src1 = { target: "t", state: a, turn: bulk("aaaaaaaa", T0, 1) };
+  const src2 = { target: "t", state: b, turn: bulk("aaaaaaaa", T0 + 1, 1) };
+  const src3 = { target: "t", state: a, turn: bulk("bbbbbbbb", T0 + 2, 1) };
+  const reqs = buildUsageRequests([src2, src3, src1]);
+  assert.deepEqual(reqs.map((r) => r.body.turns.map((t) => t.turn)), [["aaaaaaaa", "bbbbbbbb"], ["aaaaaaaa"]]);
+  assert.deepEqual(reqs.map((r) => r.refs.map((x) => x.sessionRef)), [["ref", "ref"], ["ref2"]]);
+  // session_id が違えば同じ要求に入る
+  const c = { ...b, httpSessionId: "s2" };
+  assert.equal(buildUsageRequests([src1, { ...src2, state: c }]).length, 1);
+  // 20 件に達した後の重複も、次の要求に回して取りこぼさない
+  const full = Array.from({ length: USAGE_MAX_TURNS }, (_, i) => ({ target: "t", state: a, turn: bulk(hex(i), T0 + i, 1) }));
+  const dup = { target: "t", state: b, turn: bulk(hex(0), T0 + 100, 1) };
+  const out = buildUsageRequests([...full, dup]);
+  assert.deepEqual(out.map((r) => r.body.turns.length), [USAGE_MAX_TURNS, 1]);
+  assert.equal(out[1].refs[0].sessionRef, "ref2");
+});
+
+test("usage-limits: 21 発言は古い順に 2 要求に分かれる（入力が逆順でも）", () => {
+  const s = empty();
+  const turns = Array.from({ length: USAGE_MAX_TURNS + 1 }, (_, i) => bulk(hex(100 - i), T0 + i, 1));
+  const reqs = buildUsageRequests(turns.slice().reverse().map((turn) => ({ target: "t", state: s, turn })));
+  assert.deepEqual(reqs.map((r) => r.body.turns.length), [USAGE_MAX_TURNS, 1]);
+  assert.deepEqual(reqs.flatMap((r) => r.body.turns.map((t) => t.turn)), turns.map((t) => t.turn));
+});
+
+test("usage-ref-private: refs は本文と同じ順で、本文には発行の参照のキーも値も無い", () => {
+  const state = { ...empty(), sessionRef: "SESSIONREF-SECRET", binding: { ...empty().binding, projectId: "proj-x" } };
+  const turns = [bulk("aaaaaaaa", T0 + 5, 1), bulk("bbbbbbbb", T0, 1)].map((t, i) => ({ ...t, utterance: `UTTERANCE-${i}` }));
+  const r = buildUsageRequests(turns.map((turn) => ({ target: "t", state, turn })))[0];
+  assert.deepEqual(r.refs, [
+    { sessionRef: "SESSIONREF-SECRET", turn: "bbbbbbbb", createdAt: turns[1].createdAt, utterance: "UTTERANCE-1", projectId: "proj-x" },
+    { sessionRef: "SESSIONREF-SECRET", turn: "aaaaaaaa", createdAt: turns[0].createdAt, utterance: "UTTERANCE-0", projectId: "proj-x" },
+  ]);
+  assert.deepEqual(r.body.turns.map((t) => t.turn), r.refs.map((x) => x.turn));
+  const json = JSON.stringify(r.body);
+  for (const bad of ["utterance", "sessionRef", "createdAt", "UTTERANCE-", "SESSIONREF-SECRET"]) assert.ok(!json.includes(bad), bad);
+});
+
+test("usage-match-results: 逆順・欠落・知らない組・accepted と rejected の両方", () => {
+  const s = empty();
+  const turns = ["aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd", "eeeeeeee"].map((t, i) => bulk(t, T0 + i, 1));
+  const req = buildUsageRequests(turns.map((turn) => ({ target: "t", state: s, turn })))[0];
+  const row = (turn: string, result: "accepted" | "rejected", session_id = "s1"): UsageResult => ({ turn, session_id, result });
+  const out = matchUsageResults(req, [
+    row("eeeeeeee", "rejected"), row("dddddddd", "accepted", "other"), row("zzzzzzzz", "accepted"),
+    row("cccccccc", "accepted"), row("cccccccc", "rejected"),
+    row("aaaaaaaa", "accepted"), row("aaaaaaaa", "accepted"),
+  ]);
+  assert.deepEqual(out.map((x) => [x.ref.turn, x.result]), [
+    ["aaaaaaaa", "accepted"], ["bbbbbbbb", "held"], ["cccccccc", "held"], ["dddddddd", "held"], ["eeeeeeee", "rejected"],
+  ]);
+  assert.deepEqual(out.map((x) => x.ref), req.refs);
+  assert.deepEqual(matchUsageResults(req, []).map((x) => x.result), ["held", "held", "held", "held", "held"]);
+});
+
+test("usage-apply-idempotent: queued の同じ発行だけを終端にし、updatedAt は変えない", () => {
+  const turn = { ...bulk("aaaaaaaa", T0, 1), utterance: "u1" };
+  const s: SessionState = { ...empty(), turns: { aaaaaaaa: turn }, latest: "aaaaaaaa", updatedAt: "2026-12-01T00:00:00.000Z" };
+  const ref = { sessionRef: "ref", turn: "aaaaaaaa", createdAt: turn.createdAt, utterance: "u1" };
+  const once = applyUsageResult(s, { ref, result: "accepted" });
+  assert.equal(once.turns.aaaaaaaa.send, "sent");
+  assert.equal(once.turns.aaaaaaaa.updatedAt, turn.updatedAt);
+  assert.equal(once.updatedAt, s.updatedAt);
+  assert.equal(once.latest, "aaaaaaaa");
+  assert.deepEqual({ ...once.turns.aaaaaaaa, send: "queued" }, turn);
+  assert.equal(s.turns.aaaaaaaa.send, "queued", "入力は書き換えない");
+  // 同じ結果を 2 回当てても同じ。終端は上書きしない
+  assert.equal(applyUsageResult(once, { ref, result: "accepted" }), once);
+  assert.equal(applyUsageResult(once, { ref, result: "rejected" }), once);
+  const rej = applyUsageResult(s, { ref, result: "rejected" });
+  assert.equal(rej.turns.aaaaaaaa.send, "rejected");
+  assert.equal(applyUsageResult(rej, { ref, result: "accepted" }), rej);
+  // 別の発行・skip・none・無い印には当てない
+  for (const bad of [{ ...ref, createdAt: "2026-12-13T00:00:00.000Z" }, { ...ref, utterance: "u2" }, { ...ref, sessionRef: "other" }, { ...ref, turn: "bbbbbbbb" }]) {
+    assert.equal(applyUsageResult(s, { ref: bad, result: "accepted" }), s, JSON.stringify(bad));
+  }
+  for (const send of ["skip", "none"] as const) {
+    const other = { ...s, turns: { aaaaaaaa: { ...turn, send } } };
+    assert.equal(applyUsageResult(other, { ref, result: "accepted" }), other, send);
+  }
+});
+
+test("usage-state-persisted: sent・rejected の印は正しい状態として読め、知らない send は壊れた扱い。送る本文には入らない", () => {
+  for (const send of ["sent", "rejected"] as const) {
+    const turn = { ...bulk("aaaaaaaa", T0, 1), send };
+    const s: SessionState = { ...empty(), turns: { aaaaaaaa: turn } };
+    assert.equal(checkSession(JSON.parse(JSON.stringify(s))), "ok", send);
+    assert.deepEqual(buildUsageRequests(src(s)), []);
+  }
+  const bad = { ...empty(), turns: { aaaaaaaa: { ...bulk("aaaaaaaa", T0, 1), send: "done" } } };
+  assert.equal(checkSession(JSON.parse(JSON.stringify(bad))), "corrupt");
 });

@@ -1,0 +1,653 @@
+// 手元の巡回と予約の掃除（packages/runtime/src/turn/drain.ts と、送信役用の読み取り）。一時ディレクトリの本物の状態・排他で確かめる。
+// 子プロセスとして起動されたとき（ISAC_DRAIN_CHILD）は、FIFO の読み取りか巡回を 1 回して結果を出して終わる。
+import { installSqliteWarningFilter } from "../runtime/src/turn/lock";
+installSqliteWarningFilter();
+const { DatabaseSync } = await import("node:sqlite");
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  drainUsage, pruneAllReservations, sweepSessions, SWEEP_LOCK_WAIT_MS, type DrainContext, type DrainPorts, type HoldSet,
+} from "../runtime/src/turn/drain";
+import { principalKey, sessionRef } from "../runtime/src/turn/ids";
+import {
+  listPrincipalKeys, listSessionRefs, lockFile, peekPrincipal, readForDrain, readSession, statePaths, writePrincipal, writeSession,
+  type StatePaths,
+} from "../runtime/src/turn/store";
+import { DELAY_MS, EXPIRE_MS, type SessionBinding, type SessionState, type TurnRecord } from "../runtime/src/turn/model";
+import { applyReport, isUnsentLoss } from "../runtime/src/turn/transition";
+import { applyUsageResult } from "../runtime/src/turn/usage";
+
+const NOW = Date.parse("2026-12-10T00:00:00.000Z");
+const iso = (ms: number): string => new Date(ms).toISOString();
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+function context(paths: StatePaths, now = NOW, extra: Partial<DrainContext> = {}): DrainContext {
+  return {
+    paths, now: () => now, lock: { now: Date.now, sleep, pollMs: 2 }, deadline: Date.now() + 60_000, diag: () => {}, skipUsage: false,
+    ...extra,
+  };
+}
+
+// 子プロセス（親の試験が起動する）
+if (process.env.ISAC_DRAIN_CHILD) {
+  const c = JSON.parse(process.env.ISAC_DRAIN_CHILD) as { dir: string; op: "read" | "sweep"; ref?: string; go?: string };
+  const paths = statePaths(c.dir);
+  if (c.op === "read") process.stdout.write(readForDrain(paths, c.ref!, NOW).kind);
+  else {
+    process.stdout.write("ready\n");
+    while (!existsSync(c.go!)) await sleep(1);
+    const r = await sweepSessions(context(paths));
+    process.stdout.write(JSON.stringify({ finalized: r.finalized, lost: r.lost, expired: r.expired }));
+  }
+  process.exit(0);
+}
+
+const dirs: string[] = [];
+const children = new Set<ChildProcess>();
+test.after(() => {
+  for (const c of children) if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL");
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+function mkdir(): string {
+  const d = mkdtempSync(join(tmpdir(), "isac-drain-"));
+  dirs.push(d);
+  return d;
+}
+
+const BIND: SessionBinding = {
+  url: "http://stub.test", keyFingerprint: "fp1", originHash: "o1", agent: "claude-code", projectId: "demo",
+  principal: "user:u1", teamId: null,
+};
+const refOf = (b: SessionBinding, sessionId: string): string =>
+  sessionRef({ url: b.url, principal: b.principal, projectId: b.projectId, agent: b.agent, sessionId });
+
+function turn(id: string, o: Partial<TurnRecord> = {}): TurnRecord {
+  return {
+    turn: id, createdAt: iso(NOW), updatedAt: iso(NOW), utterance: `u-${id}`, displayGen: 0, scenes: [], candidates: [], matched: {},
+    overflow: [], searched: true, report: null, emptyReport: false, blocked: false, status: "open", finalizedAt: null, send: "none",
+    skipUsage: false, ...o,
+  };
+}
+/** 最後の更新が NOW より age ms 前の印。 */
+const aged = (id: string, age: number, o: Partial<TurnRecord> = {}): TurnRecord =>
+  turn(id, { createdAt: iso(NOW - age), updatedAt: iso(NOW - age), ...o });
+/** 最後の更新が NOW より age ms 前の、確定して送信待ちの印。 */
+const queued = (id: string, age = 0, o: Partial<TurnRecord> = {}): TurnRecord =>
+  aged(id, age, { status: "missing", finalizedAt: iso(NOW - age), send: "queued", shown: true, ...o });
+
+function session(sessionId: string, turns: TurnRecord[], binding: SessionBinding = BIND): SessionState {
+  return {
+    v: 1, sessionRef: refOf(binding, sessionId), binding, httpSessionId: sessionId, latest: null, displayGen: 0, seen: [], injected: [],
+    turns: Object.fromEntries(turns.map((t) => [t.turn, t])), updatedAt: iso(NOW - EXPIRE_MS),
+  };
+}
+const sessionFile = (p: StatePaths, ref: string): string => join(p.sessions, `${ref}.json`);
+function put(p: StatePaths, s: SessionState): string {
+  writeSession(p, s.sessionRef, s);
+  return s.sessionRef;
+}
+function putRaw(file: string, v: unknown): void {
+  writeFileSync(file, typeof v === "string" ? v : JSON.stringify(v), { mode: 0o600 });
+}
+function stateOf(p: StatePaths, ref: string): SessionState {
+  const r = readSession(p, ref);
+  assert.equal(r.kind, "ok");
+  return (r as { value: SessionState }).value;
+}
+function env(): StatePaths {
+  const p = statePaths(mkdir());
+  mkdirSync(p.sessions, { recursive: true, mode: 0o700 });
+  mkdirSync(p.principals, { recursive: true, mode: 0o700 });
+  mkdirSync(p.locks, { recursive: true, mode: 0o700 });
+  return p;
+}
+function hold(file: string): { release(): void } {
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout=0");
+  db.exec("BEGIN IMMEDIATE");
+  let open = true;
+  return { release() { if (open) { open = false; db.exec("ROLLBACK"); db.close(); } } };
+}
+const HOLDER = fileURLToPath(new URL("../test/fixtures/lock-holder.mjs", import.meta.url));
+/** 別のプロセスに鍵を持たせる。 */
+async function holdElsewhere(file: string): Promise<() => Promise<void>> {
+  const child = spawn(process.execPath, [HOLDER, file], { stdio: ["ignore", "pipe", "ignore"] });
+  children.add(child);
+  await new Promise<void>((res, rej) => {
+    let out = "";
+    child.stdout!.on("data", (d) => { out += String(d); if (out.includes("locked")) res(); });
+    child.once("exit", () => rej(new Error("保持者が終了した")));
+  });
+  return async () => {
+    const done = new Promise((r) => child.once("exit", r));
+    child.kill("SIGKILL");
+    await done;
+  };
+}
+const sourceTurns = (r: { sources: { turn: TurnRecord }[] }): string[] => r.sources.map((s) => s.turn.turn).sort();
+
+// ---- 一覧 ----
+
+test("drain-list: <64 桁の 16 進>.json だけを返し、ディレクトリが無ければ空", () => {
+  const p = statePaths(mkdir());
+  assert.deepEqual(listSessionRefs(p), []);
+  assert.deepEqual(listPrincipalKeys(p), []);
+  for (const dir of [p.sessions, p.principals]) {
+    mkdirSync(dir, { recursive: true });
+    for (const name of ["a".repeat(64) + ".json", "b".repeat(63) + ".json", "C".repeat(64) + ".json", "d".repeat(64) + ".json.tmp",
+      `.${"e".repeat(64)}.json.1.ab.tmp`, "x" + "f".repeat(64) + ".json", "note.json"]) writeFileSync(join(dir, name), "{}");
+  }
+  assert.deepEqual(listSessionRefs(p), ["a".repeat(64)]);
+  assert.deepEqual(listPrincipalKeys(p), ["a".repeat(64)]);
+});
+
+// ---- 送信役用の読み取り ----
+
+test("drain-read-owner: ファイル名・中の参照・binding から計算した参照が同じときだけ ok。鍵の指紋と所属の違いは問わない", () => {
+  const p = env();
+  const good = session("s1", [queued("aaaa0001")]);
+  const ref = put(p, good);
+  assert.deepEqual(readForDrain(p, ref, NOW), { kind: "ok", value: good });
+
+  const other = "f".repeat(64);
+  putRaw(sessionFile(p, other), good);
+  assert.deepEqual(readForDrain(p, other, NOW), { kind: "unusable" }, "別の参照の名前");
+  putRaw(sessionFile(p, other), { ...good, sessionRef: other });
+  assert.deepEqual(readForDrain(p, other, NOW), { kind: "unusable" }, "名前と中の参照は同じでも、binding から計算した参照と違う");
+
+  const bad: [string, unknown][] = [
+    ["sessionRef", { ...good, sessionRef: other }],
+    ["url", { ...good, binding: { ...good.binding, url: "http://other.test" } }],
+    ["principal", { ...good, binding: { ...good.binding, principal: "user:u2" } }],
+    ["projectId", { ...good, binding: { ...good.binding, projectId: "other" } }],
+    ["agent", { ...good, binding: { ...good.binding, agent: "codex" } }],
+    ["httpSessionId", { ...good, httpSessionId: "s2" }],
+  ];
+  for (const [label, v] of bad) {
+    putRaw(sessionFile(p, ref), v);
+    assert.deepEqual(readForDrain(p, ref, NOW), { kind: "unusable" }, label);
+  }
+  putRaw(sessionFile(p, ref), { ...good, binding: { ...good.binding, keyFingerprint: "fp2", teamId: "t2" } });
+  assert.equal(readForDrain(p, ref, NOW).kind, "ok", "鍵の指紋と所属だけの違い");
+  unlinkSync(sessionFile(p, ref));
+  assert.deepEqual(readForDrain(p, ref, NOW), { kind: "absent" });
+  assert.deepEqual(readForDrain(p, "../x", NOW), { kind: "unusable" }, "不正な参照でも投げない");
+});
+
+test("drain-read-times: 時刻が toISOString の形でない・順が逆・未来・確定済みで finalizedAt が無いものは使わない", () => {
+  const p = env();
+  const at = iso(NOW);
+  const done = turn("aaaa0001", { status: "missing", finalizedAt: at, send: "queued" });
+  const base = { ...session("s1", [done]), updatedAt: at };
+  const ref = base.sessionRef;
+  putRaw(sessionFile(p, ref), base);
+  assert.equal(readForDrain(p, ref, NOW).kind, "ok", "すべて今と同じ時刻");
+  const before = iso(NOW - 1);
+  const after = iso(NOW + 1);
+  const bad: [string, Partial<TurnRecord>][] = [
+    ["updatedAt が bad", { updatedAt: "bad" }],
+    ["createdAt が bad", { createdAt: "bad" }],
+    ["finalizedAt が bad", { finalizedAt: "bad" }],
+    ["日付だけ", { createdAt: "2026-12-10", updatedAt: "2026-12-10" }],
+    ["ミリ秒の無い形", { createdAt: "2026-12-09T00:00:00Z" }],
+    ["createdAt が updatedAt より後", { createdAt: at, updatedAt: before }],
+    ["updatedAt が finalizedAt より後", { createdAt: before, updatedAt: at, finalizedAt: before }],
+    ["3 つとも 1 ms 未来", { createdAt: after, updatedAt: after, finalizedAt: after }],
+    ["finalizedAt だけ 1 ms 未来", { finalizedAt: after }],
+    ["finalizedAt が無い", { finalizedAt: null }],
+  ];
+  for (const [label, o] of bad) {
+    putRaw(sessionFile(p, ref), { ...base, turns: { aaaa0001: { ...done, ...o } } });
+    assert.deepEqual(readForDrain(p, ref, NOW), { kind: "unusable" }, label);
+  }
+  for (const updatedAt of ["bad", after]) {
+    putRaw(sessionFile(p, ref), { ...base, updatedAt });
+    assert.deepEqual(readForDrain(p, ref, NOW), { kind: "unusable" }, `セッションの updatedAt ${updatedAt}`);
+  }
+});
+
+test("drain-read-turn: 印のキーと値・印の形・状態と send と skipUsage の整合が崩れたものは使わない", () => {
+  const p = env();
+  const at = iso(NOW);
+  const base = session("s1", []);
+  const ref = base.sessionRef;
+  const read = (turns: Record<string, TurnRecord>) => {
+    putRaw(sessionFile(p, ref), { ...base, turns });
+    return readForDrain(p, ref, NOW).kind;
+  };
+  const closed = { finalizedAt: at };
+  const good: [string, Partial<TurnRecord>][] = [
+    ["open", {}],
+    ["open（送信禁止）", { skipUsage: true }],
+    ["exempt", { status: "exempt" }],
+    ...(["reported", "forced", "missing", "interrupted"] as const).flatMap((status): [string, Partial<TurnRecord>][] => [
+      [`${status} queued`, { ...closed, status, send: "queued" }],
+      [`${status} sent`, { ...closed, status, send: "sent" }],
+      [`${status} rejected`, { ...closed, status, send: "rejected" }],
+      [`${status} skip`, { ...closed, status, send: "skip", skipUsage: true }],
+    ]),
+  ];
+  for (const [label, o] of good) assert.equal(read({ aaaa0001: turn("aaaa0001", o) }), "ok", label);
+  const bad: [string, Record<string, TurnRecord>][] = [
+    ["キーと turn が違う", { aaaa0001: turn("aaaa0002") }],
+    ["7 桁", { aaaa001: turn("aaaa001") }],
+    ["9 桁", { aaaa00001: turn("aaaa00001") }],
+    ["大文字", { AAAA0001: turn("AAAA0001") }],
+    ["16 進でない", { gggg0001: turn("gggg0001") }],
+    ["open で queued", { aaaa0001: turn("aaaa0001", { send: "queued" }) }],
+    ["open で finalizedAt あり", { aaaa0001: turn("aaaa0001", { finalizedAt: at }) }],
+    ["exempt で skip", { aaaa0001: turn("aaaa0001", { status: "exempt", send: "skip", skipUsage: true }) }],
+    ["exempt で finalizedAt あり", { aaaa0001: turn("aaaa0001", { status: "exempt", finalizedAt: at }) }],
+    ["送信禁止で queued", { aaaa0001: turn("aaaa0001", { ...closed, status: "missing", send: "queued", skipUsage: true }) }],
+    ["送信禁止で sent", { aaaa0001: turn("aaaa0001", { ...closed, status: "missing", send: "sent", skipUsage: true }) }],
+    ["確定済みで none", { aaaa0001: turn("aaaa0001", { ...closed, status: "reported" }) }],
+    ["送信禁止でないのに skip", { aaaa0001: turn("aaaa0001", { ...closed, status: "reported", send: "skip" }) }],
+    ["1 件だけ崩れている", { aaaa0001: turn("aaaa0001"), aaaa0002: turn("aaaa0002", { send: "queued" }) }],
+  ];
+  for (const [label, turns] of bad) assert.equal(read(turns), "unusable", label);
+});
+
+test("drain-read-nonregular: リンク・FIFO・ディレクトリ・読めないファイル・壊れた形は、待たず・動かさず unusable", () => {
+  const p = env();
+  const good = session("s1", [queued("aaaa0001")]);
+  const ref = good.sessionRef;
+  const file = sessionFile(p, ref);
+  const target = join(p.sessions, "target.json");
+  putRaw(target, good);
+  symlinkSync(target, file);
+  assert.deepEqual(readForDrain(p, ref, NOW), { kind: "unusable" }, "正しい内容を指すリンク");
+  unlinkSync(file);
+
+  assert.equal(spawnSync("mkfifo", [file]).status, 0);
+  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: { ...process.env, ISAC_DRAIN_CHILD: JSON.stringify({ dir: join(p.root, "..", "..", ".."), op: "read", ref }) },
+    timeout: 10_000, encoding: "utf8",
+  });
+  assert.deepEqual([child.status, child.stdout], [0, "unusable"], "FIFO を待たない");
+  unlinkSync(file);
+
+  mkdirSync(file);
+  assert.deepEqual(readForDrain(p, ref, NOW), { kind: "unusable" }, "ディレクトリ");
+  rmSync(file, { recursive: true });
+
+  putRaw(file, good);
+  chmodSync(file, 0o000);
+  assert.deepEqual(readForDrain(p, ref, NOW), { kind: "unusable" }, "読めない権限");
+  chmodSync(file, 0o600);
+
+  for (const [label, v] of [["壊れた JSON", "{\"v\":1,"], ["v:2", { ...good, v: 2 }]] as const) {
+    putRaw(file, v);
+    assert.deepEqual(readForDrain(p, ref, NOW), { kind: "unusable" }, label);
+  }
+  assert.equal(existsSync(p.quarantine), false, "隔離しない");
+
+  const key = "a".repeat(64);
+  assert.deepEqual(peekPrincipal(p, key), { kind: "absent" });
+  putRaw(join(p.principals, `${key}.json`), "{");
+  assert.deepEqual(peekPrincipal(p, key), { kind: "unusable" });
+  assert.equal(existsSync(p.quarantine), false, "予約の索引も隔離しない");
+  unlinkSync(join(p.principals, `${key}.json`));
+  writePrincipal(p, key, { v: 1, reserved: {} });
+  assert.deepEqual(peekPrincipal(p, key), { kind: "ok", value: { v: 1, reserved: {} } });
+});
+
+// ---- 巡回 ----
+
+test("sweep-boundaries: 24 時間を超えたら確定し、8 日で消す。8 日を過ぎた未確定は確定せずに消える。送信の候補は queued かつ shown だけ", async () => {
+  const p = env();
+  const ref = put(p, session("s1", [
+    aged("aaaa0001", DELAY_MS, { shown: true }),
+    aged("aaaa0002", DELAY_MS + 1, { shown: true }),
+    aged("aaaa0003", EXPIRE_MS - 1),
+    aged("aaaa0004", EXPIRE_MS),
+    aged("aaaa0005", EXPIRE_MS + 1),
+    queued("aaaa0006", EXPIRE_MS - 1),
+    queued("aaaa0007", EXPIRE_MS),
+    queued("aaaa0008", 0, { shown: undefined }),
+    queued("aaaa0009", 0, { send: "sent" }),
+  ]));
+  const r = await sweepSessions(context(p));
+  const s = stateOf(p, ref);
+  assert.deepEqual(Object.keys(s.turns).sort(), ["aaaa0001", "aaaa0002", "aaaa0003", "aaaa0006", "aaaa0008", "aaaa0009"]);
+  assert.deepEqual([s.turns.aaaa0001.status, s.turns.aaaa0001.send], ["open", "none"], "ちょうど 24 時間は開いたまま");
+  assert.deepEqual([s.turns.aaaa0002.status, s.turns.aaaa0002.send, s.turns.aaaa0002.finalizedAt], ["interrupted", "queued", iso(NOW)]);
+  assert.equal(s.turns.aaaa0003.status, "interrupted");
+  assert.deepEqual([r.finalized, r.expired, r.lost, r.skipped], [2, 3, 1, 0], "lost は送信待ちだった aaaa0007 の 1 件");
+  assert.deepEqual(sourceTurns(r), ["aaaa0002", "aaaa0006"], "shown の無い印・送信済みは候補にしない");
+  assert.deepEqual(r.sources.map((x) => [x.target, x.state.sessionRef]), r.sources.map(() => [principalKey(BIND), ref]));
+});
+
+test("sweep-no-extend: 巡回・確定・結果の反映で印の updatedAt もセッションの updatedAt も変わらない", async () => {
+  const p = env();
+  const before = session("s1", [aged("aaaa0001", DELAY_MS + 1, { shown: true })]);
+  const ref = put(p, before);
+  const r = await sweepSessions(context(p));
+  assert.equal(r.finalized, 1);
+  const swept = stateOf(p, ref);
+  assert.equal(swept.turns.aaaa0001.updatedAt, before.turns.aaaa0001.updatedAt);
+  assert.equal(swept.updatedAt, before.updatedAt);
+  const t = swept.turns.aaaa0001;
+  const applied = applyUsageResult(swept, {
+    ref: { sessionRef: ref, turn: t.turn, createdAt: t.createdAt, utterance: t.utterance }, result: "accepted",
+  });
+  assert.equal(applied.turns.aaaa0001.send, "sent");
+  assert.equal(applied.turns.aaaa0001.updatedAt, before.turns.aaaa0001.updatedAt);
+  assert.equal(applied.updatedAt, before.updatedAt);
+});
+
+test("sweep-skips-unreadable: 壊れた・未知の版・読めない・持ち主や時刻の合わないファイルは、内容も場所も変えず、ほかは処理する", async () => {
+  const p = env();
+  const old = (id: string) => session(id, [aged("aaaa0001", EXPIRE_MS + 1), queued("aaaa0002")]);
+  const bad: [string, unknown][] = [
+    [old("broken").sessionRef, "{\"v\":1,"],
+    [old("v2").sessionRef, { ...old("v2"), v: 2 }],
+    [old("denied").sessionRef, old("denied")],
+    ["f".repeat(64), old("copied")],
+    [old("owner").sessionRef, { ...old("owner"), httpSessionId: "other" }],
+    [old("time").sessionRef, { ...old("time"), turns: { ...old("time").turns, aaaa0003: turn("aaaa0003", { updatedAt: "bad" }) } }],
+  ];
+  for (const [ref, v] of bad) putRaw(sessionFile(p, ref), v);
+  const denied = sessionFile(p, bad[2][0]);
+  const bytes = () => bad.map(([ref]) => {
+    const f = sessionFile(p, ref);
+    chmodSync(f, 0o600);
+    const b = readFileSync(f, "utf8");
+    if (f === denied) chmodSync(f, 0o000);
+    return b;
+  });
+  const beforeBytes = bytes();
+  const names = readdirSync(p.sessions).sort();
+  const good = put(p, session("good", [aged("bbbb0001", EXPIRE_MS + 1), queued("bbbb0002")]));
+  const r = await sweepSessions(context(p));
+  assert.deepEqual(bytes(), beforeBytes);
+  chmodSync(denied, 0o600);
+  assert.deepEqual(readdirSync(p.sessions).sort(), [...names, `${good}.json`].sort());
+  assert.equal(existsSync(p.quarantine), false);
+  assert.deepEqual([r.skipped, r.expired, r.finalized], [6, 1, 0]);
+  assert.deepEqual(r.sources.map((x) => [x.state.sessionRef, x.turn.turn]), [[good, "bbbb0002"]]);
+});
+
+test("sweep-locked-other: 別プロセスが 1 つの鍵を持っても、ほかは処理して 1 秒以内に終わり、持たれた分は候補にしない", async () => {
+  const p = env();
+  const locked = put(p, session("locked", [queued("aaaa0001"), aged("aaaa0002", EXPIRE_MS + 1)]));
+  const free = put(p, session("free", [queued("bbbb0001"), aged("bbbb0002", EXPIRE_MS + 1)]));
+  const bytes = readFileSync(sessionFile(p, locked), "utf8");
+  const release = await holdElsewhere(lockFile(p, "session", locked));
+  const started = Date.now();
+  const r = await sweepSessions(context(p));
+  const elapsed = Date.now() - started;
+  await release();
+  assert.ok(elapsed < 1000, `${elapsed} ms`);
+  assert.equal(SWEEP_LOCK_WAIT_MS, 50);
+  assert.deepEqual([r.skipped, r.expired], [1, 1]);
+  assert.deepEqual(r.sources.map((x) => x.state.sessionRef), [free]);
+  assert.equal(readFileSync(sessionFile(p, locked), "utf8"), bytes);
+});
+
+test("sweep-write-failure: 書き戻しに失敗したセッションは件数にも候補にも入れず、ほかの分は残る", async () => {
+  const p = env();
+  const mk = (id: string) => session(id, [aged("aaaa0001", EXPIRE_MS + 1, { shown: true }), aged("aaaa0002", DELAY_MS + 1, { shown: true })]);
+  const refs = [put(p, mk("s1")), put(p, mk("s2"))];
+  const bytes = new Map(refs.map((ref) => [ref, readFileSync(sessionFile(p, ref), "utf8")]));
+  let writes = 0;
+  const ctx: DrainContext = { ...context(p), get faults() { return writes++ === 0 ? { failWrite: true } : undefined; } };
+  const r = await sweepSessions(ctx);
+  assert.deepEqual([r.finalized, r.expired, r.lost, r.skipped], [1, 1, 1, 1]);
+  const failed = refs.filter((ref) => readFileSync(sessionFile(p, ref), "utf8") === bytes.get(ref));
+  assert.equal(failed.length, 1);
+  assert.deepEqual(r.sources.map((x) => x.state.sessionRef), refs.filter((ref) => ref !== failed[0]));
+});
+
+test("sweep-lost-count: 失った件数は、shown があり送信禁止でない open・空報告の exempt・queued だけ", async () => {
+  const p = env();
+  const old = EXPIRE_MS + 1;
+  const closed = { status: "reported" as const, finalizedAt: iso(NOW - old) };
+  const lost = [
+    aged("aaaa0001", old, { shown: true }),
+    aged("aaaa0002", old, { shown: true, status: "exempt", emptyReport: true }),
+    queued("aaaa0003", old),
+  ];
+  const kept = [
+    aged("bbbb0001", old, { shown: true, status: "exempt" }),
+    aged("bbbb0002", old),
+    queued("bbbb0003", old, { shown: undefined }),
+    aged("bbbb0004", old, { ...closed, shown: true, send: "skip", skipUsage: true }),
+    aged("bbbb0005", old, { shown: true, skipUsage: true }),
+    aged("bbbb0006", old, { ...closed, shown: true, send: "sent" }),
+    aged("bbbb0007", old, { ...closed, shown: true, send: "rejected" }),
+    aged("bbbb0008", old, { shown: true, status: "exempt", emptyReport: true, skipUsage: true }),
+  ];
+  assert.deepEqual(lost.map(isUnsentLoss), [true, true, true]);
+  assert.deepEqual(kept.map(isUnsentLoss), kept.map(() => false));
+  put(p, session("s1", [...lost, ...kept]));
+  const r = await sweepSessions(context(p));
+  assert.deepEqual([r.lost, r.expired], [3, 11]);
+});
+
+test("sweep-twice: 続けて 2 回でも 2 プロセスで同時でも、失った件数と確定の件数は 1 回分", async () => {
+  const fill = (p: StatePaths) => {
+    for (let i = 0; i < 20; i++) put(p, session(`s${i}`, [aged("aaaa0001", EXPIRE_MS + 1, { shown: true }), aged("aaaa0002", DELAY_MS + 1)]));
+  };
+  const p = env();
+  fill(p);
+  const first = await sweepSessions(context(p));
+  const second = await sweepSessions(context(p));
+  assert.deepEqual([first.lost, first.finalized, second.lost, second.finalized], [20, 20, 0, 0]);
+
+  const dir = mkdir();
+  const q = statePaths(dir);
+  fill(q);
+  const go = join(dir, "go");
+  const run = () => {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
+      env: { ...process.env, ISAC_DRAIN_CHILD: JSON.stringify({ dir, op: "sweep", go }) }, stdio: ["ignore", "pipe", "inherit"],
+    });
+    children.add(child);
+    let out = "";
+    let ready!: () => void;
+    const started = new Promise<void>((r) => { ready = r; });
+    child.stdout!.on("data", (d) => { out += String(d); if (out.includes("ready\n")) ready(); });
+    const done = new Promise<{ finalized: number; lost: number }>((r) => child.once("close", () => r(JSON.parse(out.slice("ready\n".length)))));
+    return { started, done };
+  };
+  const a = run();
+  const b = run();
+  await Promise.all([a.started, b.started]);
+  writeFileSync(go, "");
+  const [ra, rb] = await Promise.all([a.done, b.done]);
+  assert.deepEqual([ra.lost + rb.lost, ra.finalized + rb.finalized], [20, 20]);
+});
+
+test("sweep-vs-report: 鍵を待つ間に報告が届いた印は reported になり、interrupted で上書きしない", async () => {
+  const p = env();
+  const before = session("s1", [aged("aaaa0001", DELAY_MS + 100, { candidates: ["m1"], shown: true })]);
+  const ref = put(p, before);
+  const h = hold(lockFile(p, "session", ref));
+  const reportedAt = NOW - DELAY_MS - 1;
+  const ctx = context(p);
+  ctx.lock = {
+    ...ctx.lock,
+    sleep: async (ms) => {
+      const r = applyReport(before, "aaaa0001", { use: ["m1"], skip: [], unread: "rest" }, reportedAt);
+      assert.ok("state" in r);
+      writeSession(p, ref, r.state);
+      h.release();
+      await sleep(ms);
+    },
+  };
+  const r = await sweepSessions(ctx);
+  h.release();
+  assert.equal(stateOf(p, ref).turns.aaaa0001.status, "reported");
+  assert.deepEqual(sourceTurns(r), ["aaaa0001"]);
+});
+
+test("sweep-deadline: 期限に達したら次のセッションへ進まない", async () => {
+  const p = env();
+  for (const id of ["s1", "s2", "s3"]) put(p, session(id, [aged("aaaa0001", EXPIRE_MS + 1)]));
+  let clock = 1000;
+  const ctx = context(p, NOW, { deadline: 2000 });
+  ctx.lock = { ...ctx.lock, now: () => clock, trace: (e) => { if (e.kind === "release") clock = 2000; } };
+  const r = await sweepSessions(ctx);
+  assert.equal(r.expired, 1);
+  assert.equal((await sweepSessions(context(p, NOW, { deadline: Date.now() }))).expired, 0, "始めから期限なら何もしない");
+});
+
+// ---- 予約の掃除 ----
+
+const AT = iso(NOW);
+function reserve(p: StatePaths, key: string, entries: [string, string][]): void {
+  writePrincipal(p, key, { v: 1, reserved: Object.fromEntries(entries.map(([t, ref]) => [t, { sessionRef: ref, at: AT }])) });
+}
+function reservedTurns(p: StatePaths, key: string): string[] {
+  const r = peekPrincipal(p, key);
+  assert.equal(r.kind, "ok");
+  return Object.keys((r as { value: { reserved: object } }).value.reserved).sort();
+}
+
+test("prune-owner-absent: 持ち主が無い予約と期限で印が消えた予約を外し、印が残る予約は外さない（本人の全部）", async () => {
+  const p = env();
+  const b2: SessionBinding = { ...BIND, principal: "user:u2" };
+  const [k1, k2] = [principalKey(BIND), principalKey(b2)];
+  const ref = put(p, session("s1", [aged("aaaa0001", EXPIRE_MS + 1), queued("aaaa0002")]));
+  const never = refOf(BIND, "never");
+  reserve(p, k1, [["aaaa0001", ref], ["aaaa0002", ref], ["aaaa0003", never]]);
+  reserve(p, k2, [["cccc0001", refOf(b2, "never")]]);
+  await sweepSessions(context(p));
+  assert.deepEqual(await pruneAllReservations(context(p)), { removed: 3 });
+  assert.deepEqual(reservedTurns(p, k1), ["aaaa0002"]);
+  assert.deepEqual(reservedTurns(p, k2), []);
+});
+
+test("prune-no-quarantine: 持ち主が読めない形・予約の索引が壊れているなら外さず、どのファイルも動かさない", async () => {
+  const p = env();
+  const k = principalKey(BIND);
+  const v2 = session("v2", []);
+  const owner = session("owner", []);
+  const link = session("link", []);
+  putRaw(sessionFile(p, v2.sessionRef), { ...v2, v: 2 });
+  putRaw(sessionFile(p, owner.sessionRef), { ...owner, httpSessionId: "other" });
+  putRaw(join(p.sessions, "target.json"), link);
+  symlinkSync(join(p.sessions, "target.json"), sessionFile(p, link.sessionRef));
+  reserve(p, k, [["aaaa0001", v2.sessionRef], ["aaaa0002", owner.sessionRef], ["aaaa0003", link.sessionRef]]);
+  const broken = "b".repeat(64);
+  putRaw(join(p.principals, `${broken}.json`), "{\"v\":1,");
+  const files = () => [p.sessions, p.principals].flatMap((d) => readdirSync(d).sort().map((f) => [f, readFileSync(join(d, f), "utf8")]));
+  const before = files();
+  assert.deepEqual(await pruneAllReservations(context(p)), { removed: 0 });
+  assert.deepEqual(files(), before);
+  assert.equal(existsSync(p.quarantine), false);
+});
+
+test("prune-quarantined-owner: 持ち主の隔離ファイルが残る間は、作り直した後も外さない", async () => {
+  const p = env();
+  const k = principalKey(BIND);
+  const s = session("s1", []);
+  const ref = s.sessionRef;
+  putRaw(sessionFile(p, ref), "{");
+  assert.equal(readSession(p, ref).kind, "quarantined");
+  reserve(p, k, [["aaaa0001", ref]]);
+  assert.deepEqual(await pruneAllReservations(context(p)), { removed: 0 }, "隔離した直後");
+  put(p, s);
+  assert.deepEqual(await pruneAllReservations(context(p)), { removed: 0 }, "作り直した後");
+  rmSync(p.quarantine, { recursive: true });
+  assert.deepEqual(await pruneAllReservations(context(p)), { removed: 1 }, "対照: 隔離が無ければ外す");
+});
+
+test("prune-deadline: 期限に達したら次の持ち主・次の本人へ進まず、外した分だけを数える", async () => {
+  const p = env();
+  const k1 = "1".repeat(64);
+  const k2 = "2".repeat(64);
+  reserve(p, k1, [["aaaa0001", refOf(BIND, "n1")], ["aaaa0002", refOf(BIND, "n2")]]);
+  reserve(p, k2, [["aaaa0003", refOf(BIND, "n3")]]);
+  let clock = 1000;
+  const ctx = context(p, NOW, { deadline: 2000 });
+  let principalLocks = 0;
+  ctx.lock = {
+    ...ctx.lock, now: () => clock,
+    trace: (e) => {
+      if (e.kind === "release" && e.name === "session") clock = 2000;
+      if (e.kind === "acquire" && e.name === "principal") principalLocks++;
+    },
+  };
+  assert.deepEqual(await pruneAllReservations(ctx), { removed: 1 });
+  assert.equal(principalLocks, 2, "最初の本人の一覧と持ち主の 2 回だけで、次の本人の鍵を取らない");
+  assert.deepEqual([reservedTurns(p, k1), reservedTurns(p, k2)], [["aaaa0002"], ["aaaa0003"]]);
+});
+
+test("prune-locked-owner: 持ち主の鍵は 50 ms だけ待って飛ばし、ほかの予約は外す", async () => {
+  const p = env();
+  const k = principalKey(BIND);
+  const held = refOf(BIND, "held");
+  reserve(p, k, [["aaaa0001", held], ["aaaa0002", refOf(BIND, "free")]]);
+  const release = await holdElsewhere(lockFile(p, "session", held));
+  const started = Date.now();
+  const r = await pruneAllReservations(context(p));
+  const elapsed = Date.now() - started;
+  await release();
+  assert.ok(elapsed < 1000, `${elapsed} ms`);
+  assert.deepEqual(r, { removed: 1 });
+  assert.deepEqual(reservedTurns(p, k), ["aaaa0001"]);
+});
+
+// ---- 送信の順序（DrainPorts を記録するだけの模型にする） ----
+
+/** 呼び出しを順に残す送り口。change で一部を差し替える。 */
+function ports(log: string[], change: Partial<DrainPorts> = {}): DrainPorts {
+  const holds: HoldSet = { names: new Set(), keep: (p) => { log.push(`keep ${p.join(",")}`); }, release: () => { log.push("release"); } };
+  return {
+    url: BIND.url,
+    originGen: () => "g", targetGen: () => "g",
+    identity: async () => { log.push("identity"); return { principal: BIND.principal, userId: "u1", teamId: null, sharedAdmin: false }; },
+    offline: () => false, configUnchanged: () => true, originMatches: () => true, targetMatches: () => true,
+    hold: async (p) => { log.push(`hold ${p.join(",")}`); return holds; },
+    send: async (body) => {
+      log.push(`send ${body.turns.map((t) => t.turn).join(",")}`);
+      return { kind: "ok", results: body.turns.map((t) => ({ turn: t.turn, session_id: t.session_id, result: "accepted" as const })) };
+    },
+    ...change,
+  };
+}
+const shownQueued = (id: string): TurnRecord => queued(id, 1000, { shown: true });
+
+test("drain-order: 本人の確認の後に保留印を取り、照らし直してから await を挟まずに send を呼ぶ", async () => {
+  const p = env();
+  const ref = put(p, session("s1", [shownQueued("00000001")]));
+  const log: string[] = [];
+  let ticked = false;
+  let armed = false;
+  const base = ports(log);
+  const r = await drainUsage(context(p), ports(log, {
+    originGen: (own) => {
+      // 印を取った後の照合で microtask を積む。send までに await があれば先に流れる
+      if (own) { armed = true; queueMicrotask(() => { ticked = true; }); }
+      return "g";
+    },
+    send: (body, holds) => {
+      assert.deepEqual([armed, ticked], [true, false]);
+      return base.send(body, holds);
+    },
+  }));
+  assert.deepEqual(log, ["identity", "hold demo", "keep demo", "send 00000001"]);
+  assert.deepEqual([r.sent, r.rejected, r.held, r.requests], [1, 0, 0, 1]);
+  assert.equal(stateOf(p, ref).turns["00000001"].send, "sent");
+});
+
+test("drain-order-null: ports が null・送信禁止・起動元の世代が無いときは本人も確かめず、候補は保留に数える", async () => {
+  for (const mode of ["null", "skip", "origin"] as const) {
+    const p = env();
+    put(p, session("s1", [shownQueued("00000001")]));
+    const log: string[] = [];
+    const r = await drainUsage(context(p, NOW, { skipUsage: mode === "skip" }),
+      mode === "null" ? null : ports(log, mode === "origin" ? { originGen: () => null } : {}));
+    assert.deepEqual(log, [], mode);
+    assert.deepEqual([r.sent, r.held, r.requests], [0, 1, 0]);
+  }
+});

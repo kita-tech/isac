@@ -7,6 +7,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { IsacError } from "../../../client/src/errors";
+import { sessionRef as sessionRefOf } from "./ids";
 import type { OriginRecord, PrincipalTurns, RouteState, SessionState, TurnRecord } from "./model";
 
 export type StatePaths = {
@@ -222,8 +223,9 @@ function isTurn(v: unknown): v is TurnRecord {
     && ["searched", "emptyReport", "blocked", "skipUsage"].every((k) => typeof v[k] === "boolean")
     && repOk && strOrNull(v.finalizedAt)
     && (v.combo === undefined || strOrNull(v.combo)) && (v.team === undefined || strOrNull(v.team))
+    && (v.shown === undefined || v.shown === true)
     && ["open", "reported", "forced", "missing", "interrupted", "exempt"].includes(v.status as string)
-    && ["none", "queued", "skip"].includes(v.send as string);
+    && ["none", "queued", "skip", "sent", "rejected"].includes(v.send as string);
 }
 
 /** セッション状態の構造を検査する。 */
@@ -284,6 +286,98 @@ export function peekSession(p: StatePaths, ref: string): { kind: "ok"; value: Se
   } catch { /* 途中で切れた JSON など */ }
   return { kind: "corrupt" };
 }
+// ---- 送信役と予約の掃除の読み取り（Phase 3D）。動かさず、隔離もディレクトリの作成もしない ----
+
+/** 通常ファイルだけを、リンクをたどらず、開くのを待たずに読む。無い以外の失敗は unusable（例外は投げない）。 */
+function readRegular(file: string): { kind: "ok"; text: string } | { kind: "absent" } | { kind: "unusable" } {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return { kind: "unusable" };
+    return { kind: "ok", text: readFileSync(fd, "utf8") };
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "unusable" };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+const TURN_ID = /^[0-9a-f]{8}$/;
+
+/** toISOString() と往復で同じ形の、now より未来でない時刻。違えば null。 */
+function pastTime(v: string, now: number): number | null {
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) && ms <= now && new Date(ms).toISOString() === v ? ms : null;
+}
+
+/** 持ち主（ファイル名・中の参照・binding から計算した参照）、印のキー、時刻の順、状態と send・skipUsage の整合。 */
+function consistent(s: SessionState, ref: string, now: number): boolean {
+  const b = s.binding;
+  const derived = sessionRefOf({ url: b.url, principal: b.principal, projectId: b.projectId, agent: b.agent, sessionId: s.httpSessionId });
+  if (s.sessionRef !== ref || derived !== ref || pastTime(s.updatedAt, now) === null) return false;
+  return Object.entries(s.turns).every(([key, t]) => {
+    if (key !== t.turn || !TURN_ID.test(key)) return false;
+    const created = pastTime(t.createdAt, now);
+    const updated = pastTime(t.updatedAt, now);
+    if (created === null || updated === null || created > updated) return false;
+    if (t.status === "open" || t.status === "exempt") return t.finalizedAt === null && t.send === "none";
+    const finalized = t.finalizedAt === null ? null : pastTime(t.finalizedAt, now);
+    if (finalized === null || updated > finalized) return false;
+    return t.skipUsage ? t.send === "skip" : t.send === "queued" || t.send === "sent" || t.send === "rejected";
+  });
+}
+
+/**
+ * 送信役と予約の掃除がセッションを読む（now は状態の時計）。持ち主・時刻・状態の整合まで確かめ、未知の形・不整合・読めないファイルと
+ * 通常ファイルでないものは unusable。何も動かさず、例外を投げない。
+ */
+export function readForDrain(
+  p: StatePaths, ref: string, now: number,
+): { kind: "ok"; value: SessionState } | { kind: "absent" } | { kind: "unusable" } {
+  if (!SAFE_ID.test(ref)) return { kind: "unusable" };
+  const r = readRegular(join(p.sessions, `${ref}.json`));
+  if (r.kind !== "ok") return r;
+  try {
+    const parsed: unknown = JSON.parse(r.text);
+    if (checkSession(parsed) === "ok" && consistent(parsed as SessionState, ref, now)) return { kind: "ok", value: parsed as SessionState };
+  } catch { /* 途中で切れた JSON など */ }
+  return { kind: "unusable" };
+}
+
+/** 本人ごとの予約を読むだけ（readPrincipal の、隔離しない版）。壊れた・知らない形・読めないものは unusable。 */
+export function peekPrincipal(
+  p: StatePaths, key: string,
+): { kind: "ok"; value: PrincipalTurns } | { kind: "absent" } | { kind: "unusable" } {
+  checkId(key);
+  const r = readRegular(join(p.principals, `${key}.json`));
+  if (r.kind !== "ok") return r;
+  try {
+    const parsed: unknown = JSON.parse(r.text);
+    if (checkPrincipal(parsed) === "ok") return { kind: "ok", value: parsed as PrincipalTurns };
+  } catch { /* 途中で切れた JSON など */ }
+  return { kind: "unusable" };
+}
+
+const STATE_FILE = /^[0-9a-f]{64}\.json$/;
+
+function listStateIds(dir: string): string[] {
+  try {
+    return readdirSync(dir).filter((f) => STATE_FILE.test(f)).map((f) => f.slice(0, 64));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw internal("読み込み", e);
+  }
+}
+
+/** 保存されているセッションの参照。ディレクトリが無ければ空。 */
+export function listSessionRefs(p: StatePaths): string[] {
+  return listStateIds(p.sessions);
+}
+/** 予約の一覧がある本人の鍵。ディレクトリが無ければ空。 */
+export function listPrincipalKeys(p: StatePaths): string[] {
+  return listStateIds(p.principals);
+}
+
 /** 先頭で会話の ID を探す範囲（newSession は httpSessionId を binding の次に置くので、ふつうここに入る。入らなければ全部を読む）。 */
 const HEAD_BYTES = 4096;
 const HTTP_SESSION_ID = /"httpSessionId"\s*:\s*"([A-Za-z0-9_-]+)"/;
@@ -335,6 +429,24 @@ export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: St
 /** 経路状態を読む。 */
 export function readRoute(p: StatePaths, index: string): ReadResult<RouteState> {
   return readJson<RouteState>(p, p.routes, "route", index, checkRoute);
+}
+/**
+ * 経路を読むだけ（Phase 3D。経路の鍵を持って呼ぶ）。readRoute と違って隔離もディレクトリの作成もしない。
+ * unusable は「あるが使えない」（読めない・壊れている・知らない版・リンク・ふつうのファイルでない）で、無いこととは区別する。
+ */
+export function peekRoute(p: StatePaths, index: string): { kind: "ok"; value: RouteState } | { kind: "absent" } | { kind: "unusable" } {
+  checkId(index);
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(p.routes, `${index}.json`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return { kind: "unusable" };
+    const v: unknown = JSON.parse(readFileSync(fd, "utf8"));
+    return checkRoute(v) === "ok" ? { kind: "ok", value: v as RouteState } : { kind: "unusable" };
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "unusable" };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 /** 経路状態を書く。 */
 export function writeRoute(p: StatePaths, index: string, r: RouteState, f?: StoreFaults): void {

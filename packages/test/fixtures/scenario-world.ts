@@ -1,21 +1,23 @@
 // turns.json のシナリオを再生する試験用の世界（verification.md「イベント列の読み方」）。
 // 時計・find の結果・/context・本人・状態表示・鍵の保持者・送信の受け手だけを差し替え、状態と排他は一時ディレクトリの
 // 本物（store.ts・lock.ts）を使う。イベントは handleDetailed、find・report・none は executeTurn と commitShown に渡す。
-// 送信（3D）は、確定済みの印から buildUsageRequests で組んだ本文を偽の受け手に渡すだけで代える。
+// 巡回と送信は本物の drainUsage に、本人・保留印・通信だけを偽にした DrainPorts を渡して流す（受け手は受理を数える）。
 // 手順・期待値のキーは下の一覧だけを解釈し、知らないキー・値が来たら例外にする（黙って読み飛ばさない）。
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClient } from "../../client/src/client";
-import { handleDetailed, type ContextResult, type HandleContext, type HandlePorts, type IssueFaults } from "../../runtime/src/turn/handle";
-import { installSqliteWarningFilter, LockTimeout, newLockBudget, withLocks, type LockDiag } from "../../runtime/src/turn/lock";
+import { drainUsage, type DrainContext, type DrainPorts, type HoldSet } from "../../runtime/src/turn/drain";
+import {
+  handleDetailed, recordGuidanceShown, type ContextResult, type HandleContext, type HandlePorts, type IssueFaults,
+} from "../../runtime/src/turn/handle";
+import { installSqliteWarningFilter, type LockDiag } from "../../runtime/src/turn/lock";
 import type {
   Capabilities, EnqueuedTurn, EventBody, EventV1, Guidance, SessionBinding, SessionState, TurnRecord,
 } from "../../runtime/src/turn/model";
 import { principalKey, routeIndex, sessionRef } from "../../runtime/src/turn/ids";
-import { lockFile, readSession, statePaths, writeSession, type StatePaths } from "../../runtime/src/turn/store";
-import { sweep } from "../../runtime/src/turn/transition";
+import { lockFile, readSession, statePaths, type StatePaths } from "../../runtime/src/turn/store";
 import { commitShown, executeTurn, type Identity, type TurnContext, type TurnResult } from "../../runtime/src/turn/turnops";
 import { buildUsageRequests, type UsageTurnBody } from "../../runtime/src/turn/usage";
 import type { V1Response } from "../../runtime/src/types";
@@ -287,7 +289,8 @@ export class World {
   readonly receiver = new Receiver();
   private clock = T0;
   private skipUsage = false;
-  private acked = new Set<string>();
+  /** flush と send が通った drainUsage の回数 */
+  drains = 0;
   private holder: Child | null = null;
   private lastTurn: string | null = null;
   private stoppedSinceHuman = false;
@@ -336,7 +339,7 @@ export class World {
       case "flush": return this.flush(step);
       case "send": {
         if (step.send !== "accepted" && step.send !== "timeout-after-accept") fail("send", step.send);
-        this.deliver(step.send === "accepted", new Set());
+        await this.drain(step.send === "accepted");
         return;
       }
       case "lockOwner": return this.lockOwner(step.lockOwner);
@@ -355,15 +358,18 @@ export class World {
   }
 
   private async send(body: EventBody, o: CtxOpts = {}) {
-    const r = await handleDetailed(this.ctx(o), this.ports ?? simplePorts([UNDECLARED]), event(this.ids.sessionId, body, this.clock));
+    const ctx = this.ctx(o);
+    const r = await handleDetailed(ctx, this.handlePorts ?? simplePorts([UNDECLARED]), event(this.ids.sessionId, body, this.clock));
     // IF-02 の Effect: 送信待ちに入った印があれば "usage" だけ
     const want = r.queued.length > 0 ? ["usage"] : [];
-    if (JSON.stringify(r.effect.enqueue) !== JSON.stringify(want)) throw new Error(`Effect.enqueue が queued と合わない: ${JSON.stringify(r)}`);
+    if (JSON.stringify(r.effect.enqueue) !== JSON.stringify(want)) throw new Error(`${body.kind}: Effect.enqueue が queued と合わない`);
     this.noteQueued(r.queued);
+    // index の案内は出力できたとみなして記録する（Adapter の afterWrite の役）
+    if (r.issued && !(await recordGuidanceShown(ctx, r.issued))) throw new Error(`${body.kind}: 案内の記録に失敗した`);
     if (r.effect.block) this.obs.blocks.push(r.effect.block.reason);
     return r.effect;
   }
-  private ports: HandlePorts | null = null;
+  private handlePorts: HandlePorts | null = null;
 
   private noteQueued(q: EnqueuedTurn[]): void {
     for (const e of q) this.obs.finalized.push(`${e.sessionRef}:${e.turn}`);
@@ -447,12 +453,12 @@ export class World {
         return { ok: true, authFailed: false, outcome: "ok" };
       };
     }
-    this.ports = ports;
+    this.handlePorts = ports;
     const body: EventBody = statusRequested
       ? { kind: "user_message", text, origin: "human", statusRequested: true }
       : { kind: "user_message", text, origin: origin as "human" | "notification" };
     const effect = await this.send(body, step.issueWrite === "error" ? { issueWrite: { failWrite: true } } : {});
-    this.ports = null;
+    this.handlePorts = null;
     if (origin === "human") this.stoppedSinceHuman = false;
     const g = effect.guidance ?? null;
     this.obs.lastMode = g?.mode ?? null;
@@ -471,14 +477,14 @@ export class World {
     // 同じ発言での 2 回目以降の Stop は再入（stopHookActive）
     const body = stopBody(this.stoppedSinceHuman);
     this.stoppedSinceHuman = true;
-    this.ports = { ...simplePorts([UNDECLARED]), binding: async () => { this.identityValid = true; return { ...BIND }; } };
+    this.handlePorts = { ...simplePorts([UNDECLARED]), binding: async () => { this.identityValid = true; return { ...BIND }; } };
     let release: (() => void) | null = null;
     if (step.lockTimeout === "before" && !this.holder) release = await holdHere(this.sessionLock);
     try {
       await this.send(body, { caps, maxWaitMs: step.lockTimeout ? 50 : undefined });
     } finally {
       release?.();
-      this.ports = null;
+      this.handlePorts = null;
     }
   }
 
@@ -566,34 +572,54 @@ export class World {
     fail("lockOwner", v);
   }
 
-  /** 巡回と送信。セッションごとに鍵を取って 24 時間・8 日の確認をし、取れたセッションの送信待ちを受け手に渡す。 */
-  private async flush(step: Step): Promise<void> {
-    const locked = new Set<string>();
-    const refs = existsSync(this.paths.sessions)
+  private sessionRefs(): string[] {
+    return existsSync(this.paths.sessions)
       ? readdirSync(this.paths.sessions).filter((f) => /^[0-9a-f]{64}\.json$/.test(f)).map((f) => f.slice(0, 64)) : [];
-    for (const ref of refs) {
-      const budget = newLockBudget({ deadline: Date.now() + 60_000, maxWaitMs: this.holder ? 50 : 2000 });
-      try {
-        await withLocks({ session: lockFile(this.paths, "session", ref) }, budget,
-          { now: Date.now, sleep, pollMs: 2, op: "flush", stage: "sweep", diag: this.diag }, () => {
-            const r = readSession(this.paths, ref);
-            if (r.kind !== "ok") return;
-            const next = sweep(r.value, this.clock).state;
-            if (next === r.value) return;
-            writeSession(this.paths, ref, next);
-            const q: EnqueuedTurn[] = [];
-            for (const t of Object.values(next.turns)) {
-              const prev = r.value.turns[t.turn];
-              if (t.send === "queued" && t.finalizedAt !== null && (!prev || prev.finalizedAt === null)) q.push({ sessionRef: ref, turn: t.turn });
-            }
-            this.noteQueued(q);
-          });
-      } catch (e) {
-        if (!(e instanceof LockTimeout)) throw e;
-        locked.add(ref); // 巡回は該当分を保留する
+  }
+
+  private sessions(): [string, SessionState][] {
+    return this.sessionRefs().flatMap((ref): [string, SessionState][] => {
+      const r = readSession(this.paths, ref);
+      return r.kind === "ok" ? [[ref, r.value]] : [];
+    });
+  }
+
+  /** 本人・無効化の世代・保留印は変わらない世界の送り口。ack が false なら、受け手が受理した後に応答を失う。 */
+  private ports(ack: boolean): DrainPorts {
+    const holds: HoldSet = { names: new Set(), keep: () => {}, release: () => {} };
+    return {
+      url: URL_, originGen: () => GEN, targetGen: () => GEN, identity: async () => SAME_ID, offline: () => false,
+      configUnchanged: () => true, originMatches: () => true, targetMatches: () => true, hold: async () => holds,
+      send: async (body) => {
+        this.receiver.receive(body);
+        if (!ack) return { kind: "stop" };
+        return { kind: "ok", results: body.turns.map((t) => ({ turn: t.turn, session_id: t.session_id, result: "accepted" as const })) };
+      },
+    };
+  }
+
+  /** 本物の巡回・予約の掃除・送信を 1 回流し、この回で新しく確定して送信待ちに入った印を残す。 */
+  private async drain(ack: boolean): Promise<void> {
+    const before = new Map(this.sessions());
+    const ctx: DrainContext = {
+      paths: this.paths, now: () => this.clock, lock: { now: Date.now, sleep, pollMs: 2 }, deadline: Date.now() + 60_000,
+      // 巡回が鍵を取れずに飛ばした回数だけを数える（予約の掃除と反映の待ちは数えない）
+      diag: (d) => { if (d.op === "sweep") this.diag(d); }, skipUsage: this.skipUsage,
+    };
+    this.drains++;
+    await drainUsage(ctx, this.ports(ack));
+    const queued: EnqueuedTurn[] = [];
+    for (const [ref, next] of this.sessions()) {
+      for (const t of Object.values(next.turns)) {
+        const prev = before.get(ref)?.turns[t.turn];
+        if (t.finalizedAt !== null && t.send !== "skip" && (!prev || prev.finalizedAt === null)) queued.push({ sessionRef: ref, turn: t.turn });
       }
     }
-    this.deliver(true, locked);
+    this.noteQueued(queued);
+  }
+
+  private async flush(step: Step): Promise<void> {
+    await this.drain(true);
     if ("expectReceived" in step) {
       if (this.receiver.received !== step.expectReceived) {
         throw new Error(`flush の時点の受理数 ${this.receiver.received} が ${JSON.stringify(step.expectReceived)} と違う`);
@@ -601,40 +627,18 @@ export class World {
     }
   }
 
-  /** 送信待ち（確定済み・未受理）を buildUsageRequests で本文にし、受け手に渡す。ack が false なら受理後に応答を失う。 */
-  private deliver(ack: boolean, skipRefs: Set<string>): void {
-    const sources = [];
-    const refs = existsSync(this.paths.sessions)
-      ? readdirSync(this.paths.sessions).filter((f) => /^[0-9a-f]{64}\.json$/.test(f)).map((f) => f.slice(0, 64)) : [];
-    for (const ref of refs) {
-      if (skipRefs.has(ref)) continue;
-      const r = readSession(this.paths, ref);
-      if (r.kind !== "ok") continue;
-      for (const t of Object.values(r.value.turns)) {
-        if (!this.acked.has(`${r.value.httpSessionId}\u0000${t.turn}`)) sources.push({ target: this.ids.pk, state: r.value, turn: t });
-      }
-    }
-    for (const req of buildUsageRequests(sources)) {
-      const keys = this.receiver.receive(req.body);
-      if (ack) for (const k of keys) this.acked.add(k);
-    }
-  }
-
-  /** 試験の終わりに残った送信待ち（確定済み・未受理）と未確定の印の数。 */
+  /** 試験の終わりに残った送信待ちと未確定の印の数。 */
   queue(): number {
     const s = this.state();
-    let n = 0;
-    for (const t of Object.values(s?.turns ?? {})) {
-      if (t.status === "open") n++;
-      else if (t.send === "queued" && !this.acked.has(`${s!.httpSessionId}\u0000${t.turn}`)) n++;
-    }
-    return n;
+    return Object.values(s?.turns ?? {}).filter((t) => t.status === "open" || t.send === "queued").length;
   }
 
   /** 印 1 件の、送るときの本文（送信待ちに入っていなければ null）。 */
   usageOf(t: TurnRecord): UsageTurnBody | null {
     const s = this.state()!;
-    const r = buildUsageRequests([{ target: "t", state: s, turn: t }]);
+    // 送った後（sent・rejected）の印も、送ったときと同じ本文で比べる
+    const send = t.send === "sent" || t.send === "rejected" ? "queued" as const : t.send;
+    const r = buildUsageRequests([{ target: "t", state: s, turn: { ...t, send } }]);
     return r.length === 1 ? r[0].body.turns[0] : null;
   }
 }

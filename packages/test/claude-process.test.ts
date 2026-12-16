@@ -8,13 +8,14 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOOK_DEADLINE_MS } from "../adapters/claude/src/hook";
 import { lockSupportFile, lockSupportFor } from "../adapters/claude/src/probe";
 import type { TrialRecord } from "../adapters/claude/src/trial";
+import type { SessionState } from "../runtime/src/turn/model";
 import { statePaths, type StatePaths } from "../runtime/src/turn/store";
 import { createTestHookIo, type HookTestConfig } from "./fixtures/hook-test-io";
 import type { StubRow } from "./fixtures/memory-stub";
@@ -69,6 +70,8 @@ type WorldOptions = {
 type World = {
   dir: string; home: string; gd: string; origin: string; paths: StatePaths;
   env: NodeJS.ProcessEnv;
+  /** Hook の作業場所（無ければ試験のプロセスと同じ） */
+  cwd?: string;
   server: StubServer;
   config: HookTestConfig;
   hook(event: string, input: unknown): Promise<HookRun>;
@@ -145,13 +148,33 @@ async function world(t: TestContext, o: WorldOptions = {}): Promise<World> {
   return made;
 }
 
+/**
+ * 標準出力の読み手を先に閉じてから起動する（EPIPE）。閉じ終えた後に標準入力を渡すので、入口の書き込みはいつも閉じた後になる。
+ */
+function runClosedStdout(w: World, event: string, input: unknown, spawned: Set<number>): Promise<{ code: number | null; signal: NodeJS.Signals | null; stderr: string }> {
+  return new Promise((resolveRun, reject) => {
+    const child = spawn(process.execPath, [ENTRY, "claude", event], { env: w.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const pid = child.pid;
+    if (pid === undefined) { reject(new Error("起動できない")); return; }
+    spawned.add(pid);
+    let stderr = "";
+    const hard = setTimeout(() => { killGroup(pid); killPid(pid); }, HARD_KILL_MS);
+    child.stderr.on("data", (b: Buffer) => { stderr += b.toString("utf8"); });
+    child.on("error", reject);
+    child.on("close", (code, signal) => { clearTimeout(hard); resolveRun({ code, signal, stderr }); });
+    child.stdin.on("error", () => { /* 読まずに終わった */ });
+    child.stdout.once("close", () => { child.stdin.end(JSON.stringify(input)); });
+    child.stdout.destroy();
+  });
+}
+
 /** 入口を別プロセス（自分のプロセスグループ）で起動し、標準入力に input を書いて閉じ、終了まで待つ。 */
 function runHookProcess(w: World, event: string, input: unknown, spawned: Set<number>): Promise<HookRun> {
   try { rmSync(w.config.timesFile!, { force: true }); } catch { /* 無くてよい */ }
   return new Promise<HookRun>((resolveRun, reject) => {
     const t0 = performance.now();
     const child = spawn(process.execPath, [ENTRY, "claude", event], {
-      env: w.env, stdio: ["pipe", "pipe", "pipe"], detached: true,
+      env: w.env, cwd: w.cwd, stdio: ["pipe", "pipe", "pipe"], detached: true,
     });
     const pid = child.pid;
     if (pid === undefined) { reject(new Error("起動できない")); return; }
@@ -228,6 +251,31 @@ const turnOf = (out: string): string | null => TURN_RE.exec(out)?.[1] ?? null;
 const contextPosts = (s: StubServer) => s.requests.filter((q) => q.method === "POST" && q.path.startsWith("/context/"));
 
 // ---- 試験 ----
+
+const sessionsOf = (w: World) => (existsSync(w.paths.sessions) ? readdirSync(w.paths.sessions) : [])
+  .filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(w.paths.sessions, f), "utf8")) as SessionState);
+
+test("shown-epipe: 読み手を閉じた標準出力では、終了 0・未処理の例外なし・afterWrite 0 回で、shown が付かない（読めるときは付く）", async (t) => {
+  const w = await world(t);
+  const spawned = new Set<number>();
+  t.after(() => { for (const pid of spawned) { killGroup(pid); killPid(pid); } });
+  const afterWriteFile = join(w.dir, "after-write");
+  w.config.afterWriteFile = afterWriteFile;
+  writeFileSync(w.env.ISAC_HOOK_TEST_CONFIG!, JSON.stringify(w.config));
+  const r = await runClosedStdout(w, "UserPromptSubmit", ups("発言"), spawned);
+  assert.deepEqual([r.code, r.signal], [0, null], r.stderr);
+  assert.ok(!/EPIPE|Unhandled|uncaught/i.test(r.stderr), r.stderr);
+  assert.equal(readLines(afterWriteFile).length, 0, "afterWrite 0 回");
+  const turns = sessionsOf(w).flatMap((s) => Object.values(s.turns));
+  assert.equal(turns.length, 1, "印は発行した（書き込みまで進んだ）");
+  assert.equal(turns[0].shown, undefined);
+  // 対照: 読める標準出力では 1 回呼び、shown が付く
+  const ok = await w.hook("UserPromptSubmit", ups("次の発言"));
+  const turn = turnOf(ok.stdout);
+  assert.ok(turn !== null, ok.stdout);
+  assert.equal(readLines(afterWriteFile).length, 1);
+  assert.equal(sessionsOf(w)[0].turns[turn!].shown, true);
+});
 
 test("process-normal: 案内あり、終了 0、5,000 ms 未満。スタブが受けた POST に X-Team-Id が無く、鍵は X-API-Key だけ", async (t) => {
   const w = await world(t);
@@ -393,6 +441,25 @@ test("process-stop-block: 未報告の印の Stop の出力は 1 行の JSON（d
   assertNoLeftovers(w, r, "stop");
 });
 
+test("compact-end-noop: PreCompact・SessionEnd は要約の有効・無効に関わらず、出力・HTTP・起動・状態の変更が 0 で、1,500 ms 未満で終わる", async (t) => {
+  const w = await world(t);
+  const listing = () => readdirSync(w.gd, { recursive: true }).map(String).sort();
+  const before = listing();
+  for (const enabled of ["1", "0"]) {
+    w.env.ISAC_AUTO_SUMMARY = enabled;
+    for (const event of ["PreCompact", "SessionEnd"]) {
+      const r = await w.hook(event, { session_id: SID, trigger: "auto", reason: "clear" });
+      const label = `${event} ${enabled}`;
+      assert.deepEqual([r.code, r.signal, r.stdout], [0, null, ""], label);
+      assert.ok(r.ms < 1_500, `${label}: 起動から終了まで ${r.ms.toFixed(0)} ms`);
+      assertNoLeftovers(w, r, label);
+    }
+  }
+  assert.equal(w.server.connections(), 0);
+  assert.deepEqual(readLines(w.config.spawnedFile!), []);
+  assert.deepEqual(listing(), before);
+});
+
 // ---- 入口の組み立て（同じプロセスで。HOOK_DEADLINE_MS と判定の時計） ----
 
 test("entry-probe-same-clock: 入口の io.probe は io.clock と同じ時計で期限を見る（時計がずれた入口でも、判定は期限の内で ok）", async () => {
@@ -424,4 +491,138 @@ test("entry-probe-same-clock: 入口の io.probe は io.clock と同じ時計で
     for (const l of readLines(join(dir, "child-pids"))) killPid(Number(l.split(" ")[1]));
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- 裏の起動（Phase 3D Task 7）。送信役の本体は Task 4 なので、記録して少し動き続けるだけの偽の起動先を使う ----
+
+/** 子が動き続ける時間（ms）。Hook はこれより先に終わらなければならない。 */
+const CHILD_RUNS_MS = 3_000;
+type ChildRec = { pid: number; pgrp: number; argv: string[]; cwd: string; devNull: boolean[]; globalDir: string | null };
+
+/**
+ * 偽の送信役。引数・グループ・作業場所・ISAC_GLOBAL_DIR・標準入出力が /dev/null かを HOME に書き、CHILD_RUNS_MS だけ動いて終わる。
+ * /proc は macOS に無いので、グループは ps、標準入出力の先は fstat で確かめる。
+ */
+function writeFakeDrain(w: World): { entry: string; record: string } {
+  const entry = join(w.dir, "fake-drain.mjs");
+  const record = join(w.home, "drain-child.json");
+  writeFileSync(entry, `
+    import { execFileSync } from "node:child_process";
+    import { fstatSync, renameSync, statSync, writeFileSync } from "node:fs";
+    const nul = statSync("/dev/null").rdev;
+    const rec = {
+      pid: process.pid, pgrp: Number(execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).trim()),
+      argv: process.argv.slice(1), cwd: process.cwd(), globalDir: process.env.ISAC_GLOBAL_DIR ?? null,
+      devNull: [0, 1, 2].map((n) => { const s = fstatSync(n); return s.isCharacterDevice() && s.rdev === nul; }),
+    };
+    writeFileSync(${JSON.stringify(record)} + ".tmp", JSON.stringify(rec));
+    renameSync(${JSON.stringify(record)} + ".tmp", ${JSON.stringify(record)});
+    setTimeout(() => {}, ${CHILD_RUNS_MS});
+  `);
+  return { entry, record };
+}
+function useLaunch(w: World, launch: { execPath: string; drainEntry: string }): void {
+  w.config.launch = launch;
+  writeFileSync(w.env.ISAC_HOOK_TEST_CONFIG!, JSON.stringify(w.config));
+}
+async function waitFor(cond: () => boolean, what: string, ms = 10_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`待ちきれない: ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+test("spawn-detached: 子が 3 秒動いても Hook は待たず、子の標準入出力は Hook のものでない。引数に鍵・URL・参照・発言が無く、子は残らない", async (t) => {
+  const w = await world(t);
+  const drain = writeFakeDrain(w);
+  useLaunch(w, { execPath: process.execPath, drainEntry: drain.entry });
+  const pids: number[] = [];
+  t.after(() => { for (const p of pids) { killGroup(p); killPid(p); } });
+  // 前の報告を確定する発言（参照と発言がある呼び出し）
+  const turn = turnOf((await w.hook("UserPromptSubmit", ups("発言 SYNTH-SECRET-0123abcd"))).stdout);
+  assert.ok(turn !== null);
+  const file = readdirSync(w.paths.sessions).find((f) => f.endsWith(".json"))!;
+  const state = JSON.parse(readFileSync(join(w.paths.sessions, file), "utf8")) as SessionState;
+  state.turns[turn!] = { ...state.turns[turn!], searched: true, report: { use: [], skip: [], unread: "rest", at: new Date().toISOString() } };
+  writeFileSync(join(w.paths.sessions, file), JSON.stringify(state), { mode: 0o600 });
+  assert.equal(existsSync(drain.record), false, "確定が無ければ起こさない");
+
+  for (const [event, input] of [["UserPromptSubmit", ups("次の発言")], ["SessionStart", { session_id: SID, source: "resume" }]] as const) {
+    rmSync(drain.record, { force: true });
+    const r = await w.hook(event, input);
+    await waitFor(() => existsSync(drain.record), `${event}: 子の記録`);
+    const child = JSON.parse(readFileSync(drain.record, "utf8")) as ChildRec;
+    pids.push(child.pid);
+    assert.equal(r.code, 0, event);
+    assert.ok(r.ms < CHILD_RUNS_MS, `${event}: Hook は子を待たない（${r.ms.toFixed(0)} ms）`);
+    assert.ok(!gone(child.pid), `${event}: Hook の終了の後も子は動いている`);
+    assert.equal(child.pgrp, child.pid, `${event}: 子は別のプロセスグループ`);
+    assert.deepEqual(child.devNull, [true, true, true], `${event}: 子の標準入出力は /dev/null`);
+    assert.equal(child.cwd, w.gd, `${event}: 作業場所は global のディレクトリ`);
+    assert.deepEqual(child.argv, [drain.entry, "drain"], `${event}: 引数`);
+    for (const secret of [KEY, w.server.url, turn!, file.replace(/\.json$/, ""), SID, "次の発言"]) {
+      assert.ok(!child.argv.join("\n").includes(secret), `${event}: 引数に ${secret} を入れない`);
+    }
+    await waitFor(() => gone(child.pid), `${event}: 子の終了`);
+    assertNoLeftovers(w, r, event);
+  }
+  assert.deepEqual(readLines(w.config.spawnedFile!), ["usage", "usage"]);
+});
+
+test("spawn-relative-global: ISAC_GLOBAL_DIR が相対指定でも、送信役とバックアップは Hook が読んだ場所を指す", async (t) => {
+  const w = await world(t);
+  const drain = writeFakeDrain(w);
+  useLaunch(w, { execPath: process.execPath, drainEntry: drain.entry });
+  const pids: number[] = [];
+  t.after(() => { for (const p of pids) { killGroup(p); killPid(p); } });
+  // 偽のバックアップの道具。引数・作業場所・ISAC_GLOBAL_DIR を HOME に書くだけ（docker は呼ばない）
+  const script = join(w.gd, "hooks", "memory-backup.py");
+  const record = join(w.home, "backup-child.json");
+  mkdirSync(dirname(script), { recursive: true });
+  writeFileSync(script, [
+    "import json, os, sys",
+    'rec = os.path.join(os.environ["HOME"], "backup-child.json")',
+    'with open(rec + ".tmp", "w") as f:',
+    '    json.dump({"pid": os.getpid(), "argv": sys.argv, "cwd": os.getcwd(), "globalDir": os.environ.get("ISAC_GLOBAL_DIR")}, f)',
+    'os.replace(rec + ".tmp", rec)',
+    "",
+  ].join("\n"));
+  w.cwd = w.dir;
+  w.env.ISAC_GLOBAL_DIR = "global";
+  const r = await w.hook("SessionStart", { session_id: SID, source: "startup" });
+  assert.equal(r.code, 0);
+  assert.deepEqual(readLines(w.config.spawnedFile!), ["backup", "usage"]);
+  await waitFor(() => existsSync(record) && existsSync(drain.record), "子の記録");
+  const backup = JSON.parse(readFileSync(record, "utf8")) as { pid: number; argv: string[]; cwd: string; globalDir: string | null };
+  const usage = JSON.parse(readFileSync(drain.record, "utf8")) as ChildRec;
+  pids.push(backup.pid, usage.pid);
+  assert.deepEqual([backup.argv, backup.cwd, backup.globalDir], [[script, "--if-older-than-hours", "24", "--quiet"], w.gd, w.gd]);
+  assert.deepEqual([usage.argv, usage.cwd, usage.globalDir], [[drain.entry, "drain"], w.gd, w.gd]);
+  await waitFor(() => gone(backup.pid) && gone(usage.pid), "子の終了");
+  assertNoLeftovers(w, r, "relative-global");
+});
+
+test("spawn-missing-binary: 起動先が無くても終了 0・標準出力は同じで、確定は残る", async (t) => {
+  const outputs: string[] = [];
+  for (const missing of [false, true]) {
+    const w = await world(t);
+    if (missing) useLaunch(w, { execPath: join(w.dir, "no-such-node"), drainEntry: join(w.dir, "no-such-drain.mjs") });
+    const turn = turnOf((await w.hook("UserPromptSubmit", ups("発言"))).stdout);
+    assert.ok(turn !== null);
+    const file = join(w.paths.sessions, readdirSync(w.paths.sessions).find((f) => f.endsWith(".json"))!);
+    const state = JSON.parse(readFileSync(file, "utf8")) as SessionState;
+    state.turns[turn!] = { ...state.turns[turn!], searched: true, report: { use: [], skip: [], unread: "rest", at: new Date().toISOString() } };
+    writeFileSync(file, JSON.stringify(state), { mode: 0o600 });
+    const r = await w.hook("UserPromptSubmit", ups("次の発言"));
+    assertWithinBudget(r, `missing ${missing}`);
+    assert.ok(turnOf(r.stdout) !== null, r.stdout);
+    const after = JSON.parse(readFileSync(file, "utf8")) as SessionState;
+    assert.deepEqual([after.turns[turn!].status, after.turns[turn!].send], ["reported", "queued"], "確定は残る");
+    assert.deepEqual(readLines(w.config.spawnedFile!), ["usage"], "起動は 1 回試した");
+    // 印と参照は世界ごとに違うので、記号に置き換えて比べる
+    outputs.push(r.stdout.replace(/\b[0-9a-f]{64}\b/g, "<REF>").replace(/\b[0-9a-f]{8}\b/g, "<TURN>").replaceAll(w.dir, "<DIR>"));
+    assertNoLeftovers(w, r, "missing-binary");
+  }
+  assert.equal(outputs[1], outputs[0], "標準出力は同じ");
 });
