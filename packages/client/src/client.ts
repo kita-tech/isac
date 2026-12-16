@@ -26,6 +26,29 @@ export type StoreBody = {
   source: string;
   metadata: { isac_origin: { v: 1; agent: string; method: "explicit" } };
 };
+/** 編集の記録（POST /store）。Runtime の buildEditRecord だけが作る。公開の save の入力にはしない。 */
+export type EditStoreBody = {
+  content: string;
+  headline: string;
+  type: "work";
+  importance: 0.3;
+  scope: "project";
+  scope_id: string;
+  category: string;
+  tags: [string, ...string[]];
+  scenes: ["build"];
+  source: "hook:post-edit";
+  session_id: string;
+  metadata: {
+    file: string;
+    filename: string;
+    extension: string;
+    directory: string;
+    action: "edit";
+    user: string;
+    team_id: string;
+  };
+};
 export type StoreResult = { id: string; created: boolean; revision: number; warnings: string[] };
 
 export type Client = {
@@ -36,6 +59,8 @@ export type Client = {
   /** ターン付きの read。?turn= を付け、応答の session_id を残す（欠けていれば null）。 */
   readTurn(id: string, turn: string): Promise<MemoryRow & { session_id: string | null }>;
   store(body: StoreBody): Promise<StoreResult>;
+  /** 編集の記録を保存する。応答と失敗の扱いは store と同じ。 */
+  storeEdit(body: EditStoreBody): Promise<StoreResult>;
   /** is_shared_admin_key が無い版は null（不明。Phase 3C 決めること 11）。 */
   me(): Promise<{ user_id: string; team_id: string | null; is_shared_admin_key: boolean | null }>;
 };
@@ -150,6 +175,13 @@ export function createClient(opts: ClientOptions): Client {
     };
   }
 
+  function parseStore(j: unknown): StoreResult | null {
+    if (!isRec(j) || !isStr(j.id) || typeof j.created !== "boolean") return null;
+    if (!Number.isInteger(j.revision) || (j.revision as number) < 1) return null;
+    if (!isStrArr(j.warnings)) return null;
+    return { id: j.id, created: j.created, revision: j.revision as number, warnings: j.warnings };
+  }
+
   return {
     find: (projectId, body) =>
       call(false, "POST", `/context/${encodeURIComponent(projectId)}/find`, body, (j) => {
@@ -167,13 +199,8 @@ export function createClient(opts: ClientOptions): Client {
         if (!isStrOrNull(sid)) return null;
         return { ...row, session_id: sid };
       }),
-    store: (body) =>
-      call(true, "POST", "/store", body, (j): StoreResult | null => {
-        if (!isRec(j) || !isStr(j.id) || typeof j.created !== "boolean") return null;
-        if (!Number.isInteger(j.revision) || (j.revision as number) < 1) return null;
-        if (!isStrArr(j.warnings)) return null;
-        return { id: j.id, created: j.created, revision: j.revision as number, warnings: j.warnings };
-      }),
+    store: (body) => call(true, "POST", "/store", body, parseStore),
+    storeEdit: (body) => call(true, "POST", "/store", body, parseStore),
     me: () =>
       call(false, "GET", "/me", undefined, (j) => {
         if (!isRec(j) || !isStr(j.user_id) || !isStrOrNull(j.team_id ?? null)) return null;

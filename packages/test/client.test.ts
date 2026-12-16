@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
-import { createClient, type StoreBody } from "../client/src/client";
+import { createClient, type EditStoreBody, type StoreBody } from "../client/src/client";
 import { IsacError, exitCodeOf } from "../client/src/errors";
 
 type Call = { url: string; init: RequestInit };
@@ -267,4 +267,29 @@ test("client-turn-requests: 単発の execute は find に session_id を付け�
 test("client-read-unchanged: 単発の read の結果のキーは今のまま（session_id を足さない）", async () => {
   const r = await mk(() => json(turnRow)).client.read("m1");
   assert.deepEqual(Object.keys(r).sort(), ["content", "deprecated", "headline", "id", "provisional", "review_flag", "revision", "scope", "scope_id", "type"]);
+});
+
+const editBody: EditStoreBody = {
+  content: "Python: a.py を編集", headline: "「a.py」の編集の記録", type: "work", importance: 0.3, scope: "project", scope_id: "p",
+  category: "backend", tags: ["python"], scenes: ["build"], source: "hook:post-edit", session_id: "s1",
+  metadata: { file: "/x/a.py", filename: "a.py", extension: "py", directory: "/x", action: "edit", user: "u", team_id: "" },
+};
+
+test("client-store-edit: 編集の記録を POST /store にそのまま送り、応答と失敗は store と同じに扱う", async () => {
+  const { client, calls } = mk(() => json({ id: "i", created: true, revision: 1, warnings: ["w"], z: 1 }), { apiKey: "k1" });
+  assert.deepEqual(await client.storeEdit(editBody), { id: "i", created: true, revision: 1, warnings: ["w"] });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://x.test/store");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(new Headers(calls[0].init.headers).get("x-api-key"), "k1");
+  assert.equal(new Headers(calls[0].init.headers).get("x-isac-actor"), "agent:codex");
+  assert.deepEqual(JSON.parse(calls[0].init.body as string), editBody);
+
+  const table: Array<[number, string]> = [[401, "AUTH"], [403, "DENIED"], [422, "INVALID_INPUT"], [500, "WRITE_UNKNOWN"]];
+  for (const [status, want] of table) {
+    const m = mk(() => json({}, status));
+    assert.equal(await code(m.client.storeEdit(editBody)), want, String(status));
+    assert.equal(m.calls.length, 1, `${status}: 再送しない`);
+  }
+  assert.equal(await code(mk(() => json({ id: "i", created: true, revision: 1 })).client.storeEdit(editBody)), "WRITE_UNKNOWN");
 });

@@ -11,6 +11,7 @@ import {
   FIND_MAX_EXTRA,
   FIND_DEFAULT_EXTRA,
   MAX_ID_LENGTH,
+  MAX_METADATA_BYTES,
 } from "../../../memory-service/src/core/constants";
 
 export const SCENES = MEMORY_SCENES;
@@ -27,6 +28,7 @@ export const LIMITS = {
   extraMax: FIND_MAX_EXTRA,
   extraDefault: FIND_DEFAULT_EXTRA,
   id: MAX_ID_LENGTH,
+  metadataBytes: MAX_METADATA_BYTES,
   findTotal: 100,
   stdinBytes: 1_048_576,
   timeoutMs: 10_000,
