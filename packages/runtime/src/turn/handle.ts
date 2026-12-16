@@ -357,14 +357,14 @@ async function confirmUtterance<T>(
   }), "timeout");
 }
 
-/** 仮の経路を確定する前に、同じ会話の残ったセッションを探す時間の上限（鍵を持ったまま全セッションを見るので、Hook の期限を使い切らない）。 */
+/** 起点を新しく決めたときに、同じ会話の残ったセッションを探す時間の上限（鍵を持ったまま全セッションを見るので、Hook の期限を使い切らない）。 */
 export const LEFTOVER_SCAN_MAX_MS = 500;
 
 /**
  * 後半の鍵（経路 → セッション）の中で、セッションと経路に書く前に、このセッションと経路の起点が今の起点か確かめる（PR #210 レビュー B）。
  * false ならセッションに触れず、何も送らない・出さない。経路がまだこの発言（前半が書いた値）のときだけ経路も直す:
  * 合えば仮を外し（書けなければ確かめられないとして false）、セッションの起点が違えば仮の経路を消して元の起点に返す（消せなければ仮のまま残る）。
- * 仮を外す前だけ、同じ会話のほかの参照のセッションも探し、別の起点のものがあれば起点が違うときと同じに扱う。
+ * 仮を外す前と、前半が起点を新しく決めて経路に書けなかったときだけ、同じ会話のほかの参照のセッションも探し、別の起点のものがあれば起点が違うときと同じに扱う。
  * 上限（LEFTOVER_SCAN_MAX_MS・全体の期限）までに探し終えなければ確かめられないとして false（仮のまま。次のイベントがやり直す）。
  * 壊れたセッションは起点が分からないので、仮のときは false。前半が経路に書けなかった・後の発言が割り込んだときは経路に触れない。
  */
@@ -381,13 +381,15 @@ function settleOrigin(
   // 別の起点が仮の経路を取った後に遅れて来た後半は、その起点のリセットをこのセッションに当てない
   if (route?.kind === "ok" && route.value.originHash !== undefined && route.value.originHash !== ctx.originHash) return mismatch();
   if (r.kind === "quarantined" && m.provisional) return false;
-  if (!mine?.provisional) return true;
+  // 前半が起点を新しく決めたが経路に書けなかった（発言の値なし）ときも、起点は確かめられていない
+  if (!mine?.provisional && !(m.provisional && m.utterance === null)) return true;
   const until = Math.min(ctx.lock.now() + LEFTOVER_SCAN_MAX_MS, ctx.deadline);
   const left = findOtherOriginSession(
     ctx.paths, { httpSessionId: ctx.session.httpSessionId, agent, originHash: ctx.originHash }, () => ctx.lock.now() < until,
   );
   if (left === "found") return mismatch();
   if (left === "stopped") return false;
+  if (!mine) return true;
   const { provisional: _confirmed, ...confirmed } = mine;
   return tryWrite(() => writeRoute(ctx.paths, ctx.routeIndex, confirmed));
 }

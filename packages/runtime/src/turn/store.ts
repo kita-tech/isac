@@ -295,7 +295,7 @@ function readHead(file: string): string {
  * 同じ会話（httpSessionId・agent）で、起点が originHash と違うセッションを探す。あれば found、無ければ none。接続先・本人・プロジェクトは問わない
  * （起点が違えばふつうプロジェクトも違い、参照からは見つけられないため。PR #210 レビュー B）。
  * 読むだけで、隔離もディレクトリの作成もしない。壊れた・読めない・知らない形のファイルと一時ファイルは飛ばす。
- * 全セッションを読むので、仮の経路を確定する前だけに使う。一覧を読めなければ IsacError("INTERNAL")（ディレクトリが無ければ none）。
+ * 全セッションを読むので、起点を新しく決めたときだけに使う。一覧を読めなければ IsacError("INTERNAL")（ディレクトリが無ければ none）。
  * ファイルの数に比例するので、1 つ読む前ごとに keepGoing を呼び、false なら stopped（全部は確かめられていない）で終える。
  */
 export function findOtherOriginSession(

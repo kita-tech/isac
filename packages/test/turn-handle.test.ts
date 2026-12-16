@@ -2376,3 +2376,14 @@ for (const mode of ["index", "summary"] as const) {
     }
   }
 }
+
+test("leftover-scan-bound-unwritable: 前半が経路に書けず、残ったセッションを探し終えられなければ、確かめられないので summary も何も送らない", async () => {
+  const clock = { t: 1_000_000, step: 20 };
+  const env = mkEnv({ mode: "summary" });
+  for (let i = 0; i < 200; i++) leftover(env, {}, `other-${i}`);
+  const ctx = { lock: { ...env.ctx.lock, now: () => (clock.t += clock.step) }, deadline: clock.t + 60_000 };
+  const f = await withWriteFaults(["efbig"], () => viaBoundary(env, human("isac status", true), { ctx }));
+  assert.deepEqual([f.error, f.log.steps, f.value], [undefined, ["efbig"], { enqueue: [] }]);
+  assert.deepEqual([env.calls.context, env.calls.status, env.diags], [0, 0, []]);
+  assert.equal(readRoute(env.paths, env.ctx.routeIndex).kind, "absent");
+});

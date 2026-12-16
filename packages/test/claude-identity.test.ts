@@ -1348,3 +1348,40 @@ for (const loss of LOSSES) {
     });
   }
 }
+
+for (const [what, o] of Object.entries(OTHER_O2)) {
+  for (const [event, e] of Object.entries(O2_EVENTS)) {
+    test(`other-${what}-first-half-unwritable-${event}: 前半が経路に書けなくても、起点と一緒に ${what} が違う O2 は残った O1 のセッションに気づき、何も送らず起動しない`, async () => {
+      const { w, env2, session } = await lostRoute("missing");
+      Object.assign(env2, o.env, { ISAC_CONTEXT_MODE: e.mode });
+      if (o.project) writeFileSync(join(env2.CLAUDE_PROJECT_DIR!, ".isac.yaml"), `project_id: ${o.project}\n`);
+      await cacheO2(w, o);
+      const f = await withWriteFaults(["efbig"], () => observed(w, e.name, e.input, { env: env2 }));
+      assert.equal(f.error, undefined);
+      assert.deepEqual(f.log.steps, ["efbig"], "試験の前提（前半の経路だけを書こうとする）");
+      assert.deepEqual([quiet(f.value!), f.value!.mismatch], [NOTHING, 1]);
+      assert.equal(rawSession(w), session);
+      assert.equal(existsSync(routeFile(w)), false);
+      await o1Prompts(w);
+    });
+  }
+}
+
+// 対照: 別の起点のセッションが無ければ、経路に書けない発言は今までどおり（summary は送るが、発言を確かめられないので出さない）
+for (const [event, e] of Object.entries(O2_EVENTS)) {
+  for (const who of ["same-origin", "first-conversation"] as const) {
+    test(`first-half-unwritable-${who}-${event}（対照）: 前半が経路に書けないときの動きは変わらない`, async () => {
+      const w = who === "same-origin" ? (await lostRoute("missing")).w : world();
+      if (who === "first-conversation") await cacheO2(w, {});
+      const env = { ...w.env, ISAC_CONTEXT_MODE: e.mode };
+      const f = await withWriteFaults(["efbig"], () => observed(w, e.name, e.input, { env }));
+      assert.equal(f.log.steps[0], "efbig", "試験の前提");
+      assert.deepEqual([quiet(f.value!), f.value!.mismatch], [{
+        out: "", posts: e.mode === "summary" ? 1 : 0, spawned: who === "same-origin" ? ["usage"] : [], status: event === "status" ? 1 : 0,
+      }, 0]);
+      assert.equal(existsSync(routeFile(w)), false, "後半は経路を書かない");
+      if (who === "same-origin") assert.equal(sessionOf(w)!.turns[T_OLD].status, "reported");
+      else assert.equal(sessionOf(w), null);
+    });
+  }
+}

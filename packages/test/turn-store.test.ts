@@ -41,10 +41,10 @@ import { beginBoundary } from "../runtime/src/turn/handle";
 import { IsacError } from "../client/src/errors";
 import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "../runtime/src/turn/model";
 import {
-  StoreCrash, lockFile, peekSession, readPrincipal, readRoute, readSession, writePrincipal, writeRoute, writeSession,
+  StoreCrash, findOtherOriginSession, lockFile, peekSession, readPrincipal, readRoute, readSession, removeRoute, writePrincipal, writeRoute,
+  writeSession,
 } from "../runtime/src/turn/store";
 
-import * as store from "../runtime/src/turn/store";
 
 const REF = "a".repeat(64);
 const mode = (p: string) => statSync(p).mode & 0o777;
@@ -422,15 +422,15 @@ test("provisional-shape: 経路の provisional は無しか true だけ。true �
 
 test("remove-route: 経路を消す。無ければ何もせず、消せなければ INTERNAL。別の経路は残す", () => {
   const p = statePaths(tmp());
-  store.removeRoute(p, "r1");
+  removeRoute(p, "r1");
   writeRoute(p, "r1", route);
   writeRoute(p, "r2", route);
-  store.removeRoute(p, "r1");
+  removeRoute(p, "r1");
   assert.deepEqual([readRoute(p, "r1").kind, readRoute(p, "r2").kind], ["absent", "ok"]);
-  store.removeRoute(p, "r1");
+  removeRoute(p, "r1");
   mkdirSync(join(p.routes, "r3.json"));
-  assert.throws(() => store.removeRoute(p, "r3"), (e) => e instanceof IsacError && e.code === "INTERNAL");
-  assert.throws(() => store.removeRoute(p, "../r2"), (e) => e instanceof IsacError && e.code === "INTERNAL");
+  assert.throws(() => removeRoute(p, "r3"), (e) => e instanceof IsacError && e.code === "INTERNAL");
+  assert.throws(() => removeRoute(p, "../r2"), (e) => e instanceof IsacError && e.code === "INTERNAL");
 });
 
 test("reset-shape-boundary: 壊れた経路（両方ある・数値の resetAll）は、区切りの前半で隔離して今の起点で新しく始め、例外にしない", async () => {
@@ -459,7 +459,7 @@ test("other-origin-session: 同じ会話・agent で起点だけが違うセッ�
   const want = { httpSessionId: "h", agent: "codex", originHash: "now" };
   const none = statePaths(tmp());
   const go = () => true;
-  assert.equal(store.findOtherOriginSession(none, want, go), "none");
+  assert.equal(findOtherOriginSession(none, want, go), "none");
   assert.equal(fs.existsSync(none.root), false, "ディレクトリを作らない");
   const hit = JSON.stringify(session());
   const s = session();
@@ -482,7 +482,7 @@ test("other-origin-session: 同じ会話・agent で起点だけが違うセッ�
     mkdirSync(p.sessions, { recursive: true });
     mkdirSync(join(p.sessions, "dir.json"));   // 読めないもの（飛ばす）
     writeFileSync(join(p.sessions, file), text);
-    const r = store.findOtherOriginSession(p, want, go) === "found";
+    const r = findOtherOriginSession(p, want, go) === "found";
     assert.equal(readFileSync(join(p.sessions, file), "utf8"), text, name);
     assert.equal(fs.existsSync(p.quarantine), false, name);
     return [name, r];
@@ -495,10 +495,10 @@ test("other-origin-session-bound: ファイルごとに続けてよいかを確�
   const p = statePaths(tmp());
   const limit = (n: number) => { let i = 0; return () => i++ < n; };
   writeSession(p, REF, session());
-  assert.equal(store.findOtherOriginSession(p, want, limit(0)), "stopped");
-  assert.equal(store.findOtherOriginSession(p, want, limit(1)), "found");
+  assert.equal(findOtherOriginSession(p, want, limit(0)), "stopped");
+  assert.equal(findOtherOriginSession(p, want, limit(1)), "found");
   const q = statePaths(tmp());
   for (const c of ["b", "c", "d"]) writeSession(q, c.repeat(64), session({ httpSessionId: "h2" }));
-  assert.equal(store.findOtherOriginSession(q, want, limit(2)), "stopped");
-  assert.equal(store.findOtherOriginSession(q, want, limit(3)), "none");
+  assert.equal(findOtherOriginSession(q, want, limit(2)), "stopped");
+  assert.equal(findOtherOriginSession(q, want, limit(3)), "none");
 });
