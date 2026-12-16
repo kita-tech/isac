@@ -931,7 +931,7 @@ test("changed-before-second-half: /me の間・後半の鍵の待ちの間に設
   }
 });
 
-test("changed-during-session-start: startup・clear・compact・resume がセッションの鍵を待つ間に設定・所属が変わると、セッションを変えず起動もしない。startup・clear のリセットは経路に残り、戻した後に当たる", async () => {
+test("changed-during-session-start: startup・clear・compact・resume がセッションの鍵を待つ間に設定・所属が変わると、セッションを変えない（送信役は 1 回起こす）。startup・clear のリセットは経路に残り、戻した後に当たる", async () => {
   for (const source of ["startup", "clear", "compact", "resume"]) {
     for (const [name, change] of Object.entries({ none: () => {}, ...CHANGES_TEAM } as typeof CHANGES_TEAM)) {
       const label = `${source} ${name}`;
@@ -948,14 +948,16 @@ test("changed-during-session-start: startup・clear・compact・resume がセッ
       if (resets) assert.equal(typeof routeOf(w)!.resetAll, "string", `${label}: リセットは経路に残る`);
       if (name !== "none") {
         assert.equal(rawSession(w), before, `${label}: セッションを変えない`);
-        assert.deepEqual(spawned, [], label);
+        // SessionStart の usage は後半の成否に関わらず 1 回（Phase 3D）
+        assert.deepEqual(spawned, ["usage"], label);
         if (!resets) continue;
         await restore(w, name);
+        spawned.length = 0;
         assert.equal(await w.hook("Stop", stopIn(), { spawnBackground }), "", label);
       }
       const s = sessionOf(w)!;
       assert.deepEqual([s.displayGen, s.turns.aaaa0001.status, spawned],
-        [source === "resume" ? 0 : 1, resets ? "reported" : "open", resets ? ["usage"] : []], `${label}: 変わらなければ今までどおり`);
+        [source === "resume" ? 0 : 1, resets ? "reported" : "open", ["usage"]], `${label}: 変わらなければ今までどおり`);
     }
   }
 });
@@ -1132,10 +1134,18 @@ async function observed(w: World, name: ClaudeHookName, input: unknown, over: Pa
     runStatus: async (): Promise<StatusResult> => { status++; return { outcome: "ok", output: "状態", pgid: null }; },
     ...over,
   });
-  return { out, posts: contextLog(w, n).length, spawned, status, mismatch: diags.filter((d) => d === "ORIGIN_MISMATCH").length };
+  return { name, out, posts: contextLog(w, n).length, spawned, status, mismatch: diags.filter((d) => d === "ORIGIN_MISMATCH").length };
 }
 const NOTHING = { out: "", posts: 0, spawned: [] as string[], status: 0 };
-const quiet = (r: Awaited<ReturnType<typeof observed>>) => ({ out: r.out, posts: r.posts, spawned: r.spawned, status: r.status });
+/**
+ * 外に出る動き。SessionStart は起点・本人・鍵に関係なく送信役をちょうど 1 回起こす（Phase 3D。送るかは送信役が決める）ので、
+ * その 1 回だけを除いて比べる。0 回や 2 回以上なら NOTHING と一致しない。
+ */
+const quiet = (r: Awaited<ReturnType<typeof observed>>) => ({
+  out: r.out, posts: r.posts, status: r.status,
+  spawned: r.name !== "SessionStart" ? r.spawned
+    : r.spawned.length === 1 && r.spawned[0] === "usage" ? [] : ["SessionStart の起動が usage 1 回でない", ...r.spawned],
+});
 /** O1 の次の発言が通常どおり: 案内が出て、m1 を除き、前の印を 1 回だけ確定し、経路は O1 に確定している。 */
 async function o1Prompts(w: World, turn = T_NEW): Promise<void> {
   w.ids.push(turn);
@@ -1473,7 +1483,9 @@ for (const [event, e] of Object.entries(O2_EVENTS)) {
       const f = await withWriteFaults(["efbig"], () => observed(w, e.name, e.input, { env }));
       assert.equal(f.log.steps[0], "efbig", "試験の前提");
       assert.deepEqual([quiet(f.value!), f.value!.mismatch], [{
-        out: "", posts: e.mode === "summary" ? 1 : 0, spawned: who === "same-origin" ? ["usage"] : [], status: event === "status" ? 1 : 0,
+        // SessionStart の 1 回は quiet が除いている（ちょうど 1 回でなければ一致しない）
+        out: "", posts: e.mode === "summary" ? 1 : 0, spawned: who === "same-origin" && e.name !== "SessionStart" ? ["usage"] : [],
+        status: event === "status" ? 1 : 0,
       }, 0]);
       assert.equal(existsSync(routeFile(w)), false, "後半は経路を書かない");
       if (who === "same-origin") assert.equal(sessionOf(w)!.turns[T_OLD].status, "reported");
@@ -1656,7 +1668,8 @@ for (const [event, e] of Object.entries(O2_EVENTS)) {
       const r = await observed(w, e.name, e.input, { handle, env: { ...w.env, ISAC_CONTEXT_MODE: e.mode } });
       assert.equal(rawRecord(w) === null ? null : JSON.parse(rawRecord(w)!).originHash, how === "ok" ? O1_HASH(w) : null);
       assert.equal(sessionOf(w)!.turns[T_OLD].status, how === "changed" ? "open" : "reported");
-      assert.deepEqual(r.spawned, how === "changed" ? [] : ["usage"]);
+      // SessionStart は後半の結果に関わらず usage を 1 回（Phase 3D）
+      assert.deepEqual(r.spawned, how === "changed" && e.name !== "SessionStart" ? [] : ["usage"]);
     });
   }
 }

@@ -1194,3 +1194,258 @@ test("shown-locked: セッションの鍵を別のプロセスが持つと、200
     assert.equal(shownOf(w, turn), undefined, label);
   }
 });
+
+// ---- 裏の起動（Phase 3D Task 7） ----
+
+/** バックアップの道具を置く（中身は実行しない。起動は差し替え口が記録するだけ）。 */
+function putBackupScript(w: World): string {
+  mkdirSync(join(w.gd, "hooks"), { recursive: true });
+  const f = join(w.gd, "hooks", "memory-backup.py");
+  writeFileSync(f, "# synthetic\n");
+  return f;
+}
+const SOURCES = ["startup", "resume", "clear", "compact"] as const;
+const turnState = (w: World, turn: string) => {
+  const t = sessionOf(w)!.turns[turn];
+  return [t.status, t.send];
+};
+
+test("start-spawns: startup・resume・clear・compact のそれぞれで usage 1 回（要約は 0 回）。本人のキャッシュが無い・起点が違う・鍵を取れない・送信禁止でも同じ", async () => {
+  for (const source of SOURCES) {
+    // 本人のキャッシュが無い
+    const w = world();
+    assert.equal(await w.run("SessionStart", ssIn(source)), "");
+    assert.deepEqual(w.spawned, ["usage"], `${source} キャッシュなし`);
+    assert.equal(w.stub.requests.length, 0, `${source}: HTTP 0 回`);
+
+    // 本人のキャッシュがある・起点が違う
+    const w2 = world();
+    await issueOne(w2);
+    const second = join(w2.dir, "second");
+    mkdirSync(second);
+    writeFileSync(join(second, ".isac.yaml"), "project_id: demo\n");
+    w2.env.CLAUDE_PROJECT_DIR = second;
+    await w2.run("SessionStart", ssIn(source));
+    assert.deepEqual(w2.spawned, ["usage"], `${source} 起点違い`);
+
+    // 鍵を取れない
+    const w3 = world();
+    await issueOne(w3);
+    const locks = [hold(lockFile(w3.paths, "route", RIDX)), hold(lockFile(w3.paths, "session", refOf()))];
+    try {
+      await w3.run("SessionStart", ssIn(source));
+    } finally {
+      for (const l of locks) l.release();
+    }
+    assert.deepEqual(w3.spawned, ["usage"], `${source} 鍵なし`);
+
+    // 送信を止める設定でも起こす（送信役が巡回する）
+    const w4 = world();
+    w4.env.ISAC_SKIP_USAGE_SEND = "1";
+    await w4.run("SessionStart", ssIn(source));
+    assert.deepEqual(w4.spawned, ["usage"], `${source} 送信禁止`);
+  }
+});
+
+test("start-one-usage: startup・clear の後半が報告済みの印を確定しても起動は合計 1 回で、起動の時点でディスク上は確定している。起こす処理が投げても終了 0 で 2 回目は無い", async () => {
+  for (const source of ["startup", "clear"] as const) {
+    for (const throwing of [false, true]) {
+      const label = `${source} ${throwing ? "throw" : "ok"}`;
+      const w = world();
+      const turn = await issueOne(w);
+      markReported(w, turn);
+      const seen: unknown[] = [];
+      let enqueued: string[] = [];
+      const spy: typeof handleDetailed = async (...a) => {
+        const r = await handleDetailed(...a);
+        enqueued = [...r.effect.enqueue];
+        return r;
+      };
+      const spawnBackground = (kind: string): void => {
+        seen.push([kind, ...turnState(w, turn)]);
+        if (throwing) throw new Error("injected");
+      };
+      const r = await runHook("SessionStart", { ...w.io({ handle: spy, spawnBackground }), stdin: JSON.stringify(ssIn(source)) });
+      assert.deepEqual(r, { stdout: "", exitCode: 0 }, label);
+      assert.deepEqual(enqueued, ["usage"], `${label}: 試験の前提（後半も usage を返す）`);
+      assert.deepEqual(seen, [["usage", "reported", "queued"]], label);
+    }
+  }
+});
+
+test("start-usage-after-failure: 後半の処理が投げても、SessionStart の usage は 1 回", async () => {
+  const w = world();
+  await issueOne(w);
+  const boom: typeof handleDetailed = async () => { throw new Error("injected"); };
+  assert.equal(await w.run("SessionStart", ssIn("resume"), { handle: boom }), "");
+  assert.deepEqual(w.spawned, ["usage"]);
+});
+
+test("start-backup-conditions: 道具があるときだけ SessionStart ごとに backup を 1 回。無効の指定・道具なしは 0 回。起動の失敗は互いに影響せず、ほかのイベントでは起こさない", async () => {
+  for (const source of SOURCES) {
+    const w = world();
+    putBackupScript(w);
+    await w.run("SessionStart", ssIn(source));
+    assert.deepEqual(w.spawned, ["backup", "usage"], source);
+  }
+  // 道具がリンクなら先を見る（bash の -f と同じ）
+  for (const [name, target, want] of [["リンク", true, ["backup", "usage"]], ["リンク切れ", false, ["usage"]]] as const) {
+    const w = world();
+    mkdirSync(join(w.gd, "hooks"), { recursive: true });
+    const real = join(w.dir, "real-backup.py");
+    if (target) writeFileSync(real, "# synthetic\n");
+    symlinkSync(real, join(w.gd, "hooks", "memory-backup.py"));
+    await w.run("SessionStart", ssIn("startup"));
+    assert.deepEqual(w.spawned, want, name);
+  }
+  const off: [string, (w: World) => void][] = [
+    ["ISAC_SKIP_BACKUP=1", (w) => { putBackupScript(w); w.env.ISAC_SKIP_BACKUP = "1"; }],
+    ["memory_backup_enabled: false", (w) => { putBackupScript(w); writeFileSync(join(w.gd, "config.yaml"), "memory_backup_enabled: false\n"); }],
+    ["道具なし", () => {}],
+    ["道具がディレクトリ", (w) => { mkdirSync(join(w.gd, "hooks", "memory-backup.py"), { recursive: true }); }],
+  ];
+  for (const [name, set] of off) {
+    const w = world();
+    set(w);
+    await w.run("SessionStart", ssIn("startup"));
+    assert.deepEqual(w.spawned, ["usage"], name);
+  }
+  // 起動の失敗は互いに影響しない
+  for (const failing of ["usage", "backup"]) {
+    const w = world();
+    putBackupScript(w);
+    const calls: string[] = [];
+    const spawnBackground = (kind: string): void => {
+      calls.push(kind);
+      if (kind === failing) throw new Error("injected");
+    };
+    assert.equal(await w.run("SessionStart", ssIn("startup"), { spawnBackground }), "");
+    assert.deepEqual(calls, ["backup", "usage"], `${failing} が失敗`);
+  }
+  // 本人のキャッシュや起点・鍵に関係しない
+  const held = world();
+  putBackupScript(held);
+  const l = hold(lockFile(held.paths, "route", RIDX));
+  try { await held.run("SessionStart", ssIn("startup")); } finally { l.release(); }
+  assert.deepEqual(held.spawned, ["backup", "usage"]);
+  const other = world();
+  putBackupScript(other);
+  const a = await issueOne(other);
+  markReported(other, a);
+  await other.run("UserPromptSubmit", ups("次"));
+  await other.run("Stop", stopIn());
+  assert.ok(!other.spawned.includes("backup"), other.spawned.join(","));
+});
+
+test("start-skip-none: ワーカー内・設定の誤り・マスクなしは、backup も usage も 0 回", async () => {
+  const cases: [string, (w: World) => Partial<HookIo>][] = [
+    ["ワーカー内", (w) => { w.env.ISAC_AUTO_SUMMARY_WORKER = "1"; return {}; }],
+    ["設定の誤り", (w) => {
+      unlinkSync(join(w.origin, ".isac.yaml"));
+      symlinkSync(join(w.dir, "nowhere.yaml"), join(w.origin, ".isac.yaml"));
+      return {};
+    }],
+    ["マスクなし", () => ({ mask: undefined })],
+  ];
+  for (const [name, set] of cases) {
+    for (const source of SOURCES) {
+      const w = world();
+      putBackupScript(w);
+      const over = set(w);
+      await w.run("SessionStart", ssIn(source), over);
+      assert.deepEqual(w.spawned, [], `${name} ${source}`);
+    }
+  }
+});
+
+test("start-lock-unsupported: 排他が使えない → backup 1 回、usage 0 回", async () => {
+  const w = world({ noLockCache: true });
+  putBackupScript(w);
+  w.probeOk = false;
+  assert.equal(await w.run("SessionStart", ssIn("startup")), "");
+  assert.deepEqual(w.spawned, ["backup"]);
+});
+
+/** 前の発言で出した印に報告を書き、次の発言で確定する状態にする。 */
+async function reportedTurn(w: World): Promise<string> {
+  const mode = w.env.ISAC_CONTEXT_MODE;
+  w.env.ISAC_CONTEXT_MODE = "index";
+  const turn = await issueOne(w);
+  markReported(w, turn);
+  w.env.ISAC_CONTEXT_MODE = mode;
+  return turn;
+}
+const isContext = (q: StubRequest) => q.path.startsWith("/context/");
+
+test("context-auth-sweep-only: 前の報告を確定する発言で /context・互換 GET・状態表示が 401・403 → usage-sweep 1 回だけ、印は queued", async () => {
+  type Case = { name: string; mode: "index" | "summary"; text: string; on: ((q: StubRequest) => StubAction | undefined) | null; over: Partial<HookIo>; log: string };
+  const cases: Case[] = [];
+  for (const status of [401, 403]) {
+    for (const mode of ["index", "summary"] as const) {
+      cases.push({
+        name: `/context ${status} ${mode}`, mode, text: "次", over: {}, log: "POST /context/demo",
+        on: (q) => (isContext(q) ? json({ detail: "x" }, status) : undefined),
+      });
+    }
+    cases.push({
+      name: `互換 GET ${status}`, mode: "summary", text: "次", over: {}, log: "GET /context/demo",
+      on: (q) => (isContext(q) ? json({ detail: "x" }, q.method === "POST" ? 405 : status) : undefined),
+    });
+  }
+  for (const mode of ["index", "summary"] as const) {
+    cases.push({ name: `状態表示 ${mode}`, mode, text: "isac status", on: null, over: { statusFile: join(STATUS, "auth.sh") }, log: "" });
+  }
+  for (const c of cases) {
+    const w = world({ mode: c.mode });
+    const turn = await reportedTurn(w);
+    w.on = c.on;
+    const n = w.stub.requests.length;
+    assert.equal(await w.run("UserPromptSubmit", ups(c.text), c.over), "", c.name);
+    if (c.log !== "") assert.ok(w.stub.log().slice(n).includes(c.log), `${c.name}: ${w.stub.log().slice(n).join(",")}`);
+    else statusSpawns(w);
+    assert.deepEqual(w.spawned, ["usage-sweep"], c.name);
+    assert.deepEqual(turnState(w, turn), ["reported", "queued"], c.name);
+    assert.equal(storeOf(w).read(w.t).state, "revoked", c.name);
+  }
+});
+
+test("context-auth-sweep-only-nothing-finalized: 確定して送信待ちに入った印が無ければ、/context の 401 でも起こさない", async () => {
+  const w = world();
+  w.on = (q) => (isContext(q) ? json({ detail: "x" }, 401) : undefined);
+  assert.equal(await w.run("UserPromptSubmit", ups("最初の発言")), "");
+  assert.deepEqual(w.spawned, []);
+});
+
+test("context-auth-sweep-only-me: /me の 401 では確定も起動も 0 回", async () => {
+  const w = world();
+  const turn = await reportedTurn(w);
+  w.t += 300_000;   // /me で取り直す
+  w.on = (q) => (q.path === "/me" ? json({ detail: "x" }, 401) : undefined);
+  assert.equal(await w.run("UserPromptSubmit", ups("次")), "");
+  assert.deepEqual(w.spawned, []);
+  assert.equal(sessionOf(w)!.turns[turn].status, "open");
+});
+
+test("revoke-failed-no-spawn: /context と状態表示の 401 で世代の置換も削除もできなければ、usage も usage-sweep も 0 回", { skip: ROOT_SKIP }, async () => {
+  const cases: [string, "index" | "summary", string, ((q: StubRequest) => StubAction | undefined) | null, Partial<HookIo>][] = [
+    ["/context", "index", "次", (q) => (isContext(q) ? json({ detail: "x" }, 401) : undefined), {}],
+    ["互換 GET", "summary", "次", (q) => (isContext(q) ? json({ detail: "x" }, q.method === "POST" ? 405 : 401) : undefined), {}],
+    ["状態表示", "summary", "isac status", null, { statusFile: join(STATUS, "auth.sh") }],
+    ["状態表示 index", "index", "isac status", null, { statusFile: join(STATUS, "auth.sh") }],
+  ];
+  for (const [name, mode, text, on, over] of cases) {
+    const w = world({ mode });
+    const turn = await reportedTurn(w);
+    w.on = on;
+    chmodSync(w.paths.root, 0o500);
+    try {
+      assert.equal(await w.run("UserPromptSubmit", ups(text), over), "", name);
+    } finally {
+      chmodSync(w.paths.root, 0o700);
+    }
+    if (name.startsWith("状態表示")) statusSpawns(w);
+    assert.ok(w.diags.some((d) => d.reason === "REVOKE_FAILED"), `${name}: 試験の前提`);
+    assert.deepEqual(turnState(w, turn), ["reported", "queued"], `${name}: 試験の前提（確定はしている）`);
+    assert.deepEqual(w.spawned, [], name);
+  }
+});

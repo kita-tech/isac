@@ -4,6 +4,8 @@
 // PostToolUse（Edit / Write）は handle を通さず、元のファイル名で除外してから設定を解決し、編集の記録を保存する（edit.ts）。出力はしない。
 // PreCompact・SessionEnd は設定の解決より前に終える（Phase 3D。要約は別の登録の担当で、v1 は何もしない）。
 // index の案内を出すときだけ afterWrite を返す。入口は標準出力に書けた後にだけ呼び、印に shown を残す（Phase 3D）。
+// 裏の起動（Phase 3D）。送信役は 1 回の呼び出しで多くて 1 回。バックアップは SessionStart で、設定を解決した直後に
+// 排他の確認・本人・送信役と関係なく起こす（道具があり、無効の指定が無いときだけ）。
 //
 // UserPromptSubmit（人の発言）:
 //   1. 入力の変換。skip・背景の通知・マスクの差し替え口が無い → 何もしない（経路にも触れない）
@@ -12,10 +14,12 @@
 //   4. 鍵を持たずに本人を確かめる（新しいキャッシュか /me・/health）。分からない・401 / 403 → 終える（前半の記録は残る）
 //   5. 本人から ctx.session を作り、前半の結果を渡して handle（前半は 1 回だけ）
 //   6. 出力の前に、設定・無効化の世代・本人・所属が開始時のままで、経路の発言が前半の値のままかを照らす（違えば出力 0 件。決めること 4）
-//   7. 確定して送信待ちに入った印があれば spawnBackground("usage")
+//   7. 確定して送信待ちに入った印があれば spawnBackground("usage")。この発言の /context・互換 GET・状態表示が 401 / 403 なら、
+//      代わりに "usage-sweep"（巡回だけ）。無効化を記録できなければ起こさない（/me の 401 / 403 は手順 4 で終える）
 // SessionStart（HTTP 0 回）: startup / clear は本人と関係なく前半を行い、キャッシュの本人（fresh・expired）があればその参照で後半。
-//   compact / resume はキャッシュの本人があるときだけ。
+//   compact / resume はキャッシュの本人があるときだけ。排他の確認が通れば、後半の成否に関わらず、終わった後に "usage" を 1 回。
 // Stop（HTTP 0 回）: キャッシュの本人（fresh・expired）があるときだけ、その参照で handle。組は今の入力の permission_mode から。
+//   確定して送信待ちに入った印があれば "usage"。
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fsReader } from "../../../cli/src/io";
@@ -37,6 +41,7 @@ import { cacheStillValid, identityStore, toBinding, type IdentityStore } from ".
 import { CLAUDE_AGENT, parseHookInput, type ClaudeHookName } from "./input";
 import { lockSupportFor } from "./probe";
 import { composeOutput, renderBlock, renderIndex, renderSummary, renderTodos, type EntryText } from "./render";
+import type { BackgroundKind } from "./spawn";
 import { runStatusChild } from "./status";
 import { capabilitiesFor, optInFromEnv, type CommandStyle, type TrialRecord } from "./trial";
 
@@ -83,8 +88,8 @@ export type HookIo = {
   gitEmail(cwd: string): Promise<string | null>;
   /** 排他の判定（判定のキャッシュを書く）。期限は lockSupportFor が渡す */
   probe(locksDir: string, deadline: number): Promise<ProbeResult>;
-  /** 3D で送信役を起動する。3C は記録だけ */
-  spawnBackground(kind: "usage"): void;
+  /** 裏の起動（送信役・巡回だけの送信役・バックアップ）。待たない */
+  spawnBackground(kind: BackgroundKind): void;
   /** 診断（操作名・理由・件数だけ） */
   diag(d: { op: string; reason: string; count: 1 }): void;
   /** handle の差し替え口（試験で呼び出しを数える。既定 handleDetailed） */
@@ -94,18 +99,25 @@ export type HookIo = {
 /** afterWrite は index の案内を出すときだけある。標準出力に書けた後に呼ぶ。例外を投げない。 */
 export type HookResult = { stdout: string; exitCode: 0; afterWrite?: () => Promise<void> };
 
-/** 出力の後の処理を受け取る入れ物（出力しないときは使わない）。 */
-type After = { write?: () => Promise<void> };
+/** 後の処理を受け取る入れ物。write は出力の後（出力しないときは使わない）、done は処理の終わり（成否に関わらず）。 */
+type After = { write?: () => Promise<void>; done?: () => void };
 
 /** Hook を 1 回処理する。どの失敗でも終了 0・出力なし。 */
 export async function runHook(name: ClaudeHookName, io: HookIo): Promise<HookResult> {
+  const after: After = {};
   try {
-    const after: After = {};
     const stdout = await run(name, io, after);
     return after.write && stdout !== "" ? { stdout, exitCode: 0, afterWrite: after.write } : { stdout, exitCode: 0 };
   } catch {
     return { stdout: "", exitCode: 0 };
+  } finally {
+    after.done?.();
   }
+}
+
+/** 裏の起動。失敗は結果を変えない。 */
+function launch(io: HookIo, kind: BackgroundKind): void {
+  try { io.spawnBackground(kind); } catch { /* 起動の失敗は結果を変えない */ }
 }
 
 /** 経路のファイルの発言の値を、隔離などの副作用なしに読む（読めなければ undefined）。 */
@@ -142,10 +154,16 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
     return "";
   }
   const paths = statePaths(cfg.globalDir);
+  // バックアップは状態を使わないので、排他の確認の前に独立して起こす。24 時間の判定は道具の側が行う
+  if (body.kind === "session_started" && cfg.backupEnabled && io.fs.isFile(join(cfg.globalDir, "hooks", "memory-backup.py"))) {
+    launch(io, "backup");
+  }
 
   // 排他の確認（決めること 3）。判定できなければ出力も通信もしない
   const source = body.kind === "session_started" ? body.reason : null;
   if (!(await lockSupportFor(name, source, paths, io, deadline))) return "";
+  // SessionStart の送信役は、後半の成否や Effect.enqueue に関わらず、処理（確定の保存）が終わった後に 1 回だけ起こす
+  if (body.kind === "session_started") after.done = () => launch(io, "usage");
 
   // 試行条件（permission_mode はこのイベントの入力のもの。SessionStart の値を使い回さない）
   const caps = capabilitiesFor({
@@ -198,9 +216,8 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
     combo: caps.combo, skipUsage: cfg.skipUsage, now: io.now, deadline, lock, diag: lockDiag,
   });
 
-  const spawnIfQueued = (e: Effect): void => {
-    if (!e.enqueue.includes("usage")) return;
-    try { io.spawnBackground("usage"); } catch { /* 起動の失敗は結果を変えない */ }
+  const spawnIfQueued = (e: Effect, kind: "usage" | "usage-sweep" = "usage"): void => {
+    if (e.enqueue.includes("usage")) launch(io, kind);
   };
 
   if (body.kind === "user_message") {
@@ -232,8 +249,9 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
     mask, random8: io.random8,
   };
   const r: HandleResult = await handleFn(ctx, ports, event, boundary ? { boundary } : undefined);
+  if (body.kind !== "turn_ended") return "";
   spawnIfQueued(r.effect);
-  if (body.kind !== "turn_ended" || !r.effect.block) return "";
+  if (!r.effect.block) return "";
   // 出力の前に、設定・無効化の世代・本人・所属が使い始めたときのままかを照らす（決めること 4）
   if (!ctx.stillValid()) return "";
   return renderBlock(r.effect.block, ctx.session.ref, io.style, io.entry);
@@ -252,7 +270,7 @@ async function userMessage(
   io: HookIo, cfg: HookConfig, paths: StatePaths, rc: RouteContext, store: IdentityStore, event: EventV1,
   mask: (text: string) => Promise<string>, mode: "index" | "summary", deadline: number,
   ctxFor: (identity: Identity, startGen: string) => HandleContext, handleFn: typeof handleDetailed,
-  spawnIfQueued: (e: Effect) => void, validSince: (start: { gen: string; identity: Identity }) => boolean, diag: (d: { op: string; reason: string; count: 1 }) => void,
+  spawnIfQueued: (e: Effect, kind?: "usage" | "usage-sweep") => void, validSince: (start: { gen: string; identity: Identity }) => boolean, diag: (d: { op: string; reason: string; count: 1 }) => void,
   onShown: (issued: IssuedRef) => void,
 ): Promise<string> {
   // 3. 区切りの前半（本人より先。鍵を持ったまま /me を呼ばない）
@@ -276,6 +294,7 @@ async function userMessage(
   let firstBinding = true;
   let statusOutput: string | null = null;
   let statusAuth = false;
+  let statusRevokeFailed = false;
   const ports: HandlePorts = {
     binding: async () => {
       if (firstBinding) {
@@ -304,7 +323,10 @@ async function userMessage(
         statusAuth = true;
         let rv: "revoked" | "failed";
         try { rv = await store.revoke(); } catch { rv = "failed"; }
-        if (rv === "failed") diag({ op: "status", reason: "REVOKE_FAILED", count: 1 });
+        if (rv === "failed") {
+          statusRevokeFailed = true;
+          diag({ op: "status", reason: "REVOKE_FAILED", count: 1 });
+        }
       }
       if (res.outcome === "ok") statusOutput = res.output;
       return { ok: res.outcome === "ok", authFailed: res.outcome === "auth", outcome: res.outcome };
@@ -312,8 +334,11 @@ async function userMessage(
   }
 
   const r = await handleFn(ctx, ports, event, { boundary });
-  // 無効化を記録できなかった呼び出しは、その後の処理を起こさない
-  if (!comm.state.aborted) spawnIfQueued(r.effect);
+  // 401 / 403 の後は巡回だけを頼む（子が起きる前に別の発言の照合が成功しても、その子は送らないように）。
+  // 無効化を記録できなかった呼び出しは、送信役を起こさない
+  if (!comm.state.aborted && !statusRevokeFailed) {
+    spawnIfQueued(r.effect, comm.state.stopped || statusAuth ? "usage-sweep" : "usage");
+  }
 
   // 6. 出力の前の照合。401 / 403 の後・設定・無効化の世代・本人・所属が変わった・後の発言が経路を進めた → 状態表示を含めて出力 0 件
   if (comm.state.stopped || statusAuth) return "";
