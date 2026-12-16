@@ -1,6 +1,8 @@
 // Claude Code の Hook の本体（Phase 3C Task 10）。入力を IF-02 のイベントにし、区切りの前半（本人より先）・本人の確認・
 // handle・出力の組み立てを 1 回の呼び出しで行う。どの失敗でも終了 0 で、標準出力は Claude に見せる文か Stop の JSON だけ。
 //
+// index の案内を出すときだけ afterWrite を返す。入口は標準出力に書けた後にだけ呼び、印に shown を残す（Phase 3D）。
+//
 // UserPromptSubmit（人の発言）:
 //   1. 入力の変換。skip・背景の通知・マスクの差し替え口が無い → 何もしない（経路にも触れない）
 //   2. 設定・排他の確認（lockSupportFor。判定できなければ何もしない）・試行条件（permission_mode はこの入力のもの）
@@ -17,11 +19,12 @@ import { join } from "node:path";
 import { fsReader } from "../../../cli/src/io";
 import type { ConfigFs } from "../../../runtime/src/config";
 import {
-  beginBoundary, handleDetailed, type Boundary, type HandleContext, type HandlePorts, type HandleResult, type RouteContext,
+  beginBoundary, handleDetailed, recordGuidanceShown, type Boundary, type HandleContext, type HandlePorts, type HandleResult,
+  type RouteContext,
 } from "../../../runtime/src/turn/handle";
 import { principalKey, routeIndex, sessionRef } from "../../../runtime/src/turn/ids";
 import { CACHE_LOCK_MAX_WAIT_MS, type LockDiag, type ProbeResult } from "../../../runtime/src/turn/lock";
-import type { Effect, EventV1 } from "../../../runtime/src/turn/model";
+import type { Effect, EventV1, IssuedRef } from "../../../runtime/src/turn/model";
 import { fingerprintSalt, statePaths, type StatePaths } from "../../../runtime/src/turn/store";
 import type { Identity } from "../../../runtime/src/turn/turnops";
 import { resolveHookConfig, type HookConfig, type OriginFs } from "./config";
@@ -35,6 +38,8 @@ import { capabilitiesFor, optInFromEnv, type CommandStyle, type TrialRecord } fr
 
 /** 呼び出しの期限（起動から。出力と終了に 500 ms を残す。決めること 10）。 */
 export const HOOK_DEADLINE_MS = 4_500;
+/** afterWrite の鍵の待ちの上限（呼び出しの期限の方が短ければそちら）。 */
+export const SHOWN_LOCK_WAIT_MS = 200;
 
 /**
  * 本物のファイルシステムの ConfigFs。単発の CLI と同じ fsReader を使う（exists はリンクをたどらない: リンク切れの .isac.yaml は
@@ -82,10 +87,18 @@ export type HookIo = {
   handle?: typeof handleDetailed;
 };
 
+/** afterWrite は index の案内を出すときだけある。標準出力に書けた後に呼ぶ。例外を投げない。 */
+export type HookResult = { stdout: string; exitCode: 0; afterWrite?: () => Promise<void> };
+
+/** 出力の後の処理を受け取る入れ物（出力しないときは使わない）。 */
+type After = { write?: () => Promise<void> };
+
 /** Hook を 1 回処理する。どの失敗でも終了 0・出力なし。 */
-export async function runHook(name: ClaudeHookName, io: HookIo): Promise<{ stdout: string; exitCode: 0 }> {
+export async function runHook(name: ClaudeHookName, io: HookIo): Promise<HookResult> {
   try {
-    return { stdout: await run(name, io), exitCode: 0 };
+    const after: After = {};
+    const stdout = await run(name, io, after);
+    return after.write && stdout !== "" ? { stdout, exitCode: 0, afterWrite: after.write } : { stdout, exitCode: 0 };
   } catch {
     return { stdout: "", exitCode: 0 };
   }
@@ -101,7 +114,7 @@ function peekRouteUtterance(paths: StatePaths, index: string): string | null | u
   }
 }
 
-async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
+async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<string> {
   const deadline = io.clock() + HOOK_DEADLINE_MS;
   const mask = io.mask;
   // マスクの差し替え口が無ければ v1 を始めない（経路にも触れない）
@@ -179,7 +192,14 @@ async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
   };
 
   if (body.kind === "user_message") {
-    return userMessage(io, cfg, paths, rc, store, event, mask, caps.mode, deadline, ctxFor, handleFn, spawnIfQueued, validSince, diag);
+    const onShown = (issued: IssuedRef): void => {
+      after.write = async () => {
+        try {
+          await recordGuidanceShown({ paths, lock, maxWaitMs: SHOWN_LOCK_WAIT_MS, diag: lockDiag, deadline }, issued);
+        } catch { /* 記録できなくても結果を変えない（この印は送らないだけ） */ }
+      };
+    };
+    return userMessage(io, cfg, paths, rc, store, event, mask, caps.mode, deadline, ctxFor, handleFn, spawnIfQueued, validSince, diag, onShown);
   }
 
   // ---- SessionStart・Stop（HTTP 0 回） ----
@@ -221,6 +241,7 @@ async function userMessage(
   mask: (text: string) => Promise<string>, mode: "index" | "summary", deadline: number,
   ctxFor: (identity: Identity, startGen: string) => HandleContext, handleFn: typeof handleDetailed,
   spawnIfQueued: (e: Effect) => void, validSince: (start: { gen: string; identity: Identity }) => boolean, diag: (d: { op: string; reason: string; count: 1 }) => void,
+  onShown: (issued: IssuedRef) => void,
 ): Promise<string> {
   // 3. 区切りの前半（本人より先。鍵を持ったまま /me を呼ばない）
   const b0 = await beginBoundary(rc, "user_message");
@@ -293,5 +314,7 @@ async function userMessage(
     : g.mode === "index" ? renderIndex(g, io.style, io.entry)
       : g.mode === "todos" ? renderTodos(g)
         : renderSummary(g);
-  return composeOutput(statusOutput, text);
+  const output = composeOutput(statusOutput, text);
+  if (g?.mode === "index" && r.issued !== undefined) onShown(r.issued);
+  return output;
 }

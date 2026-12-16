@@ -7,6 +7,7 @@ const { DatabaseSync } = await import("node:sqlite");
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   accessSync, chmodSync, constants as fsc, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   statSync, symlinkSync, unlinkSync, writeFileSync,
@@ -1092,3 +1093,104 @@ test("probe-overall-deadline（Adapter）: 判定に渡す期限は min(呼び�
   assert.equal(readLockSupport(w.paths), "ok");
 });
 
+
+// ---- 案内を標準出力に書けた記録（Phase 3D Task 1） ----
+
+/** runHook をそのまま呼ぶ（afterWrite を呼ばずに結果を見る）。 */
+const rawRun = (w: World, name: ClaudeHookName, input: unknown, over: Partial<HookIo> = {}) =>
+  runHook(name, { ...w.io(over), stdin: JSON.stringify(input) });
+const shownOf = (w: World, turn: string) => sessionOf(w)?.turns[turn]?.shown;
+
+test("shown-after-write: index の案内では runHook の戻りの時点で shown が無く、afterWrite の後に true。updatedAt・latest・経路は変わらない", async () => {
+  const w = world();
+  const r = await rawRun(w, "UserPromptSubmit", ups("作業"));
+  const t = turnOf(r.stdout);
+  assert.ok(t);
+  assert.equal(typeof r.afterWrite, "function");
+  assert.equal(shownOf(w, t!), undefined);
+  const before = sessionOf(w)!;
+  const route = routeOf(w);
+  await r.afterWrite!();
+  const after = sessionOf(w)!;
+  assert.equal(after.turns[t!].shown, true);
+  assert.equal(after.turns[t!].updatedAt, before.turns[t!].updatedAt);
+  assert.equal(after.updatedAt, before.updatedAt);
+  assert.equal(after.latest, t);
+  assert.deepEqual(routeOf(w), route);
+});
+
+test("shown-not-called: afterWrite を呼ばなければ付かない。summary・todo だけ・Stop の block・出力なしには afterWrite が無い", async () => {
+  const w = world();
+  const r = await rawRun(w, "UserPromptSubmit", ups("作業"));
+  const t = turnOf(r.stdout)!;
+  assert.equal(shownOf(w, t), undefined);
+  const stop = await rawRun(w, "Stop", stopIn());
+  assert.equal(JSON.parse(stop.stdout).decision, "block");
+  assert.equal(stop.afterWrite, undefined, "Stop の block");
+  assert.equal(shownOf(w, t), undefined);
+  const note = await rawRun(w, "UserPromptSubmit", ups("<task-notification>終わりました"));
+  assert.deepEqual([note.stdout, note.afterWrite], ["", undefined], "出力なし");
+
+  const sw = world({ mode: "summary" });
+  const s = await rawRun(sw, "UserPromptSubmit", ups("作業"));
+  assert.ok(s.stdout.includes("BODY-m1"), s.stdout);
+  assert.equal(s.afterWrite, undefined, "summary");
+
+  const tw = world({ todos: [{ id: "td1", content: "TODO-ONLY", createdBy: "u1", owner: null }] });
+  const spy: typeof handleDetailed = (ctx, ports, ev, o) => handleDetailed({ ...ctx, issueWrite: { at: "session", failWrite: true } }, ports, ev, o);
+  const todos = await rawRun(tw, "UserPromptSubmit", ups("作業"), { handle: spy });
+  assert.ok(todos.stdout.includes("TODO-ONLY") && turnOf(todos.stdout) === null, todos.stdout);
+  assert.equal(todos.afterWrite, undefined, "todo だけ");
+});
+
+test("shown-crash-stages: 予約の後・セッションの後の異常終了、経路の書き込みの失敗、出力の直前の設定の変更で残った印に shown が無い", async () => {
+  const stages: [string, Partial<Parameters<typeof handleDetailed>[0]>, number][] = [
+    ["予約の後", { issueWrite: { at: "principal", crashAfterRename: true } }, 0],
+    ["セッションの後", { issueWrite: { at: "session", crashAfterRename: true } }, 1],
+    ["経路の書き込みの失敗", { issueWrite: { at: "route", failWrite: true } }, 1],
+  ];
+  for (const [label, over, turns] of stages) {
+    const w = world();
+    const spy: typeof handleDetailed = (ctx, ports, ev, o) => handleDetailed({ ...ctx, ...over }, ports, ev, o);
+    const r = await rawRun(w, "UserPromptSubmit", ups("作業"), { handle: spy });
+    assert.equal(turnOf(r.stdout), null, `${label}: 印を案内しない`);
+    assert.equal(r.afterWrite, undefined, label);
+    const all = Object.values(sessionOf(w)?.turns ?? {});
+    assert.equal(all.length, turns, `${label}: 残る印の数`);
+    assert.ok(all.every((t) => t.shown === undefined), label);
+  }
+  const w = world();
+  const spy: typeof handleDetailed = async (ctx, ports, ev, o) => {
+    const res = await handleDetailed(ctx, ports, ev, o);
+    w.env.ISAC_MEMORY_API_KEY = KEY_B;
+    return res;
+  };
+  const r = await rawRun(w, "UserPromptSubmit", ups("作業"), { handle: spy });
+  assert.equal(r.stdout, "", "設定が変わった");
+  assert.equal(r.afterWrite, undefined);
+  const all = Object.values(sessionOf(w)!.turns);
+  assert.equal(all.length, 1);
+  assert.equal(all[0].shown, undefined);
+});
+
+test("shown-locked: セッションの鍵を別のプロセスが持つと、200 ms で打ち切って時間切れの診断を 1 件残し、付けず、例外を出さない。期限を過ぎていれば待たない", async (t) => {
+  for (const [label, skew, min, max] of [["200 ms の待ち", 0, 180, 1500], ["期限の後", 10_000, 0, 150]] as const) {
+    const w = world();
+    const r = await rawRun(w, "UserPromptSubmit", ups("作業"));
+    const turn = turnOf(r.stdout)!;
+    const child = spawn(process.execPath, [HOLDER, lockFile(w.paths, "session", refOf())], { stdio: ["ignore", "pipe", "inherit"] });
+    t.after(() => { child.kill("SIGKILL"); });
+    await new Promise<void>((res) => { let buf = ""; child.stdout!.on("data", (b) => { buf += String(b); if (buf.includes("locked\n")) res(); }); });
+    w.skew = skew;
+    const n = w.diags.length;
+    const t0 = performance.now();
+    await r.afterWrite!();
+    const spent = performance.now() - t0;
+    const exited = new Promise((res) => child.once("exit", res));
+    child.kill("SIGKILL");
+    await exited;
+    assert.ok(spent >= min && spent < max, `${label}: ${spent.toFixed(0)} ms`);
+    assert.deepEqual(w.diags.slice(n).map((d) => d.reason), ["LOCK_TIMEOUT"], label);
+    assert.equal(shownOf(w, turn), undefined, label);
+  }
+});

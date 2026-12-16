@@ -222,6 +222,7 @@ function isTurn(v: unknown): v is TurnRecord {
     && ["searched", "emptyReport", "blocked", "skipUsage"].every((k) => typeof v[k] === "boolean")
     && repOk && strOrNull(v.finalizedAt)
     && (v.combo === undefined || strOrNull(v.combo)) && (v.team === undefined || strOrNull(v.team))
+    && (v.shown === undefined || v.shown === true)
     && ["open", "reported", "forced", "missing", "interrupted", "exempt"].includes(v.status as string)
     && ["none", "queued", "skip"].includes(v.send as string);
 }

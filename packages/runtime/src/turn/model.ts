@@ -38,7 +38,15 @@ export type TurnRecord = {
   combo?: string | null;
   /** 発行時の所属（null は所属なし。Phase 3C 決めること 2）。無ければ undefined（3B の形）で、null とは区別する。 */
   team?: string | null;
+  /**
+   * index の案内を標準出力に書けた（Phase 3D）。付けるのは出力の完了後の記録だけで、無い印は利用報告を送らない。
+   * Claude が読んだことは表さない。無いか true。
+   */
+  shown?: true;
 };
+
+/** 同一の発行を表す内部の参照（本文・引数・診断に出さない）。4 項目すべてが一致する印だけが同じ発行。 */
+export type IssuedRef = { sessionRef: string; turn: string; createdAt: string; utterance: string };
 
 export type SessionState = {
   v: 1;

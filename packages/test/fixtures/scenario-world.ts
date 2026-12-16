@@ -8,7 +8,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClient } from "../../client/src/client";
-import { handleDetailed, type ContextResult, type HandleContext, type HandlePorts, type IssueFaults } from "../../runtime/src/turn/handle";
+import {
+  handleDetailed, recordGuidanceShown, type ContextResult, type HandleContext, type HandlePorts, type IssueFaults,
+} from "../../runtime/src/turn/handle";
 import { installSqliteWarningFilter, LockTimeout, newLockBudget, withLocks, type LockDiag } from "../../runtime/src/turn/lock";
 import type {
   Capabilities, EnqueuedTurn, EventBody, EventV1, Guidance, SessionBinding, SessionState, TurnRecord,
@@ -355,11 +357,14 @@ export class World {
   }
 
   private async send(body: EventBody, o: CtxOpts = {}) {
-    const r = await handleDetailed(this.ctx(o), this.ports ?? simplePorts([UNDECLARED]), event(this.ids.sessionId, body, this.clock));
+    const ctx = this.ctx(o);
+    const r = await handleDetailed(ctx, this.ports ?? simplePorts([UNDECLARED]), event(this.ids.sessionId, body, this.clock));
     // IF-02 の Effect: 送信待ちに入った印があれば "usage" だけ
     const want = r.queued.length > 0 ? ["usage"] : [];
-    if (JSON.stringify(r.effect.enqueue) !== JSON.stringify(want)) throw new Error(`Effect.enqueue が queued と合わない: ${JSON.stringify(r)}`);
+    if (JSON.stringify(r.effect.enqueue) !== JSON.stringify(want)) throw new Error(`${body.kind}: Effect.enqueue が queued と合わない`);
     this.noteQueued(r.queued);
+    // index の案内は出力できたとみなして記録する（Adapter の afterWrite の役）
+    if (r.issued && !(await recordGuidanceShown(ctx, r.issued))) throw new Error(`${body.kind}: 案内の記録に失敗した`);
     if (r.effect.block) this.obs.blocks.push(r.effect.block.reason);
     return r.effect;
   }

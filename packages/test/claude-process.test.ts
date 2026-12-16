@@ -8,13 +8,14 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOOK_DEADLINE_MS } from "../adapters/claude/src/hook";
 import { lockSupportFile, lockSupportFor } from "../adapters/claude/src/probe";
 import type { TrialRecord } from "../adapters/claude/src/trial";
+import type { SessionState } from "../runtime/src/turn/model";
 import { statePaths, type StatePaths } from "../runtime/src/turn/store";
 import { createTestHookIo, type HookTestConfig } from "./fixtures/hook-test-io";
 import type { StubRow } from "./fixtures/memory-stub";
@@ -145,6 +146,26 @@ async function world(t: TestContext, o: WorldOptions = {}): Promise<World> {
   return made;
 }
 
+/**
+ * 標準出力の読み手を先に閉じてから起動する（EPIPE）。閉じ終えた後に標準入力を渡すので、入口の書き込みはいつも閉じた後になる。
+ */
+function runClosedStdout(w: World, event: string, input: unknown, spawned: Set<number>): Promise<{ code: number | null; signal: NodeJS.Signals | null; stderr: string }> {
+  return new Promise((resolveRun, reject) => {
+    const child = spawn(process.execPath, [ENTRY, "claude", event], { env: w.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const pid = child.pid;
+    if (pid === undefined) { reject(new Error("起動できない")); return; }
+    spawned.add(pid);
+    let stderr = "";
+    const hard = setTimeout(() => { killGroup(pid); killPid(pid); }, HARD_KILL_MS);
+    child.stderr.on("data", (b: Buffer) => { stderr += b.toString("utf8"); });
+    child.on("error", reject);
+    child.on("close", (code, signal) => { clearTimeout(hard); resolveRun({ code, signal, stderr }); });
+    child.stdin.on("error", () => { /* 読まずに終わった */ });
+    child.stdout.once("close", () => { child.stdin.end(JSON.stringify(input)); });
+    child.stdout.destroy();
+  });
+}
+
 /** 入口を別プロセス（自分のプロセスグループ）で起動し、標準入力に input を書いて閉じ、終了まで待つ。 */
 function runHookProcess(w: World, event: string, input: unknown, spawned: Set<number>): Promise<HookRun> {
   try { rmSync(w.config.timesFile!, { force: true }); } catch { /* 無くてよい */ }
@@ -228,6 +249,31 @@ const turnOf = (out: string): string | null => TURN_RE.exec(out)?.[1] ?? null;
 const contextPosts = (s: StubServer) => s.requests.filter((q) => q.method === "POST" && q.path.startsWith("/context/"));
 
 // ---- 試験 ----
+
+const sessionsOf = (w: World) => (existsSync(w.paths.sessions) ? readdirSync(w.paths.sessions) : [])
+  .filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(w.paths.sessions, f), "utf8")) as SessionState);
+
+test("shown-epipe: 読み手を閉じた標準出力では、終了 0・未処理の例外なし・afterWrite 0 回で、shown が付かない（読めるときは付く）", async (t) => {
+  const w = await world(t);
+  const spawned = new Set<number>();
+  t.after(() => { for (const pid of spawned) { killGroup(pid); killPid(pid); } });
+  const afterWriteFile = join(w.dir, "after-write");
+  w.config.afterWriteFile = afterWriteFile;
+  writeFileSync(w.env.ISAC_HOOK_TEST_CONFIG!, JSON.stringify(w.config));
+  const r = await runClosedStdout(w, "UserPromptSubmit", ups("発言"), spawned);
+  assert.deepEqual([r.code, r.signal], [0, null], r.stderr);
+  assert.ok(!/EPIPE|Unhandled|uncaught/i.test(r.stderr), r.stderr);
+  assert.equal(readLines(afterWriteFile).length, 0, "afterWrite 0 回");
+  const turns = sessionsOf(w).flatMap((s) => Object.values(s.turns));
+  assert.equal(turns.length, 1, "印は発行した（書き込みまで進んだ）");
+  assert.equal(turns[0].shown, undefined);
+  // 対照: 読める標準出力では 1 回呼び、shown が付く
+  const ok = await w.hook("UserPromptSubmit", ups("次の発言"));
+  const turn = turnOf(ok.stdout);
+  assert.ok(turn !== null, ok.stdout);
+  assert.equal(readLines(afterWriteFile).length, 1);
+  assert.equal(sessionsOf(w)[0].turns[turn!].shown, true);
+});
 
 test("process-normal: 案内あり、終了 0、5,000 ms 未満。スタブが受けた POST に X-Team-Id が無く、鍵は X-API-Key だけ", async (t) => {
   const w = await world(t);

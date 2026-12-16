@@ -33,6 +33,8 @@ export type HookTestConfig = {
   spawnedFile: string | null;
   /** 診断（操作名・理由だけ）を 1 行ずつ追記する */
   diagFile: string | null;
+  /** 入口が afterWrite を呼ぶたびに 1 行追記する（無ければ記録しない） */
+  afterWriteFile?: string | null;
 };
 
 /** 試験用のマスク（Global Constraints「実際の発言を送らない」）。 */
