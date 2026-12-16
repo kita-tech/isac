@@ -588,6 +588,38 @@ test("edit-held: revoked・通信失敗の記録がある間は 0 回。401・40
   assert.equal(storeOf(w).read(w.t).state, "fresh");
 });
 
+// ---- edit-mask-all-fields ----
+
+test("edit-mask-all-fields: 保存する全項目はマスク後のパスから作り、元の値は要求のどこにも出ない", async () => {
+  // [元のパス, 検出対象, 期待する file・filename・extension・directory, 要求に残ってはいけない値]
+  const cases: [string, string, [string, string, string, string], string[]][] = [
+    ["/work/special-123.ts", "special-123",
+      ["/work/[MASKED:test].ts", "[MASKED:test].ts", "ts", "/work"], ["special-123"]],
+    ["/work/special-123/a.ts", "special-123",
+      ["/work/[MASKED:test]/a.ts", "a.ts", "ts", "/work/[MASKED:test]"], ["special-123"]],
+    ["/work/a.special123", "special123",
+      ["/work/a.[MASKED:test]", "a.[MASKED:test]", "[MASKED:test]", "/work"], ["special123"]],
+    ["/work/alpha-dir/beta-name.ts", "alpha-dir/beta-name",
+      ["/work/[MASKED:test].ts", "[MASKED:test].ts", "ts", "/work"], ["alpha-dir", "beta-name"]],
+  ];
+  for (const [path, target, [file, filename, extension, directory], gone] of cases) {
+    const w = world();
+    const inputs: string[] = [];
+    const mask = async (s: string) => { inputs.push(s); return s.replace(target, "[MASKED:test]"); };
+    assert.equal(await edit(w, path, {}, { mask }), 1, path);
+    assert.deepEqual(inputs, [path], "マスクには元の全パスを 1 回渡す");
+    const body = bodyOf(w);
+    assert.deepEqual(
+      [body.metadata.file, body.metadata.filename, body.metadata.extension, body.metadata.directory],
+      [file, filename, extension, directory], path,
+    );
+    assert.ok(body.content.includes(filename), `content: ${body.content}`);
+    assert.ok(body.headline.includes(filename), `headline: ${body.headline}`);
+    const sent = JSON.stringify(w.stub.requests);
+    for (const g of gone) assert.ok(!sent.includes(g), `${path}: 要求に ${g} が残っている`);
+  }
+});
+
 // ---- edit-mask-failure ----
 
 test("edit-mask-failure: マスクの例外・空・相対パスの戻り値 → 0 回。診断に元の値が無い", async () => {
