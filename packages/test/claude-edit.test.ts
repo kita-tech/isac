@@ -20,11 +20,12 @@ import type { ClaudeHookName } from "../adapters/claude/src/input";
 import type { TrialRecord } from "../adapters/claude/src/trial";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import type { ProbeResult } from "../runtime/src/turn/lock";
-import { keyFingerprint, routeIndex } from "../runtime/src/turn/ids";
-import type { RouteState } from "../runtime/src/turn/model";
+import { keyFingerprint, routeIndex, sessionRef } from "../runtime/src/turn/ids";
+import type { RouteState, SessionState } from "../runtime/src/turn/model";
 import {
   fingerprintSalt, lockFile, statePaths, writeOriginRecord, writeRoute, type StatePaths,
 } from "../runtime/src/turn/store";
+import { acceptUsage, runSpawnedDrain } from "./fixtures/drain-child";
 import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -485,7 +486,31 @@ test("edit-origin-readonly: 経路の鍵を別プロセスが持つ・排他が�
 
 // ---- edit-no-retry ----
 
-test("edit-no-retry: 受理後の切断・500・時間切れ・422 は 1 回だけで、次の編集・SessionStart でも前の分を送らない", async () => {
+/**
+ * 案内を出せて報告もした印を、次の発言で確定して送信待ちにする（送信役が実際に送る対象）。
+ * 戻りは、その印の今の send を読む関数。ここまでの起動の記録は消す。
+ */
+async function queueShownTurn(w: World): Promise<() => string> {
+  const first = await runHook("UserPromptSubmit", {
+    ...w.io({ trial: () => TRIAL }), stdin: JSON.stringify({ ...ups("報告する発言"), permission_mode: "acceptEdits" }),
+  });
+  const turn = /この発言の印: ([0-9a-f]{8})/.exec(first.stdout)?.[1];
+  assert.ok(turn !== undefined && first.afterWrite !== undefined, `前提: index の案内: ${first.stdout}`);
+  await first.afterWrite();
+  const ref = sessionRef({ url: URL_, principal: "user:u1", projectId: "demo", agent: AGENT, sessionId: SID });
+  const file = join(w.paths.sessions, `${ref}.json`);
+  const read = () => JSON.parse(readFileSync(file, "utf8")) as SessionState;
+  const s = read();
+  s.turns[turn] = { ...s.turns[turn], searched: true, report: { use: [], skip: [], unread: "rest", at: new Date(w.t).toISOString() } };
+  writeFileSync(file, JSON.stringify(s), { mode: 0o600 });
+  await w.run("UserPromptSubmit", ups("次の発言"));
+  assert.equal(read().turns[turn].send, "queued", "前提: 送信待ち");
+  assert.equal(read().turns[turn].shown, true, "前提: 案内を出せた印");
+  w.spawned.length = 0;
+  return () => read().turns[turn].send;
+}
+
+test("edit-no-retry: 受理後の切断・500・時間切れ・422 は 1 回だけで、次の編集・SessionStart・送信役の実行でも前の分を送らない", async () => {
   const cases: [string, () => StubAction][] = [
     ["受理後の切断", () => { throw Object.assign(new Error("reset"), { name: "TransportError", phase: "response", reason: "error" }); }],
     ["500", () => json({ detail: "x" }, 500)],
@@ -495,7 +520,8 @@ test("edit-no-retry: 受理後の切断・500・時間切れ・422 は 1 回だ�
   for (const [name, action] of cases) {
     const w = world();
     let fail = true;
-    w.on = (q) => (fail && q.path === "/store" ? action() : undefined);
+    w.on = (q) => (fail && q.path === "/store" ? action() : acceptUsage(q));
+    const sendState = await queueShownTurn(w);
     // 送信役は別のプロセスなので、拾えるのはファイルに残ったものだけ。状態の置き場に限らず、一時の世界の全体を照らす
     const before = snap(w.dir);
     const t0 = Date.now();
@@ -505,10 +531,17 @@ test("edit-no-retry: 受理後の切断・500・時間切れ・422 は 1 回だ�
     assert.deepEqual(snap(w.dir), before, `${name}: 失敗した分はどこにも残さない`);
     assert.deepEqual(w.spawned, [], `${name}: 編集の記録から送信役を起こさない`);
     fail = false;
+    const n = w.stub.requests.length;
     assert.equal(await edit(w, "/work/second.ts"), 1, `${name}: 次の編集`);
     assert.equal(bodyOf(w, 1).metadata.filename, "second.ts");
     await w.run("SessionStart", { session_id: SID, source: "startup" });
     assert.equal(stores(w).length, 2, `${name}: SessionStart でも前の分を送らない`);
+    assert.deepEqual(w.spawned, ["usage"], `${name}: SessionStart は送信役を起こす`);
+    await runSpawnedDrain(w.spawned[0], w);
+    assert.equal(w.stub.requests.filter((r) => r.path === "/usage/report").length, 1, `${name}: 送信役は実際に送っている`);
+    assert.equal(sendState(), "sent", name);
+    assert.equal(stores(w).length, 2, `${name}: 送信役でも前の分を送らない`);
+    assert.ok(!JSON.stringify(w.stub.requests.slice(n)).includes("first.ts"), `${name}: どの要求にも前の分が無い`);
     assert.ok(!JSON.stringify(snap(w.dir)).includes("first.ts"), `${name}: 手元に残さない`);
   }
 });

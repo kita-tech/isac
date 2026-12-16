@@ -29,6 +29,7 @@ import { keyFingerprint, routeIndex, sessionRef } from "../runtime/src/turn/ids"
 import type { ProbeResult } from "../runtime/src/turn/lock";
 import type { RouteState, SessionState } from "../runtime/src/turn/model";
 import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
+import { acceptUsage, runSpawnedDrain } from "./fixtures/drain-child";
 import { json, memoryStub, type StubAction, type StubRequest, type StubRow, type StubTodo, type StubUser } from "./fixtures/memory-stub";
 
 const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
@@ -1370,16 +1371,24 @@ test("start-lock-unsupported: 排他が使えない → backup 1 回、usage 0 �
 async function reportedTurn(w: World): Promise<string> {
   const mode = w.env.ISAC_CONTEXT_MODE;
   w.env.ISAC_CONTEXT_MODE = "index";
-  const turn = await issueOne(w);
+  // 案内を出せた印にする（shown が無いと送信役は送らないので、「送信役が送らない」を確かめられない）
+  const r = await runHook("UserPromptSubmit", { ...w.io(), stdin: JSON.stringify(ups("作業 1")) });
+  const turn = turnOf(r.stdout);
+  assert.ok(turn !== null && r.afterWrite !== undefined, `前提: index の案内: ${r.stdout}`);
+  await r.afterWrite();
   markReported(w, turn);
+  assert.equal(sessionOf(w)!.turns[turn].shown, true, "前提: 案内を出せた印");
   w.env.ISAC_CONTEXT_MODE = mode;
   return turn;
 }
 const isContext = (q: StubRequest) => q.path.startsWith("/context/");
 
-test("context-auth-sweep-only: 前の報告を確定する発言で /context・互換 GET・状態表示が 401・403 → usage-sweep 1 回だけ、印は queued", async () => {
-  type Case = { name: string; mode: "index" | "summary"; text: string; on: ((q: StubRequest) => StubAction | undefined) | null; over: Partial<HookIo>; log: string };
-  const cases: Case[] = [];
+type AuthCase = {
+  name: string; mode: "index" | "summary"; text: string; on: ((q: StubRequest) => StubAction | undefined) | null; over: Partial<HookIo>; log: string;
+};
+/** この発言の /context・互換 GET・状態表示が 401・403 になる組。 */
+function authFailureCases(): AuthCase[] {
+  const cases: AuthCase[] = [];
   for (const status of [401, 403]) {
     for (const mode of ["index", "summary"] as const) {
       cases.push({
@@ -1395,17 +1404,59 @@ test("context-auth-sweep-only: 前の報告を確定する発言で /context・�
   for (const mode of ["index", "summary"] as const) {
     cases.push({ name: `状態表示 ${mode}`, mode, text: "isac status", on: null, over: { statusFile: join(STATUS, "auth.sh") }, log: "" });
   }
-  for (const c of cases) {
+  return cases;
+}
+/** 401・403 の発言を流し、巡回だけの起動が 1 回記録されたことまで確かめる。 */
+async function failAuth(w: World, c: AuthCase): Promise<void> {
+  w.on = c.on;
+  const n = w.stub.requests.length;
+  assert.equal(await w.run("UserPromptSubmit", ups(c.text), c.over), "", c.name);
+  if (c.log !== "") assert.ok(w.stub.log().slice(n).includes(c.log), `${c.name}: ${w.stub.log().slice(n).join(",")}`);
+  else statusSpawns(w);
+  assert.deepEqual(w.spawned, ["usage-sweep"], c.name);
+}
+
+test("context-auth-sweep-only: 前の報告を確定する発言で /context・互換 GET・状態表示が 401・403 → usage-sweep 1 回だけ、起きた送信役の HTTP は 0 回、印は queued", async () => {
+  for (const c of authFailureCases()) {
     const w = world({ mode: c.mode });
     const turn = await reportedTurn(w);
-    w.on = c.on;
-    const n = w.stub.requests.length;
-    assert.equal(await w.run("UserPromptSubmit", ups(c.text), c.over), "", c.name);
-    if (c.log !== "") assert.ok(w.stub.log().slice(n).includes(c.log), `${c.name}: ${w.stub.log().slice(n).join(",")}`);
-    else statusSpawns(w);
-    assert.deepEqual(w.spawned, ["usage-sweep"], c.name);
+    await failAuth(w, c);
     assert.deepEqual(turnState(w, turn), ["reported", "queued"], c.name);
     assert.equal(storeOf(w).read(w.t).state, "revoked", c.name);
+    w.on = acceptUsage;
+    const n = w.stub.requests.length;
+    await runSpawnedDrain(w.spawned[0], w);
+    assert.deepEqual(w.stub.log().slice(n), [], `${c.name}: 起きた送信役の HTTP は 0 回`);
+    assert.deepEqual(turnState(w, turn), ["reported", "queued"], c.name);
+  }
+});
+
+test("context-auth-then-success: 上の子が動き出す前に次の発言の /me と /context が成功して fresh に戻っても、先の子は HTTP 0 回。その後の通常の起動で届く", async () => {
+  for (const c of authFailureCases()) {
+    const w = world({ mode: c.mode });
+    const turn = await reportedTurn(w);
+    await failAuth(w, c);
+    const [child] = w.spawned.splice(0);
+
+    w.on = acceptUsage;
+    let n = w.stub.requests.length;
+    await w.run("UserPromptSubmit", ups("次の作業"));
+    const log = w.stub.log().slice(n);
+    assert.ok(log.includes("GET /me") && log.includes("POST /context/demo"), `${c.name}: ${log.join(",")}`);
+    assert.equal(storeOf(w).read(w.t).state, "fresh", c.name);
+
+    n = w.stub.requests.length;
+    await runSpawnedDrain(child, w);
+    assert.deepEqual(w.stub.log().slice(n), [], `${c.name}: 先の子は HTTP 0 回`);
+    assert.deepEqual(turnState(w, turn), ["reported", "queued"], c.name);
+
+    w.spawned.length = 0;
+    await w.run("SessionStart", ssIn("resume"));
+    assert.deepEqual(w.spawned, ["usage"], c.name);
+    await runSpawnedDrain(w.spawned[0], w);
+    const sent = w.stub.requests.slice(n).filter((q) => q.path === "/usage/report");
+    assert.deepEqual(sent.map((q) => (q.body as { turns: { turn: string }[] }).turns.map((t) => t.turn)), [[turn]], c.name);
+    assert.deepEqual(turnState(w, turn), ["reported", "sent"], c.name);
   }
 });
 
