@@ -7,6 +7,10 @@ tests/run_all_tests.sh が、独立した pytest で、次の環境変数を渡�
   ISAC_TEST_SERVICE_NODE           起動したコンテナで実測した Node の版
   ISAC_TEST_SERVICE_NODE_EXPECTED  指定した Node の版
 実測が指定と違えば、最初の要求の前に ERROR にする（製品の失敗ではないので FAILED と分ける。SKIPPED にもしない）。
+
+本物のサービスを使う試験は、packages/test/fixtures の試験用の入口（送信役・Hook・状態の投入）を esbuild で一時ディレクトリに束ね、
+別プロセスで起動する（packages の npm ci が要る）。HOME・ISAC_GLOBAL_DIR・ISAC_BACKUP_DIR は一時ディレクトリで、
+PATH の先頭の docker・claude は呼ばれたことを記録するだけの偽物。接続先は、要求と応答を記録してサービスに渡すループバックの中継。
 """
 
 import json
@@ -16,11 +20,19 @@ import shutil
 import subprocess
 import sys
 import threading
+import uuid
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+import requests
+
+from conftest import BASE_URL
+
+REPO = Path(__file__).resolve().parent.parent
+PACKAGES = REPO / "packages"
+FIXTURES = PACKAGES / "test" / "fixtures"
 
 # サービス側でこの版は使わない（同じ利用報告が HTTP 500 になる。別件として扱う）
 UNSUPPORTED_SERVICE_NODE = "24.0.0"
@@ -274,3 +286,362 @@ def test_drain_dockerfile_not_pinnable(tmp_path, dockerfile):
     assert calls == []
     assert copied is None
     assert leftover == []
+
+
+# ---- 本物のサービスを使う試験（送信役と編集の記録） ----
+
+PROMPT = "設定の優先順を見直したい"
+HOOK_TEST_CONFIG = {
+    "holder": str(FIXTURES / "lock-holder.mjs"),
+    "statusFile": None,
+    "trial": {"v": 1, "combos": [{"permissionMode": "acceptEdits", "style": "heredoc", "entry": "path"}]},
+    "stopRegistered": True,
+    "entryPresent": True,
+    "style": "heredoc",
+    "entry": {"kind": "path"},
+    "pidFile": None,
+    "timesFile": None,
+}
+
+
+@pytest.fixture(scope="session")
+def agent_bundles(tmp_path_factory) -> dict:
+    """送信役・Hook・状態の投入の入口を 1 つずつのファイルに束ねる（HTTP は使わない。autouse にしない）。"""
+    esbuild = PACKAGES / "node_modules" / ".bin" / "esbuild"
+    assert esbuild.exists(), "packages の依存が無い（cd packages && npm ci を先に流す）"
+    out = tmp_path_factory.mktemp("agent-bundle")
+    bundles = {}
+    for name, source in (("drain", "drain-test-entry.ts"), ("hook", "hook-test-main.ts"), ("seed", "drain-seed-entry.ts")):
+        bundles[name] = out / f"{name}.mjs"
+        proc = subprocess.run(
+            [str(esbuild), str(FIXTURES / source), "--bundle", "--platform=node", "--format=esm",
+             f"--outfile={bundles[name]}", "--log-level=warning"],
+            capture_output=True, text=True, encoding="utf-8", cwd=str(PACKAGES), timeout=60,
+        )
+        assert proc.returncode == 0, proc.stderr
+    return bundles
+
+
+def _json_or_none(raw: bytes):
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+@contextmanager
+def _recording_relay():
+    """要求と応答を記録してサービスに渡すループバックの中継。(URL, 記録, 応答を返す直前に呼ぶ関数の一覧) を返す。"""
+    records: list[dict] = []
+    before_reply: list = []
+    upstream = requests.Session()
+    upstream.trust_env = False
+
+    class Handler(BaseHTTPRequestHandler):
+        def _forward(self) -> None:
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            skip = ("host", "content-length", "connection", "accept-encoding")
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in skip}
+            response = upstream.request(
+                self.command, BASE_URL + self.path, data=raw or None, headers=headers,
+                allow_redirects=False, timeout=30,
+            )
+            record = {
+                "call": f"{self.command} {self.path.split('?', 1)[0]}",
+                "request": _json_or_none(raw),
+                "status": response.status_code,
+                "response": _json_or_none(response.content),
+            }
+            records.append(record)
+            for callback in before_reply:
+                callback(record)
+            self.send_response(response.status_code)
+            self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
+            self.send_header("Content-Length", str(len(response.content)))
+            self.end_headers()
+            self.wfile.write(response.content)
+
+        do_GET = _forward
+        do_POST = _forward
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", records, before_reply
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        upstream.close()
+
+
+class _Agent:
+    """隔離した 1 台分の環境（利用者 A の鍵・1 つのプロジェクト）で、試験用の入口を別プロセスで動かす。"""
+
+    def __init__(self, root: Path, bundles: dict, url: str, records: list, before_reply: list,
+                 client, user_id: str, project_id: str):
+        self.bundles, self.records, self.before_reply = bundles, records, before_reply
+        self.client, self.user_id, self.project_id = client, user_id, project_id
+        self.global_dir = root / "global"
+        self.project_dir = root / "project"
+        self.external_calls = root / "external-calls"
+        for name in ("home", "global", "backup", "project", "bin"):
+            (root / name).mkdir()
+        (self.project_dir / ".isac.yaml").write_text(f"project_id: {project_id}\n", encoding="utf-8")
+        for command in ("docker", "claude"):
+            fake = root / "bin" / command
+            fake.write_text(f'#!/bin/sh\necho "{command} $*" >> "{self.external_calls}"\nexit 1\n', encoding="utf-8")
+            fake.chmod(0o755)
+        config = root / "hook-test.json"
+        config.write_text(json.dumps({
+            **HOOK_TEST_CONFIG, "spawnedFile": str(root / "spawned"), "diagFile": str(root / "diag"),
+        }), encoding="utf-8")
+        self.env = {
+            "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(root / "home"),
+            "ISAC_GLOBAL_DIR": str(self.global_dir),
+            "ISAC_BACKUP_DIR": str(root / "backup"),
+            "CLAUDE_PROJECT_DIR": str(self.project_dir),
+            "MEMORY_SERVICE_URL": url,
+            "ISAC_MEMORY_API_KEY": client.api_key,
+            "ISAC_CONTEXT_MODE": "index",
+            "ISAC_V1_TURN_CLI": "1",
+            "ISAC_HOOK_TEST_CONFIG": str(config),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "LANG": "C.UTF-8",
+        }
+
+    def _node(self, args: list, stdin: str | None = None) -> subprocess.CompletedProcess:
+        proc = subprocess.run(
+            ["node", *args], input=stdin if stdin is not None else "", env=self.env, cwd=str(self.project_dir),
+            capture_output=True, text=True, encoding="utf-8", timeout=90,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return proc
+
+    def calls(self, start: int = 0) -> list[str]:
+        return [r["call"] for r in self.records[start:]]
+
+    def hook(self, event: str, payload: dict) -> str:
+        """Hook の入口を 1 回動かし、標準出力を返す。"""
+        payload = {"permission_mode": "acceptEdits", **payload}
+        return self._node([str(self.bundles["hook"]), "claude", event], json.dumps(payload)).stdout
+
+    def seed(self, sessions: list[dict]) -> None:
+        """確定済み・送信待ちの印を作る（本人のキャッシュは /me で作る）。"""
+        self._node(
+            [str(self.bundles["seed"]), str(FIXTURES / "lock-holder.mjs")], json.dumps({"sessions": sessions}),
+        )
+
+    def drain(self) -> list[str]:
+        """送信役を 1 回動かし、その間に届いた要求の一覧を返す。"""
+        start = len(self.records)
+        self._node([str(self.bundles["drain"]), "drain"])
+        return self.calls(start)
+
+    def turns(self) -> dict:
+        """手元の状態にある印（印の値 → 記録）。"""
+        found = {}
+        for file in (self.global_dir / "state" / "runtime" / "v1" / "sessions").glob("*.json"):
+            found.update(json.loads(file.read_text(encoding="utf-8"))["turns"])
+        return found
+
+    def sends(self) -> list[str]:
+        return sorted(t["send"] for t in self.turns().values())
+
+    def state_bytes(self) -> dict:
+        directory = self.global_dir / "state" / "runtime" / "v1" / "sessions"
+        return {file.name: file.read_bytes() for file in directory.glob("*.json")}
+
+    def daily(self) -> dict:
+        """GET /usage/daily の全部の日の合計。"""
+        response = self.client.get("/usage/daily", params={"project_id": self.project_id})
+        assert response.status_code == 200, response.text
+        days = response.json()["days"]
+        keys = ("shown", "read", "used", "skipped", "unread", "unknown", "read_outside")
+        total = {key: sum(day[key] for day in days) for key in keys}
+        total["turns"] = {
+            status: sum(day["turns"][status] for day in days)
+            for status in ("reported", "forced", "missing", "interrupted")
+        }
+        return total
+
+
+@pytest.fixture
+def agent(tmp_path, agent_bundles, user_a_client, test_users, project_with_user_a):
+    """利用者 A が 1 つのプロジェクトで使う、隔離した環境。終わりに、本物の docker・claude を呼ぼうとしていないことも見る。"""
+    root = tmp_path / "agent"
+    root.mkdir()
+    with _recording_relay() as (url, records, before_reply):
+        made = _Agent(root, agent_bundles, url, records, before_reply,
+                      user_a_client, test_users["user_a"].user_id, project_with_user_a)
+        yield made
+        assert not made.external_calls.exists(), made.external_calls.read_text(encoding="utf-8")
+
+
+ZERO_TURNS = {"reported": 0, "forced": 0, "missing": 0, "interrupted": 0}
+
+
+def _new_session(label: str) -> str:
+    """実行ごとに違う会話の ID。サービスは利用者・会話・印で重複を除くので、同じサービスに流し直しても数え直せるようにする。"""
+    return f"sess-{label}-{uuid.uuid4().hex[:8]}"
+
+
+def test_drain_usage_batch(agent):
+    """4 発言（報告あり・催促の後・報告なし・中断）が GET /usage/daily に入り、2 回起動しても増えない。"""
+    def turn(turn_id, status, matched, report):
+        scenes = ["design"] if matched else []
+        return {"turn": turn_id, "status": status, "scenes": scenes,
+                "matched": {memory: scenes for memory in matched}, "report": report}
+
+    sessions = [{"sessionId": _new_session("batch"), "turns": [
+        turn("abcd1234", "reported", ["m1"], {"use": ["m1"], "skip": []}),
+        turn("efef1234", "forced", ["m2"], {"use": [], "skip": ["m2"]}),
+        turn("abcdef12", "missing", [], None),
+        turn("aaaa1234", "interrupted", ["m3"], None),
+    ]}]
+    expected = {
+        "shown": 3, "read": 2, "used": 1, "skipped": 1, "unread": 0, "unknown": 1, "read_outside": 0,
+        "turns": {"reported": 1, "forced": 1, "missing": 1, "interrupted": 1},
+    }
+    agent.seed(sessions)
+    assert agent.daily()["turns"] == ZERO_TURNS
+
+    assert agent.drain() == ["GET /me", "POST /usage/report"]
+    results = agent.records[-1]["response"]["results"]
+    assert [r["result"] for r in results] == ["accepted"] * 4, results
+    assert agent.sends() == ["sent"] * 4
+    assert agent.daily() == expected
+
+    # 送り済みの印だけなら、次の起動は通信しない
+    assert agent.drain() == []
+    assert agent.daily() == expected
+
+    # 受理の後に手元へ反映できなかった場合と同じく、同じ発言がもう一度届いても増えない
+    agent.seed(sessions)
+    assert agent.drain() == ["GET /me", "POST /usage/report"]
+    assert [t["turn"] for t in agent.records[-1]["request"]["turns"]] == ["abcd1234", "efef1234", "abcdef12", "aaaa1234"]
+    assert agent.sends() == ["sent"] * 4
+    assert agent.daily() == expected
+
+
+def test_drain_oversized(agent):
+    """20 発言のまとめは 422 で何も保存されず、1 発言ずつ（1 + 20 回）で全部が受理される。送り直しても集計は変わらない。"""
+    scenes = ["design", "build", "test", "review"]
+    ids = [f"{n:08x}" for n in range(1, 501)]
+    turns = [
+        {"turn": f"{n:08x}", "status": "reported", "scenes": scenes, "matched": {memory: scenes for memory in ids},
+         "report": {"use": ids[:50], "skip": ids[50:100]}}
+        for n in range(1, 21)
+    ]
+    agent.seed([{"sessionId": _new_session("oversized"), "turns": turns}])
+
+    saved_at_422: list[dict] = []
+
+    def snapshot(record: dict) -> None:
+        if record["call"] == "POST /usage/report" and record["status"] == 422:
+            saved_at_422.append(agent.daily())
+
+    agent.before_reply.append(snapshot)
+    calls = agent.drain()
+
+    assert calls == ["GET /me"] + ["POST /usage/report"] * 21
+    posts = [r for r in agent.records if r["call"] == "POST /usage/report"]
+    assert [len(p["request"]["turns"]) for p in posts] == [20] + [1] * 20
+    assert [p["status"] for p in posts] == [422] + [200] * 20
+    assert all(len(t["matched"]) == 500 and len(t["items"]) == 100 for t in posts[0]["request"]["turns"])
+    assert len(saved_at_422) == 1
+    assert saved_at_422[0]["turns"] == ZERO_TURNS and saved_at_422[0]["shown"] == 0, saved_at_422[0]
+    assert [p["request"]["turns"][0] for p in posts[1:]] == posts[0]["request"]["turns"]
+    assert [p["response"]["results"][0]["result"] for p in posts[1:]] == ["accepted"] * 20
+    assert agent.sends() == ["sent"] * 20
+
+    expected = {
+        "shown": 10_000, "read": 2_000, "used": 1_000, "skipped": 1_000, "unread": 8_000, "unknown": 0,
+        "read_outside": 0, "turns": {**ZERO_TURNS, "reported": 20},
+    }
+    assert agent.daily() == expected
+    again = agent.client.post("/usage/report", json=posts[1]["request"])
+    assert again.status_code == 200, again.text
+    assert [r["result"] for r in again.json()["results"]] == ["accepted"]
+    assert agent.daily() == expected
+
+
+def _team_of(admin_client, user_id: str):
+    response = admin_client.get("/admin/users")
+    assert response.status_code == 200, response.text
+    return next(u["team_id"] for u in response.json()["users"] if u["id"] == user_id)
+
+
+def _set_team(admin_client, user_id: str, team_id) -> None:
+    response = admin_client.patch(f"/admin/users/{user_id}", json={"team_id": team_id})
+    assert response.status_code == 200, response.text
+
+
+def test_drain_team_changed(agent, admin_client):
+    """Hook が確定した報告は、利用者の所属が変わった後は送らず、元に戻すと届く。"""
+    session = {"session_id": "sess-team"}
+    assert "この発言の印" in agent.hook("UserPromptSubmit", {**session, "prompt": PROMPT})
+    assert json.loads(agent.hook("Stop", {**session, "stop_hook_active": False}))["decision"] == "block"
+    assert agent.hook("Stop", {**session, "stop_hook_active": True}) == ""
+    [turn] = agent.turns().values()
+    assert (turn["status"], turn["send"], turn.get("shown"), turn["team"]) == ("missing", "queued", True, None), turn
+    assert "POST /usage/report" not in agent.calls()
+
+    original = _team_of(admin_client, agent.user_id)
+    try:
+        _set_team(admin_client, agent.user_id, "team-drain-changed")
+        before = agent.state_bytes()
+        assert agent.drain() == ["GET /me"]
+        assert agent.records[-1]["response"]["team_id"] == "team-drain-changed"
+        assert agent.state_bytes() == before
+        assert agent.daily()["turns"] == ZERO_TURNS
+    finally:
+        _set_team(admin_client, agent.user_id, original)
+
+    assert agent.drain() == ["GET /me", "POST /usage/report"]
+    assert agent.sends() == ["sent"]
+    assert agent.daily()["turns"] == {**ZERO_TURNS, "missing": 1}
+
+
+def _record_edit(agent, session_id: str, path: str) -> tuple[dict, dict]:
+    """PostToolUse の Hook を 1 回動かし、(送られた POST /store の記録, 保存された記憶) を返す。"""
+    start = len(agent.records)
+    output = agent.hook("PostToolUse", {
+        "session_id": session_id, "tool_name": "Write", "tool_input": {"file_path": path, "content": "x"},
+        "tool_response": {"type": "create", "filePath": path},
+    })
+    assert output == ""
+    assert agent.calls(start) == ["POST /store"]
+    record = agent.records[-1]
+    assert record["status"] == 200, record
+    memory = agent.client.get(f"/memory/{record['response']['id']}")
+    assert memory.status_code == 200, memory.text
+    return record, memory.json()
+
+
+def test_edit_store(agent):
+    """編集の記録が受理され、出どころ・会話・場面・分類・タグが読める。"""
+    # ディレクトリの語で分類が決まるので、一時ディレクトリではなく固定の名前のパスにする（ファイルは読まれない）
+    _, memory = _record_edit(agent, "sess-edit", "/work/app/docs/a.ts")
+    assert memory["source"] == "hook:post-edit"
+    assert memory["session_id"] == "sess-edit"
+    assert memory["scenes"] == ["build"]
+    assert memory["category"] == "docs"
+    assert memory["tags"] == ["javascript"]
+    assert (memory["type"], memory["scope"], memory["scope_id"]) == ("work", "project", agent.project_id)
+    assert memory["created_by"] == agent.user_id
+
+
+@pytest.mark.parametrize("name, tag", [
+    ("a.ts", "javascript"), ("README", "file-edit"), ("a.c", "c"), ("b.other", "file-edit"),
+])
+def test_edit_store_tags_without_warning(agent, name, tag):
+    """タグが空になりうる種類でも、応答に警告が出ず、タグが 1 つ付く。"""
+    record, memory = _record_edit(agent, "sess-edit-tags", f"/work/app/{name}")
+    assert not record["response"].get("warnings"), record["response"]
+    assert memory["tags"] == [tag]

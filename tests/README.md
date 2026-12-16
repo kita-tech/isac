@@ -208,7 +208,19 @@ Codex だけのときに `.claude/`・`~/.claude.json`・`~/.codex` を作らな
 `環境不一致: サービスの Node は …、指定は …（3D の製品の失敗ではない）` の ERROR にする（FAILED・PASSED・SKIPPED にしない）。
 ホスト側とサービス側の版は、試験の出力に出る。`pytest tests/test_agent_drain.py` を直接流すときは、この 2 つの環境変数と `ISAC_TEST_URL` を渡す。
 
-今あるのは、版の固定（偽の `docker` で `run_all_tests.sh` の写しを流す）と版の確認、試験用の利用者の鍵がこのサービスで使えることの試験だけ（本物の送信役と編集の記録を使う試験は、まだ無い）。
+版の固定（偽の `docker` で `run_all_tests.sh` の写しを流す）と版の確認のほかに、本物の送信役と編集の記録を、このサービスに向けて確かめる。
+`packages/test/fixtures` の試験用の入口（送信役 `drain-test-entry.ts`・Hook `hook-test-main.ts`・送信待ちの状態の投入 `drain-seed-entry.ts`）を
+esbuild で一時ディレクトリに束ね、別プロセスで起動する（`packages/` の `npm ci` が要る。`--pytest-only` は先に済ませる）。
+`HOME`・`ISAC_GLOBAL_DIR`・`ISAC_BACKUP_DIR` は一時ディレクトリで、`PATH` の先頭の `docker`・`claude` は呼ばれたことを記録するだけの偽物。
+接続先は、要求と応答を記録してサービスに渡すループバックの中継（要求の回数と順、422 の時点で何も保存されていないことを見る）。
+
+| 試験 | 確かめること |
+|---|---|
+| `test_drain_usage_batch` | 4 発言が `GET /usage/daily` に入り、2 回起動しても、同じ発言がもう一度届いても増えない |
+| `test_drain_oversized` | 4 場面・matched 500・items 100 の 20 発言は、まとめると 422 で何も保存されず、1 発言ずつ（1 + 20 回）で受理される。送り直しても集計は変わらない |
+| `test_drain_team_changed` | Hook が確定した報告は、利用者の所属が変わった後は送らず、戻すと届く |
+| `test_edit_store` | 編集の記録が受理され、出どころ・会話・場面・分類・タグが読める |
+| `test_edit_store_tags_without_warning` | `a.ts`・`README`・`a.c`・`b.other` で警告が出ず、タグが付く |
 
 ### 統合テスト (`test_integration.sh`)
 
