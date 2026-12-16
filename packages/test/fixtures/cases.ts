@@ -14,3 +14,13 @@ export async function eachCase(cases: [label: string, run: () => Promise<void> |
   }
   assert.equal(failed.length, 0, `${failed.length}/${cases.length} 行が落ちた\n${failed.join("\n")}`);
 }
+
+/** p が ms のうちに決着しなければ失敗にする（決着しない Promise で試験の後片付けまで止めない）。 */
+export async function settles<T>(p: Promise<T>, ms = 2000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([p, new Promise<never>((_r, rej) => { timer = setTimeout(() => rej(new Error(`${ms} ms で決着しない`)), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

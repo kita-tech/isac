@@ -42,12 +42,17 @@ function headerRecord(h: RequestInit["headers"]): Record<string, string> {
 const NULL_BODY = new Set([101, 103, 204, 205, 304]);
 /** 状態コードだけで扱いが決まる応答の下限。呼び出し元はどれも本文を使わないので、途中の切断で状態を失わないよう本文を待たない。 */
 const HEADER_ONLY_FROM = 400;
+/** Response で表せる状態コードの上限。node:http は 999 まで受けるので、超えたものはこの値（サーバーの誤り）として返す。 */
+const STATUS_MAX = 599;
 
+/** 応答のヘッダーを写す。例外は投げない（写せないヘッダーは落とす。1 つのために状態コードを失わないため）。 */
 function responseHeaders(r: IncomingMessage): Headers {
   const h = new Headers();
   for (const [k, v] of Object.entries(r.headers)) {
-    if (typeof v === "string") h.set(k, v);
-    else if (Array.isArray(v)) for (const x of v) h.append(k, x);
+    try {
+      if (typeof v === "string") h.set(k, v);
+      else if (Array.isArray(v)) for (const x of v) h.append(k, x);
+    } catch { /* 写せない名前・値 */ }
   }
   return h;
 }
@@ -137,9 +142,10 @@ export function createTransport(o: { connectTimeoutMs: number; connect?: (opts: 
         if (done) return;
         done = true;
         cleanup();
-        r.destroy();
-        req?.destroy();
-        resolve(new Response(null, { status, headers: responseHeaders(r) }));
+        try { r.destroy(); } catch { /* 閉じている */ }
+        try { req?.destroy(); } catch { /* 閉じている */ }
+        // done にした後なので、ここで投げると決着しない。状態コードは表せる範囲に収め、ヘッダーの写しは投げない
+        resolve(new Response(null, { status: Math.min(status, STATUS_MAX), headers: responseHeaders(r) }));
         return;
       }
       const chunks: Buffer[] = [];

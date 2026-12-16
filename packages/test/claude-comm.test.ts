@@ -28,7 +28,7 @@ import type { ContextResult } from "../runtime/src/turn/handle";
 import { lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import type { Identity } from "../runtime/src/turn/turnops";
 import { json, memoryStub, stubMyTodos, type StubOptions, type StubTodo, type StubUser } from "./fixtures/memory-stub";
-import { eachCase } from "./fixtures/cases";
+import { eachCase, settles } from "./fixtures/cases";
 import { SECRET_BODY, rawServer, type BodyShape } from "./fixtures/raw-server";
 
 const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
@@ -1230,41 +1230,62 @@ test("never-connect-truncated: 全体の期限で接続の待ちが切られた�
 
 // ---- 400 以上はヘッダーで決める（PR #210 レビュー A） ----
 
-test("transport-error-by-header: 400 以上（401 / 403 を含む）は本文が完了・途中で切れる・届かないのどれでも、ヘッダーの時点で本文なしの応答を返し、ソケット・期限・中断の待ち受けを残さない", async () => {
+test("transport-error-by-header: 400 以上（401 / 403 を含む）は本文が完了・途中で切れる・届かないのどれでも、ヘッダーの時点で本文なしの応答を返し、ソケット・期限・中断の待ち受けを残さない。Response で表せない 600 以上は 599 にする", async (t0) => {
   const before = activeCounts();
-  const cases: Parameters<typeof eachCase>[0] = [];
-  for (const status of [400, 401, 402, 403, 404, 405, 429, 500, 503, 599]) {
-    for (const shape of ["truncated", "no-body", "complete"] as BodyShape[]) cases.push([`${status} ${shape}`, async () => {
-      const srv = await rawServer(status, shape);
-      try {
-        const t = createTransport({ connectTimeoutMs: CONNECT_TIMEOUT_MS });
-        const ac = new AbortController();
-        const guard = setTimeout(() => ac.abort(), 1500);
-        const t0 = Date.now();
-        const r = await t(`${srv.base}/me`, { method: "POST", body: "{}", signal: ac.signal }).then((x) => x, (e: unknown) => e);
-        const spent = Date.now() - t0;
-        clearTimeout(guard);
-        assert.ok(r instanceof Response, `応答を返す（${String(r)}）`);
-        assert.equal(r.status, status);
-        assert.equal(r.headers.get("x-raw"), "1", "ヘッダーを写す");
-        assert.equal(r.body === null, true, "本文を持たない");
-        assert.ok(spent < 1000, `本文を待たない（${spent} ms）`);
-        assert.equal(getEventListeners(ac.signal, "abort").length, 0, "中断の待ち受けを残さない");
-        await until(() => srv.open() === 0);   // サーバーの側から見て接続が閉じる
-        // 決まった後の切断・中断は何も起こさない（未処理の誤りがあれば node:test が落とす）
-        ac.abort();
-        await sleep(50);
-        assert.deepEqual(srv.requests, ["POST /me"]);
-      } finally {
-        await srv.close();
-      }
-    }]);
-  }
-  await eachCase(cases);
+  const one = (status: number, shape: BodyShape) => async () => {
+    const srv = await rawServer(status, shape);
+    try {
+      const t = createTransport({ connectTimeoutMs: CONNECT_TIMEOUT_MS });
+      const ac = new AbortController();
+      const guard = setTimeout(() => ac.abort(), 1500);
+      const at = Date.now();
+      const r = await settles(t(`${srv.base}/me`, { method: "POST", body: "{}", signal: ac.signal }).then((x) => x, (e: unknown) => e));
+      const spent = Date.now() - at;
+      clearTimeout(guard);
+      assert.ok(r instanceof Response, `応答を返す（${String(r)}）`);
+      assert.equal(r.status, Math.min(status, 599));
+      assert.equal(r.headers.get("x-raw"), "1", "ヘッダーを写す");
+      assert.equal(r.body === null, true, "本文を持たない");
+      assert.ok(spent < 1000, `本文を待たない（${spent} ms）`);
+      assert.equal(getEventListeners(ac.signal, "abort").length, 0, "中断の待ち受けを残さない");
+      await until(() => srv.open() === 0);   // サーバーの側から見て接続が閉じる
+      // 決まった後の切断・中断は何も起こさない（未処理の誤りがあれば node:test が落とす）
+      ac.abort();
+      await sleep(50);
+      assert.deepEqual(srv.requests, ["POST /me"]);
+    } finally {
+      await srv.close();
+    }
+  };
+  const shapes = ["truncated", "no-body", "complete"] as BodyShape[];
+  await eachCase([400, 401, 402, 403, 404, 405, 429, 500, 503, 599].flatMap((status) =>
+    shapes.map((shape): [string, () => Promise<void>] => [`${status} ${shape}`, one(status, shape)])));
+  // 受け手の中で投げた誤りは拾われない例外になるので、行ごとの部分試験にする
+  for (const status of [600, 999]) for (const shape of shapes) await t0.test(`${status} ${shape}`, one(status, shape));
   await sleep(20);
   const after = activeCounts();
   assert.ok(after.sockets <= before.sockets, `ソケットが残らない（${JSON.stringify({ before, after })}）`);
   assert.ok(after.timers <= before.timers, `タイマーが残らない（${JSON.stringify({ before, after })}）`);
+});
+
+test("transport-header-copy-throws: ヘッダーを写せなくても、状態コードは失わず応答を返す", async (t0) => {
+  for (const status of [200, 401, 500, 999]) await t0.test(String(status), async () => {
+    const srv = await rawServer(status, "complete");
+    const proto = Headers.prototype as { set: unknown; append: unknown };
+    const orig = Headers.prototype.set;
+    const origAppend = Headers.prototype.append;
+    const reject = (name: string) => { if (name === "x-raw") throw new TypeError("invalid header value"); };
+    proto.set = function (this: Headers, k: string, v: string) { reject(k); orig.call(this, k, v); };
+    proto.append = function (this: Headers, k: string, v: string) { reject(k); origAppend.call(this, k, v); };
+    try {
+      const r = await settles(createTransport({ connectTimeoutMs: CONNECT_TIMEOUT_MS })(`${srv.base}/x`, {}));
+      assert.deepEqual([r.status, r.headers.get("x-raw"), r.headers.get("content-type")], [Math.min(status, 599), null, "application/json"]);
+    } finally {
+      proto.set = orig;
+      proto.append = origAppend;
+      await srv.close();
+    }
+  });
 });
 
 test("transport-others-wait-end: 2xx は本文の終わりを待つ。途中で切れた・届かない 2xx は失敗で、完了すれば本文がある", async () => {

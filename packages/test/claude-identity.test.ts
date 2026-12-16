@@ -27,7 +27,7 @@ import type { RouteState, SessionState } from "../runtime/src/turn/model";
 import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import type { V1Response } from "../runtime/src/types";
 import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
-import { eachCase } from "./fixtures/cases";
+import { eachCase, settles } from "./fixtures/cases";
 import { rawServer, type BodyShape } from "./fixtures/raw-server";
 import { withWriteFaults } from "./fixtures/write-faults";
 import { checkResponse } from "./schema-check";
@@ -622,6 +622,37 @@ test("hook-error-by-header: /context の 400・404・405・429・500・503 は�
     for (const shape of shapes) cases.push([`互換 GET ${status} ${shape}`, runCase("summary", "GET /context/demo", status, shape, "fresh")]);
   }
   await eachCase(cases);
+});
+
+test("hook-status-above-599: /me・/context・互換 GET が 999 を返しても、index・summary とも終了 0 で終わり、出力・印・次の Stop の block なし。キャッシュは無効にしない", async (t) => {
+  for (const [mode, match, http] of [
+    ["index", "GET /me", ["GET /me"]], ["summary", "GET /me", ["GET /me"]],
+    ["index", "POST /context/demo", ["GET /me", "POST /context/demo"]], ["summary", "POST /context/demo", ["GET /me", "POST /context/demo"]],
+    ["summary", "GET /context/demo", ["GET /me", "POST /context/demo", "GET /context/demo"]],
+  ] as const) {
+    for (const shape of ["complete", "truncated", "no-body"] as BodyShape[]) await t.test(`${mode} ${match} ${shape}`, async () => {
+      const w = world(mode);
+      const srv = await rawServer(999, shape);
+      try {
+        assert.notEqual(await w.hook("UserPromptSubmit", ups("前の発言")), "", "試験の前提");
+        w.t += 300_000;
+        const prev = sessionOf(w)!;
+        const gen = storeOf(w).genNow();
+        if (match === "GET /context/demo") w.on = (q) => (q.method === "POST" ? json({}, 405) : undefined);
+        const log: string[] = [];
+        // w.hook は終了 0 も確かめる
+        const out = await settles(w.hook("UserPromptSubmit", ups("次の発言"), { fetch: srv.route(match, w.stub.fetch, log) }));
+        assert.equal(out, "", "出力なし");
+        assert.deepEqual(log, http);
+        assert.equal(routeOf(w)!.stopTurn, null);
+        assert.deepEqual([Object.keys(sessionOf(w)!.turns), sessionOf(w)!.injected], [Object.keys(prev.turns), prev.injected], "印・injected");
+        assert.deepEqual([storeOf(w).genNow(), storeOf(w).read(w.t).state], [gen, match === "GET /me" ? "expired" : "fresh"], "無効にしない");
+        assert.equal(await w.hook("Stop", stopIn()), "", "次の Stop は止めない");
+      } finally {
+        await srv.close();
+      }
+    });
+  }
 });
 
 // ---- PR #210 レビュー C・D2: 通信・鍵の待ちの間の設定・本人の変化 ----
