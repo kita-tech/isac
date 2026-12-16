@@ -1827,3 +1827,91 @@ test("after-scan-own-mismatch: 自分のセッションが別の起点だと分�
   const r = await observed(w, "UserPromptSubmit", ups("O2"), { env: env2, handle });
   assert.deepEqual([quiet(r), r.mismatch, routeOf(w)?.provisional, rawSession(w)], [NOTHING, 0, true, session]);
 });
+
+// ---- PR #210 再レビュー R3: 仮の経路の予定（resetAll）は、起点を確かめた処理だけが当てる ----
+
+/** 経路を失った後、キャッシュの無い鍵の clear で仮の経路に予定だけが残った世界（m1 は報告済み）。 */
+async function pendingClear(record: boolean): Promise<{ w: World; session: string }> {
+  const { w, session } = await lostRoute("missing", { record });
+  const r = await observed(w, "SessionStart", ssIn("clear"), { env: { ...w.env, ISAC_MEMORY_API_KEY: KEY_C } });
+  assert.deepEqual([quiet(r), rawSession(w), routeOf(w)!.provisional, typeof routeOf(w)!.resetAll], [NOTHING, session, true, "string"], "試験の前提");
+  return { w, session };
+}
+for (const record of [true, false]) {
+  for (const [next, e] of Object.entries(O2_EVENTS)) {
+    test(`provisional-stop-${record ? "record" : "none"}-${next}: 仮の経路の Stop は予定を当てず何も変えない。次に起点を確かめた ${next} が 1 回だけ当てる`, async () => {
+      const { w, session } = await pendingClear(record);
+      const route = rawRoute(w);
+      const recorded = rawRecord(w);
+      for (const nth of [1, 2]) {
+        assert.deepEqual(quiet(await observed(w, "Stop", stopIn())), NOTHING, `${nth} 回目`);
+        assert.deepEqual([rawSession(w), rawRoute(w), rawRecord(w)], [session, route, recorded], `${nth} 回目`);
+      }
+      const r = await observed(w, e.name, e.input, { env: { ...w.env, ISAC_CONTEXT_MODE: e.mode } });
+      const s = sessionOf(w)!;
+      assert.deepEqual([r.spawned, s.displayGen, s.seen, s.turns[T_OLD].status, routeOf(w)!.provisional], [["usage"], 1, [], "reported", undefined]);
+      await w.hook("Stop", stopIn());
+      await issue(w, "cccc0003");
+      assert.equal(sessionOf(w)!.displayGen, 1, "もう一度は当てない");
+    });
+  }
+}
+
+/** 遅れた後半の前に経路を変えるもの。current は前半の後の経路の中身。 */
+const LATER: Record<string, (w: World) => Promise<void>> = {
+  // 同じ起点の後の clear の前半だけ: 経路は、ほかの発言の値の仮の経路（予定つき）
+  provisional: async (w) => {
+    rmSync(routeFile(w), { force: true });
+    await w.hook("SessionStart", ssIn("clear"), { handle: firstHalfOnly });
+    assert.deepEqual([routeOf(w)!.provisional, typeof routeOf(w)!.resetAll], [true, "string"], "試験の前提");
+  },
+  absent: async (w) => { rmSync(routeFile(w), { force: true }); },
+  corrupt: async (w) => { writeFileSync(routeFile(w), "{"); },
+  unreadable: async (w) => { rmSync(routeFile(w), { force: true }); mkdirSync(routeFile(w)); },
+};
+for (const [event, e] of Object.entries(O2_EVENTS)) {
+  for (const [later, change] of Object.entries(LATER)) {
+    test(`late-half-${event}-${later}: 仮で前半を書いた発言の後半が遅れ、経路が${later === "provisional" ? "後の発言の仮" : "使えない状態"}に変わっていれば、セッションも経路も記録もそのまま`, async () => {
+      const { w, session } = await lostRoute("missing");
+      let route: string | null = null;
+      const look = () => { try { return rawRoute(w); } catch (x) { return String((x as NodeJS.ErrnoException).code); } };
+      const handle: HandleOver = async (...a) => {
+        assert.equal(routeOf(w)!.provisional, true, "試験の前提（前半は仮）");
+        await change(w);
+        if (later !== "corrupt") route = existsSync(routeFile(w)) ? look() : null;
+        return handleDetailed(...a);
+      };
+      const r = await observed(w, e.name, e.input, { handle, env: { ...w.env, ISAC_CONTEXT_MODE: e.mode } });
+      assert.deepEqual(quiet(r), NOTHING);
+      assert.deepEqual([rawSession(w), rawRecord(w), existsSync(routeFile(w)) ? look() : null], [session, null, route]);
+    });
+  }
+  for (const half of ["confirmed", "unwritable"] as const) {
+    test(`late-half-${event}-${half}-provisional: 前半が${half === "confirmed" ? "確定した経路に書いた" : "経路に書けなかった"}後でも、経路がほかの発言の仮に変わっていれば何も当てない。予定は次が 1 回だけ当てる`, async () => {
+      const w = half === "confirmed" ? world() : (await lostRoute("missing")).w;
+      if (half === "confirmed") await aShowsAndReports(w, T_OLD);
+      const session = rawSession(w);
+      const record = rawRecord(w);
+      let route: string | null = null;
+      const handle: HandleOver = async (...a) => {
+        await LATER.provisional(w);
+        route = rawRoute(w);
+        return handleDetailed(...a);
+      };
+      const run = () => observed(w, e.name, e.input, { handle, env: { ...w.env, ISAC_CONTEXT_MODE: e.mode } });
+      const r = half === "confirmed" ? await run() : (await withWriteFaults(["efbig"], run)).value!;
+      assert.deepEqual(quiet(r), NOTHING);
+      assert.deepEqual([rawSession(w), rawRecord(w), rawRoute(w)], [session, record, route]);
+      await continues(w, true);
+    });
+  }
+}
+test("late-half-confirmed-later（対照）: 後の発言が同じ起点の経路を確定していれば、遅れた clear の後半は今までどおり（当て済みの予定をもう一度当てない）", async () => {
+  const { w } = await lostRoute("missing");
+  const handle: HandleOver = async (...a) => {
+    await issue(w, T_NEW);
+    return handleDetailed(...a);
+  };
+  await observed(w, "SessionStart", ssIn("clear"), { handle });
+  assert.deepEqual([routeOf(w)!.provisional, sessionOf(w)!.displayGen, sessionOf(w)!.latest], [undefined, 1, T_NEW]);
+});

@@ -399,6 +399,10 @@ function settleOrigin(
   if (r.kind === "ok" && r.value.binding.originHash !== ctx.originHash) return mismatch();
   // 別の起点が仮の経路を取った後に遅れて来た後半は、その起点のリセットをこのセッションに当てない
   if (route?.kind === "ok" && route.value.originHash !== undefined && route.value.originHash !== ctx.originHash) return mismatch();
+  // 経路がほかの発言の仮に変わっている（同じ起点でも）なら、その予定はその後半が起点を確かめてから当てる。仮で書いた自分の経路が
+  // 消えた・読めないときも、起点は確かめられていない（再レビュー R3）。後の発言が同じ起点を確定していれば今までどおり進む
+  if (!mine && route?.kind === "ok" && route.value.provisional) return false;
+  if (m.provisional && m.utterance !== null && route?.kind !== "ok") return false;
   if (r.kind === "quarantined" && m.provisional) return false;
   // 前半が起点を新しく決めたが経路に書けなかった（発言の値なし）ときも、起点は確かめられていない
   if (!mine?.provisional && !(m.provisional && m.utterance === null)) {
@@ -820,6 +824,8 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
       note(ctx, "turn_ended", "stop", "ORIGIN_MISMATCH");
       return none();
     }
+    // 仮の経路は起点を確かめ終えていない。予定（resetAll）も当てずに残し、次に起点を確かめた処理に任せる（再レビュー R3）
+    if (route.kind === "ok" && route.value.provisional) return none();
     // 前の startup/clear のリセットが残っていれば先に当てる（前の報告はそこで確定し、前の印では止めない）
     const s = withPendingReset(ctx, route, s0, ctx.now());
     const t = s.latest !== null ? s.turns[s.latest] : undefined;
