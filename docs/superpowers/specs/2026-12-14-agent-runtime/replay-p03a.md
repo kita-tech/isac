@@ -583,6 +583,6 @@ owner の値は比べない。v1 は API キーで本人を決める（Task 6 �
 
 | 手順・項目 | legacy | v1 | 扱い |
 |---|---|---|---|
-| turn-flow の prompt-5 の spawns（行は R184。`*` の semantic） | 起動なし | usage を 1 回 | legacy の `on-prompt.sh` は、後から来た報告を発言の始めに確定しても送信役を起こさず、次の Stop・SessionStart で送る。v1 は確定して送信待ちに入った印があればどのイベントでも起こす（受け入れ試験の「`Effect.enqueue`」）。R184 に spawns の差を認める行が無いので、試験は `FOUND_DIFFS` に載せた値のときだけ通し、ほかの差は通さない。**3C は受け入れた差とする**（2026-12-15。v1 は IF-02 の `Effect.enqueue` に従うため。送信役を早く起こしても、送るのは確定済みの報告だけ）。R184 の spawns を意図した差（intended。「起動する入口とプロセス」）とするか、v1 を legacy に合わせるかは **Astra の確認待ち** ⚠️。どちらに決めても、`FOUND_DIFFS` の値（legacy `[]`・v1 `["usage"]`）と、この行を一緒に直す |
+| turn-flow の prompt-5 の spawns（行は R184。`*` の semantic） | 起動なし | usage を 1 回 | legacy の `on-prompt.sh` は、後から来た報告を発言の始めに確定しても送信役を起こさず、次の Stop・SessionStart で送る。v1 は確定して送信待ちに入った印があればどのイベントでも起こす（受け入れ試験の「`Effect.enqueue`」）。**意図した差として承認（Astra 2026-12-16、PR #210 のレビュー）**。送信待ちになった時点で起こす IF-02 の `Effect.enqueue` に合い、早く起こしても送るのは確定済みの報告だけ。試験の比較条件（`ACCEPTED_DIFFS`）は、この手順の spawns だけを legacy `[]`・v1 `["usage"]` に固定し、ほかの値は、legacy と同じ（起動なし）でも落とす。この手順のほかの項目は今までどおり legacy と比べる。送信の対象でない印なら起動は 0 回 ✅検証済（`replay-v1-accepted-diffs`・`-exact`・`-skip`） |
 
 summary の記憶は、v1 では見出しと本文を同じ行に出す（見出しが無ければ本文だけ）。3A の台本の `/context` の行には見出しが無いので、見出しを足した変種でも流し、見出しを落とした出力が比較で落ちることを確かめた ✅検証済。
