@@ -4,7 +4,7 @@ ISAC の自動テストスイートです。
 
 ## 前提条件
 
-- Docker が起動していること（テスト用コンテナはポート 8200 と 8201 で自動起動されます）
+- Docker が起動していること（テスト用コンテナはポート 8200・8201・8202 で自動起動されます）
 - `jq` がインストールされていること
 - （APIテストのみ）`pytest` と `requests` がインストールされていること
 - （CLIテスト）Node 24 以上が `PATH` にあること（`packages/` の `npm ci` でパッケージを取りに行くので、ネットワークも要る）
@@ -21,6 +21,7 @@ pip install -r tests/requirements.txt
 > **注意**: テスト用 Memory Service はポート **8200** で起動します。
 > 通常運用（ポート 8100）とは分離されているため、テスト中も通常サービスに影響しません。
 > 認証あり（`REQUIRE_AUTH=true`）のサービスもポート **8201** で起動します（権限テストが使う）。
+> API テストを流すときは、送信役の試験専用の認証ありのサービスもポート **8202** で起動します（下の「送信役の試験」）。
 > Cloudflare 版のテスト（下の「Cloudflare 版のテスト」）は、ポート **8210**（認証なし）と **8211**（認証あり）を使います。
 > 管理画面のテスト（下の「管理画面のテスト」）は、ポート **8220**（Memory Service）と **5320**（管理画面）を使います。
 
@@ -189,6 +190,25 @@ Codex だけのときに `.claude/`・`~/.claude.json`・`~/.codex` を作らな
 知見 B（Codex 側で保存）を Claude 側が読めること、別のプロジェクトや権限のない利用者には読めないことを確かめる。`packages/dist/cli.mjs`（ビルド済み）と Node 24 以上が要る。
 `--pytest-only` は、先に `packages/` をビルドしてから流す（`tests/run_all_tests.sh` の `ensure_packages_built`）ので、このオプション単独でも通る。
 実機の Codex での確認（`AGENTS.md` の自動読み込みなど）は、このテストの外（[02-codex.md](../docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「完了判定」）。
+
+### 送信役の試験 (`test_agent_drain.py`)
+
+送信役の試験専用のサービス `memory-test-drain`（`tests/docker-compose.agent-drain.yml`。認証あり・ポート **8202**）に向けて流す pytest。
+`run_all_tests.sh` が `docker-compose.test.yml` の上に重ねて起動し、権限テストとは別の独立した `pytest` で流す
+（`--pytest-only`・`--api-only`・オプションなしに入る。結果は `Agent Drain Tests` の行）。`--coverage` の集計には、このサービスの分を入れない。
+
+このサービスだけ、Node の版を **24.24.0** に固定する（`run_all_tests.sh` の `DRAIN_SERVICE_NODE`）。製品の Dockerfile の `FROM` のタグだけを
+置き換えた写しを一時ディレクトリに作ってビルドする。製品の Dockerfile の置き換えの対象の行（`FROM node:24-bookworm-slim`）の数か、
+写しで指定の版のタグになった行の数が、`FROM` の行数と違えば起動せずに失敗にする。製品の Dockerfile と、
+8200・8201 のサービス（動くタグ `node:24-bookworm-slim`）は変えない。これは試験の環境の指定で、Memory Service の最低対応版を決めたものではない。
+版を変えるときは、その版で利用報告の POST が 1 件通ることを先に確かめる。
+
+起動の後にコンテナの中の版を実測し、`ISAC_TEST_SERVICE_NODE`（実測）と `ISAC_TEST_SERVICE_NODE_EXPECTED`（指定）で試験に渡す。
+実測が指定と違う・取れない・24.0.0 のときは、ユーザーの作成を含めて**要求を 1 つも送る前に**、
+`環境不一致: サービスの Node は …、指定は …（3D の製品の失敗ではない）` の ERROR にする（FAILED・PASSED・SKIPPED にしない）。
+ホスト側とサービス側の版は、試験の出力に出る。`pytest tests/test_agent_drain.py` を直接流すときは、この 2 つの環境変数と `ISAC_TEST_URL` を渡す。
+
+今あるのは、版の固定（偽の `docker` で `run_all_tests.sh` の写しを流す）と版の確認、試験用の利用者の鍵がこのサービスで使えることの試験だけ（本物の送信役と編集の記録を使う試験は、まだ無い）。
 
 ### 統合テスト (`test_integration.sh`)
 
@@ -462,7 +482,7 @@ bash tests/run_all_tests.sh --help
 # 利用可能なオプション
 --quick        # Hook + 統合テスト + Todoテストのみ（pytest不要）
 --api-only     # APIテスト・権限テストと、単体・Cloudflare 版・管理画面のテスト（Hook・統合・Todo・CLI・Workflow 以外）
---pytest-only  # APIテストと権限テスト（pytest。`test_agent_roundtrip.py` を含む。先に `packages/` をビルドする）のみ。単体・Cloudflare 版・管理画面は流さない（CI でジョブを分けるのに使う）
+--pytest-only  # APIテストと権限テストと送信役の試験（pytest。`test_agent_roundtrip.py`・`test_agent_drain.py` を含む。先に `packages/` をビルドする）のみ。単体・Cloudflare 版・管理画面は流さない（CI でジョブを分けるのに使う）
 --hooks-only   # Hookテストのみ
 --integration  # 統合テストのみ
 --todo-only    # Todoテストのみ
@@ -496,7 +516,7 @@ bash tests/run_all_tests.sh --help
 
 ### Memory Service に接続できない
 
-テストランナーはテスト用コンテナ（ポート 8200。認証ありは 8201）を自動起動します。
+テストランナーはテスト用コンテナ（ポート 8200。認証ありは 8201、送信役の試験用は 8202）を自動起動します。
 手動で確認する場合:
 
 ```bash

@@ -257,6 +257,12 @@ export ISAC_TEST_URL="$MEMORY_URL"
 # 認証あり（REQUIRE_AUTH=true）のテスト用サービス。権限のテスト（tests/test_permission.py）だけが使う
 TEST_AUTH_PORT=8201
 MEMORY_AUTH_URL="http://localhost:${TEST_AUTH_PORT}"
+# 送信役の試験専用のサービス（認証あり。tests/test_agent_drain.py だけが使う）。Node の版を固定する
+# （動くタグ node:24-bookworm-slim のままだと、指定の版と食い違ったときに試験の前提が変わるため）。
+# 版を変えるときは、その版で利用報告の POST が 1 件通ることを先に確かめる
+DRAIN_SERVICE_NODE="24.24.0"
+TEST_DRAIN_PORT=8202
+MEMORY_DRAIN_URL="http://localhost:${TEST_DRAIN_PORT}"
 
 # --coverage で API テストも流すときは、テスト用のサービスをカバレッジの生データを書く設定で起動する
 # （memory-service/docker-compose.coverage.yml を重ねる。集計は最後に tests/test_service_coverage.sh が行う）
@@ -266,6 +272,34 @@ COVERAGE_HTTP=false
 if [ "$RUN_COVERAGE" = true ] && [ "$RUN_API" = true ]; then
     COVERAGE_HTTP=true
     COMPOSE+=(-f "$PROJECT_DIR/memory-service/docker-compose.coverage.yml")
+fi
+# 案内に出す compose のコマンド（送信役の設定は、環境変数と一時ファイルが要るので含めない）
+COMPOSE_HINT="${COMPOSE[*]}"
+
+# 送信役のサービスは、製品の Dockerfile の FROM の版だけを置き換えた写しで作る（API テストを流すときだけ）。
+# 置き換えの対象の行か、固定できた行が FROM の行数と違えば、固定が黙って外れないように、起動せずに失敗にする
+DRAIN_WORK_DIR=""
+remove_drain_work_dir() {
+    [ -z "$DRAIN_WORK_DIR" ] || rm -rf "$DRAIN_WORK_DIR"
+}
+if [ "$RUN_API" = true ]; then
+    DRAIN_WORK_DIR=$(mktemp -d)
+    trap remove_drain_work_dir EXIT
+    export ISAC_TEST_DRAIN_DOCKERFILE="$DRAIN_WORK_DIR/Dockerfile"
+    PRODUCT_DOCKERFILE="$PROJECT_DIR/memory-service/Dockerfile"
+    sed -E "s/^FROM node:24-bookworm-slim( |\$)/FROM node:${DRAIN_SERVICE_NODE}-bookworm-slim\1/" \
+        "$PRODUCT_DOCKERFILE" > "$ISAC_TEST_DRAIN_DOCKERFILE"
+    FROM_COUNT=$(grep -ciE '^[[:space:]]*FROM[[:space:]]' "$PRODUCT_DOCKERFILE" || true)
+    # 対象は元の Dockerfile で数える（sed と同じ式）。写しだけを見ると、元から似たタグの行を「置き換わった」と数える
+    TARGET_COUNT=$(grep -cE '^FROM node:24-bookworm-slim( |$)' "$PRODUCT_DOCKERFILE" || true)
+    # 写しのタグは、正規表現ではなく文字列で比べる（版の「.」が任意の 1 文字にならないように）
+    PINNED_COUNT=$(awk -v image="node:${DRAIN_SERVICE_NODE}-bookworm-slim" \
+        '$1 == "FROM" && $2 == image { n++ } END { print n + 0 }' "$ISAC_TEST_DRAIN_DOCKERFILE")
+    if [ "$FROM_COUNT" -eq 0 ] || [ "$TARGET_COUNT" -ne "$FROM_COUNT" ] || [ "$PINNED_COUNT" -ne "$FROM_COUNT" ]; then
+        echo -e "${RED}ERROR: memory-service/Dockerfile の FROM を Node ${DRAIN_SERVICE_NODE} に固定できません（FROM ${FROM_COUNT} 行、置き換えの対象 ${TARGET_COUNT} 行、固定できた ${PINNED_COUNT} 行）${NC}"
+        exit 1
+    fi
+    COMPOSE+=(-f "$PROJECT_DIR/tests/docker-compose.agent-drain.yml")
 fi
 
 # 前回のテストコンテナが残っている場合はクリーンアップ
@@ -293,16 +327,20 @@ echo -e "${YELLOW}テスト用 Memory Service コンテナを起動中 (ポー�
 # docker CLI/engine の世代差がある環境でハングすることがある。先にキャッシュを
 # 満たしておくことで回避する（DOCKER_BUILDKIT=0 は compose v2 で確実に効かないため
 # ビルダー非依存の pull を採用）。pull 失敗時はビルドに委ねる。
-grep -E '^FROM ' "$PROJECT_DIR/memory-service/Dockerfile" | awk '{print $2}' | while read -r base_image; do
+PULL_DOCKERFILES=("$PROJECT_DIR/memory-service/Dockerfile")
+if [ "$RUN_API" = true ]; then
+    PULL_DOCKERFILES+=("$ISAC_TEST_DRAIN_DOCKERFILE")
+fi
+grep -hE '^FROM ' "${PULL_DOCKERFILES[@]}" | awk '{print $2}' | sort -u | while read -r base_image; do
     [ -z "$base_image" ] && continue
     echo -e "  Base image を事前取得中: ${base_image}"
     docker pull "$base_image" >/dev/null 2>&1 || echo -e "${YELLOW}  (事前 pull 失敗/スキップ。ビルド時に取得を試みます)${NC}"
 done
 
-# 認証ありのサービス（8201）は権限テストだけが使うので、API テストを流すときだけ起動する
+# 認証ありのサービス（8201 は権限テスト、8202 は送信役の試験）は、API テストを流すときだけ起動する
 TEST_SERVICES="memory-test"
 if [ "$RUN_API" = true ]; then
-    TEST_SERVICES="memory-test memory-test-auth"
+    TEST_SERVICES="memory-test memory-test-auth memory-test-drain"
 fi
 # shellcheck disable=SC2086  # サービス名を単語に分けて渡す
 "${COMPOSE[@]}" up -d --build $TEST_SERVICES 2>&1 | while read -r line; do
@@ -314,6 +352,7 @@ cleanup_containers() {
     echo ""
     echo -e "${YELLOW}テスト用コンテナを停止・削除中...${NC}"
     "${COMPOSE[@]}" down -v 2>/dev/null
+    remove_drain_work_dir
     echo -e "${GREEN}✓ クリーンアップ完了${NC}"
 }
 trap cleanup_containers EXIT
@@ -327,7 +366,7 @@ while ! curl -s --connect-timeout 2 "$MEMORY_URL/health" > /dev/null 2>&1; do
         echo -e "${RED}ERROR: Memory Service が ${MAX_WAIT}秒以内に起動しませんでした${NC}"
         echo ""
         echo "ログを確認してください:"
-        echo "  ${COMPOSE[*]} logs"
+        echo "  ${COMPOSE_HINT} logs"
         echo ""
         exit 1
     fi
@@ -343,7 +382,7 @@ if [ "$RUN_API" = true ]; then
             echo -e "${RED}ERROR: 認証ありの Memory Service が ${MAX_WAIT}秒以内に起動しませんでした（ポート ${TEST_AUTH_PORT} を他のプロセスが使っていないか確認）${NC}"
             echo ""
             echo "ログを確認してください:"
-            echo "  ${COMPOSE[*]} logs memory-test-auth"
+            echo "  ${COMPOSE_HINT} logs memory-test-auth"
             echo ""
             exit 1
         fi
@@ -351,6 +390,19 @@ if [ "$RUN_API" = true ]; then
         WAITED=$((WAITED + 1))
     done
     echo -e "${GREEN}✓ Memory Service（認証あり）: OK (ポート: ${TEST_AUTH_PORT})${NC}"
+    WAITED=0
+    while ! curl -sf --connect-timeout 2 "$MEMORY_DRAIN_URL/health" 2>/dev/null | grep -q '"auth_required":[[:space:]]*true'; do
+        if [ $WAITED -ge $MAX_WAIT ]; then
+            echo -e "${RED}ERROR: 送信役の試験用の Memory Service が ${MAX_WAIT}秒以内に起動しませんでした（ポート ${TEST_DRAIN_PORT} を他のプロセスが使っていないか確認）${NC}"
+            echo ""
+            # コンテナは終了時に消すので、ログはここで出す
+            "${COMPOSE[@]}" logs --tail 50 memory-test-drain || true
+            exit 1
+        fi
+        sleep 1
+        WAITED=$((WAITED + 1))
+    done
+    echo -e "${GREEN}✓ Memory Service（送信役の試験用）: OK (ポート: ${TEST_DRAIN_PORT})${NC}"
 fi
 
 # jqの確認
@@ -384,6 +436,7 @@ EXIT_CODE=0
 if [ "${API_SKIPPED:-false}" = true ]; then
     RESULTS+=("API Tests: ${YELLOW}SKIPPED (pytest が無い)${NC}")
     RESULTS+=("Permission Tests: ${YELLOW}SKIPPED (pytest が無い)${NC}")
+    RESULTS+=("Agent Drain Tests: ${YELLOW}SKIPPED (pytest が無い)${NC}")
     RESULTS+=("Cloudflare (workerd) Tests: ${YELLOW}SKIPPED (pytest が無い)${NC}")
 fi
 
@@ -421,6 +474,29 @@ if [ "$RUN_API" = true ]; then
         RESULTS+=("Permission Tests: ${GREEN}PASSED${NC}")
     else
         RESULTS+=("Permission Tests: ${RED}FAILED${NC}")
+        EXIT_CODE=1
+    fi
+    echo ""
+fi
+
+# ========================================
+# 送信役の試験（Node の版を固定した認証ありのサービスに向ける。版の確認の fixture がほかの試験に効かないよう、独立して流す）
+# ========================================
+if [ "$RUN_API" = true ]; then
+    echo "========================================"
+    echo -e "${BLUE}1b2. 送信役の試験${NC}"
+    echo "========================================"
+    echo ""
+
+    cd "$PROJECT_DIR"
+    # 版は起動したコンテナで実測する。取れなければ空のまま渡し、試験の側で環境不一致にする
+    DRAIN_NODE_ACTUAL=$(docker exec isac-memory-test-drain node -p process.versions.node 2>/dev/null) || DRAIN_NODE_ACTUAL=""
+    echo "サービス側の Node: 実測 ${DRAIN_NODE_ACTUAL:-不明} / 指定 ${DRAIN_SERVICE_NODE}"
+    if ISAC_TEST_URL="$MEMORY_DRAIN_URL" ISAC_TEST_SERVICE_NODE="$DRAIN_NODE_ACTUAL" \
+        ISAC_TEST_SERVICE_NODE_EXPECTED="$DRAIN_SERVICE_NODE" pytest tests/test_agent_drain.py -v --tb=short; then
+        RESULTS+=("Agent Drain Tests: ${GREEN}PASSED${NC}")
+    else
+        RESULTS+=("Agent Drain Tests: ${RED}FAILED${NC}")
         EXIT_CODE=1
     fi
     echo ""

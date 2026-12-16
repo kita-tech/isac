@@ -1,0 +1,31 @@
+# 送信役の試験（tests/test_agent_drain.py）専用のサービス。
+# tests/run_all_tests.sh が memory-service/docker-compose.test.yml の上に重ねる（相対パスの基準は、先頭の -f がある memory-service/）。
+#   - ISAC_TEST_DRAIN_DOCKERFILE は、製品の Dockerfile の FROM の版だけを固定した写し（run_all_tests.sh が一時ディレクトリに作る）
+#   - 認証あり（REQUIRE_AUTH=true）。ポート 8202。ほかの設定は memory-test-auth と同じ
+
+services:
+  memory-test-drain:
+    build:
+      context: .
+      dockerfile: ${ISAC_TEST_DRAIN_DOCKERFILE:?}
+    container_name: isac-memory-test-drain
+    ports:
+      - "127.0.0.1:8202:8000"
+    volumes:
+      - memory-test-drain-data:/data
+    environment:
+      - DATABASE_PATH=/data/memory.db
+      - REQUIRE_AUTH=true
+      - ADMIN_API_KEY=isac_test_admin_key_12345
+      - RATE_LIMIT_REQUESTS=999999
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch(process.argv[1]).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 3s
+
+volumes:
+  memory-test-drain-data:
+    name: isac-memory-test-drain-data
