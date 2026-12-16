@@ -24,6 +24,7 @@ import type { RouteState, SessionState } from "../runtime/src/turn/model";
 import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import type { V1Response } from "../runtime/src/types";
 import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
+import { rawServer, type BodyShape } from "./fixtures/raw-server";
 import { checkResponse } from "./schema-check";
 
 const T0 = Date.parse("2026-12-15T00:00:00Z");
@@ -503,5 +504,51 @@ test("identity-cached-replay: index-401・summary-403・status-unauthorized を 
     assert.ok(sc, `turns.json に ${name}`);
     assert.equal(sc!.expect.identityCached, false, `${name}: 試験の前提`);
     assert.deepEqual(await replay(sc!), sc!.expect, name);
+  }
+});
+
+// ---- PR #210 レビュー A: 401 / 403 はヘッダーで決める ----
+
+test("hook-auth-by-header: /me・/context（index・summary）・互換 GET の 401 / 403 は、本文が完了・途中で切れる・届かないのどれでも、キャッシュは revoked、出力・印・injected・次の Stop の block・後の通信なし", async () => {
+  const cases = [
+    { match: "GET /me", mode: "index", log: ["GET /me"] },
+    { match: "GET /me", mode: "summary", log: ["GET /me"] },
+    { match: "POST /context/demo", mode: "index", log: ["GET /me", "POST /context/demo"] },
+    { match: "POST /context/demo", mode: "summary", log: ["GET /me", "POST /context/demo"] },
+    { match: "GET /context/demo", mode: "summary", log: ["GET /me", "POST /context/demo", "GET /context/demo"] },
+  ] as const;
+  for (const c of cases) {
+    for (const status of [401, 403]) {
+      for (const shape of ["complete", "truncated", "no-body"] as BodyShape[]) {
+        const label = `${c.match} ${c.mode} ${status} ${shape}`;
+        const w = world(c.mode);
+        const srv = await rawServer(status, shape);
+        try {
+          // 前の発言（成功）で本人のキャッシュとセッションを作り、期限を過ぎさせる
+          assert.notEqual(await w.hook("UserPromptSubmit", ups("前の発言")), "", `${label}: 試験の前提`);
+          w.t += 300_000;
+          assert.equal(storeOf(w).read(w.t).state, "expired", `${label}: 試験の前提`);
+          const prev = sessionOf(w)!;
+          if (c.match === "GET /context/demo") w.on = (q) => (q.method === "POST" ? json({}, 405) : undefined);
+          const log: string[] = [];
+          const t0 = Date.now();
+          const out = await w.hook("UserPromptSubmit", ups("次の発言"), { fetch: srv.route(c.match, w.stub.fetch, log) });
+          const spent = Date.now() - t0;
+          assert.equal(out, "", `${label}: 出力なし`);
+          assert.equal(storeOf(w).read(w.t).state, "revoked", `${label}: キャッシュ`);
+          assert.deepEqual(log, c.log, `${label}: 互換 GET・/health に切り替えない`);
+          assert.ok(spent < 1000, `${label}: 本文を待たない（${spent} ms）`);
+          assert.equal(routeOf(w)!.stopTurn, null, `${label}: stopTurn`);
+          const s = sessionOf(w)!;
+          assert.deepEqual(Object.keys(s.turns), Object.keys(prev.turns), `${label}: 新しい印なし`);
+          assert.deepEqual(s.injected, prev.injected, `${label}: injected`);
+          const n = w.stub.requests.length;
+          assert.equal(await w.hook("Stop", stopIn()), "", `${label}: 次の Stop は止めない`);
+          assert.equal(w.stub.requests.length, n);
+        } finally {
+          await srv.close();
+        }
+      }
+    }
   }
 });

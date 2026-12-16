@@ -5,6 +5,7 @@ import { installSqliteWarningFilter } from "../runtime/src/turn/lock";
 installSqliteWarningFilter();
 const { DatabaseSync } = await import("node:sqlite");
 
+import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -27,6 +28,7 @@ import type { ContextResult } from "../runtime/src/turn/handle";
 import { lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import type { Identity } from "../runtime/src/turn/turnops";
 import { json, memoryStub, stubMyTodos, type StubOptions, type StubTodo, type StubUser } from "./fixtures/memory-stub";
+import { SECRET_BODY, rawServer, type BodyShape } from "./fixtures/raw-server";
 
 const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 const ROOT_SKIP = IS_ROOT ? "root はファイルの権限を無視するので、書けなくする試験は意味を持たない（CI は root でない）" : false;
@@ -1161,4 +1163,109 @@ test("never-connect-truncated: 全体の期限で接続の待ちが切られた�
   const r = await resolveIdentity(store, cfg, { now: () => T0, clock: Date.now, deadline: Date.now() + 200, fetch: neverConnects() });
   assert.equal(r.kind, "unknown");
   assert.equal(store.offline(T0 + 1), false, "1 秒の接続の待ちを確かめていない");
+});
+
+// ---- 401 / 403 はヘッダーで決める（PR #210 レビュー A） ----
+
+test("transport-auth-by-header: 401 / 403 は本文が完了・途中で切れる・届かないのどれでも、ヘッダーの時点で本文なしの応答を返し、ソケット・期限・中断の待ち受けを残さない", async () => {
+  const before = activeCounts();
+  for (const status of [401, 403]) {
+    for (const shape of ["truncated", "no-body", "complete"] as BodyShape[]) {
+      const label = `${status} ${shape}`;
+      const srv = await rawServer(status, shape);
+      try {
+        const t = createTransport({ connectTimeoutMs: CONNECT_TIMEOUT_MS });
+        const ac = new AbortController();
+        const guard = setTimeout(() => ac.abort(), 1500);
+        const t0 = Date.now();
+        const r = await t(`${srv.base}/me`, { method: "POST", body: "{}", signal: ac.signal }).then((x) => x, (e: unknown) => e);
+        const spent = Date.now() - t0;
+        clearTimeout(guard);
+        assert.ok(r instanceof Response, `${label}: 応答を返す（${String(r)}）`);
+        assert.equal(r.status, status, label);
+        assert.equal(r.headers.get("x-raw"), "1", `${label}: ヘッダーを写す`);
+        assert.equal(r.body, null, `${label}: 本文を持たない`);
+        assert.ok(spent < 1000, `${label}: 本文を待たない（${spent} ms）`);
+        assert.equal(getEventListeners(ac.signal, "abort").length, 0, `${label}: 中断の待ち受けを残さない`);
+        await until(() => srv.open() === 0);   // サーバーの側から見て接続が閉じる
+        // 決まった後の切断・中断は何も起こさない（未処理の誤りがあれば node:test が落とす）
+        ac.abort();
+        await sleep(50);
+        assert.deepEqual(srv.requests, ["POST /me"], label);
+      } finally {
+        await srv.close();
+      }
+    }
+  }
+  await sleep(20);
+  const after = activeCounts();
+  assert.ok(after.sockets <= before.sockets, `ソケットが残らない（${JSON.stringify({ before, after })}）`);
+  assert.ok(after.timers <= before.timers, `タイマーが残らない（${JSON.stringify({ before, after })}）`);
+});
+
+test("transport-others-wait-end: 401 / 403 のほかは今までどおり本文の終わりを待つ。途中で切れた 200・405・500 は失敗で、完了すれば本文がある", async () => {
+  for (const status of [200, 400, 402, 404, 405, 500]) {
+    const srv = await rawServer(status, "truncated");
+    try {
+      const t = createTransport({ connectTimeoutMs: CONNECT_TIMEOUT_MS });
+      const e = await t(`${srv.base}/x`, { signal: AbortSignal.timeout(1500) }).then(() => null, (x) => x);
+      assert.ok(isTransportError(e), `${status}: 途中で切れたら失敗`);
+      assert.deepEqual([e.phase, e.reason], ["response", "error"], String(status));
+      srv.shape = "no-body";
+      const slow = await t(`${srv.base}/x`, { signal: AbortSignal.timeout(100) }).then(() => null, (x) => x);
+      assert.ok(isTransportError(slow), `${status}: 本文が来なければ期限切れ`);
+      assert.deepEqual([slow.phase, slow.reason], ["response", "aborted"], String(status));
+      srv.shape = "complete";
+      const r = await t(`${srv.base}/x`, {});
+      assert.deepEqual([r.status, await r.text()], [status, SECRET_BODY]);
+    } finally {
+      await srv.close();
+    }
+  }
+});
+
+test("auth-header-timeout: ヘッダーが届く前の時間切れは 401 / 403 と扱わない。/me は本人不明、/context は timeout で、キャッシュは無効にしない", async () => {
+  const srv = await rawServer(401, "no-header");
+  try {
+    {
+      const paths = mkPaths();
+      const cfg = cfgOf(paths);
+      const store = identityStore(paths, cfg);
+      await seed(store, cfg, T0);
+      const g0 = store.genNow();
+      const f = srv.route("GET /me", memoryStub({ keys: KEYS }).fetch, []);
+      const r = await resolveIdentity(store, cfg, ro(f, T0 + IDENTITY_TTL_MS, { deadline: Date.now() + 300 }));
+      assert.deepEqual(r, { kind: "unknown", reason: "slow" });
+      assert.deepEqual([store.read(T0 + IDENTITY_TTL_MS).state, store.genNow()], ["expired", g0], "/me: 無効にしない");
+    }
+    for (const mode of ["index", "summary"] as const) {
+      const paths = mkPaths();
+      const cfg = cfgOf(paths);
+      const store = identityStore(paths, cfg);
+      await seed(store, cfg, T0);
+      const g0 = store.genNow();
+      const log: string[] = [];
+      const f = srv.route("POST /context/demo", memoryStub({ keys: KEYS }).fetch, log);
+      const r = await flow(comm(paths, cfg, f, { now: T0 + 1, store, deadline: Date.now() + 900 }), mode);
+      assert.deepEqual(r.res, { kind: "timeout", reachable: mode === "index" }, mode);
+      assert.deepEqual(log, mode === "index" ? ["POST /context/demo", "GET /health"] : ["POST /context/demo"], mode);
+      assert.deepEqual([store.read(T0 + 1).state, store.genNow()], ["fresh", g0], `/context ${mode}: 無効にしない`);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test("health-auth-by-header: 本文が届かない 401 / 403 の /health は、完了した 401 / 403 と同じ invalid（期限切れの slow にしない）", async () => {
+  for (const status of [401, 403]) {
+    for (const shape of ["complete", "truncated", "no-body"] as BodyShape[]) {
+      const srv = await rawServer(status, shape);
+      try {
+        const f = srv.route("GET /health", memoryStub({}).fetch, []);
+        assert.deepEqual(await health(f, URL_, Date.now() + 2000, Date.now), { kind: "invalid" }, `${status} ${shape}`);
+      } finally {
+        await srv.close();
+      }
+    }
+  }
 });

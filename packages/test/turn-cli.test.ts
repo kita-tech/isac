@@ -27,6 +27,7 @@ import type { SessionState } from "../runtime/src/turn/model";
 import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import type { V1Response } from "../runtime/src/types";
 import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
+import { rawServer, type BodyShape } from "./fixtures/raw-server";
 import { checkResponse, operationCases, turnOperationCases } from "./schema-check";
 
 const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
@@ -93,7 +94,7 @@ type World = {
   ref: string;
   hook(name: ClaudeHookName, input: unknown): Promise<string>;
   /** 標準入力に req を渡して runTurnCli を呼ぶ。args を省けば --json --session <ref> --agent claude-code */
-  cli(req: unknown, o?: { args?: string[]; cwd?: string; stdin?: string }): Promise<CliRun>;
+  cli(req: unknown, o?: { args?: string[]; cwd?: string; stdin?: string; fetch?: typeof fetch }): Promise<CliRun>;
 };
 
 function world(): World {
@@ -137,7 +138,7 @@ function world(): World {
       const text = o.stdin ?? JSON.stringify(req);
       const r = await runTurnCli(o.args ?? ["--json", "--session", w.ref, "--agent", AGENT], {
         stdin: Readable.from([Buffer.from(text, "utf8")]), env: w.env, cwd: o.cwd ?? w.origin,
-        mask: async (s) => s, fetch: w.stub.fetch, now: () => w.t,
+        mask: async (s) => s, fetch: o.fetch ?? w.stub.fetch, now: () => w.t,
       });
       const http = w.stub.requests.slice(before).map((q) => `${q.method} ${q.path}`);
       assert.ok(r.stdout.endsWith("\n") && r.stdout.indexOf("\n") === r.stdout.length - 1, `標準出力は 1 行: ${JSON.stringify(r.stdout)}`);
@@ -584,6 +585,25 @@ test("route-unreadable-boundary: 経路のファイルを読めない（EACCES�
 });
 
 // ---- 401 / 403 ----
+/** fn の間の無効化（世代のファイルの置換）の回数を数える。 */
+async function countRevokes<T>(w: World, fn: () => Promise<T>): Promise<{ revokes: number; value: T }> {
+  const genFile = files(w).gen;
+  let revokes = 0;
+  const origRename = fs.renameSync;
+  (fs as { renameSync: unknown }).renameSync = (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === genFile) revokes++;
+    return origRename(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    const value = await fn();
+    return { revokes, value };
+  } finally {
+    (fs as { renameSync: unknown }).renameSync = origRename;
+    syncBuiltinESMExports();
+  }
+}
+
 test("turn-cli-auth-codes: /me・find・read の 401 は AUTH、403 は DENIED（終了 3）。どれもキャッシュは revoked", async () => {
   type Where = "me" | "find" | "read";
   for (const where of ["me", "find", "read"] as Where[]) {
@@ -594,22 +614,8 @@ test("turn-cli-auth-codes: /me・find・read の 401 は AUTH、403 は DENIED�
       const path = where === "me" ? "/me" : where === "find" ? FIND_PATH : "/memory/m1";
       w.on = (q) => (q.path === path ? json({ detail: "x" }, status) : q.path === FIND_PATH ? json({ scene: [M1], extra: [] }) : undefined);
       const before = readFileSync(sessionFile(w), "utf8");
-      // 無効化（世代のファイルの置換）の回数を数える。turnops の 1 回だけで、/me の側（Client）では無効化しない
-      const genFile = files(w).gen;
-      let revokes = 0;
-      const origRename = fs.renameSync;
-      (fs as { renameSync: unknown }).renameSync = (from: fs.PathLike, to: fs.PathLike) => {
-        if (String(to) === genFile) revokes++;
-        return origRename(from, to);
-      };
-      syncBuiltinESMExports();
-      let r: CliRun;
-      try {
-        r = await w.cli(where === "read" ? READ() : FIND());
-      } finally {
-        (fs as { renameSync: unknown }).renameSync = origRename;
-        syncBuiltinESMExports();
-      }
+      // 無効化は turnops の 1 回だけで、/me の側（Client）では無効化しない
+      const { revokes, value: r } = await countRevokes(w, () => w.cli(where === "read" ? READ() : FIND()));
       assert.equal(revokes, 1, `${where} ${status}: 無効化はちょうど 1 回`);
       const e = errOf(r);
       assert.deepEqual(e, status === 401
@@ -618,6 +624,41 @@ test("turn-cli-auth-codes: /me・find・read の 401 は AUTH、403 は DENIED�
       assert.equal(r.exitCode, 3);
       assert.equal(storeOf(w).read(w.t).state, "revoked", `${where} ${status}: 無効にする`);
       assert.equal(readFileSync(sessionFile(w), "utf8"), before);
+    }
+  }
+});
+
+test("turn-cli-auth-by-header: 本物の送り口で、/me・find・read の 401 は AUTH、403 は DENIED。本文が完了・途中で切れる・届かないで同じ結果、無効化はちょうど 1 回、印は変わらない", async () => {
+  for (const op of ["find", "read"] as const) {
+    const body = op === "find" ? `POST ${FIND_PATH}` : "GET /memory/m1";
+    for (const match of ["GET /me", body]) {
+      for (const status of [401, 403]) {
+        for (const shape of ["complete", "truncated", "no-body"] as BodyShape[]) {
+          const label = `${op} ${match} ${status} ${shape}`;
+          const w = world();
+          await reach(w, "open");
+          if (match === "GET /me") w.t += 300_000;   // 期限切れ → /me
+          const before = readFileSync(sessionFile(w), "utf8");
+          const srv = await rawServer(status, shape);
+          try {
+            const log: string[] = [];
+            const t0 = Date.now();
+            const { revokes, value: r } = await countRevokes(w, () =>
+              w.cli(op === "read" ? READ() : FIND(), { fetch: srv.route(match, w.stub.fetch, log) }));
+            const spent = Date.now() - t0;
+            assert.deepEqual(errOf(r), status === 401
+              ? { code: "AUTH", message: "authentication failed (401)", retryable: false }
+              : { code: "DENIED", message: "access denied (403)", retryable: false }, label);
+            assert.deepEqual([r.exitCode, revokes], [3, 1], `${label}: 終了値・無効化の回数`);
+            assert.deepEqual(log, [match], `${label}: 後の通信なし`);
+            assert.ok(spent < 1000, `${label}: 本文を待たない（${spent} ms）`);
+            assert.equal(storeOf(w).read(w.t).state, "revoked", label);
+            assert.equal(readFileSync(sessionFile(w), "utf8"), before, `${label}: 免除も残さない`);
+          } finally {
+            await srv.close();
+          }
+        }
+      }
     }
   }
 });

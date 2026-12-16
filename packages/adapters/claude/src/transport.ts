@@ -1,6 +1,7 @@
 // Memory Service への HTTP の送り口（Phase 3C 決めること 14）。node:http・node:https で、接続の確立（connectTimeoutMs）と
 // 応答の待ち（init.signal）を別に区切り、どちらで失敗したか（phase）を呼び出し元に返す。keep-alive は使わない（agent:false）。
-// リダイレクトは失敗にする。タイマー・ソケット・中断の待ち受けは、成功・失敗・期限切れのどれでも片付ける。
+// リダイレクトは失敗にする。401・403 はヘッダーで決め、本文を待たずに本文なしの応答を返す。
+// タイマー・ソケット・中断の待ち受けは、成功・失敗・期限切れのどれでも片付ける。
 import { request as httpRequest, type ClientRequest, type IncomingMessage, type RequestOptions } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { Socket } from "node:net";
@@ -39,6 +40,17 @@ function headerRecord(h: RequestInit["headers"]): Record<string, string> {
 }
 
 const NULL_BODY = new Set([101, 103, 204, 205, 304]);
+/** 状態コードだけで扱いが決まり（キャッシュの無効化と AUTH / DENIED）、本文を使わない応答。途中の切断で状態を失わないよう本文を待たない。 */
+const HEADER_ONLY = new Set([401, 403]);
+
+function responseHeaders(r: IncomingMessage): Headers {
+  const h = new Headers();
+  for (const [k, v] of Object.entries(r.headers)) {
+    if (typeof v === "string") h.set(k, v);
+    else if (Array.isArray(v)) for (const x of v) h.append(k, x);
+  }
+  return h;
+}
 
 /**
  * fetch と同じ形の送り口を作る。失敗は TransportError で投げる（本文・鍵・URL はメッセージに入れない）。
@@ -119,22 +131,27 @@ export function createTransport(o: { connectTimeoutMs: number; connect?: (opts: 
         fail(transportError("response", "redirect"));
         return;
       }
+      // 決まった後の切断の誤りも受ける（fail は 2 回目以降は何もしない）
+      r.on("error", (e) => fail(transportError("response", "error", e)));
+      if (HEADER_ONLY.has(status)) {
+        if (done) return;
+        done = true;
+        cleanup();
+        r.destroy();
+        req?.destroy();
+        resolve(new Response(null, { status, headers: responseHeaders(r) }));
+        return;
+      }
       const chunks: Buffer[] = [];
       r.on("data", (c: Buffer) => chunks.push(c));
-      r.on("error", (e) => fail(transportError("response", "error", e)));
       r.on("end", () => {
         if (done) return;
         done = true;
         cleanup();
-        const h = new Headers();
-        for (const [k, v] of Object.entries(r.headers)) {
-          if (typeof v === "string") h.set(k, v);
-          else if (Array.isArray(v)) for (const x of v) h.append(k, x);
-        }
         // 読み終えたソケットは keep-alive せずに閉じる
         try { r.socket?.destroy(); } catch { /* 閉じている */ }
         try {
-          resolve(new Response(NULL_BODY.has(status) ? null : Buffer.concat(chunks), { status, headers: h }));
+          resolve(new Response(NULL_BODY.has(status) ? null : Buffer.concat(chunks), { status, headers: responseHeaders(r) }));
         } catch (e) {
           reject(transportError("response", "error", e));
         }
