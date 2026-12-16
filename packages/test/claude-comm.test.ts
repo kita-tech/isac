@@ -1262,10 +1262,13 @@ test("transport-error-by-header: 400 以上（401 / 403 を含む）は本文が
     shapes.map((shape): [string, () => Promise<void>] => [`${status} ${shape}`, one(status, shape)])));
   // 受け手の中で投げた誤りは拾われない例外になるので、行ごとの部分試験にする
   for (const status of [600, 999]) for (const shape of shapes) await t0.test(`${status} ${shape}`, one(status, shape));
-  await sleep(20);
-  const after = activeCounts();
-  assert.ok(after.sockets <= before.sockets, `ソケットが残らない（${JSON.stringify({ before, after })}）`);
-  assert.ok(after.timers <= before.timers, `タイマーが残らない（${JSON.stringify({ before, after })}）`);
+  // Node 24.0 の t.test は Promise を返さず await で待てないので、数えるのも最後の部分試験にする（部分試験は書いた順に走る）
+  await t0.test("後始末", async () => {
+    await sleep(20);
+    const after = activeCounts();
+    assert.ok(after.sockets <= before.sockets, `ソケットが残らない（${JSON.stringify({ before, after })}）`);
+    assert.ok(after.timers <= before.timers, `タイマーが残らない（${JSON.stringify({ before, after })}）`);
+  });
 });
 
 test("transport-header-copy-throws: ヘッダーを写せなくても、状態コードは失わず応答を返す", async (t0) => {
