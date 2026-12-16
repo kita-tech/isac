@@ -2052,13 +2052,13 @@ test("still-valid-before-write: issue・recordSummary は状態の鍵の中で c
       const heldAt: number[] = [];
       const stillValid = () => {
         heldAt.push(env.held.n);
-        // 区切りの後半（1 回目）の後に変わった場合
-        if (heldAt.length === 1) return true;
+        // 区切りの後半（起点を確かめる前と、記録を読んだ後の 2 回）の後に変わった場合
+        if (heldAt.length <= 2) return true;
         if (bad === "throw") throw new Error("読めない");
         return false;
       };
       assert.deepEqual(await env.send(human(), { ctx: { stillValid } }), { enqueue: [] }, label);
-      assert.deepEqual(heldAt, [2, mode === "index" ? 3 : 2], `${label}: 区切りの後半と、書く前に、状態の鍵をすべて持って照らす`);
+      assert.deepEqual(heldAt, [2, 2, mode === "index" ? 3 : 2], `${label}: 区切りの後半と、書く前に、状態の鍵をすべて持って照らす`);
       const s = env.state()!;
       assert.deepEqual([s.injected, s.binding, Object.keys(s.turns), s.latest], [[], prev.binding, Object.keys(prev.turns), null], label);
       assert.deepEqual([routeOf(env).stopTurn, routeOf(env).stopGen], [null, undefined], label);

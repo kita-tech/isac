@@ -1937,3 +1937,107 @@ for (const [event, e] of Object.entries(O2_EVENTS)) {
     });
   }
 }
+
+// ---- fix210-6 ラウンド 1（M1）: ファイルの読み書きの間に設定・本人が変わったら、その後のセッションの書き込みをしない ----
+
+type FileOp = "read" | "written";
+/** fs を同期で読み書きする間に act を 1 回流す。read は path を開いた（無い場合も）・読んだ直後、written は path に置き換えた直後。 */
+async function duringFile<T>(hit: (op: FileOp, path: string) => boolean, act: () => void, fn: () => Promise<T>): Promise<{ value: T; acted: boolean }> {
+  const { openSync: open, readFileSync: read, renameSync: rename } = fs;
+  let acted = false;
+  const wrap = (real: unknown, op: FileOp, arg: number) => (...a: unknown[]) => {
+    try { return (real as (...x: unknown[]) => unknown)(...a); } finally {
+      if (!acted && typeof a[arg] === "string" && hit(op, a[arg] as string)) { acted = true; act(); }
+    }
+  };
+  Object.assign(fs, { openSync: wrap(open, "read", 0), readFileSync: wrap(read, "read", 0), renameSync: wrap(rename, "written", 1) });
+  syncBuiltinESMExports();
+  try {
+    return { value: await fn(), acted };
+  } finally {
+    Object.assign(fs, { openSync: open, readFileSync: read, renameSync: rename });
+    syncBuiltinESMExports();
+  }
+}
+const IO_EVENTS = { ...O2_EVENTS, stop: { name: "Stop", input: stopIn(), mode: "index" } } as typeof O2_EVENTS;
+const IO_CHANGES: Record<string, (w: World) => void> = {
+  settings: (w) => SCAN_CHANGES.settings(w, w.env, { ms: 0 }, "demo"),
+  revoked: (w) => SCAN_CHANGES.revoked(w, w.env, { ms: 0 }, "demo"),
+  team: (w) => SCAN_CHANGES.team(w, w.env, { ms: 0 }, "demo"),
+  none: () => {},   // 対照
+};
+type IoScene = { at: FileOp; file: (w: World) => string; prior: "confirmed" | "lost"; record: boolean; events: string[]; unwritable?: true };
+const HALVES = Object.keys(O2_EVENTS);
+const IO_SCENES: Record<string, IoScene> = {
+  "record-read": { at: "read", file: recordFile, prior: "confirmed", record: true, events: Object.keys(IO_EVENTS) },
+  "record-absent": { at: "read", file: recordFile, prior: "confirmed", record: false, events: Object.keys(IO_EVENTS) },
+  "record-migration": { at: "written", file: recordFile, prior: "confirmed", record: false, events: HALVES },
+  "stop-route-read": { at: "read", file: routeFile, prior: "confirmed", record: true, events: ["stop"] },
+  // 仮の経路を確かめる後半の書き込み（記録 → 経路の確定）の間
+  "confirm-record": { at: "written", file: recordFile, prior: "lost", record: false, events: HALVES },
+  "confirm-route": { at: "written", file: routeFile, prior: "lost", record: false, events: HALVES },
+  "unwritable-record": { at: "written", file: recordFile, prior: "lost", record: false, events: HALVES, unwritable: true },
+};
+for (const [scene, c] of Object.entries(IO_SCENES)) {
+  for (const event of c.events) {
+    for (const [change, act] of Object.entries(IO_CHANGES)) {
+      const what = change === "none" ? "変わらなければ今までどおり（対照）" : "変わっていれば、セッションも経路もその時のままで、何も送らない・出さない・起動しない";
+      test(`io-${scene}-${event}-${change}: 後半・Stop のファイルの読み書きの間に${what}`, async () => {
+        const e = IO_EVENTS[event];
+        const w = c.prior === "confirmed" ? world() : (await lostRoute("missing")).w;
+        if (c.prior === "confirmed") {
+          await aShowsAndReports(w, T_OLD);
+          if (!c.record) rmSync(recordFile(w));
+        }
+        let at: unknown[] = [];
+        let acted = false;
+        const look = () => [rawSession(w), existsSync(routeFile(w)) ? rawRoute(w) : null];
+        const handle: HandleOver = async (...a) => {
+          const r = await duringFile((op, path) => op === c.at && path === c.file(w), () => { act(w); at = look(); }, () => handleDetailed(...a));
+          acted = r.acted;
+          return r.value;
+        };
+        const run = () => observed(w, e.name, e.input, { handle, env: { ...w.env, ISAC_CONTEXT_MODE: e.mode } });
+        const r = c.unwritable ? (await withWriteFaults(["efbig"], run)).value! : await run();
+        assert.equal(acted, true, "試験の前提");
+        if (change === "none") {
+          assert.deepEqual([r.spawned, sessionOf(w)!.turns[T_OLD].status], [["usage"], "reported"]);
+          return;
+        }
+        assert.deepEqual([quiet(r), r.mismatch], [NOTHING, 0]);
+        assert.deepEqual(look(), at);
+        assert.equal(sessionOf(w)!.turns[T_OLD].status, "open");
+        if (scene === "record-absent") assert.equal(rawRecord(w), null, "変わった後は記録も足さない");
+        if (scene === "confirm-record") assert.equal(routeOf(w)!.provisional, true, "仮のまま");
+      });
+    }
+  }
+}
+
+const AFTER_POST: Record<string, { mode: "index" | "summary"; at: FileOp; hit: (w: World, path: string) => boolean }> = {
+  "issue-principal-read": { mode: "index", at: "read", hit: (w, p) => p.startsWith(w.paths.principals) && p.endsWith(".json") },
+  "issue-principal-written": { mode: "index", at: "written", hit: (w, p) => p.startsWith(w.paths.principals) },
+  "summary-session-read": { mode: "summary", at: "read", hit: (w, p) => p === join(w.paths.sessions, `${REF_A}.json`) },
+};
+for (const [scene, c] of Object.entries(AFTER_POST)) {
+  for (const [change, act] of Object.entries(IO_CHANGES)) {
+    test(`io-${scene}-${change}: /context の後の${c.mode === "index" ? "発行" : "記録"}でも、セッションを書く前の読み書きの間に変わっていれば、セッションも経路も書かず案内しない`, async () => {
+      const w = world(c.mode);
+      w.ids = [T_OLD];
+      assert.notEqual(await w.hook("UserPromptSubmit", ups("前の発言")), "", "試験の前提");
+      writeFileSync(join(w.paths.sessions, `${REF_A}.json`), JSON.stringify({ ...sessionOf(w)!, injected: [] }));   // 足すものを残す
+      w.ids = [T_NEW];
+      const n = w.stub.requests.length;
+      let at: unknown[] = [];
+      const { value: r, acted } = await duringFile(
+        (op, path) => op === c.at && contextLog(w, n).length > 0 && c.hit(w, path),
+        () => { act(w); at = [rawSession(w), rawRoute(w)]; },
+        () => observed(w, "UserPromptSubmit", ups("発言")),
+      );
+      assert.equal(acted, true, "試験の前提");
+      if (change === "none") { assert.notEqual(r.out, ""); return; }
+      assert.equal(r.out, "");
+      assert.deepEqual([rawSession(w), rawRoute(w)], at);
+    });
+  }
+}

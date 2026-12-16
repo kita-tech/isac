@@ -377,6 +377,8 @@ export const LEFTOVER_SCAN_MAX_MS = 500;
  * 上限（LEFTOVER_SCAN_MAX_MS・全体の期限）までに探し終えなければ確かめられないとして false（仮のまま。次のイベントがやり直す）。
  * 仮の経路を消す・記録を書く・仮を外すのどれの前にも、設定・本人・所属が開始時のままか、上限に達していないかを確かめ直す（探索は同期で、
  * 最後のファイルの後や一覧が空のときは探索の側では見ないため。再レビュー R2）。変わっていれば経路もそのままで false。
+ * true を返すのは、記録の読み取り・書き込みと経路の確定をすべて終えた後に、設定・本人・所属が開始時のままだと確かめたときだけ（呼び出し元は、
+ * この後にほかの読み書きをはさまずにセッションを書く）。経路を確定した後に変わったと分かったときは、確かめ終えた起点の確定はそのまま残す。
  * 壊れたセッションは起点が分からないので、仮のときは false。前半が経路に書けなかった・後の発言が割り込んだときは経路に触れない。
  */
 function settleOrigin(
@@ -406,18 +408,21 @@ function settleOrigin(
   if (r.kind === "quarantined" && m.provisional) return false;
   // 前半が起点を新しく決めたが経路に書けなかった（発言の値なし）ときも、起点は確かめられていない
   if (!mine?.provisional && !(m.provisional && m.utterance === null)) {
-    if (rec.kind === "absent" && route?.kind === "ok" && !route.value.provisional && route.value.originHash !== undefined) record();
-    return true;
+    if (rec.kind === "absent" && route?.kind === "ok" && !route.value.provisional && route.value.originHash !== undefined) {
+      if (!stillValid(ctx)) return false;
+      record();
+    }
+    return stillValid(ctx);
   }
   if (rec.kind === "unusable") return false;
   const left = findOtherOriginSession(ctx.paths, { httpSessionId: ctx.session.httpSessionId, agent, originHash: ctx.originHash }, inTime);
   if (left === "found") return mismatch();
   if (left === "stopped" || !unchanged()) return false;
   // 記録が先。後の経路の書き込みに失敗しても仮のままで、次のイベントが続きをする
-  if (!record()) return false;
+  if (!record() || !stillValid(ctx)) return false;
   if (!mine) return true;
   const { provisional: _confirmed, ...confirmed } = mine;
-  return tryWrite(() => writeRoute(ctx.paths, ctx.routeIndex, confirmed));
+  return tryWrite(() => writeRoute(ctx.paths, ctx.routeIndex, confirmed)) && stillValid(ctx);
 }
 
 // ---- session_started ----
@@ -598,9 +603,6 @@ async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget,
       note(ctx, "user_message", "issue", "ORIGIN_MISMATCH");
       return { kind: "unavailable" };
     }
-    // 本人を使い始めた後に無効化された（決めること 4）・通信や鍵の待ちの間に設定・本人・所属が変わったなら、
-    // 書かない（予約・印・stopTurn・injected・照合値の付け替えを残さない）
-    if (!genValid(ctx) || !stillValid(ctx)) return { kind: "stale" };
     let current: SessionState | null = null;
     if (sr.kind === "ok") {
       if (sr.value.sessionRef !== ctx.session.ref || sr.value.httpSessionId !== ctx.session.httpSessionId) return { kind: "unavailable" };
@@ -615,6 +617,9 @@ async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget,
     // 予約の索引が壊れていたら（前に隔離したものが残っていても）、空の索引から発行し直さない（作り直しは 3F）
     if (pr.kind === "quarantined") return { kind: "unavailable" };
     if (pr.kind === "absent" && hasQuarantined(ctx.paths, "principal", ctx.session.principalKey)) return { kind: "unavailable" };
+    // 本人を使い始めた後に無効化された（決めること 4）・通信や鍵の待ち・読み取りの間に設定・本人・所属が変わったなら、
+    // 書かない（予約・印・stopTurn・injected・照合値の付け替えを残さない）
+    if (!genValid(ctx) || !stillValid(ctx)) return { kind: "stale" };
     const before = sr.kind === "ok" ? sr.value : null;
     // 前の startup/clear のリセットが残っていれば、発行より先に当てる（新しい印は進めた後の世代で始まる）
     let s = current ? beginHumanUtterance(withPendingReset(ctx, route, current, now), now) : freshSession(ctx, route, b, now);
@@ -630,6 +635,8 @@ async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget,
     if (!tryWrite(() => writePrincipal(ctx.paths, ctx.session.principalKey, reserveTurn(principal, turn, ctx.session.ref, now), faultsFor(ctx, "principal")))) {
       return { kind: "write-failed", enqueue: [] };
     }
+    // 予約を書く間に変わっていればセッションを書かない（予約だけが残る。セッションの書き込みに失敗したときと同じ）
+    if (!stillValid(ctx)) return { kind: "stale" };
     s = addInjected(issueTurn(s, turn, utterance, ctx.skipUsage, now, { combo: ctx.combo, team: b.teamId }), todos.map((t) => t.id));
     if (!tryWrite(() => writeSession(ctx.paths, ctx.session.ref, s, faultsFor(ctx, "session")))) return { kind: "write-failed", enqueue: [] };
     const enqueue = finalized(ctx.session.ref, before, s);
@@ -671,6 +678,7 @@ async function recordSummary(
     const failed: SummaryRecord = ids.length === 0 ? "recorded" : "unsaved";
     try {
       const sr = readSession(ctx.paths, ctx.session.ref);
+      if (!stillValid(ctx)) return res("unverified");
       if (sr.kind === "quarantined") return res(failed);
       let current: SessionState | null = null;
       if (sr.kind === "ok") {
@@ -800,11 +808,13 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
   return guarded(() => withLocks(set, budget, lockOpts(ctx, "turn_ended", "stop"), (): Outcome => {
     const sr = readSession(ctx.paths, ctx.session.ref);
     if (sr.kind !== "ok" || !sessionFits(ctx, sr.value, b)) return none();
-    // 鍵の待ちの間に設定・本人・所属が変わっていれば、止めも確定もせず、残っているリセットや起点の書き足しも含めて何も書かない
-    if (!stillValid(ctx)) return none();
     const route = readRoute(ctx.paths, ctx.routeIndex);
     const s0 = sr.value;
     const rec = readOriginRecord(ctx.paths, ctx.routeIndex);
+    const gen = genNow(ctx);
+    // 鍵の待ち・読み取りの間に設定・本人・所属が変わっていれば、止めも確定もせず、残っているリセットや起点の書き足しも含めて何も書かない。
+    // 読み取り（セッション・経路・記録・世代）をすべて終えてから照らし、この後はセッションを書くまで何も読まない
+    if (!stillValid(ctx)) return none();
     // 起点（決めること 1）: 保存した起点・会話の起点の記録・経路に固定した起点が今と違えば何もしない
     if (s0.binding.originHash !== ctx.originHash || (rec.kind === "ok" && rec.value.originHash !== ctx.originHash)) {
       note(ctx, "turn_ended", "stop", "ORIGIN_MISMATCH");
@@ -833,7 +843,7 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
       && route.value.sessionRef === ctx.session.ref;
     const routeStopTurn = route.kind === "ok" ? route.value.stopTurn : null;
     // 発行時の世代が今の世代と違えば（出力の前に無効化された・読めない）見せていない印なので、止めも確定もしない（決めること 4）
-    const genOk = route.kind === "ok" && route.value.stopGen !== undefined && route.value.stopGen === genNow(ctx);
+    const genOk = route.kind === "ok" && route.value.stopGen !== undefined && route.value.stopGen === gen;
     // 印の組が今の組と同じときだけターン付きの案内を出した印として止める（決めること 8）
     const turnCommands = ctx.capabilities.turnCommands && comboMatches(t, ctx.combo);
     const r = genOk
