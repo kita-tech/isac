@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript（strict）、esbuild 0.28.2、Node 24 以上の `node:test`・`node:sqlite`・`node:child_process`。依存は増やさない。
 
-**計画の状態:** Astra のレビュー（PR #211、`50dca86`、2026-12-16。「計画の修正を依頼」）の 12 判断と A〜E、Codex の指摘 3 件（`4d54946`）を反映した版。**Astra の再レビュー待ち。** 再レビューで確認されるまで、実装と、この PR のマージを保留する。実装は別の PR で行う。指摘ごとの対応先は「[Astra レビューの指摘と対応先](#astra-レビュー50dca86の指摘と対応先)」と「[Codex の指摘](#codex-の指摘4d54946)」の表。
+**計画の状態:** Astra のレビュー（PR #211、`50dca86`、2026-12-16。「計画の修正を依頼」）の 12 判断と A〜E、Codex の指摘 3 件（`4d54946`）を反映した版。Astra の再レビュー（`fc31649`）はマージを推奨し、PR #211 はマージ済み。再レビューの任意の改善 4 件は、この後の文書の修正で反映した。実装は別の PR で行う。指摘ごとの対応先は「[Astra レビューの指摘と対応先](#astra-レビュー50dca86の指摘と対応先)」と「[Codex の指摘](#codex-の指摘4d54946)」の表。
 
 **Spec:** `docs/superpowers/specs/2026-12-14-agent-runtime/`
 - [verification-p03.md「3D」と 3B・3C からの引き継ぎ](../specs/2026-12-14-agent-runtime/verification-p03.md#3d編集非同期処理再送)
@@ -27,7 +27,9 @@
   - コードで確認: 無効にした本体は次の人の発言で消される（`sweepStaleBody`）。その後 `/me` に失敗すると、状態は `revoked` ではなく `absent` になる。
   - 公式文書で確認（[code.claude.com/docs/en/hooks](https://code.claude.com/docs/en/hooks#posttooluse)）: 同じイベントに合う Hook は並列に動く。失敗は別の `PostToolUseFailure`。Write の成功例の `tool_response` は `filePath` と `type` のあるオブジェクトで、`success` は無い（Astra の確認）。managed の一部では失敗時も PostToolUse が発火し、その応答は文字列（同）。対象の版の実機での Edit / Write の形は ⚠️未検証（3F）。
 - **Astra の追試で確かめられた事実**（3C の部品で計画の条件を再現したもの。3D の実装の結果ではない）:
-  - 同じ URL と鍵のプロジェクト A・B で A だけを無効にすると、A は `revoked`、B は `fresh`。A の古い本体を掃除すると A は `absent`、B は `fresh` のまま。ここで A の `resolveIdentity(force:true)` に進むと `/me` が 1 回呼ばれ、A が `fresh` に戻る。
+  - 同じ URL と鍵のプロジェクト A・B で A だけを無効にすると、A は `revoked`、B は `fresh`。この後の観測は次の 2 つ（順に行う）。
+    - **無効化の後の強制照合:** A の `resolveIdentity(force:true)` に進むと `/me` が 1 回呼ばれ、A が `fresh` に戻る。
+    - **再び無効化して掃除:** 戻った A をもう一度無効にして古い本体を掃除すると、A は `absent`、B は `fresh` のまま。
   - 印を発行して表示を確かめずに Stop → none → Stop と進めると、最初の Stop が find を促し、none を受理して `forced` / `queued` になる。
   - 閉じたパイプに `stdout.write` のコールバックだけで書くと、未処理の `error` イベントで終了 1。書く前に `error` のリスナーも置けば終了 0（Node 24.0.0・24.24.0・26.14.0）。
   - `peekSession` は、ファイル名と中の `sessionRef` が違っても、`updatedAt` が `"bad"` でも `ok` を返す。後者は期限切れにならず、本文も組み立てられる。`sweep().expired` は送信済み・送信禁止も含む全削除件数。
@@ -50,7 +52,7 @@
 
 **別件（この計画では扱わない）:** Memory Service 自体を Node 24.0.0 で動かすと、同じ 1 件の利用報告が HTTP 500・DB の保存 0 になる（`memory-service/src/db/sqlite.ts` の位置引数の渡し方。Astra の追試）。サービスの対応範囲の問題として別に扱う。3D では、**ホスト側**（Hook・送信役）の Node 24.0.0 の試験を維持し、サービス側は試験専用のコンテナを 24.24.0 に固定し、実測して記録する（Task 9）。500 を 422 と同じに切り分けない（Task 4）。
 
-## 決めること（Astra の判断を反映した方針。再レビュー待ち）
+## 決めること（Astra の判断を反映した方針）
 
 1. **案内を出せたことの記録**（3B の「発行を終えていない印」、3C の「表示を確認できない印」。判断: 修正）
    - `TurnRecord` に任意の項目 `shown?: true` を足す。**`shown` を付ける入口は、index の案内の標準出力が正常に完了した後の `afterWrite()` だけ**とする（ターン付き CLI の `afterWrite` と同じ形）。`shown` の無い印は送らない。発行の保存の途中で落ちた印、出力の直前に止めた印、書き込みに失敗した印のどれも `shown` が付かないので、2 つの引き継ぎを 1 つの項目で満たす。
@@ -72,7 +74,7 @@
    - **(f) 回数:** 1 回の起動に本人の確認は最大 1 回。匿名の `/health` も同じ。
    - **(g) 各 POST の直前**（422 の個別送信も含む）に、設定、起動元と対象の無効化の世代、本人と所属、8 日の期限、残り時間を手元で照らす（HTTP 0 回）。対象を集めたときの判定だけで済ませない。無効化の後に同じ本人・所属で作り直されていても、世代が違えば古い確認を使わない。対象のキャッシュの本人・所属が `/me` と違う値に書き換わっていても保留する。起動元がずれたら打ち切り、対象だけがずれたらその印を要求から外す。**照らすのは、(i) の保留印をすべて取り終えた後**（取得は非同期で、後の分を待つ間に先の分が変わりうるため）。照合から HTTP の開始までに待ちを挟まない。`/me` の直前も同じ。
    - **(h) 401・403 の後**は、その回の残りを打ち切る。`/me` なら起動元を、POST なら起動元とその要求に含めたプロジェクトを無効にし、次の自動送信で使わせない。起動元に送る印が無くても、起動元は無効にする。起動元でも要求の対象でもないプロジェクトは変えない。1 つの無効化が `failed` でも、残りの無効化を続ける。
-   - **(i) 送信中の保留印（再レビュー用の案）**（無効化に失敗した分も次の自動送信で使わせないため）: `/me` の前は起動元に、各 POST の前は起動元とその要求に含めるプロジェクトに、保留印を書く。**1 つでも取れなければ、取った自分の印を消し、その通信をしないで打ち切る**（残りは次の回）。
+   - **(i) 送信中の保留印**（無効化に失敗した分も次の自動送信で使わせないため）: `/me` の前は起動元に、各 POST の前は起動元とその要求に含めるプロジェクトに、保留印を書く。**1 つでも取れなければ、取った自分の印を消し、その通信をしないで打ち切る**（残りは次の回）。
      - 置き場は `state/runtime/v1/drain-hold/<本体と同じ sha>.<印ごとの乱数>.json`。中身は、通信中の `{"v":1,"kind":"sending","until":<時刻>}` か、401・403 を受けた後の `{"v":1,"kind":"failed"}`。`until` は、その送信役の全体の期限（60 秒）を状態の時計に直した値に 5 秒を足したもの。印は書き換えず、`failed` は別の名前で新しく作る。
      - **止める条件は、印があることだけ。** 本体の版・世代・`until` が過ぎたかは見ない。通信中に Hook が `/me` で本体を書き直しても、印は効いたまま残る。印があるプロジェクト（読めない・壊れた印を含む）は、起動元にも対象にも使わない。
      - 応答が 401・403（`resolveIdentity` の `revoke-failed` を含む）なら、`failed` の印を書いてから自分の `sending` を消し、その後に無効化を試す。`failed` を書けなければ `sending` を残す。ほかの結果（成功・422・5xx・時間切れ・接続の失敗）なら自分の印だけを消す。
@@ -110,7 +112,7 @@
     - **途中の変化:** マスクや git の email の取得の間に、接続先・鍵・起点・プロジェクト・自動要約の有効化・無効化の世代のどれかが変われば 0 回。
     - **タグ:** legacy が `tags:[]` を送る種類にも、必ず 1 つ以上を付ける（CLAUDE.md の「保存には `category` と `tags` を必ず付ける」を優先する。**legacy との意図した差**）。`c`・`h` は `c`、`cpp`・`hpp`・`cc`・`cxx` は `cpp`、拡張子なし・知らない拡張子は `file-edit`。
     - `metadata.user` と `metadata.team_id` に手元の本人・所属を使うのは、キャッシュが有効な `fresh` のときだけ。`user` は個人の鍵なら `user_id`、ほかは起点の git の email、無ければ `USER`、それも無ければ `unknown`。`team_id` は所属、使えなければ空文字（legacy は設定ファイルの `team_id`）。metadata は認可の根拠にしない（権限はサーバーが鍵で判定する）。
-    - **再レビューで確認したい点:** 無効にした本体が掃除されてキャッシュが `absent` に見える間は、初回と同じ扱いで編集 1 回につき最大 1 回 `/store` を送るので、同じ鍵で 401 を受け続けうる（再送・送信役の通信・キャッシュの復帰は起きない）。
+    - **残る挙動:** 無効にした本体が掃除されてキャッシュが `absent` に見える間は、初回と同じ扱いで編集 1 回につき最大 1 回 `/store` を送るので、同じ鍵で 401 を受け続けうる（再送・送信役の通信・キャッシュの復帰は起きない）。
     - `metadata` が 2,048 バイトを超えるなら送らない（サーバーが 422 で断る値のため。診断に理由を残す）。
 11. **バックアップの起動**（判断: 承認）
     - SessionStart の 4 種で、`memory_backup_enabled` が `false` でなく、`ISAC_SKIP_BACKUP` が `1` でなく、`$ISAC_GLOBAL_DIR/hooks/memory-backup.py` があるとき、`python3 <それ> --if-older-than-hours 24 --quiet` を 1 回起こす。**24 時間未満でも Python は 1 回起動し、その中で Docker の呼び出しが 0 回になる。** ちょうど 24 時間は `inspect` に進む。Python の起動の数と Docker の呼び出しの数を分けて確かめる。
@@ -123,7 +125,7 @@
 
 ## Global Constraints
 
-- **変えないもの**: `.claude/hooks/`、`bin/`、`memory-service/`、`tests/replay/golden/`、`tests/replay/scenarios/`。単発の CLI の出力の形と、公開の save の入力（source・任意の metadata を足さない）。`tests/replay/expectations.json` は、理由の誤り（R094・R097）の文だけを直す（Task 8）。
+- **変えないもの**: `.claude/hooks/`、`bin/`、`memory-service/`、`tests/replay/golden/`、`tests/replay/scenarios/`。単発の CLI の出力の形と、公開の save の入力（source・任意の metadata を足さない）。`tests/replay/expectations.json` は、理由の誤り（R091・R094・R097）の文だけを直す（Task 8）。
 - **利用者に配らない**: `packages/scripts/build.mjs` の生成物を増やさない。利用者の Hook の登録を変えない（既定は legacy）。送信役の入口は試験用に束ねる。
 - **試験の隔離**: 一時ディレクトリを `HOME`・`ISAC_GLOBAL_DIR`・`ISAC_BACKUP_DIR` にする。本人の `~/.isac`・`~/.claude`・`~/.codex`・`~/.local/bin` に触れない。接続先は偽の fetch・ループバックのスタブ・試験用の Memory Service だけ。本物の `docker`・`claude` を起こさない（`PATH` の先頭に記録するだけの偽物を置く）。
 - **要約のワーカーの隔離**: `on-auto-summary.sh` は、隣にある本物の `auto-summary-worker.py` を優先するので、一時 HOME だけでは隔離できない。**シェルだけを隔離先へコピーし**、その隣と `$ISAC_GLOBAL_DIR/hooks/` の両方に、引数を記録するだけの偽のワーカーを置いて使う。リポジトリの中のシェルを直接起動しない。
@@ -203,7 +205,7 @@
 | D-6 タグが空になる種類に `c` / `cpp` / `file-edit`。全項目一致から意図した差を外し、R210・R213 は維持 | 決めること 10 | 5・8・9 | `edit-legacy-parity`・`edit-tags-nonempty`・`replay-v1-edit`・`test_edit_store`・`test_edit_store_tags_without_warning` |
 | D-7 文字列・明示的な失敗・`PostToolUseFailure` を除外し、欠落は許す。Write の公式例を追加。実機は 3F | 決めること 9 | 6 | `edit-response-shapes`・`edit-not-applied` |
 | E-1 startup / clear で確定と SessionStart の両方に当たっても usage は 1 回。確定の永続化後。起動失敗、R184 | 決めること 8 | 7・8 | `start-one-usage`・`start-spawns`・`spawn-missing-binary`・`replay-v1-accepted-diffs`（既存を維持） |
-| E-2 R094 の理由の誤りを、`expectations.json` と `replay-p03a.md` でそろえる。台本と golden は維持 | Task 8 Step 2 | 8 | `replay-v1-backup-reasons` |
+| E-2 R094 の理由の誤り（同じ扱いの R091・R097 を含む）を、`expectations.json` と `replay-p03a.md` でそろえる。台本と golden は維持 | Task 8 Step 2 | 8 | `replay-v1-backup-reasons` |
 | E-3 24 時間未満でも Python は 1 回、Docker 0 回。ちょうど 24 時間は inspect。停止時もログ | 決めること 11 | 7 | `backup-age`・`backup-stopped` |
 | E-4 並行する別の SessionStart での写し 1 個は保証しない。イベントごとの起動数を保証する | 決めること 11 | 7 | `start-backup-conditions` |
 | E-5 要約のシェルだけを隔離先へコピーし、隣と global のワーカーを記録専用にする | Global Constraints | 6・8 | `edit-auto-summary`・`reg-isolated` |
@@ -436,7 +438,7 @@
     - `drain-mark-locked`: 受理の後に別プロセスが鍵を持つ → `queued` のまま。次の回で `sent`、受理は 1 件
     - `drain-mark-recheck`: 応答を待つ間に、ファイルが持ち主の合わない内容・`utterance` の違う発行に置き換わる → 反映せず、バイト列も変わらない
     - `drain-mark-failure-isolated`: 3 セッションのうち 1 つの反映の書き込みが失敗 → ほかの 2 つは `sent`
-    - `drain-concurrent`: 送信役 2 つを同時に起動しても、受理は印ごとに 1 件
+    - `drain-concurrent`: 送信役 2 つが同じ印を送る場合、重複して数えず受理は印ごとに 1 件。別のケースとして、双方が送信を見送る順も固定して試す。起点の違う送信役 A（プロジェクト P）・B（プロジェクト Q）が、同じ候補（P と Q の印）を集める。両方が収集と `/me` を終えた後、POST の前に A が P、B が Q の保留印を取り、次に A が Q、B が P を取りに行く（2 件目の取得直前の `faults.beforeHold` で双方が最初の印を取るまで待つ。2 件目の取得に失敗して鍵を放した後、自分の印を消す前に、試験用の `faults.beforeHoldCleanup` で双方の失敗が揃うまで待つ。どちらの待機にも時間制限を設ける）→ 互いに取れず双方が見送り、POST 0 回・受理 0 件、全件 `queued`、保留印は残らない。次に送信役を 1 つだけ起動すると、印ごとに 1 件ずつ受理される
   - 対象の選び方
     - `drain-skip-matrix`: 作成時の禁止 × 送信時の禁止の 4 通り。作成時だけの印は、別プロジェクトの送信役からも送らない。送信時の禁止では巡回だけ行い HTTP 0 回で、解除すると届く
     - `drain-unshown-stop-none`: 発行して `afterWrite` を呼ばず、Stop（find を促す）→ none → Stop（`forced`・`queued`）→ 巡回 → 利用報告 0 件・HTTP 0 回
@@ -457,6 +459,7 @@
 
 **保証の限界（保留印）:** 保留印の消失・残留と、送信役の外で発生した失敗を区別する。
 
+- 起点の違う送信役が同時に動くと、保留印を取り合って双方がその回を見送ることがある（`drain-concurrent`）。印は `queued` のまま、次の起動で送る
 - 無効化も保留印も書けない状態では、通信の前に止まる。`sending` を書けた後に書けなくなっても、その印が残る。印が後から失われた場合（手での削除、電源断で書き込みが残らないなど。⚠️未検証）は抑止も失われる
 - 通信中の強制終了で `sending` が残ると、認証失敗がなくても、`until`（長くて約 65 秒）を過ぎてから始めた人の発言の側の照合が成功するまで、送信が遅れる。キャッシュが新しい間は `/me` を呼ばないので、失敗の後の解除にも最長 5 分と次の発言までかかりうる。8 日を超えて続けば破棄される（過少に数える側）
 - `until` は状態の時計で比べる。時計が戻れば解除が遅れ、大きく進めば通信中の `sending` が早く解けうる。その場合も、401・403 を受ければ `failed` を新しく書くので、抑止が失われるのは `failed` の書き込みと無効化も失敗したときだけ
@@ -573,7 +576,7 @@
 
 **Files:**
 - Modify: `packages/test/fixtures/replay-v1.ts`・`replay-v1-adapt.ts`、`packages/test/replay-v1.test.ts`
-- Modify: `tests/replay/expectations.json`（R094・R097 の `reason` だけ）、`docs/superpowers/specs/2026-12-14-agent-runtime/replay-p03a.md`（同じ 2 行と、見つかった差の表）
+- Modify: `tests/replay/expectations.json`（R091・R094・R097 の `reason` だけ）、`docs/superpowers/specs/2026-12-14-agent-runtime/replay-p03a.md`（同じ 3 行と、見つかった差の表）
 - Create: `packages/test/claude-registrations.test.ts`
 
 **Interfaces:**
@@ -590,8 +593,8 @@
   - `replay-v1-scope-3d`: `OUT_OF_SCOPE` に理由が「3D」の行が無い
   - `replay-v1-usage`: 起動の対応（`memory-report-send.sh` ↔ 送信役）と、`turns` を（`session_id`, `turn`）で並べた本文を照らす。`/me`・`/health` の追加は本人の再照合として別に数える
   - `replay-v1-edit`: 台本の編集の手順（R210・R213 ほか）で、`/store` の本文の全項目を照らす。`/health`・`/projects/suggest` が無いことは「通信削減」の差。台本のファイルの種類ではタグの差が出ない
-  - `replay-v1-backup-reasons`: `memory-backup.py` の起動を引数まで照らす。R094（`backup-skipped`）は台本の環境変数が `ISAC_SKIP_BACKUP=1`、R097（`backup-disabled`）は設定が `memory_backup_enabled: false` で、`expectations.json` の `reason` と `replay-p03a.md` の行がその条件を書いている
-  - **理由の誤りを直す**: R094 の「24 時間たっていなければ起こさない」は誤りで、この手順は `ISAC_SKIP_BACKUP=1` だから起こさない。隣の R097 の理由（「`ISAC_SKIP_BACKUP=1` なら起こさない」）も、台本では `memory_backup_enabled: false` の手順なので、あわせて直す（この計画の修正で見つけた分）。24 時間の境界は台本では試さず、`backup-age` で試すことを添える。R091 の「24 時間たっていれば」も、起動の条件ではないと分かる文に直すかを、再生の結果と合わせて Astra に確認する。台本・golden・分類（`class`）は変えない
+  - `replay-v1-backup-reasons`: `memory-backup.py` の起動を引数まで照らす。R091（`backup-placed`）は台本が `memory-backup.py` を置いた手順（Python の起動は 1 回）、R094（`backup-skipped`）は台本の環境変数が `ISAC_SKIP_BACKUP=1`、R097（`backup-disabled`）は設定が `memory_backup_enabled: false` で、`expectations.json` の `reason` と `replay-p03a.md` の行がその条件を書いている
+  - **理由の誤りを直す**: R094 の「24 時間たっていなければ起こさない」は誤りで、この手順は `ISAC_SKIP_BACKUP=1` だから起こさない。隣の R097 の理由（「`ISAC_SKIP_BACKUP=1` なら起こさない」）も、台本では `memory_backup_enabled: false` の手順なので、あわせて直す（この計画の修正で見つけた分）。R091 の「道具があり 24 時間たっていればバックアップを 1 回起こす」も、同じ理由の誤りとして直す。道具（`memory-backup.py`）があり、無効にする指定が無ければ Python を 1 回起こす。24 時間は起動の条件ではなく、Python の中で Docker を呼ぶかの条件。24 時間の境界は台本では試さず、`backup-age` で試すことを添える。台本・golden・分類（`class`）は変えない
   - `replay-v1-accepted-diffs`（既存）: 承認済みの差は R184 の 1 件のまま
   - 見つかった差は、承認されるまで `ACCEPTED_DIFFS` に入れず、`replay-p03a.md` に表で書いて Astra に確認する
 - [ ] **Step 3: 通ることを確かめる** — Run: `cd packages && npm test`、`bash tests/test_hooks.sh`（legacy の再生の `--check`）。比較が効いていることを、送信役の起動を 2 回にする・`importance` を 0.4 にする変異で確かめて戻す
@@ -618,14 +621,15 @@
     3. 起動の後に `docker exec isac-memory-test-drain node -p process.versions.node` で実測し、`ISAC_TEST_SERVICE_NODE`（実測）・`ISAC_TEST_SERVICE_NODE_EXPECTED`（定数）・`ISAC_TEST_URL=http://localhost:8202` を付けて、`test_agent_drain.py` を独立した `pytest` で流す（結果も 1 行分ける）。CI も同じ `--pytest-only` のジョブで通るので、`test.yml` は変えない。`--coverage` の集計にはこのサービスの分を入れない
     - 確かめたこと: ✅ `node:24.24.0-bookworm-slim` は取得元にある（amd64・arm64）。✅ 上の `sed` は今の Dockerfile の 2 行だけを変える。✅ 同じ形の compose を `docker compose config` で重ねて解釈できる。⚠️ ビルドと起動は未検証（実装のときに確かめる）
     - 版を変えるときは、その版で同じ単独の POST の正常動作を先に確かめてから、定数を変える
-  - **最初の要求の前の確認:** module の fixture で、実測と指定を照らす。24.0.0・版不明・指定版との不一致なら、`環境不一致: サービスの Node は <実測版>、指定は <指定版>（3D の製品の失敗ではない）` で fixture を失敗にする（pytest の ERROR。試験本体の FAILED と分かれる。PASSED にも SKIPPED にもしない）
+  - **最初の要求の前の確認:** `test_agent_drain.py` の中に、版を照らす専用の fixture `drain_service_version`（`scope="session"`・`autouse=True`）を置く。この試験は独立した `pytest` で流すので、ほかの試験には効かない。`tests/conftest.py` の `test_users` は `scope="session"` でユーザーを作る HTTP を送るため、module の fixture では版の確認が後になる。順序は autouse と scope に任せず、依存でも固定する: このファイルで `admin_client` を同じ名前の session の fixture（元の `admin_client` を受け取って返す）で上書きし、`drain_service_version` に依存させる（`drain_service_version` → `admin_client` → `test_users` → 各試験の準備。✅ 既存の `conftest.py` を使った最小例で、版一致時はユーザー作成の模擬 POST が 2 回、不一致時は 0 回。⚠️ 実装後の通し試験は Step 2 で行う）。版を照らす値は環境変数だけで、HTTP は使わない。24.0.0・版不明・指定版との不一致なら、`環境不一致: サービスの Node は <実測版>、指定は <指定版>（3D の製品の失敗ではない）` で fixture を失敗にする（pytest の ERROR。試験本体の FAILED と分かれる。PASSED にも SKIPPED にもしない）
   - `test_service_node_requirement`（判定の関数だけを試し、サービスを使わない）: 指定も実測も `24.24.0` なら可、どちらも `26.14.0` でも可。実測が指定と違う・どちらも `24.0.0`・空・形の違う値は環境不一致
+  - `drain-service-version-first`（手順で確かめる。Step 2）: 版が不一致の実行で、ユーザーの作成を含めて HTTP が 0 件
   - `test_drain_usage_batch`: 4 発言が `GET /usage/daily` に入り、2 回起動しても増えない
   - `test_drain_oversized`: 4 場面・matched 500・items 100・20 発言。まとめた要求は 422 で保存 0、1 発言ずつで 20 件とも受理される（要求は 1 + 20 回）。先頭の 1 件を送り直しても集計が変わらない
   - `test_drain_team_changed`: 報告の確定の後に利用者の所属を変えると送らず、戻すと届く
   - `test_edit_store`: 編集の記録が受理され、`source`・`session_id`・`scenes`・分類・タグが読める
   - `test_edit_store_tags_without_warning`: `a.ts`・`README`・`a.c`・`b.other` のどれでも応答の `warnings` が空で、タグが `javascript`・`file-edit`・`c`・`file-edit`
-- [ ] **Step 2: 流す** — Run: `bash tests/run_all_tests.sh --pytest-only --strict`。Expected: 全件 PASS、SKIPPED 0。先に、送信役の `/me` の照合を外す変異で `test_drain_team_changed` が落ちることと、`run_all_tests.sh` が渡す `ISAC_TEST_SERVICE_NODE_EXPECTED` だけを一時的に `24.0.0` にすると、要求を 1 つも送らずに環境不一致の ERROR（終了値 0 でない）になることを確かめて戻す
+- [ ] **Step 2: 流す** — Run: `bash tests/run_all_tests.sh --pytest-only --strict`。Expected: 全件 PASS、SKIPPED 0。先に、送信役の `/me` の照合を外す変異で `test_drain_team_changed` が落ちることと、`run_all_tests.sh` が渡す `ISAC_TEST_SERVICE_NODE_EXPECTED` だけを一時的に `24.0.0` にすると、環境不一致の ERROR（終了値 0 でない）になることと、ユーザーの作成（`POST /admin/users`）を含めて要求が 1 つも送られないことを確かめて戻す。HTTP の 0 件は、`ISAC_TEST_URL` を受けた要求を数えるだけのループバックのスタブに向けて確かめる（`drain-service-version-first`。`pytest tests/test_agent_drain.py` を直接流す）
 - [ ] **Step 3: コミット** — `テスト: 送信役と編集の記録を本物の Memory Service で確かめる`
 
 ### Task 10: 文書・変異の確認・全体の試験
@@ -662,7 +666,7 @@
   24. 保留印を本体の版と結び、版が変われば解く（`drain-hold-human-overlap`）・解いてよい印を `/me` の後に集める（`drain-hold-human-overlap` の重なる場合）・`until` を過ぎた `sending` を照合なしで解く（`drain-hold-crash`）
   25. 保留印を取った後の照合を外す（`drain-hold-recheck`・`drain-hold-recheck-me`）・自分の印を除かない（`drain-hold-recheck` の変化の無い場合）
 - [ ] **Step 3: 全体の試験** — `/code-review` の指摘を確かめて直した後に `bash tests/run_all_tests.sh --strict`。SKIPPED 0
-- [ ] **Step 4: 範囲の確認** — `git diff --stat origin/main -- .claude/hooks bin memory-service tests/replay/golden tests/replay/scenarios packages/scripts/build.mjs` が空。`tests/replay/expectations.json` の差は R094・R097（と、確認が取れた場合の R091）の `reason` だけ。`git log --oneline origin/main..HEAD` が 3D のコミットだけ
+- [ ] **Step 4: 範囲の確認** — `git diff --stat origin/main -- .claude/hooks bin memory-service tests/replay/golden tests/replay/scenarios packages/scripts/build.mjs` が空。`tests/replay/expectations.json` の差は R091・R094・R097 の `reason` だけ。`git log --oneline origin/main..HEAD` が 3D のコミットだけ
 - [ ] **Step 5: PR を作る** — この計画とは別の PR にする。変異の結果、期待を変えた既存の試験と理由、legacy との差を説明に書く
 
 ## 後続のフェーズへの引き継ぎ
@@ -682,6 +686,6 @@
 - レビューの照合: Astra のレビュー（`50dca86`）の A〜E と 12 判断を「Astra レビューの指摘と対応先」で Task と試験名に結んだ。表の試験名がすべて Task の本文にあることを、名前の突き合わせで確かめた。
 - 仕様に無い決定: 「決めること」の 12 項目。legacy との差は 9・10・11 に書いた。
 - 型の照合: `shown`・`IssuedRef`（Task 1）→ `buildUsageRequests`・`applyUsageResult`（Task 2）→ `sweepSessions` の `sources`（Task 3）→ `drainUsage`（Task 4）、`expectGen`（Task 4）→ `DrainPorts.identity`（Task 4）、`--sweep-only`（Task 7）→ `DrainIo.sweepOnly`（Task 4）、`HookConfig` の追加（Task 6）→ バックアップ（Task 7）。
-- 追加の 2 指摘（A-8 の起動元が対象外の場合と無効化の一部失敗、Task 9 のサービスの版）を 3 (h)・(i)、Task 4・9・10、対応表に反映した。保留印（3 (i)）は、この反映で加えた提案で、再レビュー待ち。
-- Codex の 3 指摘（`4d54946`）を 3 (g)・(i)、Task 4・9・10、対応表に反映した。保留印の解除の条件（`failed` と `until`）は、この反映で加えた提案で、再レビュー待ち。
+- 追加の 2 指摘（A-8 の起動元が対象外の場合と無効化の一部失敗、Task 9 のサービスの版）を 3 (h)・(i)、Task 4・9・10、対応表に反映した。保留印（3 (i)）は、この反映で加えた提案で、`fc31649` の再レビューを経た。
+- Codex の 3 指摘（`4d54946`）を 3 (g)・(i)、Task 4・9・10、対応表に反映した。保留印の解除の条件（`failed` と `until`）は、この反映で加えた提案で、`fc31649` の再レビューを経た。
 - この計画の試験は、どれもまだ書いても流してもいない。3C の部品での追試の結果は「前提」に分けて書いた。
