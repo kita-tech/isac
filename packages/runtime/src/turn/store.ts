@@ -224,7 +224,7 @@ function isTurn(v: unknown): v is TurnRecord {
     && (v.combo === undefined || strOrNull(v.combo)) && (v.team === undefined || strOrNull(v.team))
     && (v.shown === undefined || v.shown === true)
     && ["open", "reported", "forced", "missing", "interrupted", "exempt"].includes(v.status as string)
-    && ["none", "queued", "skip"].includes(v.send as string);
+    && ["none", "queued", "skip", "sent", "rejected"].includes(v.send as string);
 }
 
 /** セッション状態の構造を検査する。 */

@@ -293,3 +293,57 @@ test("client-store-edit: 編集の記録を POST /store にそのまま送り、
   }
   assert.equal(await code(mk(() => json({ id: "i", created: true, revision: 1 })).client.storeEdit(editBody)), "WRITE_UNKNOWN");
 });
+
+const usageBody = {
+  turns: [{
+    turn: "abcd1234", session_id: "s1", project_id: "demo", shown_at: "2026-12-14T00:00:00.000Z", status: "reported" as const,
+    scenes: ["design"], matched: [{ memory_id: "m1", scenes: ["design"] }], items: [{ memory_id: "m1", outcome: "used" as const }],
+  }],
+};
+const usageRow = { turn: "abcd1234", session_id: "s1", result: "accepted" };
+
+test("usage-response-shapes: POST /usage/report の 200 は形を確かめ、422 だけを unprocessable にする", async () => {
+  const { client, calls } = mk(() => json({ results: [{ ...usageRow, reason: "x", extra: 1 }, { turn: "efef1234", session_id: "s1", result: "rejected" }] }), { apiKey: "k1" });
+  assert.deepEqual(await client.reportUsage(usageBody), {
+    kind: "ok", results: [usageRow, { turn: "efef1234", session_id: "s1", result: "rejected" }],
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://x.test/usage/report");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(new Headers(calls[0].init.headers).get("x-api-key"), "k1");
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)), usageBody);
+  assert.deepEqual(await mk(() => json({ results: [] })).client.reportUsage(usageBody), { kind: "ok", results: [] });
+
+  const bad: Array<[string, () => Response]> = [
+    ["JSON でない", () => new Response("<html>", { status: 200 })],
+    ["空の本文", () => new Response("", { status: 200 })],
+    ["results が無い", () => json({})],
+    ["results が配列でない", () => json({ results: {} })],
+    ["results が null", () => json({ results: null })],
+    ["全体が配列", () => json([usageRow])],
+    ["全体が null", () => json(null)],
+    ["行がオブジェクトでない", () => json({ results: ["abcd1234"] })],
+    ["行が null", () => json({ results: [null] })],
+    ["turn が数値", () => json({ results: [{ ...usageRow, turn: 1 }] })],
+    ["turn が無い", () => json({ results: [{ session_id: "s1", result: "accepted" }] })],
+    ["session_id が null", () => json({ results: [{ ...usageRow, session_id: null }] })],
+    ["result が知らない値", () => json({ results: [{ ...usageRow, result: "ok" }] })],
+    ["result が無い", () => json({ results: [{ turn: "abcd1234", session_id: "s1" }] })],
+    ["後の行だけ壊れている", () => json({ results: [usageRow, { ...usageRow, result: 1 }] })],
+  ];
+  for (const [name, res] of bad) assert.equal(await code(mk(res).client.reportUsage(usageBody)), "WRITE_UNKNOWN", name);
+
+  const u = mk(() => json({ detail: "報告が大きすぎる" }, 422));
+  assert.deepEqual(await u.client.reportUsage(usageBody), { kind: "unprocessable" });
+  assert.equal(u.calls.length, 1, "再送しない");
+  const table: Array<[number, string]> = [
+    [400, "INVALID_INPUT"], [401, "AUTH"], [403, "DENIED"], [404, "NOT_FOUND"], [405, "INVALID_INPUT"], [413, "INVALID_INPUT"],
+    [429, "RATE_LIMITED"], [500, "WRITE_UNKNOWN"], [503, "WRITE_UNKNOWN"],
+  ];
+  for (const [status, want] of table) assert.equal(await code(mk(() => json({}, status)).client.reportUsage(usageBody)), want, String(status));
+  assert.equal(await code(mk(() => { throw netErr("ECONNREFUSED"); }).client.reportUsage(usageBody)), "UNAVAILABLE");
+  assert.equal(await code(mk(() => { throw netErr("ECONNRESET"); }).client.reportUsage(usageBody)), "WRITE_UNKNOWN");
+  assert.equal(await code(mk(() => json({ results: [] }), { deadline: Date.now() - 1 }).client.reportUsage(usageBody)), "UNAVAILABLE");
+  // 422 を unprocessable にするのは利用報告だけ
+  assert.equal(await code(mk(() => json({}, 422)).client.store(storeBody)), "INVALID_INPUT");
+});

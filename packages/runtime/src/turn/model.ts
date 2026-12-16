@@ -32,7 +32,8 @@ export type TurnRecord = {
   blocked: boolean;
   status: TurnStatus;
   finalizedAt: string | null;
-  send: "none" | "queued" | "skip";
+  /** sent・rejected は送った結果の終端（Phase 3D）。終端の状態は上書きしない。 */
+  send: "none" | "queued" | "skip" | "sent" | "rejected";
   skipUsage: boolean;
   /** 発行時の組（Hook・CLI の組み合わせ）の識別子（Phase 3C 決めること 8）。無ければ undefined（3B の形）。 */
   combo?: string | null;

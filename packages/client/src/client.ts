@@ -50,6 +50,18 @@ export type EditStoreBody = {
   };
 };
 export type StoreResult = { id: string; created: boolean; revision: number; warnings: string[] };
+/** POST /usage/report に送る 1 発言。Runtime の buildUsageRequests だけが作る。 */
+export type UsageTurnBody = {
+  turn: string;
+  session_id: string;
+  project_id: string;
+  shown_at: string;
+  status: "reported" | "forced" | "missing" | "interrupted";
+  scenes: string[];
+  matched: { memory_id: string; scenes: string[] }[];
+  items: { memory_id: string; outcome: "used" | "skipped" }[];
+};
+export type UsageResult = { turn: string; session_id: string; result: "accepted" | "rejected" };
 
 export type Client = {
   /** session_id はターン付きの find だけが付ける（照合済みの値）。 */
@@ -61,6 +73,8 @@ export type Client = {
   store(body: StoreBody): Promise<StoreResult>;
   /** 編集の記録を保存する。応答と失敗の扱いは store と同じ。 */
   storeEdit(body: EditStoreBody): Promise<StoreResult>;
+  /** 利用報告を送る。422（大きすぎる要求など）だけを unprocessable にし、ほかの失敗は IsacError。 */
+  reportUsage(body: { turns: UsageTurnBody[] }): Promise<{ kind: "ok"; results: UsageResult[] } | { kind: "unprocessable" }>;
   /** is_shared_admin_key が無い版は null（不明。Phase 3C 決めること 11）。 */
   me(): Promise<{ user_id: string; team_id: string | null; is_shared_admin_key: boolean | null }>;
 };
@@ -99,6 +113,8 @@ export function createClient(opts: ClientOptions): Client {
     path: string,
     body: unknown,
     parse: (j: unknown) => T | null,
+    /** 指定すると、422 は例外にせずこの値を返す。 */
+    unprocessable?: T,
   ): Promise<T> {
     const badBody = () =>
       new IsacError(write ? "WRITE_UNKNOWN" : "INVALID_RESPONSE", "invalid response from memory service");
@@ -136,6 +152,7 @@ export function createClient(opts: ClientOptions): Client {
       if (out === null) throw badBody();
       return out;
     }
+    if (s === 422 && unprocessable !== undefined) return unprocessable;
     if (s === 401) throw new IsacError("AUTH", "authentication failed (401)");
     if (s === 403) throw new IsacError("DENIED", "access denied (403)");
     if (s === 404) throw new IsacError("NOT_FOUND", "not found (404)");
@@ -182,6 +199,16 @@ export function createClient(opts: ClientOptions): Client {
     return { id: j.id, created: j.created, revision: j.revision as number, warnings: j.warnings };
   }
 
+  function parseUsageResults(j: unknown): { kind: "ok"; results: UsageResult[] } | null {
+    if (!isRec(j) || !Array.isArray(j.results)) return null;
+    const results: UsageResult[] = [];
+    for (const r of j.results) {
+      if (!isRec(r) || !isStr(r.turn) || !isStr(r.session_id) || (r.result !== "accepted" && r.result !== "rejected")) return null;
+      results.push({ turn: r.turn, session_id: r.session_id, result: r.result });
+    }
+    return { kind: "ok", results };
+  }
+
   return {
     find: (projectId, body) =>
       call(false, "POST", `/context/${encodeURIComponent(projectId)}/find`, body, (j) => {
@@ -201,6 +228,10 @@ export function createClient(opts: ClientOptions): Client {
       }),
     store: (body) => call(true, "POST", "/store", body, parseStore),
     storeEdit: (body) => call(true, "POST", "/store", body, parseStore),
+    reportUsage: (body) =>
+      call<{ kind: "ok"; results: UsageResult[] } | { kind: "unprocessable" }>(
+        true, "POST", "/usage/report", body, parseUsageResults, { kind: "unprocessable" },
+      ),
     me: () =>
       call(false, "GET", "/me", undefined, (j) => {
         if (!isRec(j) || !isStr(j.user_id) || !isStrOrNull(j.team_id ?? null)) return null;
