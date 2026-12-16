@@ -252,6 +252,17 @@ const usageTurns = (list: { method: string; path: string; body: unknown }[]): Js
     .flatMap((q) => ((q.body as Json).turns as Json[]))
     .sort((a, b) => (`${a.session_id} ${a.turn}` < `${b.session_id} ${b.turn}` ? -1 : 1));
 
+function checkReplayFailure(r: ReplayRun, step: string, problem: string): void {
+  const steps = new Map(r.steps).set(step, { ...r.steps.get(step)!, problems: [problem] });
+  const verdicts = compareStep({ ...r, steps }, step);
+  assert.deepEqual(verdicts.map((v) => v.field), comparedFields(r.scenario, step));
+  for (const v of verdicts) {
+    assert.equal(v.ok, false, `${step}:${v.field}`);
+    assert.equal(v.detail, problem);
+    assert.equal(v.accepted, undefined);
+  }
+}
+
 test("replay-v1-usage: 起動は memory-report-send.sh と送信役が対応し、送る本文は（session_id, turn）で並べると legacy と全項目が同じ。本人の確認は別に数える", async () => {
   // 起動の対応: legacy の memory-report-send.sh と v1 の "usage"（送信役の drain。巡回だけではない）
   const cmd = backgroundCommand("usage", { execPath: "node", drainEntry: "drain.mjs", globalDir: "g" });
@@ -265,6 +276,7 @@ test("replay-v1-usage: 起動は memory-report-send.sh と送信役が対応し�
     const r = await run(name);
     const s = r.steps.get(step)!;
     assert.equal(s.op, "send", `${name}:${step}`);
+    checkReplayFailure(r, step, "送信役の失敗: ERROR");
     const legacy = loadGolden(name).filter((g) => g.step_id === step).flatMap((g) => g.http);
     const symbolized = JSON.parse(r.symbolize(JSON.stringify(s.requests))) as { method: string; path: string; body: unknown }[];
     for (const q of symbolized.filter((x) => x.path === "/usage/report")) {
@@ -544,6 +556,7 @@ test("replay-v1-accepted-diffs-exact: 承認した値のほかは、legacy と�
   const spawnsOf = (x: ReplayRun, step: string) => compareStep(x, step).find((v) => v.field === "spawns")!;
   for (const d of ACCEPTED_DIFFS) {
     const original = await run(d.scenario);
+    checkReplayFailure(original, d.step, "要約の登録: 終了 1");
     for (const spawns of [[], ["usage", "usage"], ["backup"], ["usage-sweep"], ["backup", "usage"]]) {
       const v = spawnsOf(withSpawns(original, d.step, spawns), d.step);
       assert.equal(v.ok, false, `${d.id} v1 ${JSON.stringify(spawns)}`);

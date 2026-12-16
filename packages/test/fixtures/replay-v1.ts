@@ -1111,6 +1111,11 @@ export function compareStep(run: ReplayRun, step: string): Verdict[] {
   const out: Verdict[] = [];
   for (const field of comparedFields(run.scenario, step)) {
     const { cls, id } = classOf(rows, run.scenario, step, field);
+    // 再生自体の失敗は、出力の比較方法や承認済みの差にかかわらず手順全体を無効にする。
+    if (s.problems.length > 0) {
+      out.push({ field, cls, id, ok: false, detail: s.problems.join("\n") });
+      continue;
+    }
     const accepted = ACCEPTED_DIFFS.find((d) => d.scenario === run.scenario && d.step === step && d.field === field);
     if (accepted) {
       const bad = acceptedDetail(accepted, L.spawns, [...s.spawns].sort());
@@ -1143,7 +1148,7 @@ export function compareStep(run: ReplayRun, step: string): Verdict[] {
         const ctxRes = s.requests.filter((q) => q.path === "/context/replay" && q.status === 200).at(-1);
         const items = ctxRes ? contextRows(ctxRes.response) : [];
         const problems: string[] = [];
-        detail = [same(legacyOut(L.stdout), v1Out(s.stdout, items, problems)), ...problems, ...s.problems].filter((x) => x !== "").join("\n");
+        detail = [same(legacyOut(L.stdout), v1Out(s.stdout, items, problems)), ...problems].filter((x) => x !== "").join("\n");
       }
     } else {
       if (cls === "exact") detail = "state は exact にしない（expectations.json の決まり）";
