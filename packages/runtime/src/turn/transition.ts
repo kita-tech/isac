@@ -30,6 +30,14 @@ export function turnExpired(t: TurnRecord, now: number): boolean {
   return now - Date.parse(t.updatedAt) >= EXPIRE_MS;
 }
 
+/**
+ * 8 日の破棄で消すと、利用報告が未送信のまま失われる印か: 案内を出せて（shown）送信禁止でない、
+ * 未確定の送信対象（open と空報告の exempt）か送信待ち（queued）。
+ */
+export function isUnsentLoss(t: TurnRecord): boolean {
+  return t.shown === true && !t.skipUsage && (t.status === "open" || emptyReported(t) || t.send === "queued");
+}
+
 /** 見出し 1 行の UTF-8 バイト数。連続する CR・LF は空白 1 つにし、要確認の印と末尾 LF を含める。 */
 export function headlineLineBytes(h: Hit): number {
   const head = h.headline.replace(/[\r\n]+/g, " ");

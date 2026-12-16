@@ -815,7 +815,7 @@ test("予約の掃除: 予約だけが残った印を外し、持ち主に印が
   // 予約を保存した直後の異常終了で、予約だけが残る
   await assert.rejects(env.send(human(), { ctx: { issueWrite: { at: "principal", crashAfterRename: true } } }), StoreCrash);
   const t2 = await issued(env);
-  const pctx = { paths: env.paths, lock: env.ctx.lock, maxWaitMs: 2000, diag: env.ctx.diag, deadline: Date.now() + 60_000 };
+  const pctx = { paths: env.paths, lock: env.ctx.lock, maxWaitMs: 2000, diag: env.ctx.diag, deadline: Date.now() + 60_000, now: env.ctx.now };
   const before = env.trace.length;
   assert.deepEqual(await pruneReservations(pctx, env.pk), { removed: 1 });
   const pr = readPrincipal(env.paths, env.pk);
@@ -838,7 +838,7 @@ test("quarantine-recreate: 隔離した持ち主のセッションを同じ参�
   writeFileSync(join(env.paths.sessions, `${env.ref}.json`), "{", { mode: 0o600 });
   assert.deepEqual(await env.send(human()), { enqueue: [] });
   assert.ok(readdirSync(env.paths.quarantine).some((f) => f.startsWith(`session-${env.ref}.`)));
-  const pctx = { paths: env.paths, lock: env.ctx.lock, maxWaitMs: 2000, diag: env.ctx.diag, deadline: Date.now() + 60_000 };
+  const pctx = { paths: env.paths, lock: env.ctx.lock, maxWaitMs: 2000, diag: env.ctx.diag, deadline: Date.now() + 60_000, now: env.ctx.now };
   const reserved = () => {
     const pr = readPrincipal(env.paths, env.pk);
     assert.ok(pr.kind === "ok");

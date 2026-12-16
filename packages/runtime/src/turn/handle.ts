@@ -10,8 +10,8 @@ import type {
 } from "./model";
 import { principalKey as principalKeyOf, sessionRef as sessionRefOf, pickTurn } from "./ids";
 import {
-  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, readOriginRecord, readPrincipal, readRoute, readSession, removeRoute, writeOriginRecord,
-  writePrincipal, writeRoute, writeSession,
+  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, peekPrincipal, readForDrain, readOriginRecord, readPrincipal, readRoute, readSession,
+  removeRoute, writeOriginRecord, writePrincipal, writeRoute, writeSession,
   type StatePaths, type StoreFaults,
 } from "./store";
 import {
@@ -949,29 +949,31 @@ export async function recordGuidanceShown(
 
 // ---- 予約の掃除 ----
 
-export type PruneContext = Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | "diag" | "deadline">;
+export type PruneContext = Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | "diag" | "deadline" | "now">;
 
 /**
  * 本人ごとの印の予約のうち、持ち主のセッションに無い印を外す（巡回の一部）。持ち主ごとに、本人と持ち主のセッションの鍵を
  * 1 回の withLocks で取り、読み直してから pruneReservation を当てる。持ち主が読めない・隔離済み（同じ参照で作り直した後も、
  * 隔離したファイルが残る間）なら外さない（時間では外さない）。索引が壊れていれば何もしない。
+ * 読み取りはファイルを動かさない（持ち主は readForDrain、索引は peekPrincipal）。期限に達したら次の持ち主へ進まない。
  */
 export async function pruneReservations(ctx: PruneContext, key: string): Promise<{ removed: number }> {
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   const opts = (stage: LockStage): LockOptions => ({ ...ctx.lock, op: "prune", stage, diag: ctx.diag });
   const principal = lockFile(ctx.paths, "principal", key);
   const owners = await guarded(() => withLocks({ principal }, budget, opts("sweep"), () => {
-    const r = readPrincipal(ctx.paths, key);
+    const r = peekPrincipal(ctx.paths, key);
     return r.kind === "ok" ? [...new Set(Object.values(r.value.reserved).map((e) => e.sessionRef))] : [];
   }), [] as string[]);
   let removed = 0;
   for (const owner of owners) {
+    if (ctx.lock.now() >= ctx.deadline) break;
     removed += await guarded(() => withLocks({ principal, session: lockFile(ctx.paths, "session", owner) }, budget, opts("sweep"), () => {
-      const r = readPrincipal(ctx.paths, key);
+      const r = peekPrincipal(ctx.paths, key);
       if (r.kind !== "ok") return 0;
       let state: "absent" | "unreadable" | { turns: ReadonlySet<string> };
       try {
-        const s = readSession(ctx.paths, owner);
+        const s = readForDrain(ctx.paths, owner, ctx.now());
         // 隔離した持ち主のセッションはその印を持っていたかもしれないので、無いと確かめられない（読めないと同じに扱う）。
         // 同じ参照で作り直した正常なファイルがあっても、隔離が残る間は、そこに印が無いことだけでは外さない（掃除を保留する）
         state = hasQuarantined(ctx.paths, "session", owner) ? "unreadable"

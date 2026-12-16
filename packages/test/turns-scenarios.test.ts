@@ -18,7 +18,7 @@ import { handleDetailed, pruneReservations, type IssueFaults } from "../runtime/
 import type { SessionState } from "../runtime/src/turn/model";
 import { lockFile, readPrincipal, readRoute, readSession, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import {
-  EXPECT_KEYS, World, canTake, event, handleContext, humanBody, idsOf, reapChildren, simplePorts, startChild, stepKind, stopBody,
+  EXPECT_KEYS, T0, World, canTake, event, handleContext, humanBody, idsOf, reapChildren, simplePorts, startChild, stepKind, stopBody,
   type Child, type Scenario, type SessionIds, type Step,
 } from "./fixtures/scenario-world";
 import { turnOperationCases } from "./schema-check";
@@ -340,7 +340,7 @@ test("stop-concurrent: 同じセッションに Stop を 2 つ同時に流すと
 
 const pruneCtx = (paths: StatePaths, maxWaitMs = 2000) => ({
   paths, lock: { now: Date.now, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), pollMs: 2 },
-  maxWaitMs, diag: () => {}, deadline: Date.now() + 60_000,
+  maxWaitMs, diag: () => {}, deadline: Date.now() + 60_000, now: () => T0,
 });
 function sessionOf(paths: StatePaths, ids: SessionIds): SessionState | null {
   const r = readSession(paths, ids.ref);
@@ -511,8 +511,10 @@ test("issue-prune-race: 持ち主のセッションが読めない（壊れて�
   writeFileSync(join(paths.sessions, `${a.ref}.json`), '{"v":1,"sessionRef":', { mode: 0o600 });
   assert.deepEqual(await pruneReservations(pruneCtx(paths), a.pk), { removed: 0 }, "読めない持ち主の予約は外さない");
   assert.deepEqual(reserved(paths, a), { [X]: a.ref });
-  // 1 回目の読み込みでセッションは quarantine/ に移る。隔離したセッションに印があったかもしれないので、2 回目以降も外さない
-  // （予約は時間では外さないので、この持ち主の予約は残り続ける）
+  // 掃除の読み取りはファイルを隔離しない（Phase 3D）。発言の処理の読み込みでセッションは quarantine/ に移る。
+  // 隔離したセッションに印があったかもしれないので、その後の掃除でも外さない（予約は時間では外さないので、この持ち主の予約は残り続ける）
+  assert.equal(fs.existsSync(paths.quarantine), false, "掃除は隔離しない");
+  assert.equal(readSession(paths, a.ref).kind, "quarantined");
   assert.ok(fs.readdirSync(paths.quarantine).some((f) => f.startsWith(`session-${a.ref}.`)));
   for (let i = 0; i < 2; i++) {
     assert.deepEqual(await pruneReservations(pruneCtx(paths), a.pk), { removed: 0 }, `隔離の後の掃除 ${i + 1} 回目`);
