@@ -1,16 +1,18 @@
 // 状態（セッション・経路・本人ごとの印の予約）の永続化。JSON を同じディレクトリの一時ファイルから置換する。
 // 壊れた状態は上書きも削除もせず quarantine/ に移す。鍵（lock）のファイルはここでは作らない（パスだけ決める）。
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
+  chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
   renameSync, unlinkSync, writeSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { IsacError } from "../../../client/src/errors";
-import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "./model";
+import type { OriginRecord, PrincipalTurns, RouteState, SessionState, TurnRecord } from "./model";
 
 export type StatePaths = {
   root: string; sessions: string; routes: string; principals: string; locks: string; quarantine: string; secret: string;
+  /** 会話ごとの起点の記録（OriginRecord） */
+  origins: string;
 };
 export type ReadResult<T> =
   | { kind: "ok"; value: T }
@@ -37,6 +39,7 @@ export function statePaths(globalDir: string): StatePaths {
   return {
     root, sessions: join(root, "sessions"), routes: join(root, "routes"), principals: join(root, "principals"),
     locks: join(root, "locks"), quarantine: join(root, "quarantine"), secret: join(root, "secret"),
+    origins: join(root, "origins"),
   };
 }
 
@@ -348,6 +351,37 @@ export function removeRoute(p: StatePaths, index: string): void {
     throw internal("削除", e);
   }
   fsyncDirBestEffort(p.routes);
+}
+/** 起点の記録の読み取り。unusable は「あるが使えない」（読めない・壊れている・知らない版・リンクなど）で、無いこととは区別する。 */
+export type OriginRead = { kind: "ok"; value: OriginRecord } | { kind: "absent" } | { kind: "unusable" };
+/** 起点の記録の大きさの上限（これを超えるものは自分が書いたものではない）。 */
+const ORIGIN_MAX_BYTES = 1024;
+/**
+ * 会話の起点の記録を読む。経路の鍵を持って呼ぶ。読むだけで、使えない記録も隔離・削除しない（あったことを失わないため）。
+ * リンクはたどらず、ふつうのファイル以外は開いたまま待たない。例外は投げない（識別子が不正なときだけ INTERNAL）。
+ */
+export function readOriginRecord(p: StatePaths, index: string): OriginRead {
+  checkId(index);
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(p.origins, `${index}.json`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return { kind: "unusable" };
+    const buf = Buffer.allocUnsafe(ORIGIN_MAX_BYTES + 1);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    if (n > ORIGIN_MAX_BYTES) return { kind: "unusable" };
+    const o = versioned(JSON.parse(buf.toString("utf8", 0, n)));
+    if (typeof o === "string" || !isStr(o.originHash) || o.originHash === "" || !isStr(o.confirmedAt)) return { kind: "unusable" };
+    return { kind: "ok", value: { v: 1, originHash: o.originHash, confirmedAt: o.confirmedAt } };
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "unusable" };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+/** 会話の起点の記録を書く。経路の鍵を持ち、読んで absent だと確かめてから呼ぶ（使えない記録を上書きしない）。失敗は IsacError("INTERNAL")。 */
+export function writeOriginRecord(p: StatePaths, index: string, r: OriginRecord, f?: StoreFaults): void {
+  checkId(index);
+  writeJson(p.origins, `${index}.json`, r, f);
 }
 /** 本人ごとの印の予約を読む。 */
 export function readPrincipal(p: StatePaths, key: string): ReadResult<PrincipalTurns> {

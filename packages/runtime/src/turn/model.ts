@@ -83,6 +83,12 @@ export type RouteState = {
   stopGen?: string;
 };
 
+/**
+ * 会話（routeIndex）の起点の記録（PR #210 再レビュー R1）。経路（routes/）とは別の場所に置き、経路が失われ、元のセッションも読めないときに、
+ * その会話がどの起点のものかを確かめる。起点を確かめ終えたときに 1 回だけ書き、後から変えない。起点の照合値と日時だけを持つ。
+ */
+export type OriginRecord = { v: 1; originHash: string; confirmedAt: string };
+
 export type PrincipalTurns = { v: 1; reserved: Record<string, { sessionRef: string; at: string }> };
 
 /** 一度の find で見せる見出しの UTF-8 合計バイト数の上限。 */

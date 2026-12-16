@@ -10,7 +10,8 @@ import type {
 } from "./model";
 import { principalKey as principalKeyOf, sessionRef as sessionRefOf, pickTurn } from "./ids";
 import {
-  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, readPrincipal, readRoute, readSession, removeRoute, writePrincipal, writeRoute, writeSession,
+  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, readOriginRecord, readPrincipal, readRoute, readSession, removeRoute, writeOriginRecord,
+  writePrincipal, writeRoute, writeSession,
   type StatePaths, type StoreFaults,
 } from "./store";
 import {
@@ -234,6 +235,9 @@ function freshSession(ctx: HandleContext, route: ReturnType<typeof readRoute> | 
 // 接続先・本人が違うもの）の起点を照らし、違うものが無ければ仮を外してから進む。
 // 違えば何もせず、経路がまだ自分の発言の仮の経路なら消して元の起点に返す。確かめられなければ（鍵の時間切れ・壊れたセッション・
 // 仮を外す書き込みの失敗）仮のまま残して何も出さない。仮の経路は別の起点の前半が無いものとして書き直せる。
+// 確かめ終えた起点は、経路とは別の場所（origins/。OriginRecord）にも 1 回だけ残す。経路が失われ、元のセッションが読めず、参照も違う
+// ときに、その会話が別の起点のものだと分かるようにするため（再レビュー R1）。記録が別の起点なら前半も後半も何も書かず、記録が
+// あるのに使えなければ確かめられないとして仮のまま何も出さない。
 //
 // startup/clear の表示の履歴のリセットは、前半で経路に resetAll（前半の発言の値）として記録する（会話のすべての参照に効く）。
 // 人の発言の前半はこれを引き継いで消さない。2 段目、または次に経路 → セッションの鍵を取る処理（人の発言の 2 段目・印の発行・
@@ -305,6 +309,9 @@ async function markUtterance(
       return "origin-mismatch";
     }
     if (!originFits(prev, origin)) return "origin-mismatch";
+    // 会話の起点の記録が別の起点なら、仮の経路も取らない（元の起点の仮の経路と、そのリセットを残す）。使えない記録は後半が断る
+    const rec = readOriginRecord(rc.paths, rc.routeIndex);
+    if (rec.kind === "ok" && rec.value.originHash !== origin) return "origin-mismatch";
     // 起点がまだ確定していない（無い・隔離した・3B の形で起点なし・仮のまま）
     const provisional = prev.kind !== "ok" || prev.value.originHash === undefined || prev.value.provisional === true;
     try {
@@ -365,6 +372,8 @@ export const LEFTOVER_SCAN_MAX_MS = 500;
  * false ならセッションに触れず、何も送らない・出さない。経路がまだこの発言（前半が書いた値）のときだけ経路も直す:
  * 合えば仮を外し（書けなければ確かめられないとして false）、セッションの起点が違えば仮の経路を消して元の起点に返す（消せなければ仮のまま残る）。
  * 仮を外す前と、前半が起点を新しく決めて経路に書けなかったときだけ、同じ会話のほかの参照のセッションも探し、別の起点のものがあれば起点が違うときと同じに扱う。
+ * 会話の起点の記録も照らす: 別の起点なら起点が違うときと同じ、起点を新しく決めるときに使えなければ false。記録が無ければ、確かめ終えてから
+ * 書き（書けなければ false）、その後で経路の仮を外す。確定した経路に記録が無ければ（以前の状態）足す。足せなくても進む。
  * 上限（LEFTOVER_SCAN_MAX_MS・全体の期限）までに探し終えなければ確かめられないとして false（仮のまま。次のイベントがやり直す）。
  * 壊れたセッションは起点が分からないので、仮のときは false。前半が経路に書けなかった・後の発言が割り込んだときは経路に触れない。
  */
@@ -377,18 +386,28 @@ function settleOrigin(
     if (mine?.provisional) tryWrite(() => removeRoute(ctx.paths, ctx.routeIndex));
     return false;
   };
+  const rec = readOriginRecord(ctx.paths, ctx.routeIndex);
+  if (rec.kind === "ok" && rec.value.originHash !== ctx.originHash) return mismatch();
+  const record = (): boolean => rec.kind === "ok"
+    || tryWrite(() => writeOriginRecord(ctx.paths, ctx.routeIndex, { v: 1, originHash: ctx.originHash, confirmedAt: iso(ctx.now()) }));
   if (r.kind === "ok" && r.value.binding.originHash !== ctx.originHash) return mismatch();
   // 別の起点が仮の経路を取った後に遅れて来た後半は、その起点のリセットをこのセッションに当てない
   if (route?.kind === "ok" && route.value.originHash !== undefined && route.value.originHash !== ctx.originHash) return mismatch();
   if (r.kind === "quarantined" && m.provisional) return false;
   // 前半が起点を新しく決めたが経路に書けなかった（発言の値なし）ときも、起点は確かめられていない
-  if (!mine?.provisional && !(m.provisional && m.utterance === null)) return true;
+  if (!mine?.provisional && !(m.provisional && m.utterance === null)) {
+    if (rec.kind === "absent" && route?.kind === "ok" && !route.value.provisional && route.value.originHash !== undefined) record();
+    return true;
+  }
+  if (rec.kind === "unusable") return false;
   const until = Math.min(ctx.lock.now() + LEFTOVER_SCAN_MAX_MS, ctx.deadline);
   const left = findOtherOriginSession(
     ctx.paths, { httpSessionId: ctx.session.httpSessionId, agent, originHash: ctx.originHash }, () => ctx.lock.now() < until,
   );
   if (left === "found") return mismatch();
   if (left === "stopped") return false;
+  // 記録が先。後の経路の書き込みに失敗しても仮のままで、次のイベントが続きをする
+  if (!record()) return false;
   if (!mine) return true;
   const { provisional: _confirmed, ...confirmed } = mine;
   return tryWrite(() => writeRoute(ctx.paths, ctx.routeIndex, confirmed));
@@ -778,8 +797,9 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
     if (!stillValid(ctx)) return none();
     const route = readRoute(ctx.paths, ctx.routeIndex);
     const s0 = sr.value;
-    // 起点（決めること 1）: 保存した起点・経路に固定した起点が今と違えば何もしない
-    if (s0.binding.originHash !== ctx.originHash) {
+    const rec = readOriginRecord(ctx.paths, ctx.routeIndex);
+    // 起点（決めること 1）: 保存した起点・会話の起点の記録・経路に固定した起点が今と違えば何もしない
+    if (s0.binding.originHash !== ctx.originHash || (rec.kind === "ok" && rec.value.originHash !== ctx.originHash)) {
       note(ctx, "turn_ended", "stop", "ORIGIN_MISMATCH");
       return none();
     }

@@ -41,8 +41,8 @@ import { beginBoundary } from "../runtime/src/turn/handle";
 import { IsacError } from "../client/src/errors";
 import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "../runtime/src/turn/model";
 import {
-  StoreCrash, findOtherOriginSession, lockFile, peekSession, readPrincipal, readRoute, readSession, removeRoute, writePrincipal, writeRoute,
-  writeSession,
+  StoreCrash, findOtherOriginSession, lockFile, peekSession, readOriginRecord, readPrincipal, readRoute, readSession, removeRoute,
+  writeOriginRecord, writePrincipal, writeRoute, writeSession,
 } from "../runtime/src/turn/store";
 
 
@@ -501,4 +501,36 @@ test("other-origin-session-bound: ファイルごとに続けてよいかを確�
   for (const c of ["b", "c", "d"]) writeSession(q, c.repeat(64), session({ httpSessionId: "h2" }));
   assert.equal(findOtherOriginSession(q, want, limit(2)), "stopped");
   assert.equal(findOtherOriginSession(q, want, limit(3)), "none");
+});
+
+test("origin-record: 会話の起点の記録を書いて読む。無ければ absent、使えなければ unusable で、読んでも隔離・削除しない", () => {
+  const rec = { v: 1 as const, originHash: "o1", confirmedAt: "2026-12-15T00:00:00.000Z" };
+  const none = statePaths(tmp());
+  assert.deepEqual(readOriginRecord(none, "r1"), { kind: "absent" });
+  assert.equal(fs.existsSync(none.root), false, "ディレクトリを作らない");
+  const p = statePaths(tmp());
+  writeOriginRecord(p, "r1", rec);
+  assert.deepEqual(readOriginRecord(p, "r1"), { kind: "ok", value: rec });
+  assert.deepEqual(readOriginRecord(p, "r2"), { kind: "absent" });
+  assert.deepEqual([mode(p.origins), mode(join(p.origins, "r1.json"))], [0o700, 0o600]);
+  assert.throws(() => writeOriginRecord(p, "r1", rec, { failWrite: true }), (e) => e instanceof IsacError && e.code === "INTERNAL");
+  const bad: [string, string][] = [
+    ["empty", ""], ["cut", JSON.stringify(rec).slice(0, -1)], ["array", "[]"], ["v2", JSON.stringify({ ...rec, v: 2 })],
+    ["no-origin", JSON.stringify({ v: 1, confirmedAt: rec.confirmedAt })], ["empty-origin", JSON.stringify({ ...rec, originHash: "" })],
+    ["number-origin", JSON.stringify({ ...rec, originHash: 1 })], ["no-date", JSON.stringify({ v: 1, originHash: "o1" })],
+    ["oversize", JSON.stringify(rec) + " ".repeat(5000)],
+  ];
+  const got = bad.map(([name, text]) => {
+    writeFileSync(join(p.origins, "r1.json"), text);
+    const k = readOriginRecord(p, "r1").kind;
+    assert.equal(readFileSync(join(p.origins, "r1.json"), "utf8"), text, name);
+    return [name, k];
+  });
+  assert.deepEqual(got, bad.map(([name]) => [name, "unusable"]));
+  assert.equal(fs.existsSync(p.quarantine), false);
+  const q = statePaths(tmp());
+  mkdirSync(q.root, { recursive: true });
+  writeFileSync(q.origins, "");   // ディレクトリの場所にファイル: 無いとは言えない
+  assert.deepEqual(readOriginRecord(q, "r1"), { kind: "unusable" });
+  assert.throws(() => readOriginRecord(p, "../x"), (e) => e instanceof IsacError);
 });
