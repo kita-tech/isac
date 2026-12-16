@@ -1,16 +1,18 @@
 // 状態（セッション・経路・本人ごとの印の予約）の永続化。JSON を同じディレクトリの一時ファイルから置換する。
 // 壊れた状態は上書きも削除もせず quarantine/ に移す。鍵（lock）のファイルはここでは作らない（パスだけ決める）。
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
+  chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
   renameSync, unlinkSync, writeSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { IsacError } from "../../../client/src/errors";
-import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "./model";
+import type { OriginRecord, PrincipalTurns, RouteState, SessionState, TurnRecord } from "./model";
 
 export type StatePaths = {
   root: string; sessions: string; routes: string; principals: string; locks: string; quarantine: string; secret: string;
+  /** 会話ごとの起点の記録（OriginRecord） */
+  origins: string;
 };
 export type ReadResult<T> =
   | { kind: "ok"; value: T }
@@ -37,11 +39,15 @@ export function statePaths(globalDir: string): StatePaths {
   return {
     root, sessions: join(root, "sessions"), routes: join(root, "routes"), principals: join(root, "principals"),
     locks: join(root, "locks"), quarantine: join(root, "quarantine"), secret: join(root, "secret"),
+    origins: join(root, "origins"),
   };
 }
 
-/** 鍵のファイルのパス。鍵のパスはここだけで作る（別のパスだと別々の鍵が取れてしまう）。 */
-export function lockFile(p: StatePaths, kind: "route" | "principal" | "session", id: string): string {
+/**
+ * 鍵のファイルのパス。鍵のパスはここだけで作る（別のパスだと別々の鍵が取れてしまう）。
+ * "cache" は本人のキャッシュ専用の鍵（lock.ts の withCacheLock だけが取る。withLocks の種類には入れない）。
+ */
+export function lockFile(p: StatePaths, kind: "route" | "principal" | "session" | "cache", id: string): string {
   checkId(id);
   return join(p.locks, kind === "session" ? `${id}.sqlite` : `${kind}-${id}.sqlite`);
 }
@@ -128,6 +134,33 @@ function writeJson(dir: string, name: string, value: unknown, f?: StoreFaults): 
   }
 }
 
+/**
+ * text を path に、同じディレクトリの一時ファイル（書き手ごとに一意の名前: pid と乱数）から置換で書く（0600。ディレクトリが無ければ 0700 で作る）。
+ * 失敗したら自分の一時ファイルだけを消して IsacError(INTERNAL) を投げる。他の書き手の一時ファイルは消さない（sweepTemp を呼ばない。
+ * Phase 3C 決めること 4。異常終了で残った一時ファイルの掃除は 3F）。
+ */
+export function writeFileAtomic(path: string, text: string): void {
+  const dir = dirname(path);
+  let tmp: string | undefined;
+  try {
+    ensureDir(dir);
+    const name = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+    const fd = openSync(name, "wx", FILE_MODE);
+    tmp = name;
+    try {
+      writeFully(fd, text);
+      fchmodSafe(name);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    renameSync(name, path);
+    tmp = undefined;
+    fsyncDirBestEffort(dir);
+  } catch (e) {
+    if (tmp !== undefined) { try { unlinkSync(tmp); } catch { /* 無くてよい */ } }
+    throw internal("書き込み", e);
+  }
+}
+
 function fchmodSafe(path: string): void {
   chmodSync(path, FILE_MODE);
 }
@@ -188,6 +221,7 @@ function isTurn(v: unknown): v is TurnRecord {
     && isNum(v.displayGen) && isStrArr(v.scenes) && isStrArr(v.candidates) && matchedOk && isStrArr(v.overflow)
     && ["searched", "emptyReport", "blocked", "skipUsage"].every((k) => typeof v[k] === "boolean")
     && repOk && strOrNull(v.finalizedAt)
+    && (v.combo === undefined || strOrNull(v.combo)) && (v.team === undefined || strOrNull(v.team))
     && ["open", "reported", "forced", "missing", "interrupted", "exempt"].includes(v.status as string)
     && ["none", "queued", "skip"].includes(v.send as string);
 }
@@ -199,6 +233,7 @@ export function checkSession(v: unknown): "ok" | "corrupt" | "unknown-format" {
   const ok = isStr(o.sessionRef) && isBinding(o.binding) && isStr(o.httpSessionId) && strOrNull(o.latest)
     && isNum(o.displayGen) && isStrArr(o.seen) && isStrArr(o.injected) && isStr(o.updatedAt)
     && (o.resetApplied === undefined || isStr(o.resetApplied))
+    && (o.origin === undefined || isStr(o.origin))
     && isObj(o.turns) && Object.values(o.turns).every(isTurn);
   return ok ? "ok" : "corrupt";
 }
@@ -209,7 +244,13 @@ export function checkRoute(v: unknown): "ok" | "corrupt" | "unknown-format" {
   if (typeof o === "string") return o;
   const pr = o.pendingReset;
   const prOk = pr === undefined || pr === null || (isObj(pr) && isStr(pr.sessionRef) && isStr(pr.id));
-  return isStr(o.utterance) && strOrNull(o.sessionRef) && strOrNull(o.stopTurn) && isStr(o.updatedAt) && prOk ? "ok" : "corrupt";
+  // resetAll・originHash・stopGen は、あれば空でない文字列。3B の pendingReset（null は「無し」と同じ）と resetAll の両方は壊れた形
+  const optOk = ["resetAll", "originHash", "stopGen"].every((k) => o[k] === undefined || (isStr(o[k]) && o[k] !== ""));
+  const bothReset = o.resetAll !== undefined && pr !== undefined && pr !== null;
+  // 仮の経路は true だけで表し、起点があり Stop の対象が無い
+  const provisionalOk = o.provisional === undefined || (o.provisional === true && o.originHash !== undefined && o.stopTurn === null);
+  return isStr(o.utterance) && strOrNull(o.sessionRef) && strOrNull(o.stopTurn) && isStr(o.updatedAt) && prOk && optOk && !bothReset && provisionalOk
+    ? "ok" : "corrupt";
 }
 
 /** 本人ごとの予約の構造を検査する。 */
@@ -224,6 +265,68 @@ export function checkPrincipal(v: unknown): "ok" | "corrupt" | "unknown-format" 
 export function readSession(p: StatePaths, ref: string): ReadResult<SessionState> {
   return readJson<SessionState>(p, p.sessions, "session", ref, checkSession);
 }
+/**
+ * セッション状態を読むだけ（排他の外で使う。ファイルを動かさず、隔離もディレクトリの作成もしない）。
+ * 壊れている・形式が違う（未知の版を含む）は corrupt。読めない（ENOENT 以外）は IsacError("INTERNAL")。
+ */
+export function peekSession(p: StatePaths, ref: string): { kind: "ok"; value: SessionState } | { kind: "absent" } | { kind: "corrupt" } {
+  checkId(ref);
+  let text: string;
+  try {
+    text = readFileSync(join(p.sessions, `${ref}.json`), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { kind: "absent" };
+    throw internal("読み込み", e);
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (checkSession(parsed) === "ok") return { kind: "ok", value: parsed as SessionState };
+  } catch { /* 途中で切れた JSON など */ }
+  return { kind: "corrupt" };
+}
+/** 先頭で会話の ID を探す範囲（newSession は httpSessionId を binding の次に置くので、ふつうここに入る。入らなければ全部を読む）。 */
+const HEAD_BYTES = 4096;
+const HTTP_SESSION_ID = /"httpSessionId"\s*:\s*"([A-Za-z0-9_-]+)"/;
+function readHead(file: string): string {
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(HEAD_BYTES);
+    return buf.toString("utf8", 0, readSync(fd, buf, 0, HEAD_BYTES, 0));
+  } finally { closeSync(fd); }
+}
+/**
+ * 同じ会話（httpSessionId・agent）で、起点が originHash と違うセッションを探す。あれば found、無ければ none。接続先・本人・プロジェクトは問わない
+ * （起点が違えばふつうプロジェクトも違い、参照からは見つけられないため。PR #210 レビュー B）。
+ * 読むだけで、隔離もディレクトリの作成もしない。壊れた・読めない・知らない形のファイルと一時ファイルは飛ばす。
+ * 全セッションを読むので、起点を新しく決めたときだけに使う。一覧を読めなければ IsacError("INTERNAL")（ディレクトリが無ければ none）。
+ * ファイルの数に比例するので、1 つ読む前ごとに keepGoing を呼び、false なら stopped（全部は確かめられていない）で終える。
+ */
+export function findOtherOriginSession(
+  p: StatePaths, q: { httpSessionId: string; agent: string; originHash: string }, keepGoing: () => boolean,
+): "found" | "none" | "stopped" {
+  let names: string[];
+  try {
+    names = readdirSync(p.sessions);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "none";
+    throw internal("読み込み", e);
+  }
+  for (const name of names) {
+    if (name.startsWith(".") || !name.endsWith(".json")) continue;
+    if (!keepGoing()) return "stopped";
+    try {
+      const file = join(p.sessions, name);
+      // ほとんどは別の会話なので、先頭だけで別の会話と分かるものは全部を読まず、解析もしない
+      const id = HTTP_SESSION_ID.exec(readHead(file))?.[1];
+      if (id !== undefined && id !== q.httpSessionId) continue;
+      const v: unknown = JSON.parse(readFileSync(file, "utf8"));
+      if (checkSession(v) !== "ok") continue;
+      const s = v as SessionState;
+      if (s.httpSessionId === q.httpSessionId && s.binding.agent === q.agent && s.binding.originHash !== q.originHash) return "found";
+    } catch { /* 壊れた・読めない・他で消えた */ }
+  }
+  return "none";
+}
 /** セッション状態を書く。失敗は IsacError("INTERNAL")。 */
 export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults): void {
   checkId(ref);
@@ -237,6 +340,48 @@ export function readRoute(p: StatePaths, index: string): ReadResult<RouteState> 
 export function writeRoute(p: StatePaths, index: string, r: RouteState, f?: StoreFaults): void {
   checkId(index);
   writeJson(p.routes, `${index}.json`, r, f);
+}
+/** 経路状態を消す（無ければ何もしない）。消せなければ IsacError("INTERNAL")。経路の鍵を持ち、消してよい経路だと読んで確かめてから呼ぶ。 */
+export function removeRoute(p: StatePaths, index: string): void {
+  checkId(index);
+  try {
+    unlinkSync(join(p.routes, `${index}.json`));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw internal("削除", e);
+  }
+  fsyncDirBestEffort(p.routes);
+}
+/** 起点の記録の読み取り。unusable は「あるが使えない」（読めない・壊れている・知らない版・リンクなど）で、無いこととは区別する。 */
+export type OriginRead = { kind: "ok"; value: OriginRecord } | { kind: "absent" } | { kind: "unusable" };
+/** 起点の記録の大きさの上限（これを超えるものは自分が書いたものではない）。 */
+const ORIGIN_MAX_BYTES = 1024;
+/**
+ * 会話の起点の記録を読む。経路の鍵を持って呼ぶ。読むだけで、使えない記録も隔離・削除しない（あったことを失わないため）。
+ * リンクはたどらず、ふつうのファイル以外は開いたまま待たない。例外は投げない（識別子が不正なときだけ INTERNAL）。
+ */
+export function readOriginRecord(p: StatePaths, index: string): OriginRead {
+  checkId(index);
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(p.origins, `${index}.json`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return { kind: "unusable" };
+    const buf = Buffer.allocUnsafe(ORIGIN_MAX_BYTES + 1);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    if (n > ORIGIN_MAX_BYTES) return { kind: "unusable" };
+    const o = versioned(JSON.parse(buf.toString("utf8", 0, n)));
+    if (typeof o === "string" || !isStr(o.originHash) || o.originHash === "" || !isStr(o.confirmedAt)) return { kind: "unusable" };
+    return { kind: "ok", value: { v: 1, originHash: o.originHash, confirmedAt: o.confirmedAt } };
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "unusable" };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+/** 会話の起点の記録を書く。経路の鍵を持ち、読んで absent だと確かめてから呼ぶ（使えない記録を上書きしない）。失敗は IsacError("INTERNAL")。 */
+export function writeOriginRecord(p: StatePaths, index: string, r: OriginRecord, f?: StoreFaults): void {
+  checkId(index);
+  writeJson(p.origins, `${index}.json`, r, f);
 }
 /** 本人ごとの印の予約を読む。 */
 export function readPrincipal(p: StatePaths, key: string): ReadResult<PrincipalTurns> {

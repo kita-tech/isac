@@ -34,6 +34,10 @@ export type TurnRecord = {
   finalizedAt: string | null;
   send: "none" | "queued" | "skip";
   skipUsage: boolean;
+  /** 発行時の組（Hook・CLI の組み合わせ）の識別子（Phase 3C 決めること 8）。無ければ undefined（3B の形）。 */
+  combo?: string | null;
+  /** 発行時の所属（null は所属なし。Phase 3C 決めること 2）。無ければ undefined（3B の形）で、null とは区別する。 */
+  team?: string | null;
 };
 
 export type SessionState = {
@@ -47,20 +51,43 @@ export type SessionState = {
   injected: string[];
   turns: Record<string, TurnRecord>;
   updatedAt: string;
-  /** 最後に当てた startup/clear のリセットの値（経路の pendingReset.id）。同じリセットを 2 回当てないため。 */
+  /** 最後に当てた startup/clear のリセットの値（経路の resetAll か、3B の pendingReset.id）。同じリセットを 2 回当てないため。 */
   resetApplied?: string;
+  /** 起点の実体パス（Phase 3C 決めること 9。ターン付き CLI の解決に使う）。無ければ undefined（3B の形）。 */
+  origin?: string;
 };
 
 /**
- * startup/clear の 1 段目（経路の鍵だけ）で記録する、表示の履歴のリセットの予定。sessionRef のセッションに、
- * id がそのセッションの resetApplied と違う間だけ 1 回当てる（PR #207 再レビュー B）。人の発言の区切りでは消さない。
+ * 3B の形の、表示の履歴のリセットの予定（読むだけ。Phase 3C では書かない）。sessionRef のセッションにだけ、
+ * id がそのセッションの resetApplied と違う間だけ 1 回当てる（PR #207 再レビュー B）。次の startup/clear で resetAll に置き換わる。
  */
 export type PendingReset = { sessionRef: string; id: string };
 
 export type RouteState = {
   v: 1; utterance: string; sessionRef: string | null; stopTurn: string | null; updatedAt: string;
+  /** 3B の形のリセットの予定（読むだけ）。resetAll と同時にあれば壊れた経路として隔離する。 */
   pendingReset?: PendingReset | null;
+  /**
+   * 最後の startup/clear の値（その前半の発言の値。Phase 3C 決めること 1）。同じ会話のすべての参照に、各セッションの
+   * resetApplied と違う間だけ、次の照合済みの処理で 1 回当てる。人の発言の区切りでは引き継ぐ。
+   */
+  resetAll?: string;
+  /** 経路に固定した起点（HookConfig.originHash。決めること 1）。確定した後は変えない（仮の間は別の起点が書き直せる）。無ければ 3B の形。 */
+  originHash?: string;
+  /**
+   * 仮の経路（PR #210 レビュー B）。前半が起点を新しく決めたが、残っているセッションの起点をまだ確かめていない。後半が確かめたら外す。
+   * 仮の間は発行も summary の記録もせず、Stop の対象を持たない。別の起点の前半は無いものとして書き直してよい。true か無しだけ。
+   */
+  provisional?: true;
+  /** Stop の対象（stopTurn）を発行したときの無効化の世代（決めること 4。Task 3 が書く）。 */
+  stopGen?: string;
 };
+
+/**
+ * 会話（routeIndex）の起点の記録（PR #210 再レビュー R1）。経路（routes/）とは別の場所に置き、経路が失われ、元のセッションも読めないときに、
+ * その会話がどの起点のものかを確かめる。起点を確かめ終えたときに 1 回だけ書き、後から変えない。起点の照合値と日時だけを持つ。
+ */
+export type OriginRecord = { v: 1; originHash: string; confirmedAt: string };
 
 export type PrincipalTurns = { v: 1; reserved: Record<string, { sessionRef: string; at: string }> };
 
@@ -104,9 +131,15 @@ export type EventV1 = {
   body: EventBody;
 };
 
-/** 本人の todo の 1 行（表示を許した本文）。 */
-export type Todo = { id: string; content: string };
-/** 表示を許した記憶の本文（summary の注入）。要確認は review_flag で表示に添える。 */
+/**
+ * 本人の todo の 1 行（/context の my_todos の行のうち、表示に使う項目）。要確認は review_flag で該当する行に添える
+ * （記憶の要確認の件数には数えない。events.md「発言時の案内」4）。旧版の応答で無ければ null（互換 GET だけ）。
+ */
+export type Todo = { id: string; content: string; review_flag: string | null };
+/**
+ * 表示を許した記憶の本文（summary の注入。/context の 4 層の行のうち、表示に使う項目）。要確認は review_flag で表示に添える。
+ * headline・review_flag は旧版の応答で無ければ null（互換 GET だけ）。
+ */
 export type ContextItem = { id: string; content: string; headline: string | null; review_flag: string | null };
 
 export type Guidance =

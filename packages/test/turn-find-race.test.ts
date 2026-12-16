@@ -33,6 +33,8 @@ const tick = () => new Promise((r) => setTimeout(r, 1));
 type World = {
   tctx: TurnContext;
   calls: string[];
+  /** stillValid() の値（本人のキャッシュの世代・設定が通信の前と同じか）。 */
+  valid: { v: boolean };
   /** 止めている検索語の応答を返す。 */
   answer(query: string, res: Response): void;
   waitCalls(n: number): Promise<void>;
@@ -54,6 +56,7 @@ async function world(onCall?: (query: string) => Promise<Response>): Promise<Wor
   const hctx = handleContext(paths, ids);
   const ports = simplePorts([TURN, NEXT, "cccc0003"]);
   const calls: string[] = [];
+  const valid = { v: true };
   const pending = new Map<string, (r: Response) => void>();
   const fetchFn = (async (_url: unknown, init: RequestInit) => {
     const query = String(JSON.parse(String(init.body)).query);
@@ -66,12 +69,14 @@ async function world(onCall?: (query: string) => Promise<Response>): Promise<Wor
     projectId: "demo", projectSource: "local", client, agent: "claude-code", writable: true, mask: async (t) => t,
     sessionRef: ids.ref, httpSessionId: "s1", paths,
     binding: () => ({ ...BIND }),
-    me: async () => ({ principal: BIND.principal, teamId: null }),
+    identity: async () => ({ principal: BIND.principal, userId: "u1", teamId: null, sharedAdmin: false }),
+    localIdentity: () => ({ principal: BIND.principal, userId: "u1", teamId: null, sharedAdmin: false }),
+    stillValid: () => valid.v, revoke: async () => {},
     lock: { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2 },
     maxWaitMs: 2000, deadline: Date.now() + 60_000, now: () => T0, diag: () => {},
   };
   const w: World = {
-    tctx, calls,
+    tctx, calls, valid,
     answer(query, res) { const f = pending.get(query); assert.ok(f, `止めている検索 ${query}`); pending.delete(query); f(res); },
     async waitCalls(n) { while (calls.length < n) await tick(); },
     send: (body) => handle(hctx, ports, event("s1", body)),
@@ -200,13 +205,13 @@ function reissue(w: World, how: (t: SessionState["turns"][string]) => { utteranc
 }
 
 test("find-race-finalized-or-replaced: 受理済みの find の通信中に印が期限切れ・別の発行に替わると、失敗による免除の後でも成功を当てず CONFLICT", async () => {
-  // 期限切れは開始時と同じ「期限切れ」、別の発行は「確定済み」の文
+  // 期限切れは開始時と同じ「期限切れ」、別の発行は「操作開始時と異なる印です」（食い違い 4）
   const cases: [string, (w: World) => void, string][] = [
     // 期限切れ（巡回の前でも、最後の更新から 8 日たった印は受けない）
     ["expired", (w) => { w.tctx.now = () => T0 + EXPIRE_MS; }, "この印は期限切れです"],
     // 同じ 8 桁で別の発行（消えた後に作り直された印）。発行時刻だけ、発言だけが違っても別の発行とみなす
-    ["reissued-later", (w) => reissue(w, (t) => ({ utterance: t.utterance, at: T0 + 5 })), "この印は確定済みです"],
-    ["reissued-other-utterance", (w) => reissue(w, (t) => ({ utterance: "other-utterance", at: Date.parse(t.createdAt) })), "この印は確定済みです"],
+    ["reissued-later", (w) => reissue(w, (t) => ({ utterance: t.utterance, at: T0 + 5 })), "操作開始時と異なる印です"],
+    ["reissued-other-utterance", (w) => reissue(w, (t) => ({ utterance: "other-utterance", at: Date.parse(t.createdAt) })), "操作開始時と異なる印です"],
   ];
   for (const [name, change, message] of cases) {
     // 失敗による免除の後
@@ -218,6 +223,7 @@ test("find-race-finalized-or-replaced: 受理済みの find の通信中に印�
     const rb = await pb;
     assert.deepEqual([errOf(rb).code, "report_required" in errOf(rb), errOf(rb).message], ["CONFLICT", false, message], name);
     assert.equal(rb.shown, undefined, name);
+    assert.ok(!("data" in rb.response), `${name}: data を返さない`);
     assert.equal(w.raw(), before, `${name}: 状態を変えない`);
     // 免除の無い開いた印でも同じ
     let after = "";
@@ -225,6 +231,7 @@ test("find-race-finalized-or-replaced: 受理済みの find の通信中に印�
     const r = await w2.find("only");
     assert.deepEqual([errOf(r).code, "report_required" in errOf(r), errOf(r).message], ["CONFLICT", false, message], `${name}（開いた印）`);
     assert.equal(r.shown, undefined, name);
+    assert.ok(!("data" in r.response), `${name}（開いた印）: data を返さない`);
     assert.equal(w2.raw(), after, `${name}（開いた印）: 状態を変えない`);
   }
 });
@@ -308,4 +315,23 @@ test("stop-after-expiry: 巡回の前でも最後の更新から 8 日以上の�
     const r = await w.sendAt(stopBody(), last + EXPIRE_MS - 1);
     assert.deepEqual(r, withReport ? { enqueue: ["usage"] } : { block: { turn: TURN, reason: "find" }, enqueue: [] });
   }
+});
+
+test("find-race-identity-changed: 並行した find A・B の通信中に本人のキャッシュの世代が進むと、どちらも DENIED で候補・seen・免除を残さない。Stop は検索を求める", async () => {
+  const w = await world();
+  const before = w.raw();
+  const pa = w.find("first");
+  const pb = w.find("second");
+  await w.waitCalls(2);
+  w.valid.v = false;
+  w.answer("first", hit());
+  w.answer("second", fail());
+  for (const r of [await pa, await pb]) {
+    assert.deepEqual([errOf(r).code, "report_required" in errOf(r), r.shown], ["DENIED", false, undefined]);
+  }
+  assert.equal(w.raw(), before, "候補・免除・seen を残さない");
+  const t = w.state().turns[TURN];
+  assert.deepEqual([t.searched, t.candidates, t.status, w.state().seen], [false, [], "open", []]);
+  const stop = await w.send(stopBody(false));
+  assert.deepEqual(stop.block, { turn: TURN, reason: "find" });
 });

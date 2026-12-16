@@ -16,7 +16,7 @@ import type {
 import { principalKey, routeIndex, sessionRef } from "../../runtime/src/turn/ids";
 import { lockFile, readSession, statePaths, writeSession, type StatePaths } from "../../runtime/src/turn/store";
 import { sweep } from "../../runtime/src/turn/transition";
-import { commitShown, executeTurn, type TurnContext, type TurnResult } from "../../runtime/src/turn/turnops";
+import { commitShown, executeTurn, type Identity, type TurnContext, type TurnResult } from "../../runtime/src/turn/turnops";
 import { buildUsageRequests, type UsageTurnBody } from "../../runtime/src/turn/usage";
 import type { V1Response } from "../../runtime/src/types";
 import { UsageReportModel, validate } from "../../../memory-service/src/core/validate";
@@ -31,6 +31,8 @@ export const ALL_CAPS: Capabilities = {
   sessionStart: true, userMessage: true, toolEvents: true, transcript: true, turnEnd: true, turnCommands: true,
   blockCompletion: true, contextInjection: true,
 };
+/** 照合値と同じ本人（ターン付き操作の本人の確認の差し替え口が返す値）。 */
+const SAME_ID: Identity = { principal: BIND.principal, userId: "u1", teamId: BIND.teamId, sharedAdmin: false };
 const TEXT = "設定の優先順を見直したい";
 const QUERY = "設定の優先順を見直す";
 /** 手順に turn が無いのに乱数が要るときの値。これで印が出れば試験を落とす。 */
@@ -184,11 +186,19 @@ export function idsOf(sessionId: string): SessionIds {
 export type CtxOpts = {
   caps?: Partial<Capabilities>; now?: () => number; skipUsage?: boolean; maxWaitMs?: number; diag?: LockDiag; issueWrite?: IssueFaults;
 };
+/** 試験の起点の実体パス（合成した値）。 */
+const ORIGIN = "/synthetic/origin";
+/** 試験の無効化の世代と組の識別子（合成した値）。 */
+const GEN = "g1";
+const COMBO = "c1";
 /** handle の文脈を作る。呼び出しの期限は今から 60 秒、鍵の時計は実時間。 */
 export function handleContext(paths: StatePaths, ids: SessionIds, o: CtxOpts = {}): HandleContext {
+  const capabilities = { ...ALL_CAPS, ...o.caps };
   return {
-    paths, capabilities: { ...ALL_CAPS, ...o.caps }, mode: "index", routeIndex: ids.route,
-    session: { ref: ids.ref, principalKey: ids.pk, httpSessionId: ids.sessionId, projectId: "demo" },
+    paths, capabilities, mode: "index", routeIndex: ids.route,
+    session: { ref: ids.ref, principalKey: ids.pk, httpSessionId: ids.sessionId, projectId: "demo" }, origin: ORIGIN,
+    // 起点・無効化の世代は固定の合成値。組はターン付きの案内を出す手順（turnCommands が true）だけ値を持つ（決めること 8）
+    originHash: BIND.originHash, gen: { start: GEN, now: () => GEN }, stillValid: () => true, combo: capabilities.turnCommands ? COMBO : null,
     skipUsage: o.skipUsage ?? false, now: o.now ?? (() => T0), deadline: Date.now() + 60_000,
     lock: { now: Date.now, sleep, pollMs: 2 }, maxWaitMs: o.maxWaitMs ?? 2000, diag: o.diag ?? (() => {}),
     ...(o.issueWrite ? { issueWrite: o.issueWrite } : {}),
@@ -365,7 +375,7 @@ export class World {
     if (c === "review") {
       return {
         kind: "ok",
-        todos: [{ id: "t1", content: "設定の優先順位の試験を足す" }],
+        todos: [{ id: "t1", content: "設定の優先順位の試験を足す", review_flag: null }],
         // project_decisions と project_recent に同じ要確認 m1
         reviewIds: ["m1", "m1"],
         memories: [
@@ -428,12 +438,13 @@ export class World {
     if (sc !== "absent") {
       ports.showStatus = async () => {
         this.obs.statusCalls++;
-        if (sc === "source-missing") return { ok: false, authFailed: false };
+        if (sc === "source-missing") return { ok: false, authFailed: false, outcome: "source-missing" };
         if (typeof sc === "number") {
-          if (sc === 401 || sc === 403) { this.identityValid = false; return { ok: false, authFailed: true }; }
-          return { ok: sc >= 200 && sc < 300, authFailed: false };
+          if (sc === 401 || sc === 403) { this.identityValid = false; return { ok: false, authFailed: true, outcome: "auth" }; }
+          const ok = sc >= 200 && sc < 300;
+          return { ok, authFailed: false, outcome: ok ? "ok" : "failed" };
         }
-        return { ok: true, authFailed: false };
+        return { ok: true, authFailed: false, outcome: "ok" };
       };
     }
     this.ports = ports;
@@ -484,7 +495,8 @@ export class World {
       projectId: "demo", projectSource: "local", client, agent: "claude-code", writable: true, mask: async (t) => t,
       sessionRef: this.ids.ref, httpSessionId: this.ids.sessionId, paths: this.paths,
       binding: () => ({ ...BIND }),
-      me: async () => ({ principal: BIND.principal, teamId: BIND.teamId }),
+      // 3B の再生は本人が変わらない世界。新しいキャッシュの本人を返し、HTTP を足さない
+      identity: async () => SAME_ID, localIdentity: () => SAME_ID, stillValid: () => true, revoke: async () => {},
       lock: { now: Date.now, sleep, pollMs: 2 }, maxWaitMs, deadline: Date.now() + 60_000, now: () => this.clock, diag: this.diag,
     };
   }

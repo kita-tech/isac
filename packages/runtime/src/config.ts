@@ -7,7 +7,8 @@ export type ResolvedConfig = {
   baseUrl: string;
   apiKey: string | null;
   projectId: string;
-  projectSource: "local" | "global";
+  /** local: .isac.yaml、claude: 環境変数 CLAUDE_PROJECT（claudeProject を付けた呼び出しだけ）、global: default_project。 */
+  projectSource: "local" | "claude" | "global";
   globalDir: string;
 };
 
@@ -25,7 +26,7 @@ const COMMENT = new RegExp(`${SP}+#[\\s\\S]*$`);
 const TRAILING = new RegExp(`${SP}*$`);
 
 /** `^key:` で始まる最初の行の値（行末の ` #コメント`・末尾の空白を除く）。無ければ null。 */
-function lineValue(text: string | null, key: string, stripComment: boolean): string | null {
+export function lineValue(text: string | null, key: string, stripComment: boolean): string | null {
   if (text === null) return null;
   const prefix = `${key}:`;
   const line = text.split("\n").find((l) => l.startsWith(prefix));
@@ -35,7 +36,8 @@ function lineValue(text: string | null, key: string, stripComment: boolean): str
   return v.replace(TRAILING, "");
 }
 
-const noQuotes = (s: string): string => s.replace(/["']/g, "");
+/** 値から引用符（" と '）をすべて除く（bin/isac-memory-url の tr -d と同じ）。 */
+export const noQuotes = (s: string): string => s.replace(/["']/g, "");
 const fail = (msg: string): never => {
   throw new IsacError("CONFIG", msg);
 };
@@ -94,26 +96,34 @@ export function parseProjectId(yaml: string): string | null {
   return id;
 }
 
-/** 接続先・鍵・プロジェクトを決める。失敗は CONFIG。 */
+/**
+ * `$globalDir/config.yaml` の本文。「無い」ときだけ null。
+ * .isac.yaml と同じく、リンク切れ・ディレクトリ・読めないファイルは CONFIG（値が要るときだけ呼ぶこと）。
+ */
+export function readGlobalConfig(globalDir: string, fs: ConfigFs): string | null {
+  const cfgPath = join(globalDir, "config.yaml");
+  if (!fs.exists(cfgPath)) return null;
+  if (!fs.isFile(cfgPath)) fail("config.yaml が通常のファイルではありません（リンク切れ・ディレクトリなど）");
+  return fs.readFile(cfgPath) ?? fail("config.yaml を読めません");
+}
+
+/**
+ * 接続先・鍵・プロジェクトを決める。失敗は CONFIG。
+ * プロジェクトは .isac.yaml → （o.claudeProject のときだけ）環境変数 CLAUDE_PROJECT → default_project の順
+ * （.claude/hooks/resolve-project.sh と同じ順。CLI の単発の呼び出しは CLAUDE_PROJECT を読まない）。
+ */
 export function resolveConfig(
   env: Record<string, string | undefined>,
   cwd: string,
   fs: ConfigFs,
+  o: { claudeProject?: boolean } = {},
 ): ResolvedConfig {
   const globalDir = env.ISAC_GLOBAL_DIR || (env.HOME ? join(env.HOME, ".isac") : "");
   if (!globalDir) fail("HOME か ISAC_GLOBAL_DIR が必要です");
-  const cfgPath = join(globalDir, "config.yaml");
   // config.yaml は、環境変数や .isac.yaml で決まらない値を探すときにだけ読む。値が要るのに、あって使えなければ CONFIG
   let cfgCache: string | null | undefined;
   const cfg = (): string | null => {
-    if (cfgCache === undefined) {
-      // .isac.yaml と同じく、「無い」ときだけ値なし。リンク切れ・ディレクトリ・読めないファイルは CONFIG
-      cfgCache = !fs.exists(cfgPath)
-        ? null
-        : !fs.isFile(cfgPath)
-          ? fail("config.yaml が通常のファイルではありません（リンク切れ・ディレクトリなど）")
-          : (fs.readFile(cfgPath) ?? fail("config.yaml を読めません"));
-    }
+    if (cfgCache === undefined) cfgCache = readGlobalConfig(globalDir, fs);
     return cfgCache;
   };
 
@@ -128,12 +138,18 @@ export function resolveConfig(
   if (!key) key = noQuotes(lineValue(cfg(), "memory_api_key", true) ?? "");
 
   let projectId: string;
-  let projectSource: "local" | "global";
+  let projectSource: "local" | "claude" | "global";
   const yaml = findIsacYaml(cwd, fs);
   const local = yaml === null ? null : parseProjectId(yaml);
+  const claude = o.claudeProject === true ? env.CLAUDE_PROJECT || "" : "";
   if (local !== null) {
     projectId = local;
     projectSource = "local";
+  } else if (claude !== "") {
+    // resolve-project.sh は値をそのまま使う（引用符も除かない）。不正なら default_project に落とさず CONFIG
+    if (!validateProjectId(claude)) fail("プロジェクト ID が不正です");
+    projectId = claude;
+    projectSource = "claude";
   } else {
     const def = lineValue(cfg(), "default_project", true);
     if (def === null) return fail("プロジェクトを決められません。.isac.yaml の project_id か default_project を設定してください");

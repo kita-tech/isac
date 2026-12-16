@@ -37,11 +37,14 @@ import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { withWriteFaults } from "./fixtures/write-faults";
+import { beginBoundary } from "../runtime/src/turn/handle";
 import { IsacError } from "../client/src/errors";
 import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "../runtime/src/turn/model";
 import {
-  StoreCrash, lockFile, readPrincipal, readRoute, readSession, writePrincipal, writeRoute, writeSession,
+  StoreCrash, findOtherOriginSession, lockFile, peekSession, readOriginRecord, readPrincipal, readRoute, readSession, removeRoute,
+  writeOriginRecord, writePrincipal, writeRoute, writeSession,
 } from "../runtime/src/turn/store";
+
 
 const REF = "a".repeat(64);
 const mode = (p: string) => statSync(p).mode & 0o777;
@@ -296,6 +299,8 @@ test("lock-file-path: lockFile のパスと、store.ts 以外に鍵のパスの�
   assert.equal(lockFile(p, "session", REF), `/g/state/runtime/v1/locks/${REF}.sqlite`);
   assert.equal(lockFile(p, "route", "r1"), "/g/state/runtime/v1/locks/route-r1.sqlite");
   assert.equal(lockFile(p, "principal", "k1"), "/g/state/runtime/v1/locks/principal-k1.sqlite");
+  assert.equal(lockFile(p, "cache", "c1"), "/g/state/runtime/v1/locks/cache-c1.sqlite");
+  assert.throws(() => lockFile(p, "cache", "../x"), (e) => e instanceof IsacError);
   assert.throws(() => lockFile(p, "session", "../x"), (e) => e instanceof IsacError);
   const dir = fileURLToPath(new URL("../runtime/src/turn/", import.meta.url));
   assert.ok(readdirSync(dir).includes("lock.ts"), "排他（lock.ts）も検査の対象に入る");
@@ -304,4 +309,228 @@ test("lock-file-path: lockFile のパスと、store.ts 以外に鍵のパスの�
     const src = readFileSync(join(dir, f), "utf8");
     assert.ok(!/["'`][^"'`\n]*(locks\/|\.sqlite)/.test(src), `${f} に鍵のパスの文字列がある`);
   }
+});
+
+test("store-optional-fields: セッションの origin、印の combo・team は文字列・null（combo・team）・無しなら読め、数値なら隔離する", () => {
+  const sessionCases: [string, Record<string, unknown>, boolean][] = [
+    ["origin-absent", {}, true],
+    ["origin-string", { origin: "/synthetic/origin" }, true],
+    ["origin-number", { origin: 1 }, false],
+    ["origin-null", { origin: null }, false],
+  ];
+  const turnCases: [string, Record<string, unknown>, boolean][] = [
+    ["absent", {}, true],
+    ["combo-string", { combo: "combo-1" }, true],
+    ["combo-null", { combo: null }, true],
+    ["combo-number", { combo: 1 }, false],
+    ["team-string", { team: "t1" }, true],
+    ["team-null", { team: null }, true],
+    ["team-number", { team: 1 }, false],
+    ["both", { combo: "combo-1", team: null }, true],
+  ];
+  const all: [string, SessionState, boolean][] = [
+    ...sessionCases.map(([n, extra, ok]): [string, SessionState, boolean] => [`session/${n}`, { ...session(), ...extra } as SessionState, ok]),
+    ...turnCases.map(([n, extra, ok]): [string, SessionState, boolean] => [`turn/${n}`, session({ turns: { "0123abcd": { ...turn, ...extra } as TurnRecord } }), ok]),
+  ];
+  for (const [name, v, ok] of all) {
+    const p = statePaths(tmp());
+    mkdirSync(p.sessions, { recursive: true });
+    writeFileSync(join(p.sessions, `${REF}.json`), JSON.stringify(v));
+    const r = readSession(p, REF);
+    assert.equal(r.kind, ok ? "ok" : "quarantined", name);
+    if (ok) assert.deepEqual(r.kind === "ok" ? r.value : null, v, `${name}: 値をそのまま読む`);
+  }
+  // 書いて読み直しても項目が残る
+  const p = statePaths(tmp());
+  const s = session({ origin: "/synthetic/origin", turns: { "0123abcd": { ...turn, combo: "combo-1", team: null } } });
+  writeSession(p, REF, s);
+  assert.deepEqual(readSession(p, REF), { kind: "ok", value: s });
+});
+
+test("peek-session-no-side-effect: peekSession は壊れたファイルを corrupt と返し、動かさず隔離のファイルも作らない", () => {
+  const cases: [string, string][] = [
+    ["truncated", JSON.stringify(session()).slice(0, 40)],
+    ["v2", JSON.stringify({ ...session(), v: 2 })],
+    ["bad-origin", JSON.stringify({ ...session(), origin: 5 })],
+  ];
+  for (const [name, text] of cases) {
+    const p = statePaths(tmp());
+    mkdirSync(p.sessions, { recursive: true });
+    const file = join(p.sessions, `${REF}.json`);
+    writeFileSync(file, text);
+    assert.deepEqual(peekSession(p, REF), { kind: "corrupt" }, name);
+    assert.equal(readFileSync(file, "utf8"), text, `${name}: 元の場所のまま`);
+    assert.equal(existsSync(p.quarantine), false, `${name}: 隔離のファイルを作らない`);
+    // 2 回目も同じ（読むだけ）
+    assert.deepEqual(peekSession(p, REF), { kind: "corrupt" }, name);
+  }
+  const p = statePaths(tmp());
+  assert.deepEqual(peekSession(p, REF), { kind: "absent" });
+  assert.equal(existsSync(p.root), false, "無いときもディレクトリを作らない");
+  writeSession(p, REF, session({ origin: "/synthetic/origin" }));
+  assert.deepEqual(peekSession(p, REF), { kind: "ok", value: session({ origin: "/synthetic/origin" }) });
+  assert.throws(() => peekSession(p, "../x"), (e) => e instanceof IsacError);
+});
+
+test("reset-shape: 経路の resetAll・originHash・stopGen は空でない文字列か無し。pendingReset（null 以外）と resetAll の両方があれば隔離する（Review Focus 6）", () => {
+  const route = { v: 1, utterance: "u", sessionRef: null, stopTurn: null, updatedAt: "2026-12-15T00:00:00.000Z" };
+  const cases: [string, unknown, boolean][] = [
+    ["resetAll-ok", { ...route, resetAll: "abc" }, true],
+    ["resetAll-number", { ...route, resetAll: 1 }, false],
+    ["resetAll-empty", { ...route, resetAll: "" }, false],
+    ["resetAll-null", { ...route, resetAll: null }, false],
+    ["both", { ...route, resetAll: "abc", pendingReset: { sessionRef: REF, id: "x" } }, false],
+    ["pending-null-and-resetAll", { ...route, resetAll: "abc", pendingReset: null }, true],
+    ["originHash-ok", { ...route, originHash: "o1" }, true],
+    ["originHash-number", { ...route, originHash: 1 }, false],
+    ["originHash-empty", { ...route, originHash: "" }, false],
+    ["stopGen-ok", { ...route, stopGen: "g1" }, true],
+    ["stopGen-number", { ...route, stopGen: 2 }, false],
+    ["stopGen-empty", { ...route, stopGen: "" }, false],
+  ];
+  for (const [name, v, ok] of cases) {
+    const p = statePaths(tmp());
+    mkdirSync(p.routes, { recursive: true });
+    writeFileSync(join(p.routes, "r1.json"), JSON.stringify(v));
+    assert.equal(readRoute(p, "r1").kind, ok ? "ok" : "quarantined", name);
+  }
+});
+
+test("provisional-shape: 経路の provisional は無しか true だけ。true なら起点があり Stop の対象が無い（PR #210 レビュー B）", () => {
+  const route = { v: 1, utterance: "u", sessionRef: null, stopTurn: null, updatedAt: "2026-12-15T00:00:00.000Z", originHash: "o1" };
+  const { originHash: _o, ...noOrigin } = route;
+  const cases: [string, unknown, boolean][] = [
+    ["absent", route, true],
+    ["true", { ...route, provisional: true }, true],
+    ["true-reset", { ...route, provisional: true, resetAll: "abc" }, true],
+    ["false", { ...route, provisional: false }, false],
+    ["null", { ...route, provisional: null }, false],
+    ["string", { ...route, provisional: "true" }, false],
+    ["number", { ...route, provisional: 1 }, false],
+    ["no-origin", { ...noOrigin, provisional: true }, false],
+    ["stop-turn", { ...route, provisional: true, stopTurn: "0123abcd" }, false],
+    ["confirmed-stop-turn", { ...route, stopTurn: "0123abcd" }, true],
+  ];
+  const got = cases.map(([name, v]) => {
+    const p = statePaths(tmp());
+    mkdirSync(p.routes, { recursive: true });
+    writeFileSync(join(p.routes, "r1.json"), JSON.stringify(v));
+    return [name, readRoute(p, "r1").kind];
+  });
+  assert.deepEqual(got, cases.map(([name, , ok]) => [name, ok ? "ok" : "quarantined"]));
+});
+
+test("remove-route: 経路を消す。無ければ何もせず、消せなければ INTERNAL。別の経路は残す", () => {
+  const p = statePaths(tmp());
+  removeRoute(p, "r1");
+  writeRoute(p, "r1", route);
+  writeRoute(p, "r2", route);
+  removeRoute(p, "r1");
+  assert.deepEqual([readRoute(p, "r1").kind, readRoute(p, "r2").kind], ["absent", "ok"]);
+  removeRoute(p, "r1");
+  mkdirSync(join(p.routes, "r3.json"));
+  assert.throws(() => removeRoute(p, "r3"), (e) => e instanceof IsacError && e.code === "INTERNAL");
+  assert.throws(() => removeRoute(p, "../r2"), (e) => e instanceof IsacError && e.code === "INTERNAL");
+});
+
+test("reset-shape-boundary: 壊れた経路（両方ある・数値の resetAll）は、区切りの前半で隔離して今の起点で新しく始め、例外にしない", async () => {
+  const route = { v: 1, utterance: "u", sessionRef: REF, stopTurn: "0123abcd", updatedAt: "2026-12-15T00:00:00.000Z", originHash: "o1" };
+  for (const [name, v] of [
+    ["both", { ...route, resetAll: "abc", pendingReset: { sessionRef: REF, id: "x" } }],
+    ["resetAll-number", { ...route, resetAll: 7 }],
+  ] as const) {
+    const p = statePaths(tmp());
+    mkdirSync(p.routes, { recursive: true });
+    writeFileSync(join(p.routes, "r1.json"), JSON.stringify(v));
+    const b = await beginBoundary({
+      paths: p, routeIndex: "r1", lock: { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2 },
+      maxWaitMs: 200, diag: () => {}, deadline: Date.now() + 10_000, now: () => Date.parse("2026-12-15T00:00:00Z"), originHash: "o1",
+    }, "clear");
+    assert.ok(b !== null && b.kind === "clear", name);
+    assert.equal(b.routeUsable, false, `${name}: 隔離した経路は使えない印にする`);
+    const r = readRoute(p, "r1");
+    assert.ok(r.kind === "ok", name);
+    assert.deepEqual([r.value.sessionRef, r.value.stopTurn, r.value.originHash, r.value.resetAll, r.value.pendingReset], [null, null, "o1", b.utterance, undefined], name);
+    assert.equal(readdirSync(p.quarantine).filter((f) => f.startsWith("route-r1.")).length, 1, `${name}: 隔離する`);
+  }
+});
+
+test("other-origin-session: 同じ会話・agent で起点だけが違うセッションを探す。読むだけで、壊れたもの・読めないもの・一時ファイルは飛ばし、ディレクトリが無ければ無し", () => {
+  const want = { httpSessionId: "h", agent: "codex", originHash: "now" };
+  const none = statePaths(tmp());
+  const go = () => true;
+  assert.equal(findOtherOriginSession(none, want, go), "none");
+  assert.equal(fs.existsSync(none.root), false, "ディレクトリを作らない");
+  const hit = JSON.stringify(session());
+  const s = session();
+  const cases: [string, string, string, boolean][] = [
+    ["hit", `${REF}.json`, hit, true],
+    ["same-origin", `${REF}.json`, JSON.stringify({ ...s, binding: { ...s.binding, originHash: "now" } }), false],
+    ["other-agent", `${REF}.json`, JSON.stringify({ ...s, binding: { ...s.binding, agent: "claude-code" } }), false],
+    ["other-conversation", `${REF}.json`, JSON.stringify({ ...s, httpSessionId: "h2" }), false],
+    ["id-elsewhere", `${REF}.json`, JSON.stringify({ ...s, httpSessionId: "h2", seen: ["h"] }), false],
+    ["id-after-head", `${REF}.json`, JSON.stringify({ ...s, binding: { ...s.binding, url: `http://x/${"a".repeat(5000)}` } }), true],
+    ["other-after-head", `${REF}.json`, JSON.stringify({ ...s, httpSessionId: "h2", binding: { ...s.binding, url: `http://x/${"a".repeat(5000)}` } }), false],
+    ["spaced", `${REF}.json`, JSON.stringify(s, null, 2), true],
+    ["corrupt", `${REF}.json`, hit.slice(0, -1), false],
+    ["unknown-format", `${REF}.json`, JSON.stringify({ ...s, v: 2 }), false],
+    ["temp", `.${REF}.json.1.abc.tmp`, hit, false],
+    ["dot-json", `.${REF}.json`, hit, false],
+  ];
+  const got = cases.map(([name, file, text]) => {
+    const p = statePaths(tmp());
+    mkdirSync(p.sessions, { recursive: true });
+    mkdirSync(join(p.sessions, "dir.json"));   // 読めないもの（飛ばす）
+    writeFileSync(join(p.sessions, file), text);
+    const r = findOtherOriginSession(p, want, go) === "found";
+    assert.equal(readFileSync(join(p.sessions, file), "utf8"), text, name);
+    assert.equal(fs.existsSync(p.quarantine), false, name);
+    return [name, r];
+  });
+  assert.deepEqual(got, cases.map(([name, , , r]) => [name, r]));
+});
+
+test("other-origin-session-bound: ファイルごとに続けてよいかを確かめ、止められたら stopped。止まる前に見つかれば found、全部見れば none", () => {
+  const want = { httpSessionId: "h", agent: "codex", originHash: "now" };
+  const p = statePaths(tmp());
+  const limit = (n: number) => { let i = 0; return () => i++ < n; };
+  writeSession(p, REF, session());
+  assert.equal(findOtherOriginSession(p, want, limit(0)), "stopped");
+  assert.equal(findOtherOriginSession(p, want, limit(1)), "found");
+  const q = statePaths(tmp());
+  for (const c of ["b", "c", "d"]) writeSession(q, c.repeat(64), session({ httpSessionId: "h2" }));
+  assert.equal(findOtherOriginSession(q, want, limit(2)), "stopped");
+  assert.equal(findOtherOriginSession(q, want, limit(3)), "none");
+});
+
+test("origin-record: 会話の起点の記録を書いて読む。無ければ absent、使えなければ unusable で、読んでも隔離・削除しない", () => {
+  const rec = { v: 1 as const, originHash: "o1", confirmedAt: "2026-12-15T00:00:00.000Z" };
+  const none = statePaths(tmp());
+  assert.deepEqual(readOriginRecord(none, "r1"), { kind: "absent" });
+  assert.equal(fs.existsSync(none.root), false, "ディレクトリを作らない");
+  const p = statePaths(tmp());
+  writeOriginRecord(p, "r1", rec);
+  assert.deepEqual(readOriginRecord(p, "r1"), { kind: "ok", value: rec });
+  assert.deepEqual(readOriginRecord(p, "r2"), { kind: "absent" });
+  assert.deepEqual([mode(p.origins), mode(join(p.origins, "r1.json"))], [0o700, 0o600]);
+  assert.throws(() => writeOriginRecord(p, "r1", rec, { failWrite: true }), (e) => e instanceof IsacError && e.code === "INTERNAL");
+  const bad: [string, string][] = [
+    ["empty", ""], ["cut", JSON.stringify(rec).slice(0, -1)], ["array", "[]"], ["v2", JSON.stringify({ ...rec, v: 2 })],
+    ["no-origin", JSON.stringify({ v: 1, confirmedAt: rec.confirmedAt })], ["empty-origin", JSON.stringify({ ...rec, originHash: "" })],
+    ["number-origin", JSON.stringify({ ...rec, originHash: 1 })], ["no-date", JSON.stringify({ v: 1, originHash: "o1" })],
+    ["oversize", JSON.stringify(rec) + " ".repeat(5000)],
+  ];
+  const got = bad.map(([name, text]) => {
+    writeFileSync(join(p.origins, "r1.json"), text);
+    const k = readOriginRecord(p, "r1").kind;
+    assert.equal(readFileSync(join(p.origins, "r1.json"), "utf8"), text, name);
+    return [name, k];
+  });
+  assert.deepEqual(got, bad.map(([name]) => [name, "unusable"]));
+  assert.equal(fs.existsSync(p.quarantine), false);
+  const q = statePaths(tmp());
+  mkdirSync(q.root, { recursive: true });
+  writeFileSync(q.origins, "");   // ディレクトリの場所にファイル: 無いとは言えない
+  assert.deepEqual(readOriginRecord(q, "r1"), { kind: "unusable" });
+  assert.throws(() => readOriginRecord(p, "../x"), (e) => e instanceof IsacError);
 });

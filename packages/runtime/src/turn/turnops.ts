@@ -1,6 +1,8 @@
 // ターン付きの操作（find・read・report・none）。セッションの鍵の下で印と照合値を照らして読み、
 // 鍵を放して通信し、同じ待ちの予算で鍵を取り直して照らし直してから、最新の状態に差分を当てて保存する（IF-02「状態を更新するときの順序」）。
 // report・none はローカルの状態だけを変え、通信しない。例外は投げず、失敗は {v:1, ok:false, error} で返す。
+// 本人の確認（Phase 3C 決めること 15）: find・read はローカルの照合の後、鍵の外で本人を確かめてから通信し、
+// 本体を送る直前・通信の後・鍵を取り直した後に stillValid() で照らし直す。report・none は HTTP 0 回で、キャッシュの本人と所属だけを照らす。
 import type { MemoryRow } from "../../../client/src/client";
 import { IsacError, exitCodeOf, type ErrorCode } from "../../../client/src/errors";
 import { pyLen, pyStrip } from "../../../../memory-service/src/core/py";
@@ -13,14 +15,26 @@ import { StoreCrash, lockFile, readSession, writeSession, type StatePaths } from
 import { applyFind, applyFindFailure, applyNone, applyReport, commitShown as commitShownState, turnExpired } from "./transition";
 import { validateTurnRequest } from "./validate-turn";
 
+/** 確かめた本人（/me かキャッシュの値）。principal は保存した照合値の principal と同じ形。 */
+export type Identity = { principal: string; userId: string | null; teamId: string | null; sharedAdmin: boolean | null };
+
 export type TurnContext = RuntimeContext & {
   sessionRef: string;
   httpSessionId: string;
   paths: StatePaths;
-  /** ローカルの照合値（接続先・鍵の指紋・起点・agent・project）。鍵の中で呼ぶ。試験から差し替える。 */
+  /**
+   * ローカルの照合値（接続先・鍵の指紋・起点・agent・project）。鍵の中で呼ぶたびに、設定を保存した起点で解決し直す（読むだけ。HTTP 0 回・
+   * 鍵を取らない）。操作の開始時から変わっていれば DENIED、解決できなければ CONFIG を投げる。試験から差し替える。
+   */
   binding(): SessionBinding;
-  /** team の記憶の read の返却の前だけ、鍵を放した状態で呼ぶ。 */
-  me(): Promise<{ principal: string; teamId: string | null }>;
+  /** HTTP 0 回。本人のキャッシュの fresh・expired だけを値にする（決めること 4・5）。report・none が鍵の中で呼ぶ。 */
+  localIdentity(): Identity | "unknown";
+  /** fresh のキャッシュか /me。force なら必ず /me（team の read の後）。鍵を放した状態で呼ぶ。 */
+  identity(o: { force: boolean }): Promise<Identity | "unknown" | { auth: 401 | 403 }>;
+  /** 設定を起点で解決し直し、本人のキャッシュの世代と値が通信の前と同じか（HTTP 0 回）。 */
+  stillValid(): boolean;
+  /** 401 / 403 を受けたときに本人のキャッシュを無効にする（決めること 4。ローカルの照合の DENIED では呼ばない）。 */
+  revoke(status: 401 | 403): Promise<void>;
   /** 鍵の待ちの時計・間隔など。操作名と段階は呼び出しごとに足す。 */
   lock: Omit<LockOptions, "op" | "stage" | "diag">;
   maxWaitMs?: number;
@@ -43,7 +57,13 @@ class FindFailed extends Error {
 }
 
 const conflict = (msg: string) => new IsacError("CONFLICT", msg);
+/** 同じ 8 桁で別の発行になった印の文（verification-p03.md 食い違い 4）。確定済みの「この印は確定済みです」とは分ける。 */
+export const REISSUED_MESSAGE = "操作開始時と異なる印です";
 const deniedBinding = () => new IsacError("DENIED", "このセッションの照合値が合いません");
+const identityUnknown = () => new IsacError("UNAVAILABLE", "本人を確かめられませんでした");
+/** 401 / 403 の文（client.ts と同じ。本文は出さない）。 */
+const authError = (status: 401 | 403) =>
+  status === 401 ? new IsacError("AUTH", "authentication failed (401)") : new IsacError("DENIED", "access denied (403)");
 
 /** セッションの鍵だけを取って fn を実行する（経路・本人の鍵は使わない）。 */
 function underLock<T>(ctx: TurnContext, budget: LockBudget, op: string, stage: LockStage, fn: () => T): Promise<T> {
@@ -53,11 +73,14 @@ function underLock<T>(ctx: TurnContext, budget: LockBudget, op: string, stage: L
 
 const LOCAL_KEYS = ["url", "keyFingerprint", "originHash", "agent", "projectId"] as const;
 
-/** 鍵の中で、セッションの状態を読み、照合値と照らす。無ければ印が未発行、壊れていれば INTERNAL。 */
+/**
+ * 鍵の中で、セッションの状態を読み、照合値と照らす。壊れていれば INTERNAL。
+ * 無ければ参照からセッションを解決できないので CONFIG（食い違い 5。照合済みのセッションの中の印の誤りだけが CONFLICT）。
+ */
 function loadVerified(ctx: TurnContext): SessionState {
   const r = readSession(ctx.paths, ctx.sessionRef);
   if (r.kind === "quarantined") throw new IsacError("INTERNAL", "印の状態を読めませんでした");
-  if (r.kind === "absent") throw conflict("この印は発行されていません");
+  if (r.kind === "absent") throw new IsacError("CONFIG", "参照のセッションが見つかりません");
   const s = r.value;
   const local = ctx.binding();
   if (s.sessionRef !== ctx.sessionRef || s.httpSessionId !== ctx.httpSessionId) throw deniedBinding();
@@ -70,14 +93,78 @@ function loadVerified(ctx: TurnContext): SessionState {
  * 操作の開始時に、印がこのセッションで使えることを確かめる。未発行・確定済み・免除済み（検索失敗による免除）・
  * 期限切れ（最後の更新から 8 日以上。巡回の前でも。巡回と同じ turnExpired）は CONFLICT。
  * 空報告での免除（emptyReport）は、後の検索で開き直せるので通す（IF-02 の表示予算の表）。
+ * 判定の順は、未発行（CONFLICT）→ 所属・本人の不一致（DENIED）→ 使えない状態（CONFLICT）。who は report・none だけが渡す
+ * キャッシュの本人の照合で、旧い所属の確定済みの印も DENIED にするために状態より先に見る。
  */
-function checkTurn(s: SessionState, turn: string, now: number): TurnRecord {
+function checkTurn(s: SessionState, turn: string, now: number, who?: () => void): TurnRecord {
   const t = s.turns[turn];
   if (!t) throw conflict("この印は発行されていません");
+  checkTeam(s, t);
+  who?.();
   if (CLOSED_STATUS.has(t.status)) throw conflict("この印は確定済みです");
   if (t.status === "exempt" && !t.emptyReport) throw conflict("この印は免除済みです");
   if (turnExpired(t, now)) throw conflict("この印は期限切れです");
   return t;
+}
+
+/** 印の発行時の所属（欠けている 3B の形の印は保存した binding.teamId）。checkTeam を通った後は binding.teamId と同じ。 */
+const turnTeam = (s: SessionState, t: TurnRecord): string | null => (t.team === undefined ? s.binding.teamId : t.team);
+
+/**
+ * 印の発行時の所属（team。欠けている 3B の形の印だけ保存した binding.teamId。null は所属なしのまま）が、今の照合値の所属と
+ * 違えば DENIED（決めること 2。旧い所属の印で新しい所属の検索・全文の取得・報告をさせない）。
+ */
+function checkTeam(s: SessionState, t: TurnRecord): void {
+  if (turnTeam(s, t) !== s.binding.teamId) throw deniedBinding();
+}
+
+/** 鍵の中で控える、本人の照合の相手（保存した本人と印の所属）。 */
+type Expected = { principal: string; team: string | null };
+
+/**
+ * 401 / 403 を受けたら本人のキャッシュを無効にして、投げる誤り（401 は AUTH・403 は DENIED。1 つの値に丸めない）を返す。
+ * 無効化に失敗しても同じコードで断り、本文を返さない（決めること 4 の REVOKE_FAILED の扱い）。
+ */
+async function revoked(ctx: TurnContext, status: 401 | 403): Promise<IsacError> {
+  try {
+    await ctx.revoke(status);
+  } catch (e) {
+    if (e instanceof StoreCrash) throw e;
+  }
+  return authError(status);
+}
+
+/** 本体の通信の誤り。client が投げた 401（AUTH）・403（DENIED）なら無効化してから、投げる誤りを返す。ほかはそのまま返す。 */
+async function bodyError(ctx: TurnContext, e: unknown): Promise<unknown> {
+  if (e instanceof IsacError && (e.code === "AUTH" || e.code === "DENIED")) return revoked(ctx, e.code === "AUTH" ? 401 : 403);
+  return e;
+}
+
+/**
+ * 鍵を放した状態で本人を確かめ、保存の本人・印の所属と照らす（照合を省かない）。違えば DENIED、分からなければ UNAVAILABLE、
+ * {auth} は無効化して AUTH / DENIED。照らした本人を返す。
+ */
+async function verifyIdentity(ctx: TurnContext, want: Expected, force: boolean): Promise<Identity> {
+  const id = await ctx.identity({ force });
+  if (id === "unknown") throw identityUnknown();
+  if ("auth" in id) throw await revoked(ctx, id.auth);
+  if (id.principal !== want.principal || id.teamId !== want.team) throw deniedBinding();
+  return id;
+}
+
+/** 本体を送る直前と通信の後（鍵の外・取り直した後）に、設定と本人のキャッシュが本人を確かめたときと同じかを照らす。違えば送らず・本文を返さず DENIED。 */
+function checkStillValid(ctx: TurnContext): void {
+  if (!ctx.stillValid()) throw deniedBinding();
+}
+
+/**
+ * HTTP 0 回の照合（report・none と、本人が分からなかった find の取り直し）: キャッシュ（fresh・expired）の本人か所属が保存した照合値と
+ * 違えば DENIED。所属なし（null）も 1 つの値として比べる。キャッシュから分からなければ受ける（決めること 5）。
+ */
+function checkLocalIdentity(ctx: TurnContext, s: SessionState): void {
+  const id = ctx.localIdentity();
+  if (id === "unknown") return;
+  if (id.principal !== s.binding.principal || id.teamId !== s.binding.teamId) throw deniedBinding();
 }
 
 type Issued = { createdAt: string; utterance: string };
@@ -85,10 +172,10 @@ const issuanceOf = (t: TurnRecord): Issued => ({ createdAt: t.createdAt, utteran
 
 /**
  * 通信の後の取り直しで、通信の前に控えた発行と同じ印で、期限切れでないかを確かめる（最新の印かどうかは問わない）。
- * 別の発行（同じ 8 桁で作り直された）は「確定済み」、期限切れは開始時と同じ「期限切れ」の CONFLICT。
+ * 別の発行（同じ 8 桁で作り直された）は REISSUED_MESSAGE、期限切れは開始時と同じ「期限切れ」の CONFLICT。
  */
 function checkIssuance(t: TurnRecord, issued: Issued, now: number): void {
-  if (t.createdAt !== issued.createdAt || t.utterance !== issued.utterance) throw conflict("この印は確定済みです");
+  if (t.createdAt !== issued.createdAt || t.utterance !== issued.utterance) throw conflict(REISSUED_MESSAGE);
   if (turnExpired(t, now)) throw conflict("この印は期限切れです");
 }
 
@@ -105,23 +192,30 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
   // 1. 鍵の中で印と照合値を照らす（通信しない）。免除済みの印はここで CONFLICT（通信 0 回）。
   //    通信の後に同じ発行かを確かめるため、発行の識別（発行時刻・発言）を控える。
   //    表示用の世代も控え、通信中に clear・compact をまたいだ結果では seen を更新しない（IF-02）。
-  const { sessionId, issued, gen } = await underLock(ctx, budget, "find", "before-request", () => {
+  const { sessionId, issued, gen, want } = await underLock(ctx, budget, "find", "before-request", () => {
     const s = loadVerified(ctx);
     const t = checkTurn(s, turn, ctx.now());
-    return { sessionId: s.httpSessionId, issued: issuanceOf(t), gen: s.displayGen };
+    return { sessionId: s.httpSessionId, issued: issuanceOf(t), gen: s.displayGen, want: { principal: s.binding.principal, team: turnTeam(s, t) } };
   });
-  // 2. 鍵を放したまま、マスクと検索
+  // 2. 鍵を放して本人を確かめ（違えば通信 0 回で断る）、マスクと検索。
+  //    本人が分からない（/me がつながらない等）ときは、検索の通信失敗と同じ UNAVAILABLE として、下の検索失敗の扱い（免除と
+  //    report_required）に回す（IF-01「検索失敗時」。3B の検索失敗と同じく、サービスが落ちている間に Stop が find を求めない）。
+  //    違う本人・401 / 403 は FIND_FAILURES に無いので、そのまま断る（状態を変えない）。
+  let me: Identity | null = null;
   let found: Found;
   try {
+    me = await verifyIdentity(ctx, want, false);
     const query = await ctx.mask(req.input.query);
     const n = pyLen(query);
     if (n < 1 || n > LIMITS.query || pyStrip(query) === "") throw new IsacError("INVALID_INPUT", "マスク後の query が範囲外です");
+    // /me とマスクの間に変わっていれば送らない
+    checkStillValid(ctx);
     let res;
     try {
       res = await ctx.client.find(ctx.projectId, { scenes, query, extra, session_id: sessionId });
     } catch (e) {
       if (e instanceof IsacError && e.code === "NOT_FOUND") throw new IsacError("UNSUPPORTED", "接続先の Memory Service が find に対応していません");
-      throw e;
+      throw await bodyError(ctx, e);
     }
     found = { ok: true, scene: res.scene.map(toHit), extra: res.extra.map(toHit) };
   } catch (e) {
@@ -130,12 +224,19 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
     const timedOut = e.code === "UNAVAILABLE" && e.message.startsWith("deadline exceeded");
     found = { ok: false, error: timedOut ? new IsacError("UNAVAILABLE", "検索が時間切れになりました") : e };
   }
+  // 通信の間に設定・本人のキャッシュが変わっていれば、成功も失敗も当てない（見出しを返さず、免除も残さない）。
+  // 本人を確かめられなかった失敗には照らす相手が無いので、report・none と同じくキャッシュの本人と所属だけを鍵の中で照らす（決めること 5）。
+  // 設定は、どちらの場合も loadVerified の binding() が鍵の中で照らす（変わっていれば免除も残さない）
+  if (me !== null) checkStillValid(ctx);
   // 3. 同じ予算で取り直し、照らし直してから最新の状態に当てて保存する
   return underLock(ctx, budget, "find", "reacquire", (): TurnResult => {
     const s = loadVerified(ctx);
+    if (me !== null) checkStillValid(ctx);
+    else checkLocalIdentity(ctx, s);
     const now = ctx.now();
     // 通信の前に照らした印と同じ発行でなければ（消えた・期限切れ・同じ 8 桁で作り直された）、成功も失敗も当てない
     if (!s.turns[turn]) throw conflict("この印は発行されていません");
+    checkTeam(s, s.turns[turn]);
     checkIssuance(s.turns[turn], issued, now);
     if (!found.ok) {
       // 失敗は免除済みでも CONFLICT にせず、読み直した状態から要否を決める（IF-01「検索失敗時」。
@@ -172,7 +273,7 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
 type ReadReq = Extract<TurnRequest, { op: "read" }>;
 
 /** 読んだ記憶をこのセッションに返してよいか（鍵の中で、照合済みの状態に照らす）。 */
-function readableTurn(s: SessionState, row: MemoryRow & { session_id: string | null }, me: { principal: string; teamId: string | null } | null): boolean {
+function readableTurn(s: SessionState, row: MemoryRow & { session_id: string | null }, me: Identity | null): boolean {
   if (row.provisional && (row.session_id === null || row.session_id !== s.httpSessionId)) return false;
   switch (row.scope) {
     case "project":
@@ -191,13 +292,27 @@ async function doRead(ctx: TurnContext, req: ReadReq): Promise<TurnResult> {
   const { id, turn } = req.input;
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
   // 通信の後に同じ発行かを確かめるため、発行の識別（発行時刻・発言）を控える（find と同じ。IF-02「状態を更新するときの順序」）
-  const issued = await underLock(ctx, budget, "read", "before-request", () => issuanceOf(checkTurn(loadVerified(ctx), turn, ctx.now())));
-  const row = await ctx.client.readTurn(id, turn);
+  const { issued, want } = await underLock(ctx, budget, "read", "before-request", () => {
+    const s = loadVerified(ctx);
+    const t = checkTurn(s, turn, ctx.now());
+    return { issued: issuanceOf(t), want: { principal: s.binding.principal, team: turnTeam(s, t) } };
+  });
+  // 鍵を放して本人を確かめてから本文を取る（違えば通信 0 回）
+  await verifyIdentity(ctx, want, false);
+  checkStillValid(ctx);
+  let row;
+  try {
+    row = await ctx.client.readTurn(id, turn);
+  } catch (e) {
+    throw await bodyError(ctx, e);
+  }
   if (row.id !== id) throw new IsacError("INVALID_RESPONSE", "invalid response from memory service");
-  // team の記憶だけ、鍵を放した状態で本人と今の所属を得る
-  const me = row.scope === "team" ? await ctx.me() : null;
+  checkStillValid(ctx);
+  // team の記憶は、本文を取った後に必ず /me で本人と今の所属を確かめ直す（キャッシュも通信失敗の記録も使わない）
+  const me = row.scope === "team" ? await verifyIdentity(ctx, want, true) : null;
   return underLock(ctx, budget, "read", "reacquire", (): TurnResult => {
     const s = loadVerified(ctx);
+    checkStillValid(ctx);
     const now = ctx.now();
     // 同じ発行で期限内、かつ使える状態（確定済み・失敗による免除は不可。並行 find の例外は read に広げない）のときだけ返す。
     // 最新の印でなくなっただけ（後の発言が来た）なら返す
@@ -224,7 +339,7 @@ async function doReport(ctx: TurnContext, req: Extract<TurnRequest, { op: "repor
   return underLock(ctx, budget, "report", "write", (): TurnResult => {
     const s = loadVerified(ctx);
     const now = ctx.now();
-    checkTurn(s, turn, now);
+    checkTurn(s, turn, now, () => checkLocalIdentity(ctx, s));
     const r = applyReport(s, turn, { use, skip, unread }, now);
     if ("error" in r) throw REPORT_ERRORS[r.error]();
     save(ctx, r.state);
@@ -238,7 +353,7 @@ async function doNone(ctx: TurnContext, req: Extract<TurnRequest, { op: "none" }
   return underLock(ctx, budget, "none", "write", (): TurnResult => {
     const s = loadVerified(ctx);
     const now = ctx.now();
-    checkTurn(s, turn, now);
+    checkTurn(s, turn, now, () => checkLocalIdentity(ctx, s));
     const r = applyNone(s, turn, now);
     if ("error" in r) throw conflict("この印は確定済みです");
     if (r.state !== s) save(ctx, r.state);

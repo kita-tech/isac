@@ -8,6 +8,7 @@ import {
   EXPIRE_MS,
   type MatchScene,
   type PrincipalTurns,
+  type SessionBinding,
   type SessionState,
   type TurnRecord,
   type TurnReport,
@@ -100,8 +101,13 @@ export function beginHumanUtterance(s: SessionState, now: number): SessionState 
   return { ...detachLatest(s, now), updatedAt: iso(now) };
 }
 
-/** 新しい印を発行し、latest にする。同じ印が既にあれば何もしない。 */
-export function issueTurn(s: SessionState, turn: string, utterance: string, skipUsage: boolean, now: number): SessionState {
+/**
+ * 新しい印を発行し、latest にする。同じ印が既にあれば何もしない。o.combo・o.team は発行時の組と所属（決めること 2・8）で、
+ * 省いた（undefined の）項目は書かない（3B の形の「欠落」と、所属なし・組なしの null を区別する。Ruling P1）。
+ */
+export function issueTurn(
+  s: SessionState, turn: string, utterance: string, skipUsage: boolean, now: number, o?: { combo?: string | null; team?: string | null },
+): SessionState {
   if (s.turns[turn]) return s;
   const t: TurnRecord = {
     turn,
@@ -121,8 +127,46 @@ export function issueTurn(s: SessionState, turn: string, utterance: string, skip
     finalizedAt: null,
     send: "none",
     skipUsage,
+    ...(o?.combo !== undefined ? { combo: o.combo } : {}),
+    ...(o?.team !== undefined ? { team: o.team } : {}),
   };
   return withTurn(s, t, { latest: turn, updatedAt: iso(now) });
+}
+
+/** 付け替えずに一致を求める照合値の項目（決めること 2「付け替えない場合」）。 */
+const FIXED_BINDING_KEYS = ["url", "originHash", "agent", "projectId", "principal"] as const;
+
+/**
+ * 保存した照合値と今の照合値を比べる（決めること 2）。接続先・起点・agent・project・本人のどれかが違えば mismatch。
+ * 所属（teamId）が違えば、先に team が欠けている印（3B の形。送信待ちを含む）すべてに旧い所属を書いてから、所属と鍵の指紋を
+ * 付け替え、新しい表示の世代を始める（seen・injected を空にし、displayGen を進める）。明示の team:null は「所属なし」なので変えない。
+ * 鍵の指紋だけが違えば、指紋だけを付け替えて表示の履歴を保つ。同じなら同じオブジェクトを返す。結果は 1 回の書き込みで保存する。
+ */
+export function reconcileBinding(
+  s: SessionState, current: SessionBinding, now: number,
+):
+  | { kind: "same"; state: SessionState }
+  | { kind: "key-rotated"; state: SessionState }
+  | { kind: "team-changed"; state: SessionState }
+  | { kind: "mismatch" } {
+  const b = s.binding;
+  if (FIXED_BINDING_KEYS.some((k) => b[k] !== current[k])) return { kind: "mismatch" };
+  if (b.teamId !== current.teamId) {
+    const turns: Record<string, TurnRecord> = {};
+    // 欠落（undefined）と null を ?? でまとめない（null は所属なしの意味で、上書きしない）
+    for (const [id, t] of Object.entries(s.turns)) turns[id] = t.team === undefined ? { ...t, team: b.teamId } : t;
+    return {
+      kind: "team-changed",
+      state: {
+        ...s, binding: { ...b, teamId: current.teamId, keyFingerprint: current.keyFingerprint }, turns,
+        seen: [], injected: [], displayGen: s.displayGen + 1, updatedAt: iso(now),
+      },
+    };
+  }
+  if (b.keyFingerprint !== current.keyFingerprint) {
+    return { kind: "key-rotated", state: { ...s, binding: { ...b, keyFingerprint: current.keyFingerprint }, updatedAt: iso(now) } };
+  }
+  return { kind: "same", state: s };
 }
 
 type FindResult = { state: SessionState; shown: Hit[]; seenCount: number; truncated: boolean; reportRequired: boolean; gen: number };

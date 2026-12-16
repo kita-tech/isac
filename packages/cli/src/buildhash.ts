@@ -1,5 +1,5 @@
 // 生成物のハッシュ。scripts/build.mjs（ビルド時に埋める）と CLI（起動時に確かめる）が同じこの関数を使う。
-// 対象: packages/{client,runtime,cli,init}/src の *.ts すべて・templates/agents の *.md・packages/package-lock.json・
+// 対象: packages/{client,runtime,cli,init}/src・packages/adapters/claude/src の *.ts すべて・templates/agents の *.md・packages/package-lock.json・
 // packages/package.json・packages/tsconfig.json・packages/scripts/build.mjs・
 // 取り込む memory-service/src/core/{constants,py,text_match}.ts・
 // 取り込む docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json。
@@ -14,6 +14,7 @@ const SRC_DIRS: Array<[string, string]> = [
   ["packages/runtime/src", ".ts"],
   ["packages/cli/src", ".ts"],
   ["packages/init/src", ".ts"],
+  ["packages/adapters/claude/src", ".ts"],
   ["templates/agents", ".md"],
 ];
 const FIXED = [

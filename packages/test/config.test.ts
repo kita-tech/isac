@@ -260,3 +260,56 @@ test("unreadable config.yaml -> CONFIG only when a value has to come from it", (
   // config.yaml が無い（ファイルが無い）のは読めないのとは違い、既定のまま
   assert.equal(resolveConfig(env({ ISAC_MEMORY_API_KEY: "k" }), "/w", mkfs(proj("project_id: demo"))).baseUrl, "http://localhost:8100");
 });
+
+// ---- Phase 3C: Claude の Hook の経路だけ CLAUDE_PROJECT を読む（projectSource:"claude"） ----
+
+test("claudeProject: .isac.yaml → CLAUDE_PROJECT → default_project の順", () => {
+  const both = mkfs({ [CFG]: "default_project: g\n", ...proj("project_id: local1\n") });
+  // .isac.yaml が勝つ
+  const a = resolveConfig(env({ CLAUDE_PROJECT: "cp" }), "/w", both, { claudeProject: true });
+  assert.equal(a.projectId, "local1");
+  assert.equal(a.projectSource, "local");
+  // .isac.yaml が無ければ CLAUDE_PROJECT
+  const noLocal = mkfs({ [CFG]: "default_project: g\n" });
+  const b = resolveConfig(env({ CLAUDE_PROJECT: "cp" }), "/w", noLocal, { claudeProject: true });
+  assert.equal(b.projectId, "cp");
+  assert.equal(b.projectSource, "claude");
+  // 空の CLAUDE_PROJECT は無いのと同じ → default_project
+  const c = resolveConfig(env({ CLAUDE_PROJECT: "" }), "/w", noLocal, { claudeProject: true });
+  assert.equal(c.projectId, "g");
+  assert.equal(c.projectSource, "global");
+  // .isac.yaml に project_id の行が無ければ CLAUDE_PROJECT
+  const teamOnly = mkfs({ [CFG]: "default_project: g\n", "/w/.isac.yaml": "team_id: t\n" });
+  assert.equal(resolveConfig(env({ CLAUDE_PROJECT: "cp" }), "/w", teamOnly, { claudeProject: true }).projectSource, "claude");
+});
+
+test("claudeProject を付けない呼び出し（CLI）は CLAUDE_PROJECT を読まない", () => {
+  const noLocal = mkfs({ [CFG]: "default_project: g\n" });
+  const r = resolveConfig(env({ CLAUDE_PROJECT: "cp" }), "/w", noLocal);
+  assert.equal(r.projectId, "g");
+  assert.equal(r.projectSource, "global");
+  assert.equal(resolveConfig(env({ CLAUDE_PROJECT: "cp" }), "/w", noLocal, { claudeProject: false }).projectId, "g");
+  assert.equal(code(() => resolveConfig(env({ CLAUDE_PROJECT: "cp" }), "/w", mkfs({}))), "CONFIG");
+});
+
+test("claudeProject: 不正な CLAUDE_PROJECT は CONFIG（default_project に落ちない。値を文に含めない）", () => {
+  const noLocal = mkfs({ [CFG]: "default_project: g\n" });
+  for (const bad of ["a/b", "-x", "x.", "a b", "a".repeat(65), "x\ny"]) {
+    assert.throws(
+      () => resolveConfig(env({ CLAUDE_PROJECT: bad }), "/w", noLocal, { claudeProject: true }),
+      (e: unknown) => e instanceof IsacError && e.code === "CONFIG" && !e.message.includes(bad),
+      JSON.stringify(bad),
+    );
+  }
+  // 64 文字ちょうどは通る
+  assert.equal(resolveConfig(env({ CLAUDE_PROJECT: "a".repeat(64) }), "/w", noLocal, { claudeProject: true }).projectId, "a".repeat(64));
+  // 不正な .isac.yaml は CLAUDE_PROJECT に落ちない
+  const badLocal = mkfs({ [CFG]: "default_project: g\n", ...proj("project_id: -x\n") });
+  assert.equal(code(() => resolveConfig(env({ CLAUDE_PROJECT: "cp" }), "/w", badLocal, { claudeProject: true })), "CONFIG");
+});
+
+test("claudeProject: CLAUDE_PROJECT で決まれば default_project のための config.yaml は読まない", () => {
+  const odd = mkfs({}, [CFG]);
+  const r = resolveConfig(env({ CLAUDE_PROJECT: "cp", MEMORY_SERVICE_URL: "http://e", ISAC_MEMORY_API_KEY: "k" }), "/w", odd, { claudeProject: true });
+  assert.equal(r.projectId, "cp");
+});

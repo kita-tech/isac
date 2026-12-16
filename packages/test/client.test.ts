@@ -158,7 +158,32 @@ test("余分な項目は結果に残らない", async () => {
   const r = await mk(() => json(row)).client.read("a");
   assert.deepEqual(Object.keys(r).sort(), ["content", "deprecated", "headline", "id", "provisional", "review_flag", "revision", "scope", "scope_id", "type"]);
   const m = await mk(() => json({ user_id: "u", team_id: "t", more: 1 })).client.me();
-  assert.deepEqual(m, { user_id: "u", team_id: "t" });
+  assert.deepEqual(m, { user_id: "u", team_id: "t", is_shared_admin_key: null });
+});
+
+test("client-me-shared-admin: is_shared_admin_key は真偽値・無ければ null・ほかは INVALID_RESPONSE", async () => {
+  assert.deepEqual(await mk(() => json({ user_id: "u", team_id: null, is_shared_admin_key: true })).client.me(),
+    { user_id: "u", team_id: null, is_shared_admin_key: true });
+  assert.deepEqual(await mk(() => json({ user_id: "u", team_id: null, is_shared_admin_key: false })).client.me(),
+    { user_id: "u", team_id: null, is_shared_admin_key: false });
+  assert.deepEqual(await mk(() => json({ user_id: "u", team_id: null })).client.me(),
+    { user_id: "u", team_id: null, is_shared_admin_key: null });
+  assert.deepEqual(await mk(() => json({ user_id: "u", team_id: null, is_shared_admin_key: null })).client.me(),
+    { user_id: "u", team_id: null, is_shared_admin_key: null });
+  for (const bad of ["yes", 1, 0, {}, []]) {
+    assert.equal(await code(mk(() => json({ user_id: "u", team_id: null, is_shared_admin_key: bad })).client.me()), "INVALID_RESPONSE", JSON.stringify(bad));
+  }
+  // 単発の find・read・save の出力の形は変わらない（me の項目が足されても、ほかの操作の結果の項目は同じ）
+  const row = {
+    id: "a", scope: "project", scope_id: "p", type: "knowledge", content: "c", headline: "h", revision: 2,
+    review_flag: null, deprecated: false, provisional: false, is_shared_admin_key: "yes",
+  };
+  const r = await mk(() => json(row)).client.read("a");
+  assert.deepEqual(Object.keys(r).sort(), ["content", "deprecated", "headline", "id", "provisional", "review_flag", "revision", "scope", "scope_id", "type"]);
+  const f = await mk(() => json({ scene: [hit], extra: [], is_shared_admin_key: "yes" })).client.find("p", { scenes: [], query: "q", extra: 0 });
+  assert.deepEqual(f, { scene: [{ id: "a", headline: "h", review_flag: null, scenes: ["build"] }], extra: [] });
+  const st = await mk(() => json({ id: "i", created: true, revision: 1, warnings: [], is_shared_admin_key: "yes" })).client.store(storeBody);
+  assert.deepEqual(st, { id: "i", created: true, revision: 1, warnings: [] });
 });
 
 test("エラーメッセージに本文・鍵・クエリを含めない", async () => {

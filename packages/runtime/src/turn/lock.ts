@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { IsacError } from "../../../client/src/errors";
-import { lockFile, statePaths, writeFully } from "./store";
+import { lockFile, statePaths, writeFully, type StatePaths } from "./store";
 
 export type LockStage = "before-request" | "reacquire" | "stop" | "sweep" | "issue" | "write";
 type LockName = "route" | "principal" | "session";
@@ -35,8 +35,11 @@ export function remainingWait(b: LockBudget, now: number): number {
   return Math.max(0, Math.min(b.limitMs - b.spentMs, b.deadline - now));
 }
 
-/** 診断。操作名・段階・理由・件数 1 だけを渡す（印・本人・パスは渡さない）。失敗した withLocks ごとに 1 回。 */
-export type LockDiag = (d: { op: string; stage: LockStage; reason: "LOCK_TIMEOUT" | "LOCK_ERROR"; count: 1 }) => void;
+/**
+ * 診断。操作名・段階・理由・件数 1 だけを渡す（印・本人・パスは渡さない）。失敗した withLocks ごとに 1 回。
+ * ORIGIN_MISMATCH は、経路に固定した起点と今の起点が違う・確かめられないので区切りを見送ったとき（handle.ts。Phase 3C 決めること 1）。
+ */
+export type LockDiag = (d: { op: string; stage: LockStage; reason: "LOCK_TIMEOUT" | "LOCK_ERROR" | "ORIGIN_MISMATCH" | "DENIED"; count: 1 }) => void;
 
 export type LockOptions = {
   now: () => number;
@@ -55,8 +58,11 @@ export type LockSet = { route?: string; principal?: string; session?: string };
 const ORDER: readonly LockName[] = ["route", "principal", "session"];
 const SQLITE_BUSY = 5;
 
-/** 今の非同期の流れで withLocks の鍵を持っているか（入れ子の withLocks の検査用）。 */
-const holding = new AsyncLocalStorage<true>();
+/**
+ * 今の非同期の流れで持っている鍵（withLocks の組か、withCacheLock のキャッシュの鍵）。入れ子の検査用。
+ * 鍵を持っている間に別の鍵（withLocks・withCacheLock のどちらでも）を取ろうとしたら断る。
+ */
+const holding = new AsyncLocalStorage<"locks" | "cache">();
 
 let sqliteMod: Promise<typeof import("node:sqlite")> | undefined;
 function loadSqlite(): Promise<typeof import("node:sqlite")> {
@@ -170,9 +176,66 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
       emit(o, "LOCK_ERROR");
       throw new IsacError("INTERNAL", "鍵を取れませんでした");
     }
-    return names.length > 0 ? await holding.run(true, fn) : await fn();
+    return names.length > 0 ? await holding.run("locks", fn) : await fn();
   } finally {
     releaseAll();
+  }
+}
+
+/** キャッシュの鍵の待ちの上限（Phase 3C 決めること 4）。 */
+export const CACHE_LOCK_MAX_WAIT_MS = 50;
+
+export type CacheLockOptions = {
+  /** 呼び出しの絶対の期限（now と同じ時計） */
+  deadline: number;
+  /** 待ちの上限。既定 50 ms。50 ms より長い値は 50 ms にする */
+  maxWaitMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  pollMs?: number; // 既定 10
+};
+
+/**
+ * 本人のキャッシュ専用の鍵（lockFile の "cache"）を単独で取り、fn を実行して放す（Phase 3C 決めること 4）。
+ * 待ちは min(50 ms, 期限までの残り)。待ちきれなければ LockTimeout（fn は走らない）。
+ * withLocks の鍵を持っている間に呼ぶと INTERNAL、fn の中で withLocks・withCacheLock を呼んでも INTERNAL（同じ非同期の流れで数える）。
+ */
+export async function withCacheLock<T>(paths: StatePaths, key: string, o: CacheLockOptions, fn: () => Promise<T> | T): Promise<T> {
+  if (holding.getStore()) {
+    throw new IsacError("INTERNAL", "鍵の取り方が不正です（鍵を持ったまま別の鍵を取ろうとした）");
+  }
+  const file = lockFile(paths, "cache", key);
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const pollMs = o.pollMs ?? 10;
+  const budget = newLockBudget({ deadline: o.deadline, maxWaitMs: Math.min(o.maxWaitMs ?? CACHE_LOCK_MAX_WAIT_MS, CACHE_LOCK_MAX_WAIT_MS) });
+  let db: DatabaseSync | undefined;
+  try {
+    try {
+      const sqlite = await loadSqlite();
+      let waited = false;
+      for (;;) {
+        const a = tryAcquire(sqlite, file);
+        if (a.kind === "ok") {
+          db = a.db;
+          if (waited && now() >= budget.deadline) throw new LockTimeout();
+          break;
+        }
+        const wait = remainingWait(budget, now());
+        if (wait <= 0) throw new LockTimeout();
+        const ms = Math.min(pollMs, wait);
+        const before = now();
+        await sleep(ms);
+        waited = true;
+        budget.spentMs += Math.max(ms, now() - before);
+      }
+    } catch (e) {
+      if (e instanceof LockTimeout) throw e;
+      throw new IsacError("INTERNAL", "鍵を取れませんでした");
+    }
+    return await holding.run("cache", fn);
+  } finally {
+    if (db) release(db);
   }
 }
 
@@ -206,6 +269,11 @@ export type ProbeOptions = {
   cacheFile: string;
   now: () => number;
   timeoutMs?: number; // 既定 2000（段階ごと）
+  /**
+   * 全体の期限（now と同じ時計。Phase 3C 決めること 3）。あれば各段階の待ちを min(timeoutMs, deadline − now()) にし、
+   * 残りが 0 以下なら子を起動しない。無ければ 3B のまま（段階ごとの timeoutMs だけ）。
+   */
+  deadline?: number;
 };
 
 class ProbeTimeout extends Error {}
@@ -268,15 +336,31 @@ function writeCache(file: string, value: Record<string, unknown>): void {
   }
 }
 
+/** 最後の子の回収の待ちの下限（ms）。期限ちょうどで段階が 0 ms になっても、止めた子の exit を少しは待つ。 */
+export const PROBE_FINAL_KILL_FLOOR_MS = 50;
+
 /**
  * 実際の locksDir で排他が使えるかを確かめる。別プロセスが鍵を持つ間はこちらが BUSY になり、
  * そのプロセスを止めた後は同じファイルで取れること。判定できなければ ok:false（v1 を始めない）。
- * どの場合も、子を止めて回収してから返す。
+ * どの場合も、子を止めて回収してから返す（最後の回収の待ちは残りの時間、ただし PROBE_FINAL_KILL_FLOOR_MS 以上。
+ * そのため deadline を渡したときの合計は、最大で deadline − 開始 + PROBE_FINAL_KILL_FLOOR_MS になりうる）。
+ * deadline を渡して、判定の途中か書く時点で期限を過ぎたら、判定の結果をキャッシュに書かない（§9.5「排他の判定」）。
  */
 export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promise<ProbeResult> {
   const timeoutMs = o.timeoutMs ?? 2000;
+  // 段階ごとの待ち。deadline があれば残りで削る（0 以下なら待たない）
+  const stage = (): number => (o.deadline === undefined ? timeoutMs : Math.max(0, Math.min(timeoutMs, o.deadline - o.now())));
+  // 始める前に期限を過ぎていれば、判定せず（キャッシュも残さず）ok:false
+  if (o.deadline !== undefined && stage() <= 0) return { ok: false, reason: "error" };
   let result: ProbeResult = { ok: false, reason: "error" };
   let holder: LockHolder | undefined;
+  // どこかの段階の待ちを期限で短くした（timeoutMs より短い）か
+  let cut = false;
+  const stageCut = (): number => {
+    const ms = stage();
+    if (o.deadline !== undefined && ms < timeoutMs) cut = true;
+    return ms;
+  };
   try {
     if (!existsSync(locksDir)) {
       mkdirSync(locksDir, { recursive: true, mode: 0o700 });
@@ -286,12 +370,12 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
     const file = probeLockFile(locksDir);
     prepareLockFile(file);
     holder = o.spawnHolder(file);
-    await within(holder.ready, timeoutMs);
-    if (!(await pollUntil(sqlite, file, false, timeoutMs))) {
+    await within(holder.ready, stageCut());
+    if (!(await pollUntil(sqlite, file, false, stageCut()))) {
       result = { ok: false, reason: "no-contention" };
     } else {
-      await within(holder.kill(), timeoutMs);
-      result = (await pollUntil(sqlite, file, true, timeoutMs)) ? { ok: true } : { ok: false, reason: "no-recovery" };
+      await within(holder.kill(), stageCut());
+      result = (await pollUntil(sqlite, file, true, stageCut())) ? { ok: true } : { ok: false, reason: "no-recovery" };
     }
   } catch {
     result = { ok: false, reason: "error" };
@@ -299,9 +383,13 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
     // どの場合も、子を止めて exit を待ってから返す（kill 自体が終わらないときだけ時間切れで諦める）
     if (holder) {
       holder.ready.catch(() => { /* 起動の失敗は上で判定済み */ });
-      try { await within(holder.kill(), timeoutMs); } catch { /* 止められなかった */ }
+      // 期限の後でも止める指示は出す（kill を呼ぶ）。待つのは残りの時間まで（ただし下限 PROBE_FINAL_KILL_FLOOR_MS）
+      try { await within(holder.kill(), Math.max(PROBE_FINAL_KILL_FLOOR_MS, stage())); } catch { /* 止められなかった */ }
     }
   }
+  // 期限で切られた判定（期限で短くした段階があって ok にならなかった）・書く時点で期限を過ぎた判定は残さない
+  // （次のイベントでもう一度確かめる）。期限で短くしても全段階が済んで ok なら、その判定は正しいので残す
+  if (o.deadline !== undefined && ((cut && !result.ok) || o.now() >= o.deadline)) return result;
   try {
     const st = statSync(locksDir);
     writeCache(o.cacheFile, {

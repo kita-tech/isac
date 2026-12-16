@@ -25,7 +25,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { IsacError } from "../client/src/errors";
 import {
-  LockTimeout, newLockBudget, probeLockSupport, remainingWait, withLocks,
+  LockTimeout, newLockBudget, probeLockSupport, remainingWait, withCacheLock, withLocks,
   type LockOptions, type LockStage,
 } from "../runtime/src/turn/lock";
 import { lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
@@ -639,6 +639,192 @@ test("probe-error: 子が起動しない・時間切れ・例外 → error。子
     const r = await probeLockSupport(join(blocked, "locks"), { cacheFile, now, spawnHolder: () => { throw new Error("unreached"); } });
     assert.deepEqual(r, { ok: false, reason: "error" });
   }
+});
+
+test("probe-overall-deadline: deadline を渡すと、どの段階も応答しない保持者でも、合計が deadline − 開始 + 100 ms 以内で ok:false", async () => {
+  // ready も kill も決して終わらない偽の保持者（子は本物で、試験の最後に止める）。段階ごとの既定 2,000 ms は deadline で削られる
+  for (const budgetMs of [300, 50]) {
+    const { p, cacheFile } = probeEnv();
+    let real: Holder | undefined;
+    const t0 = Date.now();
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now: () => Date.now(), deadline: t0 + budgetMs,
+      spawnHolder: (file) => { real = startHolder(file); return { pid: real.pid, ready: new Promise<void>(() => {}), kill: () => new Promise<void>(() => {}) }; },
+    });
+    const took = Date.now() - t0;
+    assert.equal(r.ok, false, `${budgetMs}`);
+    assert.ok(took <= budgetMs + 100, `合計 ${took} ms（期限 ${budgetMs} ms）`);
+    await real!.kill();
+    assert.ok(gone(real!.pid));
+  }
+  // 期限が既に過ぎていれば、子を起動せずに ok:false
+  {
+    const { p, cacheFile } = probeEnv();
+    let spawned = 0;
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now: () => Date.now(), deadline: Date.now() - 1,
+      spawnHolder: () => { spawned++; throw new Error("unreached"); },
+    });
+    assert.equal(r.ok, false);
+    assert.equal(spawned, 0);
+  }
+  // deadline を渡さなければ 3B のまま（段階ごとの timeoutMs だけ）
+  {
+    const { p, cacheFile, now } = probeEnv();
+    const pids: number[] = [];
+    const r = await probeLockSupport(p.locks, { cacheFile, now, spawnHolder: (file) => { const h = startHolder(file); pids.push(h.pid); return h; } });
+    assert.deepEqual(r, { ok: true });
+    assert.ok(gone(pids[0]));
+  }
+});
+
+test("probe-deadline-no-cache: 判定の途中で期限を過ぎたら、結果を lock-support.json に書かない（§9.5「排他の判定」）", async () => {
+  // 1) 応答しない保持者で、期限 t0+150 の段階が期限で切られる → ok:false、キャッシュは無い
+  {
+    const { p, cacheFile } = probeEnv();
+    let real: Holder | undefined;
+    const t0 = Date.now();
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now: () => Date.now(), deadline: t0 + 150,
+      spawnHolder: (file) => { real = startHolder(file); return { pid: real.pid, ready: new Promise<void>(() => {}), kill: () => new Promise<void>(() => {}) }; },
+    });
+    assert.equal(r.ok, false);
+    assert.equal(existsSync(cacheFile), false, "期限で切られた判定はキャッシュに残さない");
+    await real!.kill();
+    assert.ok(gone(real!.pid));
+  }
+  // 1b) 時計が進まない（now() は期限の前のまま）でも、期限で短くした段階が時間切れなら残さない
+  {
+    const { p, cacheFile } = probeEnv();
+    let real: Holder | undefined;
+    const frozen = 1_000_000;
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now: () => frozen, deadline: frozen + 150,
+      spawnHolder: (file) => { real = startHolder(file); return { pid: real.pid, ready: new Promise<void>(() => {}), kill: () => new Promise<void>(() => {}) }; },
+    });
+    assert.equal(r.ok, false);
+    assert.equal(existsSync(cacheFile), false, "期限で短くした段階で切れた判定は、時計が期限の前でも残さない");
+    await real!.kill();
+    assert.ok(gone(real!.pid));
+  }
+  // 2) 判定は最後まで済んだが、書く時点で期限を過ぎている（子を止めた所で時計が期限に達する）→ キャッシュは無い
+  {
+    const { p, cacheFile } = probeEnv();
+    let clock = 1_000_000;
+    const deadline = clock + 1_000;
+    let pid = 0;
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now: () => clock, deadline,
+      spawnHolder: (file) => {
+        const h = startHolder(file);
+        pid = h.pid;
+        return { pid: h.pid, ready: h.ready, kill: async () => { await h.kill(); clock = deadline; } };
+      },
+    });
+    assert.equal(typeof r.ok, "boolean");
+    assert.equal(existsSync(cacheFile), false, "書く時点で now() >= deadline なら残さない");
+    assert.ok(gone(pid));
+  }
+  // 3) 対照: 期限の内に終われば書く（段階の待ちを期限で短くした場合も、ok まで済めば書く）
+  for (const ahead of [5_000, 1_500]) {
+    const { p, cacheFile } = probeEnv();
+    const r = await probeLockSupport(p.locks, {
+      cacheFile, now: () => Date.now(), deadline: Date.now() + ahead, spawnHolder: (file) => startHolder(file),
+    });
+    assert.deepEqual(r, { ok: true }, `${ahead}`);
+    assert.equal(readCache(cacheFile).ok, true, `${ahead}`);
+  }
+});
+
+test("probe-final-kill-floor: 期限ちょうどで段階が切られても、最後の子の回収は 50 ms 以上待つ", async () => {
+  // ready が期限まで来ない。kill は 30 ms かかって終わる（期限の後でも回収を待つので、返った時点で子は残っていない）
+  const { p, cacheFile } = probeEnv();
+  let pid = 0;
+  let killDone = false;
+  const t0 = Date.now();
+  const r = await probeLockSupport(p.locks, {
+    cacheFile, now: () => Date.now(), deadline: t0 + 100,
+    spawnHolder: (file) => {
+      const h = startHolder(file);
+      pid = h.pid;
+      return { pid: h.pid, ready: new Promise<void>(() => {}), kill: async () => { await new Promise((res) => setTimeout(res, 30)); await h.kill(); killDone = true; } };
+    },
+  });
+  assert.equal(r.ok, false);
+  assert.equal(killDone, true, "期限の後の最後の回収を 0 ms で諦めない");
+  assert.ok(gone(pid), "返った時点で子が残っていない");
+  assert.equal(existsSync(cacheFile), false);
+});
+
+// ---- キャッシュ専用の鍵（決めること 4） ----
+const CK = "e".repeat(64);
+
+test("cache-lock-exclusive: 別の接続が同じキャッシュの鍵を持つ間は本体を走らせず、50 ms で LockTimeout。放した後は取れる。残りが 20 ms なら 20 ms で諦める", async () => {
+  const p = paths();
+  const f = lockFile(p, "cache", CK);
+  writeFileSync(f, "");
+  const h = hold(f);
+  let ran = 0;
+  const t0 = Date.now();
+  await assert.rejects(withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => { ran++; }), (e) => e instanceof LockTimeout);
+  const took = Date.now() - t0;
+  assert.equal(ran, 0, "持たれている間は本体を走らせない");
+  assert.ok(took >= 45 && took < 50 + 400, `待ち ${took} ms`);
+  // 時計を差し替えて、待ちの合計を正確に見る（既定 50 ms・残り 20 ms・maxWaitMs で短く）
+  for (const [label, deadlineIn, maxWaitMs, want] of [["既定", 60_000, undefined, 50], ["残り 20 ms", 20, undefined, 20], ["maxWaitMs 30", 60_000, 30, 30]] as const) {
+    let clock = 1_000_000;
+    const slept: number[] = [];
+    await assert.rejects(
+      withCacheLock(p, CK, {
+        deadline: clock + deadlineIn, ...(maxWaitMs !== undefined ? { maxWaitMs } : {}),
+        now: () => clock, sleep: async (ms) => { slept.push(ms); clock += ms; },
+      }, () => { ran++; }),
+      (e) => e instanceof LockTimeout, label,
+    );
+    assert.equal(slept.reduce((a, b) => a + b, 0), want, `${label}: 待ちの合計`);
+    assert.equal(ran, 0, label);
+  }
+  h.release();
+  assert.equal(await withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => { ran++; return "got"; }), "got");
+  assert.equal(ran, 1);
+  // 抜けた後は別の接続で取れる（鍵を放している）
+  assert.ok(canTake(f));
+  // 持っている間は、別の接続から取れない
+  let release!: () => void;
+  const holding = withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => new Promise<void>((r) => { release = r; }));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(canTake(f), false, "withCacheLock の間は別の接続が BUSY");
+  // 別のキャッシュの鍵は別のファイルなので同時に取れる（別の非同期の流れ）
+  assert.equal(await withCacheLock(p, "f".repeat(64), { deadline: Date.now() + 60_000 }, () => 2), 2);
+  release();
+  await holding;
+  assert.ok(canTake(f));
+});
+
+test("cache-lock-no-mix: withLocks の中で withCacheLock、withCacheLock の中で withLocks・withCacheLock は INTERNAL で本体を走らせない。鍵は放される", async () => {
+  const p = paths();
+  const sf = lockFile(p, "session", S1);
+  const cf = lockFile(p, "cache", CK);
+  let ran = 0;
+  await assert.rejects(
+    withLocks({ session: sf }, budget(), realOpts(), () => withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => { ran++; })),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  assert.equal(ran, 0);
+  await assert.rejects(
+    withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => withLocks({ session: sf }, budget(), realOpts(), () => { ran++; })),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  assert.equal(ran, 0);
+  await assert.rejects(
+    withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => withCacheLock(p, "f".repeat(64), { deadline: Date.now() + 60_000 }, () => { ran++; })),
+    (e) => e instanceof IsacError && e.code === "INTERNAL",
+  );
+  assert.equal(ran, 0);
+  assert.ok(canTake(sf) && canTake(cf), "外の鍵も放される");
+  // 抜けた後は同じ流れで両方とも取れる
+  assert.equal(await withCacheLock(p, CK, { deadline: Date.now() + 60_000 }, () => 1), 1);
+  assert.equal(await withLocks({ session: sf }, budget(), realOpts(), () => 2), 2);
 });
 
 }

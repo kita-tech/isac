@@ -8,7 +8,7 @@ import type { FindInput, Hit, ReadInput, SaveInput, Scene, V1Request, V1Response
 
 export type RuntimeContext = {
   projectId: string;
-  projectSource: "local" | "global";
+  projectSource: "local" | "claude" | "global";
   client: Client;
   agent: "cli" | "claude-code" | "codex";
   writable: boolean;
