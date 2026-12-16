@@ -27,6 +27,7 @@ import type { RouteState, SessionState } from "../runtime/src/turn/model";
 import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import type { V1Response } from "../runtime/src/types";
 import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
+import { eachCase } from "./fixtures/cases";
 import { rawServer, type BodyShape } from "./fixtures/raw-server";
 import { withWriteFaults } from "./fixtures/write-faults";
 import { checkResponse } from "./schema-check";
@@ -575,6 +576,52 @@ test("hook-auth-fresh-cache: 本人のキャッシュが新しく /me を呼ば�
       await srv.close();
     }
   }
+});
+
+test("hook-error-by-header: /context の 400・404・405・429・500・503 は、本文が完了・途中で切れる・届かないで同じ結果。index は出力・印・次の Stop の block なし、summary の 405 だけ互換 GET をちょうど 1 回送って見せる。キャッシュは無効にしない", async () => {
+  const cases: Parameters<typeof eachCase>[0] = [];
+  const runCase = (mode: "index" | "summary", match: string, status: number, shape: BodyShape, cache: "fresh" | "expired") => async () => {
+    const w = world(mode);
+    const srv = await rawServer(status, shape);
+    try {
+      assert.notEqual(await w.hook("UserPromptSubmit", ups("前の発言")), "", "試験の前提");
+      if (cache === "expired") w.t += 300_000;
+      const prev = sessionOf(w)!;
+      const gen = storeOf(w).genNow();
+      if (match === "GET /context/demo") w.on = (q) => (q.method === "POST" ? json({}, 405) : undefined);
+      const log: string[] = [];
+      const t0 = Date.now();
+      const out = await w.hook("UserPromptSubmit", ups("次の発言"), { fetch: srv.route(match, w.stub.fetch, log) });
+      const spent = Date.now() - t0;
+      const compat = match === "GET /context/demo" || (mode === "summary" && status === 405);
+      const shown = match === "POST /context/demo" && compat;
+      assert.deepEqual({
+        http: log, shown: out.includes("BODY-m1"), empty: out === "", stopTurn: routeOf(w)!.stopTurn, latest: sessionOf(w)!.latest,
+        turns: Object.keys(sessionOf(w)!.turns), injected: sessionOf(w)!.injected, cache: storeOf(w).read(w.t).state, gen: storeOf(w).genNow(),
+        block: await w.hook("Stop", stopIn()),
+      }, {
+        http: [...(cache === "expired" ? ["GET /me"] : []), "POST /context/demo", ...(compat ? ["GET /context/demo"] : [])],
+        shown, empty: !shown, stopTurn: null, latest: null, turns: Object.keys(prev.turns), injected: prev.injected, cache: "fresh", gen, block: "",
+      });
+      assert.ok(spent < 1000, `本文を待たない（${spent} ms）`);
+    } finally {
+      await srv.close();
+    }
+  };
+  const shapes = ["complete", "truncated", "no-body"] as BodyShape[];
+  for (const mode of ["index", "summary"] as const) {
+    for (const status of [400, 404, 405, 429, 500, 503]) {
+      for (const shape of shapes) {
+        for (const cache of ["fresh", "expired"] as const) {
+          cases.push([`${mode} ${status} ${shape} ${cache}`, runCase(mode, "POST /context/demo", status, shape, cache)]);
+        }
+      }
+    }
+  }
+  for (const status of [404, 500]) {
+    for (const shape of shapes) cases.push([`互換 GET ${status} ${shape}`, runCase("summary", "GET /context/demo", status, shape, "fresh")]);
+  }
+  await eachCase(cases);
 });
 
 // ---- PR #210 レビュー C・D2: 通信・鍵の待ちの間の設定・本人の変化 ----

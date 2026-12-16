@@ -27,6 +27,7 @@ import type { SessionState } from "../runtime/src/turn/model";
 import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import type { V1Response } from "../runtime/src/types";
 import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
+import { eachCase } from "./fixtures/cases";
 import { rawServer, type BodyShape } from "./fixtures/raw-server";
 import { checkResponse, operationCases, turnOperationCases } from "./schema-check";
 
@@ -661,6 +662,47 @@ test("turn-cli-auth-by-header: 本物の送り口で、/me・find・read の 401
       }
     }
   }
+});
+
+test("turn-cli-error-by-header: 本物の送り口で、/me・find・read の 400・404・405・429・500・503 は、本文が途中で切れる・届かないときも、完了したときと同じコード・文・状態になる。無効化なし", async () => {
+  const cases: Parameters<typeof eachCase>[0] = [];
+  const codes: Record<number, [find: string, read: string]> = {
+    400: ["INVALID_INPUT", "INVALID_INPUT"], 404: ["UNSUPPORTED", "NOT_FOUND"], 405: ["INVALID_INPUT", "INVALID_INPUT"],
+    429: ["RATE_LIMITED", "RATE_LIMITED"], 500: ["UNAVAILABLE", "UNAVAILABLE"], 503: ["UNAVAILABLE", "UNAVAILABLE"],
+  };
+  for (const op of ["find", "read"] as const) {
+    const body = op === "find" ? `POST ${FIND_PATH}` : "GET /memory/m1";
+    for (const match of ["GET /me", body]) {
+      for (const status of Object.keys(codes).map(Number)) {
+        const one = async (shape: BodyShape) => {
+          const w = world();
+          await reach(w, "open");
+          if (match === "GET /me") w.t += 300_000;
+          const srv = await rawServer(status, shape);
+          try {
+            const log: string[] = [];
+            const t0 = Date.now();
+            const { revokes, value: r } = await countRevokes(w, () =>
+              w.cli(op === "read" ? READ() : FIND(), { fetch: srv.route(match, w.stub.fetch, log) }));
+            const spent = Date.now() - t0;
+            assert.ok(spent < 1000, `本文を待たない（${spent} ms）`);
+            return { error: errOf(r), exit: r.exitCode, revokes, log, status: sessionOf(w).turns[TURN].status };
+          } finally {
+            await srv.close();
+          }
+        };
+        const code = match === "GET /me" ? "UNAVAILABLE" : codes[status][op === "find" ? 0 : 1];
+        const exempt = op === "find" && ["UNAVAILABLE", "RATE_LIMITED"].includes(code);
+        for (const shape of ["complete", "truncated", "no-body"] as BodyShape[]) cases.push([`${op} ${match} ${status} ${shape}`, async () => {
+          const got = await one(shape);
+          assert.deepEqual([got.error.code, got.error.report_required, got.revokes, got.log, got.status],
+            [code, exempt ? false : undefined, 0, [match], exempt ? "exempt" : "open"]);
+          assert.deepEqual(got, await one("complete"), "本文が完了したときと同じ");
+        }]);
+      }
+    }
+  }
+  await eachCase(cases);
 });
 
 test("turn-cli-auth-codes: ローカルの照合の DENIED（agent・起点の外・別人の report）ではキャッシュは変わらない", async () => {
