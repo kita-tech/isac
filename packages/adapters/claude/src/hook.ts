@@ -259,7 +259,8 @@ async function userMessage(
   if (statusFile !== null) {
     ports.showStatus = async () => {
       // 本人の取得の後の通信の抑制中（無効化・接続の失敗の記録）では起動しない
-      if (comm.state.stopped || store.offline(io.now())) return { ok: false, authFailed: false, outcome: "failed" };
+      // 後半が鍵の時間切れなどで照らしていないことがあるので、設定・本人・所属が開始時のままかも起動の前に照らす
+      if (comm.state.stopped || store.offline(io.now()) || !ctx.stillValid()) return { ok: false, authFailed: false, outcome: "failed" };
       const runStatus = io.runStatus ?? runStatusChild;
       // 受け口には照合済みの値（この呼び出しで解決した cfg）を渡す。起動の直前に設定を読み直さない
       const res = await runStatus(statusFile, {

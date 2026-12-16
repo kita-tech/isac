@@ -7,7 +7,9 @@ const { DatabaseSync } = await import("node:sqlite");
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -26,6 +28,7 @@ import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runti
 import type { V1Response } from "../runtime/src/types";
 import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
 import { rawServer, type BodyShape } from "./fixtures/raw-server";
+import { withWriteFaults } from "./fixtures/write-faults";
 import { checkResponse } from "./schema-check";
 
 const T0 = Date.parse("2026-12-15T00:00:00Z");
@@ -995,3 +998,299 @@ test("cached-team-change-find: 期限切れのキャッシュが別の所属で�
     assert.deepEqual([dataOf(r).scene, r.http], [[M1], ["GET /me", `POST ${FIND_PATH}`]], "取り直した所属で判定する");
   }
 });
+
+// ---- PR #210 レビュー B: 経路が消えた・壊れたときに、別の起点が元のセッションに触れない（仮の経路） ----
+
+const ROOT_SKIP = typeof process.getuid === "function" && process.getuid() === 0
+  ? "root はファイルの権限を無視するので、書けなくする試験は意味を持たない（CI は root でない）" : false;
+const T_OLD = "aaaa0001";
+const T_NEW = "bbbb0002";
+type Loss = "missing" | "corrupt";
+const LOSSES: readonly Loss[] = ["missing", "corrupt"];
+type HandleOver = NonNullable<HookIo["handle"]>;
+const routeFile = (w: World) => join(w.paths.routes, `${RIDX}.json`);
+const contextLog = (w: World, from: number) => w.stub.requests.slice(from).filter((q) => q.path.startsWith("/context/"));
+
+/** 起点 O1 で m1 を見せて報告し、経路だけを失った世界と、起点だけが違う環境変数（O2）。 */
+async function lostRoute(loss: Loss): Promise<{ w: World; env2: NodeJS.ProcessEnv; session: string }> {
+  const w = world();
+  const second = join(w.dir, "second");
+  mkdirSync(second);
+  writeFileSync(join(second, ".isac.yaml"), "project_id: demo\n");
+  await aShowsAndReports(w, T_OLD);
+  loseRoute(w, loss);
+  return { w, env2: { ...w.env, CLAUDE_PROJECT_DIR: second }, session: rawSession(w) };
+}
+function loseRoute(w: World, loss: Loss): void {
+  if (loss === "missing") unlinkSync(routeFile(w));
+  else writeFileSync(routeFile(w), "{");
+}
+/** 外に出る動き（出力・/context・送信役・状態表示・起点違いの診断）を数えて Hook を流す。 */
+async function observed(w: World, name: ClaudeHookName, input: unknown, over: Partial<HookIo> = {}) {
+  const n = w.stub.requests.length;
+  const spawned: string[] = [];
+  const diags: string[] = [];
+  let status = 0;
+  const out = await w.hook(name, input, {
+    spawnBackground: (k) => { spawned.push(k); }, diag: (d) => { diags.push(d.reason); }, statusFile: join(w.dir, "status-entry"),
+    runStatus: async (): Promise<StatusResult> => { status++; return { outcome: "ok", output: "状態", pgid: null }; },
+    ...over,
+  });
+  return { out, posts: contextLog(w, n).length, spawned, status, mismatch: diags.filter((d) => d === "ORIGIN_MISMATCH").length };
+}
+const NOTHING = { out: "", posts: 0, spawned: [] as string[], status: 0 };
+const quiet = (r: Awaited<ReturnType<typeof observed>>) => ({ out: r.out, posts: r.posts, spawned: r.spawned, status: r.status });
+/** O1 の次の発言が通常どおり: 案内が出て、m1 を除き、前の印を 1 回だけ確定し、経路は O1 に確定している。 */
+async function o1Prompts(w: World, turn = T_NEW): Promise<void> {
+  w.ids.push(turn);
+  const n = w.stub.requests.length;
+  const r = await observed(w, "UserPromptSubmit", ups("O1 の次の発言"));
+  assert.equal(turnOf(r.out), turn, "O1 の案内が出る");
+  assert.deepEqual((contextLog(w, n)[0].body as { exclude_ids?: string[] }).exclude_ids, ["m1"], "O1 の m1 を除く");
+  assert.deepEqual([sessionOf(w)!.turns[T_OLD].status, r.spawned], ["reported", ["usage"]], "前の印を 1 回だけ確定する");
+  const route = routeOf(w)!;
+  assert.deepEqual([route.provisional, route.stopTurn, route.sessionRef], [undefined, turn, REF_A], "経路は確定している");
+}
+/** 後半の鍵の待ちの上限を短くする（時間切れの試験を速くする）。 */
+const shortWait: HandleOver = (ctx, ports, event, o) =>
+  handleDetailed(ctx, ports, event, o?.boundary && { boundary: { ...o.boundary, budget: { ...o.boundary.budget, limitMs: 40 } } });
+/** 前半だけで止まる（後半が走る前に別の発言が割り込む）模擬。 */
+const firstHalfOnly: HandleOver = async () => ({ effect: { enqueue: [] }, queued: [] });
+
+const O2_EVENTS: Record<string, { name: ClaudeHookName; input: unknown; mode: "index" | "summary" }> = {
+  index: { name: "UserPromptSubmit", input: ups("O2 の発言"), mode: "index" },
+  summary: { name: "UserPromptSubmit", input: ups("O2 の発言"), mode: "summary" },
+  status: { name: "UserPromptSubmit", input: ups("isac status"), mode: "summary" },
+  startup: { name: "SessionStart", input: ssIn("startup"), mode: "index" },
+  clear: { name: "SessionStart", input: ssIn("clear"), mode: "index" },
+};
+for (const loss of LOSSES) {
+  for (const [event, e] of Object.entries(O2_EVENTS)) {
+    for (const identity of ["cached", "unknown"] as const) {
+      test(`cross-origin-${loss}-${event}-${identity}: 経路を失った会話に別の起点 O2 のイベントが来ても、O1 のセッションを変えず、確定・起動・/context・状態表示なし。O1 は通常どおり続けられる`, async () => {
+        const { w, env2, session } = await lostRoute(loss);
+        env2.ISAC_CONTEXT_MODE = e.mode;
+        if (identity === "unknown") {
+          assert.equal(await storeOf(w).revoke(), "revoked");
+          w.on = (q) => (q.path === "/me" ? { kind: "connect-fail" } : undefined);
+        }
+        for (const nth of [1, 2]) {
+          const r = await observed(w, e.name, e.input, { env: env2 });
+          assert.deepEqual(quiet(r), NOTHING, `${nth} 回目`);
+          assert.equal(rawSession(w), session, `${nth} 回目: O1 のセッションは同じ`);
+          if (identity === "cached") {
+            assert.equal(r.mismatch, 1, `${nth} 回目: 診断`);
+            assert.equal(existsSync(routeFile(w)), false, `${nth} 回目: 仮の経路を戻す`);
+          } else {
+            assert.deepEqual([routeOf(w)!.provisional, routeOf(w)!.stopTurn], [true, null], `${nth} 回目: 仮のまま`);
+          }
+        }
+        w.on = null;
+        w.t += 30_001;   // 通信失敗の記録が切れる
+        await o1Prompts(w);
+        assert.equal(sessionOf(w)!.displayGen, 0, "O2 のリセットは当たらない");
+        // 確定した経路には、O2 はもう触れられない
+        const after = [rawSession(w), rawRoute(w)];
+        assert.deepEqual(quiet(await observed(w, e.name, e.input, { env: env2 })), NOTHING);
+        assert.deepEqual([rawSession(w), rawRoute(w)], after);
+      });
+    }
+  }
+}
+
+for (const loss of LOSSES) {
+  for (const event of ["message", "startup", "clear"] as const) {
+    test(`same-origin-${loss}-${event}: 同じ起点なら経路を失っても復旧する（前の報告は 1 回だけ確定、リセットは 1 回だけ、経路は確定する）`, async () => {
+      const { w } = await lostRoute(loss);
+      w.ids.push(T_NEW);
+      const r = event === "message" ? await observed(w, "UserPromptSubmit", ups("次の発言")) : await observed(w, "SessionStart", ssIn(event));
+      assert.equal(sessionOf(w)!.turns[T_OLD].status, "reported");
+      assert.deepEqual(r.spawned, ["usage"]);
+      assert.equal(routeOf(w)!.provisional, undefined, "確定している");
+      // 壊れていた経路の発言は、今までどおり切り離しだけ（案内は次の発言から）
+      assert.equal(turnOf(r.out), event === "message" && loss === "missing" ? T_NEW : null);
+      const gen = event === "message" ? 0 : 1;
+      assert.deepEqual([sessionOf(w)!.displayGen, sessionOf(w)!.seen], [gen, gen ? [] : ["m1"]]);
+      w.ids = ["cccc0003"];
+      const r2 = await observed(w, "UserPromptSubmit", ups("その次の発言"));
+      assert.equal(turnOf(r2.out), "cccc0003");
+      assert.deepEqual([r2.spawned, sessionOf(w)!.displayGen], [[], gen], "もう一度は確定・リセットしない");
+    });
+  }
+}
+
+for (const mode of ["index", "summary"] as const) {
+  test(`provisional-first-conversation-${mode}: 初めての会話は、本人を確かめるまで仮の経路で、/context の時には確定している`, async () => {
+    const w = world(mode);
+    const seen: (true | undefined)[] = [];
+    w.on = (q) => { if (q.path === "/me" || q.path === "/context/demo") seen.push(routeOf(w)!.provisional); return undefined; };
+    assert.notEqual(await w.hook("UserPromptSubmit", ups("最初の発言")), "", mode);
+    assert.deepEqual(seen, [true, undefined], `${mode}: /me の時は仮、/context の時は確定`);
+    assert.equal(routeOf(w)!.provisional, undefined, mode);
+  });
+}
+
+test("provisional-reset-kept: 同じ起点の仮の経路は resetAll を引き継ぎ、本人が分かった発言で 1 回だけ当てる", async () => {
+  const { w } = await lostRoute("missing");
+  assert.equal(await storeOf(w).revoke(), "revoked");
+  await w.hook("SessionStart", ssIn("clear"));
+  assert.deepEqual([routeOf(w)!.provisional, typeof routeOf(w)!.resetAll], [true, "string"]);
+  assert.equal(sessionOf(w)!.displayGen, 0);
+  await issue(w, T_NEW);
+  assert.deepEqual([sessionOf(w)!.displayGen, sessionOf(w)!.seen, routeOf(w)!.provisional], [1, [], undefined]);
+  await issue(w, "cccc0003");
+  assert.equal(sessionOf(w)!.displayGen, 1, "1 回だけ");
+});
+
+// 前半と後半の間に、別の発言が経路を進める
+const OVERTAKERS: Record<string, { by: "O1" | "O2"; name: ClaudeHookName; input: unknown; half?: true }> = {
+  "o1-prompt": { by: "O1", name: "UserPromptSubmit", input: ups("後の O1 の発言") },
+  "o2-first-half": { by: "O2", name: "UserPromptSubmit", input: ups("後の O2 の発言"), half: true },
+  "o2-clear-half": { by: "O2", name: "SessionStart", input: ssIn("clear"), half: true },
+};
+for (const [outer, oe] of Object.entries({
+  "o2-prompt": { by: "O2", name: "UserPromptSubmit", input: ups("先の発言") },
+  "o2-startup": { by: "O2", name: "SessionStart", input: ssIn("startup") },
+  "o1-startup": { by: "O1", name: "SessionStart", input: ssIn("startup") },
+} as Record<string, { by: "O1" | "O2"; name: ClaudeHookName; input: unknown }>)) {
+  for (const [later, le] of Object.entries(OVERTAKERS)) {
+    if (oe.by === "O1" && le.by === "O1") continue;   // 同じ起点どうしの割り込みは boundary-interleave・display-reset-once が確かめる
+    test(`provisional-race-${outer}-then-${later}: 前半と後半の間に後の発言が経路を進めたら、先の後半は経路を消さず、セッションにも触れない`, async () => {
+      const { w, env2 } = await lostRoute("missing");
+      w.ids.push(T_NEW);
+      let after: string[] = [];
+      let laterPosts = 0;
+      const handle: HandleOver = async (...a) => {
+        const n = w.stub.requests.length;
+        await w.hook(le.name, le.input, { env: le.by === "O2" ? env2 : w.env, ...(le.half ? { handle: firstHalfOnly } : {}) });
+        laterPosts = contextLog(w, n).length;
+        after = [rawSession(w), rawRoute(w)];
+        return handleDetailed(...a);
+      };
+      const r = await observed(w, oe.name, oe.input, { env: oe.by === "O2" ? env2 : w.env, handle });
+      assert.equal(laterPosts, le.by === "O1" ? 1 : 0, "試験の前提（/context は後の O1 の発言の分だけ）");
+      assert.deepEqual(quiet(r), { ...NOTHING, posts: laterPosts });
+      assert.equal(existsSync(routeFile(w)), true, "後の発言の経路を消さない");
+      assert.deepEqual([rawSession(w), rawRoute(w)], after);
+      if (le.by === "O1") assert.match(await w.hook("Stop", stopIn()), new RegExp(T_NEW), "O1 の印は Stop の対象のまま");
+      else await o1Prompts(w);
+    });
+  }
+}
+
+const UNVERIFIED: Record<string, { by: "O1" | "O2"; mode: "index" | "summary"; text: string }> = {
+  "o1-index": { by: "O1", mode: "index", text: "発言" },
+  "o1-summary": { by: "O1", mode: "summary", text: "発言" },
+  "o1-status-index": { by: "O1", mode: "index", text: "isac status" },
+  "o1-status-summary": { by: "O1", mode: "summary", text: "isac status" },
+  "o2-summary": { by: "O2", mode: "summary", text: "発言" },
+  "o2-status-index": { by: "O2", mode: "index", text: "isac status" },
+};
+for (const [name, c] of Object.entries(UNVERIFIED)) {
+  test(`provisional-session-locked-${name}: 仮の経路のままセッションの鍵を取れなければ、確かめられないので何も送らず出さない。経路は仮のまま`, async () => {
+    const { w, env2, session } = await lostRoute("missing");
+    const env = { ...(c.by === "O2" ? env2 : w.env), ISAC_CONTEXT_MODE: c.mode };
+    const h = hold(lockFile(w.paths, "session", REF_A));
+    try { assert.deepEqual(quiet(await observed(w, "UserPromptSubmit", ups(c.text), { env, handle: shortWait })), NOTHING); } finally { h.release(); }
+    assert.equal(rawSession(w), session);
+    assert.deepEqual([routeOf(w)!.provisional, routeOf(w)!.stopTurn], [true, null]);
+    await o1Prompts(w);
+  });
+}
+
+for (const mode of ["index", "summary"] as const) {
+  for (const text of ["発言", "isac status"]) {
+    const label = `${mode}-${text === "発言" ? "prompt" : "status"}`;
+    test(`provisional-session-corrupt-${label}: 仮の経路でセッションが壊れていれば、起点を確かめられないので何も送らず出さない。経路は仮のまま、次の発言は新しい状態で始める`, async () => {
+      const { w } = await lostRoute("missing");
+      writeFileSync(join(w.paths.sessions, `${REF_A}.json`), "{");
+      const env = { ...w.env, ISAC_CONTEXT_MODE: mode };
+      assert.deepEqual(quiet(await observed(w, "UserPromptSubmit", ups(text), { env })), NOTHING);
+      assert.equal(routeOf(w)!.provisional, true);
+      await issue(w, T_NEW);
+      assert.equal(routeOf(w)!.provisional, undefined);
+    });
+    test(`provisional-confirm-fails-${label}: 仮の経路の確定を書けなければ、何も送らず出さず、セッションも書かない。経路は仮のまま`, async () => {
+      const { w, session } = await lostRoute("missing");
+      const env = { ...w.env, ISAC_CONTEXT_MODE: mode };
+      let writes = 0;
+      const handle: HandleOver = async (...a) => {
+        // 後半の最初の状態の書き込み = 経路の確定
+        const f = await withWriteFaults(["efbig"], () => handleDetailed(...a));
+        writes = f.log.targeted;
+        return f.value!;
+      };
+      assert.deepEqual(quiet(await observed(w, "UserPromptSubmit", ups(text), { env, handle })), NOTHING);
+      assert.equal(writes, 1, "確定に失敗したら後は何も書かない");
+      assert.equal(rawSession(w), session);
+      assert.equal(routeOf(w)!.provisional, true);
+      await o1Prompts(w);
+    });
+  }
+}
+
+test("provisional-confirm-fails-startup: startup も、経路を確定できなければセッションに当てず、リセットは経路に残り次の発言で当たる", async () => {
+  const { w, session } = await lostRoute("missing");
+  const handle: HandleOver = async (...a) => (await withWriteFaults(["efbig"], () => handleDetailed(...a))).value!;
+  assert.deepEqual(quiet(await observed(w, "SessionStart", ssIn("startup"), { handle })), NOTHING);
+  assert.equal(rawSession(w), session);
+  assert.deepEqual([routeOf(w)!.provisional, typeof routeOf(w)!.resetAll], [true, "string"]);
+  await issue(w, T_NEW);
+  assert.deepEqual([sessionOf(w)!.displayGen, sessionOf(w)!.turns[T_OLD].status], [1, "reported"]);
+});
+
+test("provisional-remove-fails: 仮の経路を消せなくても仮のまま残るだけで、O1 は続けられる", { skip: ROOT_SKIP }, async () => {
+  const { w, env2, session } = await lostRoute("missing");
+  const handle: HandleOver = async (...a) => {
+    chmodSync(w.paths.routes, 0o500);
+    try { return await handleDetailed(...a); } finally { chmodSync(w.paths.routes, 0o700); }
+  };
+  assert.deepEqual(quiet(await observed(w, "UserPromptSubmit", ups("O2 の発言"), { env: env2, handle })), NOTHING);
+  assert.equal(rawSession(w), session);
+  assert.equal(routeOf(w)!.provisional, true);
+  await o1Prompts(w);
+});
+
+for (const [event, e] of Object.entries(O2_EVENTS)) {
+  test(`cross-origin-first-half-unwritable-${event}: 前半が経路に書けなくても（発言の値なし）、起点の違うセッションには触れない`, async () => {
+    const { w, env2, session } = await lostRoute("missing");
+    env2.ISAC_CONTEXT_MODE = e.mode;
+    const f = await withWriteFaults(["efbig"], () => observed(w, e.name, e.input, { env: env2 }));
+    assert.equal(f.error, undefined);
+    assert.equal(f.log.steps[0], "efbig", "試験の前提");
+    assert.deepEqual(quiet(f.value!), NOTHING);
+    assert.equal(rawSession(w), session);
+    assert.equal(existsSync(routeFile(w)), false);
+    await o1Prompts(w);
+  });
+}
+
+for (const [name, input] of [["UserPromptSubmit", ups("発言")], ["SessionStart", ssIn("clear")]] as const) {
+  test(`provisional-still-valid-first-${name}: 後半の前に設定が変わった O2 は、起点の照合より先に終える（経路は仮のまま残し、診断も出さない）`, async () => {
+    const { w, env2, session } = await lostRoute("missing");
+    const handle: HandleOver = (...a) => {
+      writeFileSync(join(env2.CLAUDE_PROJECT_DIR!, ".isac.yaml"), "project_id: other\n");
+      return handleDetailed(...a);
+    };
+    const r = await observed(w, name, input, { env: env2, handle });
+    assert.deepEqual([quiet(r), r.mismatch], [NOTHING, 0], name);
+    assert.equal(rawSession(w), session, name);
+    assert.equal(routeOf(w)?.provisional, true, name);
+  });
+}
+
+for (const mode of ["index", "summary"] as const) {
+  for (const [name, change] of Object.entries({ none: () => {}, ...CHANGES_TEAM } as typeof CHANGES_TEAM)) {
+    test(`status-recheck-before-start-${mode}-${name}: 後半がセッションの鍵の時間切れでも、設定・所属が変わっていれば状態表示の子を起動しない。変わらなければ起動する`, async () => {
+      const w = fileWorld("index");
+      await issue(w, T_OLD);
+      w.env.ISAC_CONTEXT_MODE = mode;
+      const h = hold(lockFile(w.paths, "session", REF_A));
+      const handle: HandleOver = async (...a) => { await change(w); return shortWait(...a); };
+      try {
+        const r = await observed(w, "UserPromptSubmit", ups("isac status"), { handle });
+        assert.deepEqual([r.status, r.out === ""], name === "none" ? [1, false] : [0, true]);
+      } finally { h.release(); }
+    });
+  }
+}

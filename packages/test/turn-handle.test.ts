@@ -7,7 +7,7 @@ const { DatabaseSync } = await import("node:sqlite");
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -2198,11 +2198,100 @@ test("rebind-refused: 保存した照合値と接続先・本人・起点・agen
     await env.send(human());
     writeSession(env.paths, env.ref, { ...env.state()!, binding: { ...BIND, ...change } });
     const nd = env.diags.length;
+    const nc = env.calls.context;
     const e = await env.send(human("付け替えを試す発言"));
     assert.equal(e.guidance, undefined, name);
     const s = env.state()!;
     assert.deepEqual(s.binding, { ...BIND, ...change }, `${name}: 付け替えない`);
     assert.equal(s.turns.bbbb0002, undefined, `${name}: 印を出さない`);
-    assert.deepEqual(env.diags.slice(nd), [{ op: "user_message", stage: "issue", reason, count: 1 }], name);
+    // 起点の違いは区切りの後半で見つけ、/context も送らない（PR #210 レビュー B）。残りは発行の照合で見つける
+    const early = name === "originHash";
+    assert.deepEqual(env.diags.slice(nd), [{ op: "user_message", stage: early ? "before-request" : "issue", reason, count: 1 }], name);
+    assert.equal(env.calls.context - nc, early ? 0 : 1, `${name}: /context`);
   }
 });
+
+// ---- 仮の経路（PR #210 レビュー B） ----
+
+test("provisional-first-half: 起点を新しく決める前半は仮の経路を書く。仮の経路は同じ起点なら引き継ぎ、違う起点なら無いものとして書き直す。確定した経路は今までどおり", async () => {
+  const base = { v: 1 as const, utterance: "u0", sessionRef: null, stopTurn: null, updatedAt: new Date(T0).toISOString() };
+  const pend = { sessionRef: "d".repeat(64), id: "p1" };
+  type Case = [name: string, prev: object | null | "corrupt", want: object | "mismatch"];
+  const cases: Case[] = [
+    ["absent", null, { provisional: true, originHash: O1 }],
+    ["corrupt", "corrupt", { provisional: true, originHash: O1 }],
+    ["legacy-null", base, { provisional: true, originHash: O1 }],
+    ["legacy-null-reset", { ...base, pendingReset: pend }, { provisional: true, originHash: O1, pendingReset: pend }],
+    ["provisional-same", { ...base, originHash: O1, provisional: true, resetAll: "r1" }, { provisional: true, originHash: O1, resetAll: "r1" }],
+    ["provisional-other", { ...base, originHash: O2, provisional: true, resetAll: "r2", sessionRef: "e".repeat(64) }, { provisional: true, originHash: O1 }],
+    ["confirmed-same", { ...base, originHash: O1, resetAll: "r1" }, { originHash: O1, resetAll: "r1" }],
+    ["confirmed-other", { ...base, originHash: O2 }, "mismatch"],
+  ];
+  const got: unknown[] = [];
+  for (const [name, prev] of cases) {
+    const env = mkEnv();
+    mkdirSync(env.paths.routes, { recursive: true });
+    if (prev !== null) writeFileSync(join(env.paths.routes, `${env.ctx.routeIndex}.json`), prev === "corrupt" ? "{" : JSON.stringify(prev));
+    const b = await beginBoundary(rcOf(env), "user_message");
+    if (b === null || b.kind === "origin-mismatch") { got.push([name, "mismatch"]); continue; }
+    const { v: _v, utterance, updatedAt: _u, ...rest } = routeOf(env);
+    assert.equal(utterance, b.utterance, name);
+    got.push([name, rest]);
+  }
+  assert.deepEqual(got, cases.map(([name, , want]) => [name, want === "mismatch" ? want : { sessionRef: null, stopTurn: null, ...want }]));
+});
+
+test("provisional-not-stop-target: 仮の経路の間の Stop は、前の印を止めも確定もしない", async () => {
+  const env = mkEnv();
+  const ta = await issued(env);
+  shownAndUsed(env, ta);
+  unlinkSync(join(env.paths.routes, `${env.ctx.routeIndex}.json`));
+  assert.notEqual(await beginBoundary(rcOf(env), "user_message"), null);
+  const before = rawState(env);
+  assert.deepEqual(await env.send(stop), { enqueue: [] });
+  assert.equal(rawState(env), before);
+});
+
+for (const mode of ["index", "summary"] as const) {
+  test(`provisional-needs-confirmed-${mode}: 発行・summary の記録は確定した経路だけに行う（仮の経路なら保存も案内もしない）`, async () => {
+    const env: Env = mkEnv({
+      mode, ports: {
+        context: () => {
+          writeRoute(env.paths, env.ctx.routeIndex, { ...routeOf(env), provisional: true });
+          return OK;
+        },
+      },
+    });
+    const e = await env.send(human());
+    assert.deepEqual(e, { enqueue: [] });
+    assert.equal(env.state(), null, "セッションを作らない");
+    assert.equal(readPrincipal(env.paths, env.pk).kind, "absent", "予約しない");
+    assert.equal(routeOf(env).stopTurn, null);
+  });
+}
+
+for (const mode of ["index", "summary"] as const) {
+  test(`origin-changed-after-second-half-${mode}: 後半で起点を確かめた後、/context の間に保存した照合値の起点が替わっても、発行・summary の記録の照合で見つけ、何も書かず案内しない`, async () => {
+    let snap = "";
+    const env: Env = mkEnv({
+      mode, ports: {
+        random: ["aaaa0001", "bbbb0002"],
+        context: () => {
+          if (env.calls.context === 2) {
+            writeSession(env.paths, env.ref, { ...env.state()!, binding: { ...BIND, originHash: O2 } });
+            snap = rawState(env);
+          }
+          return OK;
+        },
+      },
+    });
+    await env.send(human("最初の発言"));
+    const reserved = JSON.stringify(readPrincipal(env.paths, env.pk));
+    const nd = env.diags.length;
+    assert.deepEqual(await env.send(human("次の発言")), { enqueue: [] });
+    assert.notEqual(snap, "", "試験の前提（起点を替えた）");
+    assert.equal(rawState(env), snap);
+    assert.equal(JSON.stringify(readPrincipal(env.paths, env.pk)), reserved, "予約もしない");
+    assert.deepEqual(env.diags.slice(nd), [{ op: "user_message", stage: mode === "index" ? "issue" : "write", reason: "ORIGIN_MISMATCH", count: 1 }]);
+  });
+}

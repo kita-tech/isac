@@ -244,7 +244,9 @@ export function checkRoute(v: unknown): "ok" | "corrupt" | "unknown-format" {
   // resetAll・originHash・stopGen は、あれば空でない文字列。3B の pendingReset（null は「無し」と同じ）と resetAll の両方は壊れた形
   const optOk = ["resetAll", "originHash", "stopGen"].every((k) => o[k] === undefined || (isStr(o[k]) && o[k] !== ""));
   const bothReset = o.resetAll !== undefined && pr !== undefined && pr !== null;
-  return isStr(o.utterance) && strOrNull(o.sessionRef) && strOrNull(o.stopTurn) && isStr(o.updatedAt) && prOk && optOk && !bothReset
+  // 仮の経路は true だけで表し、起点があり Stop の対象が無い
+  const provisionalOk = o.provisional === undefined || (o.provisional === true && o.originHash !== undefined && o.stopTurn === null);
+  return isStr(o.utterance) && strOrNull(o.sessionRef) && strOrNull(o.stopTurn) && isStr(o.updatedAt) && prOk && optOk && !bothReset && provisionalOk
     ? "ok" : "corrupt";
 }
 
@@ -292,6 +294,17 @@ export function readRoute(p: StatePaths, index: string): ReadResult<RouteState> 
 export function writeRoute(p: StatePaths, index: string, r: RouteState, f?: StoreFaults): void {
   checkId(index);
   writeJson(p.routes, `${index}.json`, r, f);
+}
+/** 経路状態を消す（無ければ何もしない）。消せなければ IsacError("INTERNAL")。経路の鍵を持ち、消してよい経路だと読んで確かめてから呼ぶ。 */
+export function removeRoute(p: StatePaths, index: string): void {
+  checkId(index);
+  try {
+    unlinkSync(join(p.routes, `${index}.json`));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw internal("削除", e);
+  }
+  fsyncDirBestEffort(p.routes);
 }
 /** 本人ごとの印の予約を読む。 */
 export function readPrincipal(p: StatePaths, key: string): ReadResult<PrincipalTurns> {

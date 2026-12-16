@@ -72,8 +72,13 @@ export type RouteState = {
    * resetApplied と違う間だけ、次の照合済みの処理で 1 回当てる。人の発言の区切りでは引き継ぐ。
    */
   resetAll?: string;
-  /** 経路に固定した起点（HookConfig.originHash。決めること 1）。書いた後は変えない。無ければ 3B の形。 */
+  /** 経路に固定した起点（HookConfig.originHash。決めること 1）。確定した後は変えない（仮の間は別の起点が書き直せる）。無ければ 3B の形。 */
   originHash?: string;
+  /**
+   * 仮の経路（PR #210 レビュー B）。前半が起点を新しく決めたが、残っているセッションの起点をまだ確かめていない。後半が確かめたら外す。
+   * 仮の間は発行も summary の記録もせず、Stop の対象を持たない。別の起点の前半は無いものとして書き直してよい。true か無しだけ。
+   */
+  provisional?: true;
   /** Stop の対象（stopTurn）を発行したときの無効化の世代（決めること 4。Task 3 が書く）。 */
   stopGen?: string;
 };

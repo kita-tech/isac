@@ -44,6 +44,8 @@ import {
   StoreCrash, lockFile, peekSession, readPrincipal, readRoute, readSession, writePrincipal, writeRoute, writeSession,
 } from "../runtime/src/turn/store";
 
+import * as store from "../runtime/src/turn/store";
+
 const REF = "a".repeat(64);
 const mode = (p: string) => statSync(p).mode & 0o777;
 const dirs = new Set<string>();
@@ -392,6 +394,43 @@ test("reset-shape: 経路の resetAll・originHash・stopGen は空でない文�
     writeFileSync(join(p.routes, "r1.json"), JSON.stringify(v));
     assert.equal(readRoute(p, "r1").kind, ok ? "ok" : "quarantined", name);
   }
+});
+
+test("provisional-shape: 経路の provisional は無しか true だけ。true なら起点があり Stop の対象が無い（PR #210 レビュー B）", () => {
+  const route = { v: 1, utterance: "u", sessionRef: null, stopTurn: null, updatedAt: "2026-12-15T00:00:00.000Z", originHash: "o1" };
+  const { originHash: _o, ...noOrigin } = route;
+  const cases: [string, unknown, boolean][] = [
+    ["absent", route, true],
+    ["true", { ...route, provisional: true }, true],
+    ["true-reset", { ...route, provisional: true, resetAll: "abc" }, true],
+    ["false", { ...route, provisional: false }, false],
+    ["null", { ...route, provisional: null }, false],
+    ["string", { ...route, provisional: "true" }, false],
+    ["number", { ...route, provisional: 1 }, false],
+    ["no-origin", { ...noOrigin, provisional: true }, false],
+    ["stop-turn", { ...route, provisional: true, stopTurn: "0123abcd" }, false],
+    ["confirmed-stop-turn", { ...route, stopTurn: "0123abcd" }, true],
+  ];
+  const got = cases.map(([name, v]) => {
+    const p = statePaths(tmp());
+    mkdirSync(p.routes, { recursive: true });
+    writeFileSync(join(p.routes, "r1.json"), JSON.stringify(v));
+    return [name, readRoute(p, "r1").kind];
+  });
+  assert.deepEqual(got, cases.map(([name, , ok]) => [name, ok ? "ok" : "quarantined"]));
+});
+
+test("remove-route: 経路を消す。無ければ何もせず、消せなければ INTERNAL。別の経路は残す", () => {
+  const p = statePaths(tmp());
+  store.removeRoute(p, "r1");
+  writeRoute(p, "r1", route);
+  writeRoute(p, "r2", route);
+  store.removeRoute(p, "r1");
+  assert.deepEqual([readRoute(p, "r1").kind, readRoute(p, "r2").kind], ["absent", "ok"]);
+  store.removeRoute(p, "r1");
+  mkdirSync(join(p.routes, "r3.json"));
+  assert.throws(() => store.removeRoute(p, "r3"), (e) => e instanceof IsacError && e.code === "INTERNAL");
+  assert.throws(() => store.removeRoute(p, "../r2"), (e) => e instanceof IsacError && e.code === "INTERNAL");
 });
 
 test("reset-shape-boundary: 壊れた経路（両方ある・数値の resetAll）は、区切りの前半で隔離して今の起点で新しく始め、例外にしない", async () => {
