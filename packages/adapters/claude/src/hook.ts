@@ -38,7 +38,7 @@ import { resolveHookConfig, type HookConfig, type OriginFs } from "./config";
 import { createCommPorts } from "./context";
 import { recordEdit } from "./edit";
 import { cacheStillValid, identityStore, toBinding, type IdentityStore } from "./identity";
-import { CLAUDE_AGENT, parseHookInput, type ClaudeHookName } from "./input";
+import { CLAUDE_AGENT, exceedsInputLimit, parseHookInput, type ClaudeHookName } from "./input";
 import { lockSupportFor } from "./probe";
 import { composeOutput, renderBlock, renderIndex, renderSummary, renderTodos, type EntryText } from "./render";
 import type { BackgroundKind } from "./spawn";
@@ -136,7 +136,14 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   // マスクの差し替え口が無ければ v1 を始めない（経路にも触れない）
   if (typeof mask !== "function") return "";
   const parsed = parseHookInput(name, io.stdin, { projectId: "", now: io.now, env: io.env });
-  if (parsed.kind === "skip") return "";
+  if (parsed.kind === "skip") {
+    // 上限を超えた編集は記録できないので、診断だけを残す（入力の内容・パスは入れない）。
+    // ワーカーの中は parseHookInput が先に "worker" を返すので、ここでは何も残さない
+    if (name === "PostToolUse" && parsed.reason === "invalid-input" && exceedsInputLimit(io.stdin)) {
+      try { io.diag({ op: "edit", reason: "INPUT_TOO_LARGE", count: 1 }); } catch { /* 診断の失敗は結果を変えない */ }
+    }
+    return "";
+  }
   const body = parsed.event.body;
   // 背景の通知は、通信・案内・状態表示 0 回で、経路にも前の印にも触れない
   if (body.kind === "user_message" && body.origin !== "human") return "";

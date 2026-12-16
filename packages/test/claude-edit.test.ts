@@ -16,7 +16,7 @@ import { nodeOriginFs } from "../adapters/claude/src/config";
 import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook";
 import { EDIT_STORE_MS } from "../adapters/claude/src/edit";
 import { cacheFiles, identityStore, type IdentityStore } from "../adapters/claude/src/identity";
-import type { ClaudeHookName } from "../adapters/claude/src/input";
+import { MAX_INPUT_BYTES, type ClaudeHookName } from "../adapters/claude/src/input";
 import type { TrialRecord } from "../adapters/claude/src/trial";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import type { ProbeResult } from "../runtime/src/turn/lock";
@@ -255,6 +255,94 @@ test("edit-response-shapes: Write の公式の例・Edit の同じ形・tool_res
     { filePath: p, is_error: true }]) {
     assert.equal(await edit(w, p, { tool_response: r }), 0, JSON.stringify(r));
   }
+});
+
+// ---- edit-input-limit ----
+
+const TOO_LARGE = { op: "edit", reason: "INPUT_TOO_LARGE", count: 1 } as const;
+const LIMIT_PATH = "/work/private/SYNTH-SECRET-0123abcd.ts";
+
+/** 有効な Write の入力を、UTF-8 でちょうど bytes バイトにする（unit の繰り返しで埋め、端数は ASCII）。 */
+function writeInput(bytes: number, unit: string): string {
+  const make = (content: string) => JSON.stringify({
+    session_id: SID, tool_name: "Write", tool_input: { file_path: LIMIT_PATH, content }, tool_response: { filePath: LIMIT_PATH, type: "create" },
+  });
+  const rest = bytes - Buffer.byteLength(make(""), "utf8");
+  const size = Buffer.byteLength(unit, "utf8");
+  const s = make(unit.repeat(Math.floor(rest / size)) + "x".repeat(rest % size));
+  assert.equal(Buffer.byteLength(s, "utf8"), bytes);
+  return s;
+}
+
+const LIMIT_FORMS: [string, (s: string) => string | Uint8Array][] = [
+  ["string", (s) => s],
+  ["Uint8Array", (s) => new TextEncoder().encode(s)],
+];
+
+test("edit-input-limit: 1 MiB ちょうどの有効な Write は保存し、診断を残さない（文字列・バイト列・マルチバイト）", async () => {
+  for (const unit of ["a", "あ", "😀"]) {
+    for (const [form, to] of LIMIT_FORMS) {
+      const w = world();
+      const r = await runHook("PostToolUse", { ...w.io(), stdin: to(writeInput(MAX_INPUT_BYTES, unit)) });
+      assert.deepEqual(r, { stdout: "", exitCode: 0 }, `${unit} ${form}`);
+      assert.equal(stores(w).length, 1, `${unit} ${form}`);
+      assert.deepEqual(w.diags, [], `${unit} ${form}`);
+    }
+  }
+});
+
+test("edit-input-limit: 1 MiB を 1 バイトでも超えた Write は、通信も出力も無く、入力を含まない診断を 1 回だけ残す", async () => {
+  for (const unit of ["a", "あ", "😀"]) {
+    for (const [form, to] of LIMIT_FORMS) {
+      const w = world();
+      const input = writeInput(MAX_INPUT_BYTES + 1, unit);
+      // マルチバイトは、UTF-16 の長さでは上限以下（バイト数で数えないと見逃す）
+      if (unit !== "a") assert.ok(input.length <= MAX_INPUT_BYTES);
+      const before = snap(w.dir);
+      const r = await runHook("PostToolUse", { ...w.io(), stdin: to(input) });
+      assert.deepEqual(r, { stdout: "", exitCode: 0 }, `${unit} ${form}`);
+      // 項目は op・reason・count だけ（パス・本文・session_id は入らない）
+      assert.deepEqual(w.diags, [TOO_LARGE], `${unit} ${form}`);
+      assert.equal(w.stub.requests.length, 0, `${unit} ${form}`);
+      assert.deepEqual([w.maskCalls, w.gitCalls, w.probeCalls, w.spawned.length], [0, 0, 0, 0], `${unit} ${form}`);
+      assert.deepEqual(snap(w.dir), before, `${unit} ${form}`);
+    }
+  }
+});
+
+test("edit-input-limit: ワーカーの中では、上限を超えても診断を含めて何もしない", async () => {
+  const w = world();
+  w.env.ISAC_AUTO_SUMMARY_WORKER = "1";
+  for (const [, to] of LIMIT_FORMS) {
+    const r = await runHook("PostToolUse", { ...w.io(), stdin: to(writeInput(MAX_INPUT_BYTES + 1, "a")) });
+    assert.deepEqual(r, { stdout: "", exitCode: 0 });
+  }
+  assert.deepEqual(w.diags, []);
+  assert.equal(w.stub.requests.length, 0);
+});
+
+test("edit-input-limit: 上限内の不正な入力と、PostToolUse 以外の上限超えでは、この診断を残さない", async () => {
+  const w = world();
+  for (const input of ["{", "[]", JSON.stringify(editIn("relative.ts")), writeInput(MAX_INPUT_BYTES, "a").slice(1)]) {
+    assert.equal(await w.run("PostToolUse", input), "");
+  }
+  const big = writeInput(MAX_INPUT_BYTES + 1, "a");
+  for (const name of ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"] as const) {
+    assert.equal(await w.run(name, big), "");
+  }
+  assert.deepEqual(w.diags, []);
+  assert.equal(w.stub.requests.length, 0);
+});
+
+test("edit-input-limit: 診断が例外を投げても、出力なし・終了 0", async () => {
+  const w = world();
+  let calls = 0;
+  const r = await runHook("PostToolUse", {
+    ...w.io({ diag: () => { calls++; throw new Error("diag failed"); } }), stdin: writeInput(MAX_INPUT_BYTES + 1, "a"),
+  });
+  assert.deepEqual(r, { stdout: "", exitCode: 0 });
+  assert.equal(calls, 1);
+  assert.equal(w.stub.requests.length, 0);
 });
 
 // ---- edit-not-applied ----

@@ -46,15 +46,19 @@ function toolFailed(response: unknown): boolean {
   return typeof response === "string" || (isObj(response) && (response.success === false || response.is_error === true));
 }
 
+/** 入力が上限を超えているか（文字列は UTF-8 のバイト数で数える）。 */
+export function exceedsInputLimit(stdin: string | Uint8Array): boolean {
+  return (typeof stdin === "string" ? Buffer.byteLength(stdin, "utf8") : stdin.byteLength) > MAX_INPUT_BYTES;
+}
+
 /** 入力を文字列にする。UTF-8 でない・上限を超える → null。先頭の U+FEFF は 1 つだけ除く（2 つ目・途中の BOM は残るので JSON として読めない）。 */
 function decode(stdin: string | Uint8Array): string | null {
   let text: string;
   if (typeof stdin === "string") {
-    if (LONE_SURROGATE.test(stdin)) return null;
-    if (Buffer.byteLength(stdin, "utf8") > MAX_INPUT_BYTES) return null;
+    if (LONE_SURROGATE.test(stdin) || exceedsInputLimit(stdin)) return null;
     text = stdin;
   } else {
-    if (stdin.byteLength > MAX_INPUT_BYTES) return null;
+    if (exceedsInputLimit(stdin)) return null;
     try {
       // ignoreBOM: true で BOM を残し、除くのは下の 1 か所にそろえる（文字列で渡されたときと同じ扱いにするため）
       text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdin);
