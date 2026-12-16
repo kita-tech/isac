@@ -210,11 +210,12 @@ def test_drain_service_version_match_sends_requests():
 PRODUCT_STAGES = "FROM node:24-bookworm-slim AS build\nRUN npm ci\nFROM node:24-bookworm-slim\nCOPY a b\n"
 
 
-def _run_runner_with_dockerfile(tmp_path: Path, dockerfile: str):
+def _run_runner_with_dockerfile(tmp_path: Path, dockerfile: str, up_status: int = 0, down_status: int = 0):
     """run_all_tests.sh の写しを、指定の Dockerfile を持つ仮のプロジェクトで流す。
 
     docker・curl・sleep は偽物にする（コンテナも通信も起こさない）。curl は常に失敗するので、
-    版の固定を通った実行は、起動待ちの時間切れで終わる。
+    版の固定を通った実行は、起動待ちの時間切れで終わる。up_status・down_status は偽の docker の終了値。
+    curl の引数は tmp_path / "curl.log" に残す。
     (結果, docker の引数の一覧, compose に渡った写しの中身か None, 残った一時ファイル) を返す。
     """
     project = tmp_path / "project"
@@ -230,9 +231,13 @@ def _run_runner_with_dockerfile(tmp_path: Path, dockerfile: str):
     fakes = {
         "docker": (
             'printf \'%s\\n\' "$*" >> "$FAKE_DOCKER_LOG"\n'
-            'case " $* " in *" up "*) cp "$ISAC_TEST_DRAIN_DOCKERFILE" "$FAKE_PINNED_COPY";; esac\n'
+            'case " $* " in\n'
+            '*" up "*) printf \'%s\\n\' "$ISAC_TEST_DRAIN_DOCKERFILE_INLINE" > "$FAKE_PINNED_COPY"\n'
+            f'    echo "stub up output"; exit {up_status};;\n'
+            f'*" down "*) exit {down_status};;\n'
+            'esac\n'
         ),
-        "curl": "exit 1\n",
+        "curl": 'printf \'%s\\n\' "$*" >> "$FAKE_CURL_LOG"\nexit 1\n',
         "sleep": "exit 0\n",
     }
     for name, body in fakes.items():
@@ -244,6 +249,7 @@ def _run_runner_with_dockerfile(tmp_path: Path, dockerfile: str):
         "HOME": str(home),
         "TMPDIR": str(work),
         "FAKE_DOCKER_LOG": str(docker_log),
+        "FAKE_CURL_LOG": str(tmp_path / "curl.log"),
         "FAKE_PINNED_COPY": str(pinned),
     }
     proc = subprocess.run(
@@ -261,6 +267,29 @@ def test_drain_dockerfile_pinned(tmp_path):
     assert "固定できません" not in proc.stdout, proc.stdout
     assert any(" up " in f" {call} " for call in calls), proc.stdout + proc.stderr
     assert copied == PRODUCT_STAGES.replace("node:24-bookworm-slim", "node:24.24.0-bookworm-slim")
+    assert leftover == []
+
+
+def test_drain_dockerfile_passed_inline():
+    """compose には、プロジェクトの外のファイルのパスではなく、写しの中身を渡す（Buildx Bake の fs.read の制限）。"""
+    compose = (REPO / "tests" / "docker-compose.agent-drain.yml").read_text(encoding="utf-8")
+    keys = [line.strip() for line in compose.splitlines() if line.strip().startswith("dockerfile")]
+    assert keys == ["dockerfile_inline: ${ISAC_TEST_DRAIN_DOCKERFILE_INLINE:?}"]
+
+
+@pytest.mark.parametrize("down_status", [0, 1], ids=["down-ok", "down-fails"])
+def test_drain_dockerfile_build_failure(tmp_path, down_status):
+    """ビルド・起動に失敗したら、起動を待たずに失敗にし、コンテナと一時ファイルを後始末する。"""
+    proc, calls, _, leftover = _run_runner_with_dockerfile(
+        tmp_path, PRODUCT_STAGES, up_status=17, down_status=down_status,
+    )
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "stub up output" in proc.stdout, proc.stdout + proc.stderr
+    assert "docker compose up の終了値 17" in proc.stdout, proc.stdout + proc.stderr
+    assert "ヘルスチェック待機中" not in proc.stdout, proc.stdout
+    assert not (tmp_path / "curl.log").exists()
+    after_up = calls[next(i for i, call in enumerate(calls) if " up " in f" {call} ") + 1:]
+    assert any(call.endswith(" down -v") for call in after_up), calls
     assert leftover == []
 
 

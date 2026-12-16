@@ -277,6 +277,8 @@ fi
 COMPOSE_HINT="${COMPOSE[*]}"
 
 # 送信役のサービスは、製品の Dockerfile の FROM の版だけを置き換えた写しで作る（API テストを流すときだけ）。
+# 写し（一時ディレクトリ）は検査と事前の pull に使い、compose には中身を dockerfile_inline で渡す。
+# プロジェクトの外のファイルを Dockerfile に指定すると、Buildx Bake が読み取りの権限（fs.read）が無いとして拒否するため
 # 置き換えの対象の行か、固定できた行が FROM の行数と違えば、固定が黙って外れないように、起動せずに失敗にする
 DRAIN_WORK_DIR=""
 remove_drain_work_dir() {
@@ -285,20 +287,22 @@ remove_drain_work_dir() {
 if [ "$RUN_API" = true ]; then
     DRAIN_WORK_DIR=$(mktemp -d)
     trap remove_drain_work_dir EXIT
-    export ISAC_TEST_DRAIN_DOCKERFILE="$DRAIN_WORK_DIR/Dockerfile"
+    DRAIN_DOCKERFILE="$DRAIN_WORK_DIR/Dockerfile"
     PRODUCT_DOCKERFILE="$PROJECT_DIR/memory-service/Dockerfile"
     sed -E "s/^FROM node:24-bookworm-slim( |\$)/FROM node:${DRAIN_SERVICE_NODE}-bookworm-slim\1/" \
-        "$PRODUCT_DOCKERFILE" > "$ISAC_TEST_DRAIN_DOCKERFILE"
+        "$PRODUCT_DOCKERFILE" > "$DRAIN_DOCKERFILE"
     FROM_COUNT=$(grep -ciE '^[[:space:]]*FROM[[:space:]]' "$PRODUCT_DOCKERFILE" || true)
     # 対象は元の Dockerfile で数える（sed と同じ式）。写しだけを見ると、元から似たタグの行を「置き換わった」と数える
     TARGET_COUNT=$(grep -cE '^FROM node:24-bookworm-slim( |$)' "$PRODUCT_DOCKERFILE" || true)
     # 写しのタグは、正規表現ではなく文字列で比べる（版の「.」が任意の 1 文字にならないように）
     PINNED_COUNT=$(awk -v image="node:${DRAIN_SERVICE_NODE}-bookworm-slim" \
-        '$1 == "FROM" && $2 == image { n++ } END { print n + 0 }' "$ISAC_TEST_DRAIN_DOCKERFILE")
+        '$1 == "FROM" && $2 == image { n++ } END { print n + 0 }' "$DRAIN_DOCKERFILE")
     if [ "$FROM_COUNT" -eq 0 ] || [ "$TARGET_COUNT" -ne "$FROM_COUNT" ] || [ "$PINNED_COUNT" -ne "$FROM_COUNT" ]; then
         echo -e "${RED}ERROR: memory-service/Dockerfile の FROM を Node ${DRAIN_SERVICE_NODE} に固定できません（FROM ${FROM_COUNT} 行、置き換えの対象 ${TARGET_COUNT} 行、固定できた ${PINNED_COUNT} 行）${NC}"
         exit 1
     fi
+    ISAC_TEST_DRAIN_DOCKERFILE_INLINE=$(cat "$DRAIN_DOCKERFILE")
+    export ISAC_TEST_DRAIN_DOCKERFILE_INLINE
     COMPOSE+=(-f "$PROJECT_DIR/tests/docker-compose.agent-drain.yml")
 fi
 
@@ -329,7 +333,7 @@ echo -e "${YELLOW}テスト用 Memory Service コンテナを起動中 (ポー�
 # ビルダー非依存の pull を採用）。pull 失敗時はビルドに委ねる。
 PULL_DOCKERFILES=("$PROJECT_DIR/memory-service/Dockerfile")
 if [ "$RUN_API" = true ]; then
-    PULL_DOCKERFILES+=("$ISAC_TEST_DRAIN_DOCKERFILE")
+    PULL_DOCKERFILES+=("$DRAIN_DOCKERFILE")
 fi
 grep -hE '^FROM ' "${PULL_DOCKERFILES[@]}" | awk '{print $2}' | sort -u | while read -r base_image; do
     [ -z "$base_image" ] && continue
@@ -342,20 +346,27 @@ TEST_SERVICES="memory-test"
 if [ "$RUN_API" = true ]; then
     TEST_SERVICES="memory-test memory-test-auth memory-test-drain"
 fi
+
+# テスト終了時にコンテナを停止・削除（Ctrl+C 含む）。起動の途中で失敗した分も消すので、up より前に登録する
+cleanup_containers() {
+    echo ""
+    echo -e "${YELLOW}テスト用コンテナを停止・削除中...${NC}"
+    remove_drain_work_dir  # down が失敗しても一時ディレクトリが残らないように、先に消す
+    "${COMPOSE[@]}" down -v 2>/dev/null
+    echo -e "${GREEN}✓ クリーンアップ完了${NC}"
+}
+trap cleanup_containers EXIT
+
 # shellcheck disable=SC2086  # サービス名を単語に分けて渡す
 "${COMPOSE[@]}" up -d --build $TEST_SERVICES 2>&1 | while read -r line; do
     echo "  $line"
 done
-
-# テスト終了時にコンテナを停止・削除（Ctrl+C 含む）
-cleanup_containers() {
-    echo ""
-    echo -e "${YELLOW}テスト用コンテナを停止・削除中...${NC}"
-    "${COMPOSE[@]}" down -v 2>/dev/null
-    remove_drain_work_dir
-    echo -e "${GREEN}✓ クリーンアップ完了${NC}"
-}
-trap cleanup_containers EXIT
+# パイプの終了値は出力の整形のものになるので、up の終了値を取り出して確かめる（直後に読むこと）
+UP_STATUS=${PIPESTATUS[0]}
+if [ "$UP_STATUS" -ne 0 ]; then
+    echo -e "${RED}ERROR: テスト用コンテナをビルド・起動できませんでした（docker compose up の終了値 ${UP_STATUS}）。上の出力を確認してください${NC}"
+    exit 1
+fi
 
 # ヘルスチェック待機（最大30秒）
 echo -e "${YELLOW}ヘルスチェック待機中...${NC}"

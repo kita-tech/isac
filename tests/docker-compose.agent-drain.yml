@@ -1,13 +1,14 @@
 # 送信役の試験（tests/test_agent_drain.py）専用のサービス。
 # tests/run_all_tests.sh が memory-service/docker-compose.test.yml の上に重ねる（相対パスの基準は、先頭の -f がある memory-service/）。
-#   - ISAC_TEST_DRAIN_DOCKERFILE は、製品の Dockerfile の FROM の版だけを固定した写し（run_all_tests.sh が一時ディレクトリに作る）
+#   - ISAC_TEST_DRAIN_DOCKERFILE_INLINE は、製品の Dockerfile の FROM の版だけを固定した写しの中身（run_all_tests.sh が作る）。
+#     ファイルのパスではなく中身を渡すのは、プロジェクトの外のファイルを Buildx Bake が読まない（fs.read の権限が無い）ため
 #   - 認証あり（REQUIRE_AUTH=true）。ポート 8202。ほかの設定は memory-test-auth と同じ
 
 services:
   memory-test-drain:
     build:
       context: .
-      dockerfile: ${ISAC_TEST_DRAIN_DOCKERFILE:?}
+      dockerfile_inline: ${ISAC_TEST_DRAIN_DOCKERFILE_INLINE:?}
     container_name: isac-memory-test-drain
     ports:
       - "127.0.0.1:8202:8000"
