@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript（strict）、esbuild 0.28.2、Node 24 以上の `node:test`・`node:sqlite`・`node:child_process`。依存は増やさない。
 
-**計画の状態:** Astra のレビュー（PR #211、`50dca86`、2026-12-16。「計画の修正を依頼」）の 12 判断と A〜E を反映した版。**Astra の再レビュー待ち。** 再レビューで確認されるまで、実装と、この PR のマージを保留する。実装は別の PR で行う。指摘ごとの対応先は「[Astra レビューの指摘と対応先](#astra-レビュー50dca86の指摘と対応先)」の表。
+**計画の状態:** Astra のレビュー（PR #211、`50dca86`、2026-12-16。「計画の修正を依頼」）の 12 判断と A〜E、Codex の指摘 3 件（`4d54946`）を反映した版。**Astra の再レビュー待ち。** 再レビューで確認されるまで、実装と、この PR のマージを保留する。実装は別の PR で行う。指摘ごとの対応先は「[Astra レビューの指摘と対応先](#astra-レビュー50dca86の指摘と対応先)」と「[Codex の指摘](#codex-の指摘4d54946)」の表。
 
 **Spec:** `docs/superpowers/specs/2026-12-14-agent-runtime/`
 - [verification-p03.md「3D」と 3B・3C からの引き継ぎ](../specs/2026-12-14-agent-runtime/verification-p03.md#3d編集非同期処理再送)
@@ -48,7 +48,7 @@
 
 製品への配布と、旧 Hook・Memory Service の変更は 3D に足さない。
 
-**別件（この計画では扱わない）:** Memory Service 自体を Node 24.0.0 で動かすと、同じ 1 件の利用報告が HTTP 500・DB の保存 0 になる（`memory-service/src/db/sqlite.ts` の位置引数の渡し方。Astra の追試）。サービスの対応範囲の問題として別に扱う。3D では、**ホスト側**（Hook・送信役）の Node 24.0.0 の試験を維持し、サービス側は前提の版（例: 24.24.0）を決めて記録する（Task 9）。500 を 422 と同じに切り分けない（Task 4）。
+**別件（この計画では扱わない）:** Memory Service 自体を Node 24.0.0 で動かすと、同じ 1 件の利用報告が HTTP 500・DB の保存 0 になる（`memory-service/src/db/sqlite.ts` の位置引数の渡し方。Astra の追試）。サービスの対応範囲の問題として別に扱う。3D では、**ホスト側**（Hook・送信役）の Node 24.0.0 の試験を維持し、サービス側は試験専用のコンテナを 24.24.0 に固定し、実測して記録する（Task 9）。500 を 422 と同じに切り分けない（Task 4）。
 
 ## 決めること（Astra の判断を反映した方針。再レビュー待ち）
 
@@ -70,9 +70,14 @@
    - **(d) 本人:** キャッシュに頼らず呼んだ `/me`（匿名なら `/health` の `auth_required:false`）の本人がセッションの `binding.principal` と、所属が印の `team` と同じ。`team:null` は「所属なし」として比べる（項目が無い 3B の形だけ `binding.teamId` を使う）。`binding.url` が今の接続先と同じ。
    - **(e) 解除しない:** 送信役が自分で無効を解除する経路を作らない。本人の確認は、読んだときの世代が今も同じときだけ始め、保存も同じ世代のときだけ通す（`ResolveOptions.expectGen`）。人の発言で照合に成功した後に再開する。
    - **(f) 回数:** 1 回の起動に本人の確認は最大 1 回。匿名の `/health` も同じ。
-   - **(g) 各 POST の直前**（422 の個別送信も含む）に、設定、起動元と対象の無効化の世代、本人と所属、8 日の期限、残り時間を手元で照らす（HTTP 0 回）。対象を集めたときの判定だけで済ませない。無効化の後に同じ本人・所属で作り直されていても、世代が違えば古い確認を使わない。対象のキャッシュの本人・所属が `/me` と違う値に書き換わっていても保留する。起動元がずれたら打ち切り、対象だけがずれたらその印を要求から外す。
+   - **(g) 各 POST の直前**（422 の個別送信も含む）に、設定、起動元と対象の無効化の世代、本人と所属、8 日の期限、残り時間を手元で照らす（HTTP 0 回）。対象を集めたときの判定だけで済ませない。無効化の後に同じ本人・所属で作り直されていても、世代が違えば古い確認を使わない。対象のキャッシュの本人・所属が `/me` と違う値に書き換わっていても保留する。起動元がずれたら打ち切り、対象だけがずれたらその印を要求から外す。**照らすのは、(i) の保留印をすべて取り終えた後**（取得は非同期で、後の分を待つ間に先の分が変わりうるため）。照合から HTTP の開始までに待ちを挟まない。`/me` の直前も同じ。
    - **(h) 401・403 の後**は、その回の残りを打ち切る。`/me` なら起動元を、POST なら起動元とその要求に含めたプロジェクトを無効にし、次の自動送信で使わせない。起動元に送る印が無くても、起動元は無効にする。起動元でも要求の対象でもないプロジェクトは変えない。1 つの無効化が `failed` でも、残りの無効化を続ける。
-   - **(i) 送信中の保留印（再レビュー用の案）**（無効化に失敗した分も次の自動送信で使わせないため）: `/me` の前は起動元に、各 POST の前は起動元とその要求に含めるプロジェクトに、保留印を書く。置き場は `state/runtime/v1/drain-hold/<本体と同じ sha>.<送信役ごとの乱数>.json`、中身は `{"v":1,"ver":<そのときの本体の版>}`。**1 つでも書けなければ、その通信をしないで打ち切る。** 応答が 401・403（`resolveIdentity` の `revoke-failed` を含む）なら残し、ほかの結果（成功・422・5xx・時間切れ・接続の失敗）なら自分の印だけを消す。今の本体の版と同じ版の印があるプロジェクト（読めない・壊れた印を含む）は、起動元にも対象にも使わない。版に結ぶので、人の操作で照合に成功して本体が書き直されれば解ける（(e) のとおり、送信役が解く経路は作らない）。印は送信役だけが見て、Hook の通信は止めない。
+   - **(i) 送信中の保留印（再レビュー用の案）**（無効化に失敗した分も次の自動送信で使わせないため）: `/me` の前は起動元に、各 POST の前は起動元とその要求に含めるプロジェクトに、保留印を書く。**1 つでも取れなければ、取った自分の印を消し、その通信をしないで打ち切る**（残りは次の回）。
+     - 置き場は `state/runtime/v1/drain-hold/<本体と同じ sha>.<印ごとの乱数>.json`。中身は、通信中の `{"v":1,"kind":"sending","until":<時刻>}` か、401・403 を受けた後の `{"v":1,"kind":"failed"}`。`until` は、その送信役の全体の期限（60 秒）を状態の時計に直した値に 5 秒を足したもの。印は書き換えず、`failed` は別の名前で新しく作る。
+     - **止める条件は、印があることだけ。** 本体の版・世代・`until` が過ぎたかは見ない。通信中に Hook が `/me` で本体を書き直しても、印は効いたまま残る。印があるプロジェクト（読めない・壊れた印を含む）は、起動元にも対象にも使わない。
+     - 応答が 401・403（`resolveIdentity` の `revoke-failed` を含む）なら、`failed` の印を書いてから自分の `sending` を消し、その後に無効化を試す。`failed` を書けなければ `sending` を残す。ほかの結果（成功・422・5xx・時間切れ・接続の失敗）なら自分の印だけを消す。
+     - **解くのは、失敗が確定した後に始めた、人の発言の側の照合の成功だけ。** Hook とその発言のターン付き CLI の `resolveIdentity` は、`/me`（匿名なら `/health`）を送る**前に**解いてよい印の名前を控え、成功して本体が `saved` か `same` になった後に、控えた名前だけを消す。解いてよいのは、`failed` と、`until` を過ぎた `sending`（途中で落ちた・`failed` を書けなかった分。いつ失敗したか分からないので、通信が続きえない時刻まで待つ）。照合の途中に増えた印は控えに無いので残る。新しいキャッシュで `/me` を省いた発言と、送信役の照合（`expectGen` あり）では解かない。
+     - 印は送信役だけが見て、Hook の通信は止めない。
    - 別のプロジェクトの正常な独立した起動までは止めない。A の無効化は、B から起きた送信役が B の分を送ることを妨げない。
    - 鍵の指紋が発行時と違うことは許す（同じ本人・所属で鍵を替えた人の分を送れるようにするため）。起点の一致は求めない（同じ本人の別プロジェクトの分も送る。legacy と同じ）。どの保留でも照合値を書き換えない。
    - `ISAC_SKIP_USAGE_SEND=1` の送信役は HTTP 0 回（巡回はする）。作成時に禁止した印は `send:"skip"` のまま、どの送信役からも送らない。
@@ -172,8 +177,8 @@
 | A-4 対象ごとに接続先・鍵の指紋・プロジェクトの状態を見る（B のみ失効なら A は送り B は保留） | 3 (c) | 4 | `drain-other-project-revoked` |
 | A-5 送信役が自分で無効を解除しない。人の操作で照合に成功した後に再開する | 3 (e)。`ResolveOptions.expectGen` | 4 | `identity-expect-gen`・`drain-origin-regenerated`・`drain-resume-after-human` |
 | A-6 本人確認は 1 回の起動に 1 回。匿名の `/health` も同じ | 3 (f) | 4 | `drain-identity-once`・`drain-anonymous` |
-| A-7 各 POST の直前（422 の個別送信を含む）に、設定・世代・本人・所属・8 日・残り時間を照らす。作り直された無効化も見分ける | 3 (g) | 4 | `drain-me-race`・`drain-422-generation`・`drain-config-changed`・`drain-target-identity-changed`・`drain-expire-before-send`・`drain-deadline` |
-| A-8 401・403 の後は打ち切り、起動元と要求に含めたプロジェクトを次の自動送信で使わせない（起動元が送信対象でない場合、無効化の一部が `failed` の場合を含む） | 3 (h)・(i)。限界は Task 4 の「保証の限界」 | 4 | `drain-me-auth`・`drain-post-auth`・`drain-post-auth-origin-not-target`・`drain-revoke-partial-failed`・`drain-hold-release`・`drain-hold-write-failure`・`drain-hold-unreadable`・`drain-hold-race` |
+| A-7 各 POST の直前（422 の個別送信を含む）に、設定・世代・本人・所属・8 日・残り時間を照らす。作り直された無効化も見分ける | 3 (g)。照らすのは保留印を取り終えた後 | 4 | `drain-me-race`・`drain-422-generation`・`drain-config-changed`・`drain-target-identity-changed`・`drain-expire-before-send`・`drain-deadline`・`drain-hold-recheck` |
+| A-8 401・403 の後は打ち切り、起動元と要求に含めたプロジェクトを次の自動送信で使わせない（起動元が送信対象でない場合、無効化の一部が `failed` の場合を含む） | 3 (h)・(i)。限界は Task 4 の「保証の限界」 | 4 | `drain-me-auth`・`drain-post-auth`・`drain-post-auth-origin-not-target`・`drain-revoke-partial-failed`・`drain-hold-release`・`drain-hold-write-failure`・`drain-hold-unreadable`・`drain-hold-race`・`drain-hold-human-overlap`・`drain-hold-crash`・`drain-hold-fail-write` |
 | A-9 別プロジェクトの正常な独立した起動は止めない | 3 の本文 | 4 | `drain-independent-launch` |
 | B-1 `shown` を付ける入口は index の出力の完了後の `afterWrite` だけ。過少集計を許す | 決めること 1 | 1 | `shown-after-write`・`shown-not-called`・`shown-crash-stages`・`shown-locked` |
 | B-2 find・report・none の成功を表示の証拠にしない。Stop → none → Stop の後に巡回しても利用報告 0 件 | 決めること 1。`shown-by-operation` の期待を反転 | 1・4 | `shown-by-operation`・`drain-unshown-stop-none` |
@@ -206,6 +211,14 @@
 | E-7 PreCompact と SessionEnd の v1 は「呼ばれても副作用 0」と書く | 範囲の表、Task 6 | 6・8 | `compact-end-noop`・`reg-compact-end` |
 | 追試 個別送信は印の分割に当たらない。20 件で 1 + 20 回、再送しても集計は不変 | 決めること 5・7 | 4・9 | `drain-422-max`・`test_drain_oversized` |
 | 追試 ホスト側 Node 24.0.0 の試験は維持し、サービス側の版を前提として決めて記録。前提外は製品の失敗と分け、成功にも skip にもしない。500 を切り分けない | 範囲外の「別件」、Task 9 の環境の前提。ホスト側の 3 版の試験は Task 10 Step 1 の手順（個別の試験名なし） | 4・9 | `drain-stop-codes`・`test_service_node_requirement`・`test_drain_usage_batch` |
+
+### Codex の指摘（4d54946）
+
+| 指摘 | 計画での対応 | Task | 試験名 |
+|---|---|---|---|
+| 1 B への POST の間に Hook の `/me` が B の本体を書き直すと、版に結んだ保留が、403 と無効化の失敗の後に解ける | 決めること 3 (i)。版での解除をやめ、失敗の確定の後に始めた人の発言の側の照合の成功だけで解く。途中で落ちた・`failed` を書けない場合は `until` まで待つ | 4 | `drain-hold-human-overlap`・`drain-hold-release`・`drain-hold-crash`・`drain-hold-fail-write` |
+| 2 保留印の取得は鍵を待つので非同期になる。A の取得の後、B を待つ間に A が失効しうる | 3 (g)・(i)。`hold` を `Promise` にし、全部を取った後に自分の印だけを除いて照らし直してから HTTP | 4 | `drain-hold-recheck`・`drain-hold-recheck-me` |
+| 3 `node:24-bookworm-slim` は動くタグなので、24.24.0 の指定と食い違うと CI が落ちる | Task 9 の環境の前提。送信役の試験専用のコンテナだけを 24.24.0 に固定する。製品の Dockerfile・既存の試験用のサービスは変えない | 9 | `test_service_node_requirement`・`test_drain_usage_batch` |
 
 ### 12 項目の判断
 
@@ -341,7 +354,7 @@
 ### Task 4: 送信役
 
 **Files:**
-- Modify: `packages/runtime/src/turn/drain.ts`、`packages/adapters/claude/src/identity.ts`（`ResolveOptions.expectGen`・保留印の `hold` / `held`）
+- Modify: `packages/runtime/src/turn/drain.ts`、`packages/adapters/claude/src/identity.ts`（`ResolveOptions.expectGen`・保留印の取得・確認と、人の発言の側での解除）
 - Create: `packages/adapters/claude/src/drain.ts`、`packages/test/fixtures/drain-test-main.ts`
 - Modify: `packages/test/fixtures/scenario-world.ts`（`flush` と `send` の両方を `drainUsage` に置き換え、`acked` を消す）
 - Test: `packages/test/turn-drain.test.ts`、`claude-drain.test.ts`（新規）、`claude-identity.test.ts`・`turns-scenarios.test.ts`
@@ -350,9 +363,14 @@
 - Consumes: Task 2 の `buildUsageRequests`・`matchUsageResults`・`applyUsageResult`・`Client.reportUsage`、Task 3 の `sweepSessions`・`pruneAllReservations`・`readForDrain`、3C の `identityStore`・`resolveIdentity`（`force:true`）・`createTransport`・`resolveHookConfig`・`readLockSupport`
 - Produces:
   - `ResolveOptions.expectGen?: string` — 世代がこの値と違えば、世代を作らず HTTP 0 回で `unknown: conflict`。保存もこの世代のときだけ通る
-  - `IdentityStore.hold(): (() => void) | null` — 本人の鍵の下で現在の版と既存の保留印を再確認し、保留中でなければその版の印を書いて、自分の印だけを消す関数を返す。保留中・本体なし・鍵の取得や書き込みの失敗なら `null`。起動元と対象の重複は除き、1 件ずつ鍵を放してから次に進む。途中で送信を中止したら、この要求のために取得済みの自分の印だけを取り消す。通信中は鍵を保持しない
-  - `IdentityStore.held(ver: string | null): boolean` — 同じ版の印があるか。`drain-hold/` を読めない（無いのは除く）・印が壊れている場合も `true`
-  - `type DrainPorts = { url: string; originGen(): string | null; targetGen(projectId: string): string | null; identity(expectGen: string): Promise<Identity | null>; offline(): boolean; configUnchanged(): boolean; targetMatches(projectId: string, i: Identity): boolean; send(body: UsageRequest["body"], projects: string[]): Promise<{ kind: "ok"; results: UsageResult[] } | { kind: "unprocessable" } | { kind: "stop" }> }` — `originGen`・`targetGen` は、キャッシュが `fresh` か `expired` で、保留印が無いときだけ世代を返す。どれも `identity`・`send` のほかは HTTP 0 回。保留印の書き込み・削除と 401・403 の無効化は、Adapter の `identity`・`send` の中で行う（書けなければ通信せず、`identity` は `null`、`send` は `stop` を返す）
+  - `IdentityStore.hold(until: number): Promise<Hold | null>`、`type Hold = { name: string; release(): void; fail(): boolean }` — 本人のキャッシュの鍵（`withCacheLock`）の下で、本体が `fresh` / `expired` で印が 1 つも無いことを確かめ、`sending` の印を書く。どれかが違う・鍵の取得や書き込みの失敗なら `null`。`release` は自分の印だけを消す。`fail` は `failed` の印を新しい名前で書き、書けたら自分の `sending` を消す（書けなければ `false` で、`sending` が残る）。通信中は鍵を保持しない
+  - `IdentityStore.held(own?: ReadonlySet<string>): boolean` — `own` の名前を除いて、このプロジェクトの印があるか。`drain-hold/` を読めない（無いのは除く）・印が壊れている・一覧にあった印が読むときに消えていた場合も `true`（`failed` への切り替わりと重なりうるため）。書きかけの一時ファイル（`.` で始まる）は数えない
+  - `IdentityStore.releasableHolds(now: number): string[]`・`dropHolds(names: string[]): void` — 解いてよい印（`failed` と、`until < now` の `sending`）の名前と、その名前だけの削除。読めない・壊れた印は入れない。消せなければ残る。`resolveIdentity` が `expectGen` の無いときだけ使う（決めること 3 (i)）。呼び出し側（Hook・ターン付き CLI）の変更は要らない
+  - `type HoldSet = { names: ReadonlySet<string>; keep(projects: string[]): void; release(): void }` — 1 要求分の保留印。`keep` は、挙げたプロジェクトと起動元のほかの自分の印を消す
+  - `type DrainPorts = { url: string; originGen(own?: HoldSet): string | null; targetGen(projectId: string, own?: HoldSet): string | null; identity(expectGen: string): Promise<Identity | null>; offline(): boolean; configUnchanged(): boolean; originMatches(i: Identity): boolean; targetMatches(projectId: string, i: Identity): boolean; hold(projects: string[]): Promise<HoldSet | null>; send(body: UsageRequest["body"], holds: HoldSet): Promise<{ kind: "ok"; results: UsageResult[] } | { kind: "unprocessable" } | { kind: "stop" }> }`
+    - `originGen`・`targetGen` は、キャッシュが `fresh` か `expired` で、`own` のほかに保留印が無いときだけ世代を返す。`identity`・`send` のほかは HTTP 0 回
+    - `hold` は、起動元と `projects` の重複を除き、起動元から 1 件ずつ取る（鍵は 1 件ごとに放す）。1 件でも取れなければ、取った分を消して `null`
+    - `identity` は起動元の印の取得・取得後の照合・後始末を、`send` は印の後始末と 401・403 の無効化を、Adapter の中で行う（`identity` は `null`、`send` は `stop` を返す）
   - `drainUsage(ctx: DrainContext, ports: DrainPorts | null): Promise<{ finalized: number; expired: number; lost: number; pruned: number; sent: number; rejected: number; held: number; requests: number }>` — `ports:null` は巡回だけ
   - `runDrain(io: DrainIo): Promise<void>`（`DrainIo` は `HookIo` のうち `env`・`fs`・`originFs`・`salt`・`now`・`clock`・`fetch`・`diag` と `sweepOnly: boolean`・`appendLog(line: string): void`）
   - 定数 `DRAIN_DEADLINE_MS = 60_000`・`USAGE_REQUEST_MS = 20_000`
@@ -360,10 +378,13 @@
 順序:
 1. 再入の確認 → 設定 → 排他の判定が `ok` と記録済みか（送信役は判定をしない）。どれかが欠ければ何もしない
 2. 手元の処理: `sweepSessions` → `pruneAllReservations` → 失った件数が正ならログ 1 行
-3. 巡回だけの起動・送信禁止なら終わり → 起動元が `fresh` / `expired` でないか、保留印があれば終わり。世代を控える
+3. 巡回だけの起動・送信禁止なら終わり → 起動元が `fresh` / `expired` でないか、保留印があれば（`until` を過ぎていても）終わり。世代を控える
 4. `sources` から、接続先と対象のキャッシュで絞り、対象の世代を控える → 無ければ終わり（HTTP 0 回）→ 通信失敗の記録があれば終わり
-5. 起動元の保留印を書き（書けなければ終わり）、控えた起動元の世代で本人を 1 回確かめる → 本人・所属で絞る
-6. 20 発言ずつ送る。**各 POST の直前**（個別の送り直しも含む）に、残り時間・設定・起動元の世代と本人・所属・対象の世代と本人・所属を照らし、印を `readForDrain` で読み直して同一の発行・`queued`・`shown`・8 日未満を確かめる。保留印が無いことも照らす。起動元・設定・時間の不一致は打ち切り、対象・印の不一致はその印だけを外す。照合の後に起動元と対象の保留印を書いてから POST し、401・403 なら保留印を残して、起動元と全部の対象の無効化を順に試す（1 つの失敗で止めない）
+5. 起動元の保留印を取る（取れなければ終わり）→ **取った後に**、残り時間・設定・通信失敗の記録・起動元の世代・自分のほかの保留印を照らし直す（違えば自分の印を消して終わり）→ 控えた起動元の世代で本人を 1 回確かめる → 本人・所属で絞る
+6. 20 発言ずつ送る。**各 POST**（個別の送り直しも含む）を次の順で行う
+   1. 起動元と対象を手元で照らし、使えない対象の印を外す → 残った分の保留印を取る（取れなければ打ち切り）
+   2. **すべて取った後に**、`hold` が返した自分の印だけを除いて、残り時間・設定・通信失敗の記録・起動元の世代と本人・所属・対象の世代と本人・所属・ほかの保留印を照らし、印を `readForDrain` で読み直して同一の発行・`queued`・`shown`・8 日未満を確かめる。起動元・設定・通信失敗・時間の不一致は、自分の印を全部消して打ち切る。対象・印の不一致はその印だけを外し、使わなくなったプロジェクトの保留印を `keep` で消して、残りの印で本文を作り直す（本文は減るだけなので、取り直しは要らない）。残りが無ければ自分の印を消して次の要求へ
+   3. 照合と本文の作り直しは同期で行い、`await` を挟まずに `send` を呼ぶ。401・403 なら、起動元と全部の対象に `fail` を呼んでから無効化を順に試す（どちらも 1 つの失敗で止めない）
 7. 結果は 1 セッションずつ鍵を取り、`readForDrain` で読み直して反映する。反映は通信しないので、その後に無効化されていても受理の結果は残す。1 件の失敗でほかの反映を止めない
 
 - [ ] **Step 1: 失敗する試験を書く**（HTTP の回数と順、保留の件数、キャッシュの本体と世代のファイルのバイト列を必ず照らす）
@@ -388,11 +409,16 @@
     - `drain-me-auth`: `/me` の 401・403 → POST 0 回、起動元を無効にし、次の送信役も 0 回
     - `drain-post-auth`: A・B の印を含む POST の 401・403 → 残りの要求 0 回、A と B の両方が `revoked`、全件 `queued`。次に A・B から起きた送信役も HTTP 0 回。要求に含めていない C は変わらない
     - `drain-post-auth-origin-not-target`: 起動元 A に送る印が無く、B に 20 件（古い）・C に 1 件（新しい）を置く。POST は B だけの 1 回で 401（と 403）→ A と B が `revoked`、C の本体と世代はバイト列も同じ、残りの要求 0 回、21 件とも `queued`。次の回は、A・B から起こすと HTTP 0 回、C から起こすと `/me` 1 回と POST 1 回で C の 1 件だけが届き、B は `queued`
-    - `drain-revoke-partial-failed`: 上の例で、世代の置換と削除の失敗を A だけ・B だけ・両方に注入する（`faults.failGenReplace`・`failGenUnlink`）→ 失敗していない側は `revoked`、失敗した側は `fresh` のまま保留印が残る。注入を外して A・B・C から起こしても、A・B は HTTP にも要求にも使われず `queued`。POST の代わりに `/me` が 401 で無効化に失敗する場合（`revoke-failed`）も、次の回は HTTP 0 回
-    - `drain-hold-release`: 上の失敗の後、人の発言の `/me` が通って本体の版が変わると、次の送信役で届く。版が変わらない（新しいキャッシュで `/me` を省いた）発言では届かない。成功・422・500・時間切れの後は、自分の保留印が残らない
-    - `drain-hold-write-failure`: 保留印の書き込みを失敗させる → `/me` の前なら HTTP 0 回、POST の前なら POST 0 回で、全件 `queued`。無効化の失敗を同時に注入しても同じ
+    - `drain-revoke-partial-failed`: 上の例で、世代の置換と削除の失敗を A だけ・B だけ・両方に注入する（`faults.failGenReplace`・`failGenUnlink`）→ 失敗していない側は `revoked`、失敗した側は `fresh` のまま `failed` の保留印が残る。注入を外して A・B・C から起こしても、A・B は HTTP にも要求にも使われず `queued`。POST の代わりに `/me` が 401 で無効化に失敗する場合（`revoke-failed`）も、次の回は HTTP 0 回
+    - `drain-hold-release`: 上の失敗の後、新しいキャッシュで `/me` を省いた発言では届かない。キャッシュが切れた後の発言の `/me` が成功すると（保存が `saved` でも `same` でも）印が消え、次の送信役で届く。その `/me` が 401・500・時間切れ・保存の競合なら残る。ターン付き CLI の `/me` の成功でも消える。成功・422・500・時間切れの POST の後は、自分の保留印が残らない。別のプロジェクトの印は消さない
+    - `drain-hold-human-overlap`: 起動元 A から B への POST の応答を待つ間に、B の Hook の `/me` が成功して本体の版を更新する → POST が 403 → B の無効化が失敗（`failGenReplace`・`failGenUnlink`）→ B は新しい版の `fresh` でも保留のまま。A・B・C から起こしても B の印を含む POST は 0 回、B からは `/me` も 0 回。Hook の `/me` を 403 より前に始めて後に終える場合も同じ。その後に始めた `/me` の成功で初めて届く
+    - `drain-hold-crash`（プロセス）: POST の送信の後・403 の受信の後で `failed` を書く前、のそれぞれで SIGKILL → `sending` が残る。`until` の前後とも、次の送信役は HTTP 0 回（時間だけでは解けない）。`until` の前（ちょうどを含む）に始めた人の `/me` の成功では残り、後に始めた成功で消える
+    - `drain-hold-fail-write`: 403 の後の `failed` の書き込みと無効化がどちらも失敗する → `sending` が残り、`drain-hold-crash` と同じに扱う。人の照合の成功の後に印の削除が失敗すれば、保留のまま
+    - `drain-hold-recheck`: A の印を取った後、B の鍵を待つ間に変化を起こす（`faults.beforeHold` で順を固定する）。起動元 A・対象 A と B で A が失効 → POST 0 回、自分の印は残らず、全件 `queued`。起動元 C・対象 A と B で A が失効 → A の印を外し、B だけの POST 1 回（A の発言が本文に無い）。待つ間に、設定の変更・通信失敗の記録・60 秒の期限・起動元の作り直し（同じ本人・所属で世代だけ違う）→ POST 0 回。B の所属の変更・B の印の 8 日の到達 → その分だけ外す。変化が無ければ、自分の印に止められずに送る
+    - `drain-hold-recheck-me`: 起動元の鍵を待つ間に、起動元の失効・設定の変更・期限の到達 → `/me` 0 回、自分の印は残らない
+    - `drain-hold-write-failure`: 保留印の書き込みを失敗させる → `/me` の前なら HTTP 0 回、POST の前なら POST 0 回で、全件 `queued`。2 件目のプロジェクトだけが書けない場合は、1 件目の自分の印も消える。無効化の失敗を同時に注入しても同じ
     - `drain-hold-race`: 2 つの送信役が事前確認を通過した後、先行側が保留印を取得。後続側は取得時の再確認で止まり、同じプロジェクトの `/me`・POST・本人の書き戻しは 0 回。途中まで取得した他の印だけを取り消し、先行側の 401・無効化失敗後も保留を解除しない
-    - `drain-hold-unreadable`: 壊れた印・読めない `drain-hold/` → そのプロジェクトは起動元にも対象にもしない
+    - `drain-hold-unreadable`: 壊れた印・読めない `drain-hold/` → そのプロジェクトは起動元にも対象にもしない。人の照合の成功でも消えない。一時ファイルだけなら止めない
     - `drain-config-changed`: `/me` の後に接続先・鍵・プロジェクトを変える → POST 0 回
   - 422・期限・失敗
     - `drain-422-split`: 3 件のうち 1 件だけが単独でも 422 → POST は 4 回、2 件 `sent`・1 件 `rejected`。切り分けの途中の 500 で打ち切り、残りは `queued`
@@ -431,9 +457,11 @@
 
 **保証の限界（保留印）:** 保留印の消失・残留と、送信役の外で発生した失敗を区別する。
 
-- 無効化も保留印も書けない状態では、通信の前に止まる。印を書けた後に書けなくなっても、印は残る。印が後から失われた場合（手での削除、電源断で書き込みが残らないなど。⚠️未検証）は抑止も失われる
-- 通信中の強制終了で印が残ると、認証失敗がなくても人の操作で本人の照合に成功するまで送信が遅れ得る。印の破損・読み取り不能は復旧まで保留する
-- Hook の側（`/context`・状態表示）の 401・403 で無効化に失敗した場合は、その回に送信役を起こさないだけで、保留印は無い。後の送信役が `/me` を通れば POST を 1 回送りうる（そこで 401・403 なら印が残る）
+- 無効化も保留印も書けない状態では、通信の前に止まる。`sending` を書けた後に書けなくなっても、その印が残る。印が後から失われた場合（手での削除、電源断で書き込みが残らないなど。⚠️未検証）は抑止も失われる
+- 通信中の強制終了で `sending` が残ると、認証失敗がなくても、`until`（長くて約 65 秒）を過ぎてから始めた人の発言の側の照合が成功するまで、送信が遅れる。キャッシュが新しい間は `/me` を呼ばないので、失敗の後の解除にも最長 5 分と次の発言までかかりうる。8 日を超えて続けば破棄される（過少に数える側）
+- `until` は状態の時計で比べる。時計が戻れば解除が遅れ、大きく進めば通信中の `sending` が早く解けうる。その場合も、401・403 を受ければ `failed` を新しく書くので、抑止が失われるのは `failed` の書き込みと無効化も失敗したときだけ
+- 印の破損・読み取り不能は、手で消すまで保留する（掃除は 3F）
+- Hook の側（`/context`・状態表示）の 401・403 で無効化に失敗した場合は、その回に送信役を起こさないだけで、保留印は無い。後の送信役が `/me` を通れば POST を 1 回送りうる（そこで 401・403 なら `failed` の印が残る）
 
 ---
 
@@ -573,18 +601,31 @@
 
 **Files:**
 - Create: `tests/test_agent_drain.py`（`tests/test_agent_roundtrip.py` と同じく、認証ありの試験用の Memory Service とビルド済みの packages を使う）
-- Modify: `tests/run_all_tests.sh`（`test_agent_roundtrip.py` を流す行に足す）
+- Create: `tests/docker-compose.agent-drain.yml`（送信役の試験専用のサービス `memory-test-drain`。8202 番）
+- Modify: `tests/run_all_tests.sh`（下の「サービスの版の固定」）、`tests/README.md`（8202 番・固定した版・`--pytest-only` に入る試験）
 
 - [ ] **Step 1: 試験を書く** — 試験の中で送信役と Hook の試験用の入口を esbuild で一時ディレクトリに束ね、別プロセスで起動する（一時 HOME、試験で作ったユーザーの鍵）。**ホスト側とサービス側の Node の版を別々に記録し、試験の出力に書く。**
-  - **環境の前提（試験の前に決める）:** 正常系のサービスは Node **24.24.0** を基準にする。別の版を使う場合は、事前に同じ単独 POST の正常動作を確認した版（例: 26.14.0）を試験条件に指定する。これは試験環境の指定であり、最低対応版は未確定。`run_all_tests.sh` が試験用のコンテナで `node -p process.versions.node` を取り、`ISAC_TEST_SERVICE_NODE` で渡す。サービスを使う試験は、module の fixture で最初の要求より前にこの値を確かめる。24.0.0・版不明・指定版との不一致なら、`環境不一致: サービスの Node は <実測版>、指定は <指定版>（3D の製品の失敗ではない）` で fixture を失敗にする（pytest の ERROR。試験本体の FAILED と分かれる。PASSED にも SKIPPED にもしない）
-  - `memory-service/Dockerfile` は `node:24-bookworm-slim` のままにする（版の固定はしない。取得されるイメージの実際の版は ⚠️未検証）。24.0.0 のサービスは別件で、ここでは試さない。ホスト側の 24.0.0 の試験は Task 10 で維持する
-  - `test_service_node_requirement`: 基準版と実測版がともに `24.24.0` なら可。`26.14.0` は同版を事前指定した場合に可。別の指定版・`24.0.0`・空・形の違う値は環境不一致
+  - **環境の前提（試験の前に決める）:** `test_agent_drain.py` が使うサービスだけを、試験専用のコンテナで Node **24.24.0** に固定する。これは試験環境の指定で、最低対応版は未確定。`memory-service/`（Dockerfile・compose・ソース）は変えず、既存の試験用のサービス（8200・8201。動くタグ `node:24-bookworm-slim`）と、それを使う試験もそのままにする。24.0.0 のサービスは別件で、ここでは試さない。ホスト側の 24.0.0 の試験は Task 10 で維持する
+  - **サービスの版の固定**（`run_all_tests.sh`。`RUN_API` のときだけ）:
+    1. 定数 `DRAIN_SERVICE_NODE="24.24.0"` を 1 か所に置く。一時ディレクトリに、製品の Dockerfile の `FROM` のタグだけを置き換えた写しを作り、`ISAC_TEST_DRAIN_DOCKERFILE` で compose に渡す。置き換わった行が `FROM` の行数と同じでなければ、起動せずに失敗にする（製品の Dockerfile の書き方が変わったときに、固定が黙って外れないようにするため）
+
+       ```bash
+       sed -E "s/^FROM node:24-bookworm-slim( |\$)/FROM node:${DRAIN_SERVICE_NODE}-bookworm-slim\1/" \
+         "$PROJECT_DIR/memory-service/Dockerfile" > "$ISAC_TEST_DRAIN_DOCKERFILE"
+       ```
+
+    2. `COMPOSE` に `-f "$PROJECT_DIR/tests/docker-compose.agent-drain.yml"` を足す（相対パスの基準は、先頭の `-f` がある `memory-service/`）。`memory-test-drain` は `build.context: .`・`build.dockerfile: ${ISAC_TEST_DRAIN_DOCKERFILE:?}`・`127.0.0.1:8202:8000` で、ほかは `memory-test-auth` と同じ環境変数とヘルスチェック、専用のコンテナ名とボリュームにする。`TEST_SERVICES` と事前の pull に足し、8201 と同じく `auth_required: true` まで待つ。後始末は今の `down -v` が消すので、写しの Dockerfile はその後に消す
+    3. 起動の後に `docker exec isac-memory-test-drain node -p process.versions.node` で実測し、`ISAC_TEST_SERVICE_NODE`（実測）・`ISAC_TEST_SERVICE_NODE_EXPECTED`（定数）・`ISAC_TEST_URL=http://localhost:8202` を付けて、`test_agent_drain.py` を独立した `pytest` で流す（結果も 1 行分ける）。CI も同じ `--pytest-only` のジョブで通るので、`test.yml` は変えない。`--coverage` の集計にはこのサービスの分を入れない
+    - 確かめたこと: ✅ `node:24.24.0-bookworm-slim` は取得元にある（amd64・arm64）。✅ 上の `sed` は今の Dockerfile の 2 行だけを変える。✅ 同じ形の compose を `docker compose config` で重ねて解釈できる。⚠️ ビルドと起動は未検証（実装のときに確かめる）
+    - 版を変えるときは、その版で同じ単独の POST の正常動作を先に確かめてから、定数を変える
+  - **最初の要求の前の確認:** module の fixture で、実測と指定を照らす。24.0.0・版不明・指定版との不一致なら、`環境不一致: サービスの Node は <実測版>、指定は <指定版>（3D の製品の失敗ではない）` で fixture を失敗にする（pytest の ERROR。試験本体の FAILED と分かれる。PASSED にも SKIPPED にもしない）
+  - `test_service_node_requirement`（判定の関数だけを試し、サービスを使わない）: 指定も実測も `24.24.0` なら可、どちらも `26.14.0` でも可。実測が指定と違う・どちらも `24.0.0`・空・形の違う値は環境不一致
   - `test_drain_usage_batch`: 4 発言が `GET /usage/daily` に入り、2 回起動しても増えない
   - `test_drain_oversized`: 4 場面・matched 500・items 100・20 発言。まとめた要求は 422 で保存 0、1 発言ずつで 20 件とも受理される（要求は 1 + 20 回）。先頭の 1 件を送り直しても集計が変わらない
   - `test_drain_team_changed`: 報告の確定の後に利用者の所属を変えると送らず、戻すと届く
   - `test_edit_store`: 編集の記録が受理され、`source`・`session_id`・`scenes`・分類・タグが読める
   - `test_edit_store_tags_without_warning`: `a.ts`・`README`・`a.c`・`b.other` のどれでも応答の `warnings` が空で、タグが `javascript`・`file-edit`・`c`・`file-edit`
-- [ ] **Step 2: 流す** — Run: `bash tests/run_all_tests.sh --pytest-only --strict`。Expected: 全件 PASS、SKIPPED 0。先に、送信役の `/me` の照合を外す変異で `test_drain_team_changed` が落ちることと、`ISAC_TEST_SERVICE_NODE=24.0.0` を渡すと要求を 1 つも送らずに環境不一致の ERROR（終了値 0 でない）になることを確かめて戻す
+- [ ] **Step 2: 流す** — Run: `bash tests/run_all_tests.sh --pytest-only --strict`。Expected: 全件 PASS、SKIPPED 0。先に、送信役の `/me` の照合を外す変異で `test_drain_team_changed` が落ちることと、`run_all_tests.sh` が渡す `ISAC_TEST_SERVICE_NODE_EXPECTED` だけを一時的に `24.0.0` にすると、要求を 1 つも送らずに環境不一致の ERROR（終了値 0 でない）になることを確かめて戻す
 - [ ] **Step 3: コミット** — `テスト: 送信役と編集の記録を本物の Memory Service で確かめる`
 
 ### Task 10: 文書・変異の確認・全体の試験
@@ -618,6 +659,8 @@
   21. `stop_hook_active` を v1 の停止の判定に使う（`reg-stop`）
   22. 子の標準出力を引き継ぐ・`unref` を外す（`spawn-detached`）
   23. 最初の無効化が `failed` なら残りをやめる（`drain-revoke-partial-failed`）・401・403 でも保留印を消す、保留印の確認を外す（`drain-revoke-partial-failed`）・保留印を書けなくても送る（`drain-hold-write-failure`）
+  24. 保留印を本体の版と結び、版が変われば解く（`drain-hold-human-overlap`）・解いてよい印を `/me` の後に集める（`drain-hold-human-overlap` の重なる場合）・`until` を過ぎた `sending` を照合なしで解く（`drain-hold-crash`）
+  25. 保留印を取った後の照合を外す（`drain-hold-recheck`・`drain-hold-recheck-me`）・自分の印を除かない（`drain-hold-recheck` の変化の無い場合）
 - [ ] **Step 3: 全体の試験** — `/code-review` の指摘を確かめて直した後に `bash tests/run_all_tests.sh --strict`。SKIPPED 0
 - [ ] **Step 4: 範囲の確認** — `git diff --stat origin/main -- .claude/hooks bin memory-service tests/replay/golden tests/replay/scenarios packages/scripts/build.mjs` が空。`tests/replay/expectations.json` の差は R094・R097（と、確認が取れた場合の R091）の `reason` だけ。`git log --oneline origin/main..HEAD` が 3D のコミットだけ
 - [ ] **Step 5: PR を作る** — この計画とは別の PR にする。変異の結果、期待を変えた既存の試験と理由、legacy との差を説明に書く
@@ -640,4 +683,5 @@
 - 仕様に無い決定: 「決めること」の 12 項目。legacy との差は 9・10・11 に書いた。
 - 型の照合: `shown`・`IssuedRef`（Task 1）→ `buildUsageRequests`・`applyUsageResult`（Task 2）→ `sweepSessions` の `sources`（Task 3）→ `drainUsage`（Task 4）、`expectGen`（Task 4）→ `DrainPorts.identity`（Task 4）、`--sweep-only`（Task 7）→ `DrainIo.sweepOnly`（Task 4）、`HookConfig` の追加（Task 6）→ バックアップ（Task 7）。
 - 追加の 2 指摘（A-8 の起動元が対象外の場合と無効化の一部失敗、Task 9 のサービスの版）を 3 (h)・(i)、Task 4・9・10、対応表に反映した。保留印（3 (i)）は、この反映で加えた提案で、再レビュー待ち。
+- Codex の 3 指摘（`4d54946`）を 3 (g)・(i)、Task 4・9・10、対応表に反映した。保留印の解除の条件（`failed` と `until`）は、この反映で加えた提案で、再レビュー待ち。
 - この計画の試験は、どれもまだ書いても流してもいない。3C の部品での追試の結果は「前提」に分けて書いた。
