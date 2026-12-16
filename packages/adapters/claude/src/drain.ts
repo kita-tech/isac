@@ -26,6 +26,8 @@ export type DrainFaults = {
   beforeHold?(projectId: string): void | Promise<void>;
   /** 保留印を取れず、取った分を消す直前 */
   beforeHoldCleanup?(): void | Promise<void>;
+  /** 印を取って照らし直した後、本人の照合（/me）に入る直前（await を挟まないので同期だけ） */
+  beforeResolve?(): void;
   /** 401・403 を受けた後、failed の印を書く直前 */
   beforeFail?(): void | Promise<void>;
   /** 本人を確かめて印を消した後 */
@@ -186,6 +188,7 @@ function createPorts(
       }
       let r: Awaited<ReturnType<typeof resolveIdentity>>;
       try {
+        io.faults?.beforeResolve?.();
         r = await resolveIdentity(storeOf(origin), cfg, {
           now: io.now, clock: io.clock, deadline, fetch: io.fetch, force: true, expectGen, revokeOnAuth: false,
         });

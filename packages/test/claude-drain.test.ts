@@ -290,7 +290,8 @@ test("drain-anonymous: 鍵なしは /health 1 回（/me 0 回）で送る。auth
 });
 
 test("drain-identity-mismatch: 本人・所属・接続先の違いは /usage/report 0 回で、印も照合値も変えない。所属なしどうしは送る", async () => {
-  type Row = { turn?: string | null; bind?: Partial<SessionBinding>; me?: Partial<StubUser>; send: boolean };
+  // me は前提のキャッシュを作る前の本人、later は作った後にサービス側で変わる本人（キャッシュは新しいまま）
+  type Row = { turn?: string | null; bind?: Partial<SessionBinding>; me?: Partial<StubUser>; later?: Partial<StubUser>; send: boolean };
   const rows: Record<string, Row> = {
     "本人が違う": { me: { userId: "u2" }, send: false },
     "t1→t2": { turn: "t1", me: { teamId: "t2" }, send: false },
@@ -301,14 +302,21 @@ test("drain-identity-mismatch: 本人・所属・接続先の違いは /usage/re
     "印の所属を binding より優先": { turn: null, bind: { teamId: "t1" }, send: true },
     "接続先が違う": { bind: { url: "http://other.test" }, send: false },
     "null どうし": { turn: null, send: true },
+    "新しいキャッシュの後に本人が変わる": { turn: null, later: { userId: "u2" }, send: false },
+    "新しいキャッシュの後に null→t1": { turn: null, later: { teamId: "t1" }, send: false },
+    "新しいキャッシュの後に t1→t2": { turn: "t1", me: { teamId: "t1" }, later: { teamId: "t2" }, send: false },
+    "新しいキャッシュの後に t1→null": { turn: "t1", me: { teamId: "t1" }, later: { teamId: null }, send: false },
   };
   await eachCase(Object.entries(rows).map(([name, row]) => [name, async () => {
     const w = world();
     Object.assign(w.users[KEY], row.me);
     await w.seed(P.a);
+    Object.assign(w.users[KEY], row.later);
     const ref = put(w, P.a, "sa", [queued(w, id8(1), 1000, row.turn === undefined ? {} : { team: row.turn })], row.bind);
     const before = sessionText(w, ref);
     await w.run();
+    // 前提のキャッシュが新しくても、送る前に必ず /me で照らす
+    if (row.later) assert.equal(meCount(w), 1);
     assert.equal(posts(w).length, row.send ? 1 : 0);
     if (!row.send) assert.equal(sessionText(w, ref), before);
     assert.deepEqual(markers(w), []);
@@ -444,7 +452,8 @@ test("drain-me-race: /me を待つ間に B が失効する（作り直される�
 });
 
 test("drain-origin-regenerated: 起動元が /me の直前・途中に失効する・作り直されると POST 0 回で、本体を書き戻さない", async () => {
-  await eachCase(["before", "during"].flatMap((when) => ["revoked", "regenerated"].map((how): [string, () => Promise<void>] => [`${when} ${how}`, async () => {
+  // resolve は、保留を取った後の照らし直しを通ってから /me の照合に入るまでの間
+  await eachCase(["before", "resolve", "during"].flatMap((when) => ["revoked", "regenerated"].map((how): [string, () => Promise<void>] => [`${when} ${how}`, async () => {
     const { w, a } = await twoProjects();
     let body: (string | null)[] = [];
     const change = () => {
@@ -454,15 +463,19 @@ test("drain-origin-regenerated: 起動元が /me の直前・途中に失効す�
     };
     const gate = gateMe(w);
     let first = true;
-    const run = w.run("pa", { faults: { beforeHold: () => { if (when === "before" && first) { first = false; change(); } } } });
+    const run = w.run("pa", { faults: {
+      beforeHold: () => { if (when === "before" && first) { first = false; change(); } },
+      beforeResolve: () => { if (when === "resolve") change(); },
+    } });
     if (when === "during") {
       await until(() => meCount(w) === 1);
       change();
     }
     gate.open();
     await run;
+    assert.equal(body.length, 2, "前提: 世代を動かした");
     assert.equal(posts(w).length, 0);
-    assert.equal(meCount(w), when === "before" ? 0 : 1);
+    assert.equal(meCount(w), when === "during" ? 1 : 0);
     assert.deepEqual(cacheBytes(w, P.a), body, "送信役は本体を書き戻さない");
     assert.deepEqual(markers(w), []);
     assert.equal(sends(w, a)[id8(1)], "queued");
