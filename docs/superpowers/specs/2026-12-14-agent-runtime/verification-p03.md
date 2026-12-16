@@ -280,8 +280,8 @@ Astra が `6b0504b` をレビューし、A〜D を直すまでマージ保留と
 
 - **期待を変えた既存の試験**　`b9-status-config-rewrite`: 子に渡す値は開始時のままだが、設定が変わったので表示は出さない（レビュー C）。`rebind-refused` の起点の行: 後半が先に見つけるので、診断の段階が `issue` から `before-request` になり、`/context` は 0 回。R184 の比較の試験は、承認された条件に書き直した。`transport-others-wait-end` は、本文を待つ応答を 200・201・299 だけにした（400・402・404・405・500 は `transport-error-by-header` に移した。`transport-auth-by-header` を広げて名前を替えた試験）。`turnops-stale-after-relock` と `turnops-identity-changed-during` は、送る直前の照合が増えたので、照合の回数の期待を 1 回増やした（結果の期待は同じ）。
 - **`7f54894` で変わった動き**　本人が分からない find で、`/me` を待つ間に設定が変わっていたとき、免除をやめて `DENIED`（解決できなければ `CONFIG`）にした。追試の参考記録 `unknown-me-config-changed` は、免除（`exempt`）から `DENIED`・`open` に変わった。
-- **Node 24**　修正後は、この表の時点では流していない ⚠️未検証。macOS も流していない ⚠️未検証。
-- **最終の結果**　⚠️ **未記入**（最後のコミット・Node の版・`npm test`・`run_all_tests.sh --strict`・追試の結果を、確かめた後にここへ書く）
+- **Node 24.0.0 で見つけた試験の書き方の誤り**　製品コードの不具合ではない。ディレクトリを指すリンクを `rmSync` で消すと断られる（`274c1ef` で `unlinkSync` に変えた）。`t.test` が Promise を返さず、部分試験より先に後始末を数えていた（`6d2c67c` で、数えるのも最後の部分試験にした）。
+- **最終の結果**　`187a126`（この後のコミットは、この記録だけ）。`npm test` は Node 26.14.0 と 24.0.0 のどちらも 1,129 件すべて通過、失敗・skip 0。`bash tests/run_all_tests.sh --strict` は全 10 種類が通過し、終了 0。追試は 26 判定すべて一致 ✅検証済。macOS は流していない ⚠️未検証。
 
 ### 3B からの引き継ぎ（3C）
 
