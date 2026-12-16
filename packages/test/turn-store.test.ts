@@ -454,3 +454,51 @@ test("reset-shape-boundary: 壊れた経路（両方ある・数値の resetAll�
     assert.equal(readdirSync(p.quarantine).filter((f) => f.startsWith("route-r1.")).length, 1, `${name}: 隔離する`);
   }
 });
+
+test("other-origin-session: 同じ会話・agent で起点だけが違うセッションを探す。読むだけで、壊れたもの・読めないもの・一時ファイルは飛ばし、ディレクトリが無ければ無し", () => {
+  const want = { httpSessionId: "h", agent: "codex", originHash: "now" };
+  const none = statePaths(tmp());
+  const go = () => true;
+  assert.equal(store.findOtherOriginSession(none, want, go), "none");
+  assert.equal(fs.existsSync(none.root), false, "ディレクトリを作らない");
+  const hit = JSON.stringify(session());
+  const s = session();
+  const cases: [string, string, string, boolean][] = [
+    ["hit", `${REF}.json`, hit, true],
+    ["same-origin", `${REF}.json`, JSON.stringify({ ...s, binding: { ...s.binding, originHash: "now" } }), false],
+    ["other-agent", `${REF}.json`, JSON.stringify({ ...s, binding: { ...s.binding, agent: "claude-code" } }), false],
+    ["other-conversation", `${REF}.json`, JSON.stringify({ ...s, httpSessionId: "h2" }), false],
+    ["id-elsewhere", `${REF}.json`, JSON.stringify({ ...s, httpSessionId: "h2", seen: ["h"] }), false],
+    ["id-after-head", `${REF}.json`, JSON.stringify({ ...s, binding: { ...s.binding, url: `http://x/${"a".repeat(5000)}` } }), true],
+    ["other-after-head", `${REF}.json`, JSON.stringify({ ...s, httpSessionId: "h2", binding: { ...s.binding, url: `http://x/${"a".repeat(5000)}` } }), false],
+    ["spaced", `${REF}.json`, JSON.stringify(s, null, 2), true],
+    ["corrupt", `${REF}.json`, hit.slice(0, -1), false],
+    ["unknown-format", `${REF}.json`, JSON.stringify({ ...s, v: 2 }), false],
+    ["temp", `.${REF}.json.1.abc.tmp`, hit, false],
+    ["dot-json", `.${REF}.json`, hit, false],
+  ];
+  const got = cases.map(([name, file, text]) => {
+    const p = statePaths(tmp());
+    mkdirSync(p.sessions, { recursive: true });
+    mkdirSync(join(p.sessions, "dir.json"));   // 読めないもの（飛ばす）
+    writeFileSync(join(p.sessions, file), text);
+    const r = store.findOtherOriginSession(p, want, go) === "found";
+    assert.equal(readFileSync(join(p.sessions, file), "utf8"), text, name);
+    assert.equal(fs.existsSync(p.quarantine), false, name);
+    return [name, r];
+  });
+  assert.deepEqual(got, cases.map(([name, , , r]) => [name, r]));
+});
+
+test("other-origin-session-bound: ファイルごとに続けてよいかを確かめ、止められたら stopped。止まる前に見つかれば found、全部見れば none", () => {
+  const want = { httpSessionId: "h", agent: "codex", originHash: "now" };
+  const p = statePaths(tmp());
+  const limit = (n: number) => { let i = 0; return () => i++ < n; };
+  writeSession(p, REF, session());
+  assert.equal(store.findOtherOriginSession(p, want, limit(0)), "stopped");
+  assert.equal(store.findOtherOriginSession(p, want, limit(1)), "found");
+  const q = statePaths(tmp());
+  for (const c of ["b", "c", "d"]) writeSession(q, c.repeat(64), session({ httpSessionId: "h2" }));
+  assert.equal(store.findOtherOriginSession(q, want, limit(2)), "stopped");
+  assert.equal(store.findOtherOriginSession(q, want, limit(3)), "none");
+});

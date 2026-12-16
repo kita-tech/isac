@@ -2295,3 +2295,84 @@ for (const mode of ["index", "summary"] as const) {
     assert.deepEqual(env.diags.slice(nd), [{ op: "user_message", stage: mode === "index" ? "issue" : "write", reason: "ORIGIN_MISMATCH", count: 1 }]);
   });
 }
+
+/** 同じ会話（sessionId）の、別の起点・プロジェクトのセッションを置く。 */
+function leftover(env: Env, over: Partial<SessionBinding>, httpSessionId = env.sessionId): string {
+  const binding: SessionBinding = { ...BIND, originHash: O2, projectId: "other", ...over };
+  const ref = sessionRef({ url: binding.url, principal: binding.principal, projectId: binding.projectId, agent: binding.agent, sessionId: httpSessionId });
+  writeSession(env.paths, ref, {
+    v: 1, sessionRef: ref, binding, httpSessionId, latest: null, displayGen: 0, seen: [], injected: [], turns: {}, updatedAt: new Date(T0).toISOString(),
+  });
+  return ref;
+}
+
+for (const body of [human(), started("startup"), started("clear")]) {
+  const label = body.kind === "user_message" ? "human" : (body as { reason: string }).reason;
+  test(`leftover-scan-${label}: 仮の経路を確定する前だけ、同じ会話の別の起点のセッションを探す。別の agent・別の会話は合わず、確定した経路では探さない`, async () => {
+    const same = mkEnv();
+    leftover(same, {});
+    assert.deepEqual(await viaBoundary(same, body), { enqueue: [] });
+    assert.equal(readRoute(same.paths, same.ctx.routeIndex).kind, "absent", "仮の経路を戻す");
+    assert.equal(same.calls.context, 0);
+    assert.deepEqual(same.diags.map((d) => (d as { reason: string }).reason), ["ORIGIN_MISMATCH"]);
+
+    const others = mkEnv();
+    leftover(others, { agent: "codex" });
+    leftover(others, {}, "s2");
+    await viaBoundary(others, body);
+    assert.equal(routeOf(others).provisional, undefined, "確定する");
+    assert.deepEqual(others.diags, []);
+
+    const confirmed = mkEnv();
+    const ta = await issued(confirmed);
+    leftover(confirmed, {});
+    await viaBoundary(confirmed, body);
+    assert.equal(routeOf(confirmed).provisional, undefined);
+    assert.equal(confirmed.state()!.latest === ta, false, "確定した経路は今までどおり区切る");
+    assert.deepEqual(confirmed.diags, []);
+  });
+}
+
+test("leftover-many-unrelated: 関係のないセッション（壊れたもの・知らない版・一時ファイルを含む）が多くても、初めての会話は確定し、それらを動かさない", async () => {
+  const env = mkEnv();
+  for (let i = 0; i < 200; i++) leftover(env, {}, `other-${i}`);
+  const junk: Record<string, string> = {
+    [`${"1".repeat(64)}.json`]: `{"httpSessionId":"${env.sessionId}"`, [`${"2".repeat(64)}.json`]: `{"v":2,"httpSessionId":"${env.sessionId}"}`,
+  };
+  for (const [f, text] of Object.entries(junk)) writeFileSync(join(env.paths.sessions, f), text);
+  const before = readdirSync(env.paths.sessions).sort();
+  await issued(env);
+  assert.equal(routeOf(env).provisional, undefined);
+  for (const [f, text] of Object.entries(junk)) assert.equal(readFileSync(join(env.paths.sessions, f), "utf8"), text);
+  assert.deepEqual(readdirSync(env.paths.sessions).sort(), [...before, `${env.ref}.json`].sort());
+  assert.equal(existsSync(env.paths.quarantine), false, "隔離しない");
+});
+
+for (const mode of ["index", "summary"] as const) {
+  for (const bound of ["scan-limit", "deadline"] as const) {
+    for (const body of [human(), human("isac status", true), started("startup")]) {
+      if (mode === "summary" && body.kind === "session_started") continue;   // 方式によらない
+      const label = body.kind === "session_started" ? "startup" : (body as { statusRequested?: true }).statusRequested ? "status" : "human";
+      test(`leftover-scan-bound-${mode}-${bound}-${label}: 残ったセッションを探し終える前に上限に達したら、確かめられないので何も送らず出さず、経路は仮のまま。次の発言で確定する`, async () => {
+        const clock = { t: 1_000_000, step: 0 };
+        const env = mkEnv({ mode });
+        for (let i = 0; i < 200; i++) leftover(env, {}, `other-${i}`);
+        const lock = { ...env.ctx.lock, now: () => (clock.t += clock.step) };
+        // scan-limit: 1 回見るたびに 20 ms（全部見れば 4,000 ms で、期限より先に 500 ms に達する）。deadline: 1 ms ずつで 100 ms 後が期限
+        clock.step = bound === "scan-limit" ? 20 : 1;
+        const ctx = { lock, deadline: clock.t + (bound === "scan-limit" ? 60_000 : 100) };
+        const spent = clock.t;
+        assert.deepEqual(await viaBoundary(env, body, { ctx }), { enqueue: [] });
+        if (bound === "scan-limit") assert.ok(clock.t - spent < 1_500, `500 ms で止まる: ${clock.t - spent}`);
+        assert.deepEqual([env.calls.context, env.calls.status, env.diags], [0, 0, []], "/context・状態表示・起点違いの診断なし");
+        assert.equal(routeOf(env).provisional, true);
+        assert.equal(env.state(), null);
+        // 次の発言は上限に達しない
+        clock.step = 0;
+        const next = await viaBoundary(env, human(), { ctx: { lock, deadline: clock.t + 60_000 } }) as Sent;
+        assert.equal(next.guidance?.mode, mode);
+        assert.equal(routeOf(env).provisional, undefined);
+      });
+    }
+  }
+}

@@ -10,7 +10,7 @@ import type {
 } from "./model";
 import { principalKey as principalKeyOf, sessionRef as sessionRefOf, pickTurn } from "./ids";
 import {
-  StoreCrash, hasQuarantined, lockFile, readPrincipal, readRoute, readSession, removeRoute, writePrincipal, writeRoute, writeSession,
+  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, readPrincipal, readRoute, readSession, removeRoute, writePrincipal, writeRoute, writeSession,
   type StatePaths, type StoreFaults,
 } from "./store";
 import {
@@ -230,7 +230,8 @@ function freshSession(ctx: HandleContext, route: ReturnType<typeof readRoute> | 
 // 前半ではセッションを読まずに「確かめられない」とする（休止。決めること 1）。
 //
 // 起点を新しく決めた経路は「仮」（provisional）として書く。経路だけが失われて、別の起点のセッションが残っているかもしれないため
-// （PR #210 レビュー B）。後半が、リセット・確定・書き込みより先にセッションの起点を照らし、合うかセッションが無ければ仮を外してから進む。
+// （PR #210 レビュー B）。後半が、リセット・確定・書き込みより先に、このセッションと、同じ会話のほかの参照のセッション（プロジェクト・
+// 接続先・本人が違うもの）の起点を照らし、違うものが無ければ仮を外してから進む。
 // 違えば何もせず、経路がまだ自分の発言の仮の経路なら消して元の起点に返す。確かめられなければ（鍵の時間切れ・壊れたセッション・
 // 仮を外す書き込みの失敗）仮のまま残して何も出さない。仮の経路は別の起点の前半が無いものとして書き直せる。
 //
@@ -356,28 +357,37 @@ async function confirmUtterance<T>(
   }), "timeout");
 }
 
+/** 仮の経路を確定する前に、同じ会話の残ったセッションを探す時間の上限（鍵を持ったまま全セッションを見るので、Hook の期限を使い切らない）。 */
+export const LEFTOVER_SCAN_MAX_MS = 500;
+
 /**
  * 後半の鍵（経路 → セッション）の中で、セッションと経路に書く前に、このセッションと経路の起点が今の起点か確かめる（PR #210 レビュー B）。
  * false ならセッションに触れず、何も送らない・出さない。経路がまだこの発言（前半が書いた値）のときだけ経路も直す:
  * 合えば仮を外し（書けなければ確かめられないとして false）、セッションの起点が違えば仮の経路を消して元の起点に返す（消せなければ仮のまま残る）。
+ * 仮を外す前だけ、同じ会話のほかの参照のセッションも探し、別の起点のものがあれば起点が違うときと同じに扱う。
+ * 上限（LEFTOVER_SCAN_MAX_MS・全体の期限）までに探し終えなければ確かめられないとして false（仮のまま。次のイベントがやり直す）。
  * 壊れたセッションは起点が分からないので、仮のときは false。前半が経路に書けなかった・後の発言が割り込んだときは経路に触れない。
  */
 function settleOrigin(
-  ctx: HandleContext, m: Marked, r: ReturnType<typeof readSession>, route: ReturnType<typeof readRoute> | null, op: string, stage: LockStage,
+  ctx: HandleContext, m: Marked, r: ReturnType<typeof readSession>, route: ReturnType<typeof readRoute> | null, agent: string, op: string, stage: LockStage,
 ): boolean {
   const mine = m.utterance !== null && route?.kind === "ok" && route.value.utterance === m.utterance ? route.value : null;
-  if (r.kind === "ok" && r.value.binding.originHash !== ctx.originHash) {
+  const mismatch = (): false => {
     note(ctx, op, stage, "ORIGIN_MISMATCH");
     if (mine?.provisional) tryWrite(() => removeRoute(ctx.paths, ctx.routeIndex));
     return false;
-  }
+  };
+  if (r.kind === "ok" && r.value.binding.originHash !== ctx.originHash) return mismatch();
   // 別の起点が仮の経路を取った後に遅れて来た後半は、その起点のリセットをこのセッションに当てない
-  if (route?.kind === "ok" && route.value.originHash !== undefined && route.value.originHash !== ctx.originHash) {
-    note(ctx, op, stage, "ORIGIN_MISMATCH");
-    return false;
-  }
+  if (route?.kind === "ok" && route.value.originHash !== undefined && route.value.originHash !== ctx.originHash) return mismatch();
   if (r.kind === "quarantined" && m.provisional) return false;
   if (!mine?.provisional) return true;
+  const until = Math.min(ctx.lock.now() + LEFTOVER_SCAN_MAX_MS, ctx.deadline);
+  const left = findOtherOriginSession(
+    ctx.paths, { httpSessionId: ctx.session.httpSessionId, agent, originHash: ctx.originHash }, () => ctx.lock.now() < until,
+  );
+  if (left === "found") return mismatch();
+  if (left === "stopped") return false;
   const { provisional: _confirmed, ...confirmed } = mine;
   return tryWrite(() => writeRoute(ctx.paths, ctx.routeIndex, confirmed));
 }
@@ -385,7 +395,7 @@ function settleOrigin(
 // ---- session_started ----
 
 async function sessionStarted(
-  ctx: HandleContext, budget: LockBudget, reason: "startup" | "clear" | "compact" | "resume", boundary?: Marked,
+  ctx: HandleContext, budget: LockBudget, agent: string, reason: "startup" | "clear" | "compact" | "resume", boundary?: Marked,
 ): Promise<Outcome> {
   const apply = (r: ReturnType<typeof readSession>, mode: typeof reason): Outcome => {
     if (r.kind !== "ok") return none();
@@ -417,7 +427,7 @@ async function sessionStarted(
     // 設定・本人・所属が変わっていれば当てない。前半がリセットを経路に書けていれば、それは残り、次にセッションを参照する処理が当てる
     // （書けていなければこのリセットは残らない）
     if (!stillValid(ctx)) return none();
-    if (!settleOrigin(ctx, m, r, route, "session_started", "write")) return none();
+    if (!settleOrigin(ctx, m, r, route, agent, "session_started", "write")) return none();
     try {
       if (m.utterance !== null) {
         // 経路に記録したリセットを、まだ当てていなければ当てる。後の発言などが先に当てていれば何もしない
@@ -476,7 +486,7 @@ type Detached = {
 };
 
 /** 人の発言の区切り。経路の発言を替えて Stop の対象を外し、直前の印を確定または切り離す（マスク・通信より前）。 */
-async function detach(ctx: HandleContext, budget: LockBudget, boundary?: Marked): Promise<Detached | null> {
+async function detach(ctx: HandleContext, budget: LockBudget, agent: string, boundary?: Marked): Promise<Detached | null> {
   const m = boundary ?? await ownBoundary(ctx, budget, "user_message");
   // 起点が違う・確かめられない：経路もセッションも変えず、このイベントでは何もしない（この後の ports も呼ばない）
   if (m === "origin-mismatch") return null;
@@ -488,7 +498,7 @@ async function detach(ctx: HandleContext, budget: LockBudget, boundary?: Marked)
     // /me や鍵の待ちの間に設定・本人・所属が変わっていれば、セッションに触れず、この発言では何も出さない（割り込まれた場合と同じ）
     if (!stillValid(ctx)) return { ...d, stale: true };
     // 残っていたセッションが別の起点のもの・仮の経路を確定できないなら、セッションに触れず、この発言では何も送らない・出さない
-    if (!settleOrigin(ctx, m, r, route, "user_message", "before-request")) return { ...d, stale: true };
+    if (!settleOrigin(ctx, m, r, route, agent, "user_message", "before-request")) return { ...d, stale: true };
     if (r.kind === "quarantined") d.usable = false;
     if (r.kind === "ok") {
       // 前の startup/clear のリセットが残っていれば先に当てる（前の報告はそこで確定する）
@@ -676,7 +686,7 @@ async function userMessage(
   ctx: HandleContext, ports: HandlePorts, budget: LockBudget, event: EventV1, text: string, statusRequested: boolean, boundary?: Marked,
 ): Promise<Outcome> {
   // 1. 区切り（マスク・通信より前。前半の結果を渡されていれば後半だけ）
-  const d = await detach(ctx, budget, boundary);
+  const d = await detach(ctx, budget, event.agent, boundary);
   if (d === null) return none();
   const enqueue = d.enqueue;
   // 後の発言が割り込んだ・設定や本人が変わったなら、この発言では何も出さない（後の発言の案内・印を優先する）
@@ -852,7 +862,7 @@ async function dispatch(ctx: HandleContext, ports: HandlePorts, event: EventV1, 
     case "session_started":
       // 知らない理由は、状態を変えずに何もしない（startup/clear と compact/resume で扱いが分かれるため）
       if (!START_REASONS.has(body.reason)) return none();
-      return sessionStarted(ctx, budget, body.reason, marked);
+      return sessionStarted(ctx, budget, event.agent, body.reason, marked);
     case "user_message":
       // 背景の通知は index・summary とも、印を変えず通信も案内もしない
       if (body.origin !== "human") return none();

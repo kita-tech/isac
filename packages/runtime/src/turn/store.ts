@@ -1,7 +1,7 @@
 // 状態（セッション・経路・本人ごとの印の予約）の永続化。JSON を同じディレクトリの一時ファイルから置換する。
 // 壊れた状態は上書きも削除もせず quarantine/ に移す。鍵（lock）のファイルはここでは作らない（パスだけ決める）。
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
+  chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
   renameSync, unlinkSync, writeSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -280,6 +280,49 @@ export function peekSession(p: StatePaths, ref: string): { kind: "ok"; value: Se
     if (checkSession(parsed) === "ok") return { kind: "ok", value: parsed as SessionState };
   } catch { /* 途中で切れた JSON など */ }
   return { kind: "corrupt" };
+}
+/** 先頭で会話の ID を探す範囲（newSession は httpSessionId を binding の次に置くので、ふつうここに入る。入らなければ全部を読む）。 */
+const HEAD_BYTES = 4096;
+const HTTP_SESSION_ID = /"httpSessionId"\s*:\s*"([A-Za-z0-9_-]+)"/;
+function readHead(file: string): string {
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(HEAD_BYTES);
+    return buf.toString("utf8", 0, readSync(fd, buf, 0, HEAD_BYTES, 0));
+  } finally { closeSync(fd); }
+}
+/**
+ * 同じ会話（httpSessionId・agent）で、起点が originHash と違うセッションを探す。あれば found、無ければ none。接続先・本人・プロジェクトは問わない
+ * （起点が違えばふつうプロジェクトも違い、参照からは見つけられないため。PR #210 レビュー B）。
+ * 読むだけで、隔離もディレクトリの作成もしない。壊れた・読めない・知らない形のファイルと一時ファイルは飛ばす。
+ * 全セッションを読むので、仮の経路を確定する前だけに使う。一覧を読めなければ IsacError("INTERNAL")（ディレクトリが無ければ none）。
+ * ファイルの数に比例するので、1 つ読む前ごとに keepGoing を呼び、false なら stopped（全部は確かめられていない）で終える。
+ */
+export function findOtherOriginSession(
+  p: StatePaths, q: { httpSessionId: string; agent: string; originHash: string }, keepGoing: () => boolean,
+): "found" | "none" | "stopped" {
+  let names: string[];
+  try {
+    names = readdirSync(p.sessions);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "none";
+    throw internal("読み込み", e);
+  }
+  for (const name of names) {
+    if (name.startsWith(".") || !name.endsWith(".json")) continue;
+    if (!keepGoing()) return "stopped";
+    try {
+      const file = join(p.sessions, name);
+      // ほとんどは別の会話なので、先頭だけで別の会話と分かるものは全部を読まず、解析もしない
+      const id = HTTP_SESSION_ID.exec(readHead(file))?.[1];
+      if (id !== undefined && id !== q.httpSessionId) continue;
+      const v: unknown = JSON.parse(readFileSync(file, "utf8"));
+      if (checkSession(v) !== "ok") continue;
+      const s = v as SessionState;
+      if (s.httpSessionId === q.httpSessionId && s.binding.agent === q.agent && s.binding.originHash !== q.originHash) return "found";
+    } catch { /* 壊れた・読めない・他で消えた */ }
+  }
+  return "none";
 }
 /** セッション状態を書く。失敗は IsacError("INTERNAL")。 */
 export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults): void {

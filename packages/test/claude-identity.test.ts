@@ -16,7 +16,7 @@ import { Readable } from "node:stream";
 import { nodeOriginFs } from "../adapters/claude/src/config";
 import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook";
 import { handleDetailed } from "../runtime/src/turn/handle";
-import { identityStore, type IdentityStore } from "../adapters/claude/src/identity";
+import { identityStore, resolveIdentity, type IdentityStore } from "../adapters/claude/src/identity";
 import type { ClaudeHookName } from "../adapters/claude/src/input";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import type { StatusResult } from "../adapters/claude/src/status";
@@ -1291,6 +1291,60 @@ for (const mode of ["index", "summary"] as const) {
         const r = await observed(w, "UserPromptSubmit", ups("isac status"), { handle });
         assert.deepEqual([r.status, r.out === ""], name === "none" ? [1, false] : [0, true]);
       } finally { h.release(); }
+    });
+  }
+}
+
+// 別の起点は、ふつうプロジェクトも違う（参照が違うので、同じ会話の残ったセッションを sessions/ から探して照らす）
+const OTHER_O2: Record<string, { env: NodeJS.ProcessEnv; url?: string; key?: string; project?: string }> = {
+  project: { env: {}, project: "other" },
+  url: { env: { MEMORY_SERVICE_URL: "http://other.test" }, url: "http://other.test" },
+  principal: { env: { ISAC_MEMORY_API_KEY: KEY_B }, key: KEY_B },
+};
+/** O2 のキャッシュに本人を入れる（/me を呼ばず、SessionStart の後半も走る）。 */
+async function cacheO2(w: World, o: { url?: string; key?: string; project?: string }): Promise<void> {
+  const st = identityStore(w.paths, { baseUrl: o.url ?? URL_, keyFingerprint: fp(w, o.key ?? KEY_A), projectId: o.project ?? "demo" });
+  const r = await resolveIdentity(st, { baseUrl: o.url ?? URL_, apiKey: o.key ?? KEY_A }, {
+    now: () => w.t, clock: Date.now, deadline: Date.now() + 2000, fetch: w.stub.fetch,
+  });
+  assert.equal(r.kind, "ok", "試験の前提");
+}
+for (const loss of LOSSES) {
+  for (const [what, o] of Object.entries(OTHER_O2)) {
+    for (const [event, e] of Object.entries(O2_EVENTS)) {
+      for (const identity of what === "project" ? ["cached", "unknown"] as const : ["cached"] as const) {
+        test(`other-${what}-${loss}-${event}-${identity}: 起点と一緒に ${what} も違う O2 でも、残った O1 のセッションに気づき、経路を占有しない`, async () => {
+          const { w, env2, session } = await lostRoute(loss);
+          Object.assign(env2, o.env, { ISAC_CONTEXT_MODE: e.mode });
+          if (o.project) writeFileSync(join(env2.CLAUDE_PROJECT_DIR!, ".isac.yaml"), `project_id: ${o.project}\n`);
+          if (identity === "cached") await cacheO2(w, o);
+          else w.on = (q) => (q.path === "/me" ? { kind: "connect-fail" } : undefined);
+          for (const nth of [1, 2]) {
+            const r = await observed(w, e.name, e.input, { env: env2 });
+            assert.deepEqual([quiet(r), r.mismatch], [NOTHING, identity === "cached" ? 1 : 0], `${nth} 回目`);
+            assert.equal(rawSession(w), session, `${nth} 回目`);
+            assert.equal(routeOf(w)?.provisional, identity === "cached" ? undefined : true, `${nth} 回目`);
+            assert.equal(existsSync(routeFile(w)), identity !== "cached", `${nth} 回目: 仮の経路を戻す`);
+          }
+          w.on = null;
+          w.t += 30_001;   // 通信失敗の記録が切れる
+          await o1Prompts(w);
+        });
+      }
+    }
+  }
+}
+
+for (const loss of LOSSES) {
+  for (const what of ["principal", "project"] as const) {
+    test(`same-origin-other-${what}-${loss}: 同じ起点で ${what} だけが違うセッションが残っていても、経路を失った後の発言は通常どおり続く`, async () => {
+      const { w, session } = await lostRoute(loss);
+      if (what === "principal") w.key(KEY_B);
+      else writeFileSync(join(w.origin, ".isac.yaml"), "project_id: other\n");
+      if (loss === "corrupt") assert.equal(await w.hook("UserPromptSubmit", ups("壊れた経路の発言")), "");   // 今までどおり区切りだけ
+      await issue(w, T_NEW);
+      assert.deepEqual([routeOf(w)!.provisional, routeOf(w)!.stopTurn], [undefined, T_NEW]);
+      assert.equal(rawSession(w), session, "前のセッションはそのまま");
     });
   }
 }
