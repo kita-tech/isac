@@ -7,7 +7,7 @@ const { DatabaseSync } = await import("node:sqlite");
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -542,6 +542,8 @@ test("hook-auth-by-header: /me・/context（index・summary）・互換 GET の 
           const s = sessionOf(w)!;
           assert.deepEqual(Object.keys(s.turns), Object.keys(prev.turns), `${label}: 新しい印なし`);
           assert.deepEqual(s.injected, prev.injected, `${label}: injected`);
+          // /me で断られた発言はセッションに触れない。/context まで進んだ発言は区切りで前の印を外すだけ
+          assert.equal(s.latest, c.match === "GET /me" ? prev.latest : null, `${label}: latest`);
           const n = w.stub.requests.length;
           assert.equal(await w.hook("Stop", stopIn()), "", `${label}: 次の Stop は止めない`);
           assert.equal(w.stub.requests.length, n);
@@ -551,6 +553,214 @@ test("hook-auth-by-header: /me・/context（index・summary）・互換 GET の 
       }
     }
   }
+});
+
+test("hook-auth-fresh-cache: 本人のキャッシュが新しく /me を呼ばない index の /context が途中で切れた 401 / 403 でも、到達の確認（/health）に切り替えず無効にする", async () => {
+  for (const status of [401, 403]) {
+    const w = world();
+    await issue(w, "aaaa0001");
+    const srv = await rawServer(status, "truncated");
+    try {
+      const log: string[] = [];
+      assert.equal(storeOf(w).read(w.t).state, "fresh", "試験の前提");
+      assert.equal(await w.hook("UserPromptSubmit", ups("次の発言"), { fetch: srv.route("POST /context/demo", w.stub.fetch, log) }), "");
+      assert.deepEqual(log, ["POST /context/demo"], `${status}: /me も /health も呼ばない`);
+      assert.equal(storeOf(w).read(w.t).state, "revoked", `${status}`);
+      assert.deepEqual([sessionOf(w)!.latest, routeOf(w)!.stopTurn], [null, null], `${status}`);
+    } finally {
+      await srv.close();
+    }
+  }
+});
+
+// ---- PR #210 レビュー C・D2: 通信・鍵の待ちの間の設定・本人の変化 ----
+
+/** 接続先・鍵を config.yaml、プロジェクトを .isac.yaml で決める世界（実際に途中で変わりうるのはファイルの値）。 */
+function fileWorld(mode: "index" | "summary"): World {
+  const w = world(mode);
+  delete w.env.MEMORY_SERVICE_URL;
+  delete w.env.ISAC_MEMORY_API_KEY;
+  // 起点はリンクで渡す（途中で別の場所を指すように付け替えられる）
+  w.env.CLAUDE_PROJECT_DIR = join(w.dir, "link");
+  const other = join(w.dir, "proj2");
+  mkdirSync(other);
+  writeFileSync(join(other, ".isac.yaml"), "project_id: demo\n");
+  writeSettings(w);
+  return w;
+}
+function writeSettings(w: World, o: { url?: string; key?: string; yaml?: string; extra?: string } = {}): void {
+  writeFileSync(join(w.env.ISAC_GLOBAL_DIR!, "config.yaml"), `memory_service_url: ${o.url ?? URL_}\nmemory_api_key: ${o.key ?? KEY_A}\n${o.extra ?? ""}`);
+  writeFileSync(join(w.origin, ".isac.yaml"), o.yaml ?? "project_id: demo\n");
+  relink(w, w.origin);
+}
+function relink(w: World, to: string): void {
+  const link = join(w.dir, "link");
+  rmSync(link, { force: true });
+  symlinkSync(to, link);
+}
+const CHANGES: Record<string, (w: World) => void> = {
+  project: (w) => writeSettings(w, { yaml: "project_id: other\n" }),
+  broken: (w) => writeSettings(w, { yaml: "project_id: 'broken id'\n" }),
+  key: (w) => writeSettings(w, { key: KEY_C }),
+  url: (w) => writeSettings(w, { url: "http://other.test" }),
+  origin: (w) => relink(w, join(w.dir, "proj2")),
+};
+/** 出力も保存もしていないことと、設定を戻した次の Stop が止めず通信もしないことを確かめる。 */
+async function assertNothingIssued(w: World, out: string, log: string[], label: string): Promise<void> {
+  assert.equal(out, "", `${label}: 出力`);
+  assert.deepEqual(w.stub.requests.map((q) => `${q.method} ${q.url.split("?")[0]}`), log, `${label}: 要求（再送・別の接続先なし）`);
+  const s = sessionOf(w);
+  assert.deepEqual([routeOf(w)!.stopTurn, routeOf(w)!.stopGen, s?.latest ?? null, s?.injected ?? [], Object.keys(s?.turns ?? {})],
+    [null, undefined, null, [], []], `${label}: 保存`);
+  writeSettings(w);
+  assert.equal(await w.hook("Stop", stopIn()), "", `${label}: 次の Stop`);
+  assert.equal(w.stub.requests.length, log.length, `${label}: Stop は HTTP 0 回`);
+}
+const ME = `GET ${URL_}/me`;
+const POST = `POST ${URL_}/context/demo`;
+const GET = `GET ${URL_}/context/demo`;
+
+test("settings-changed-during-context: /context の間に project・鍵・接続先が変わる・.isac.yaml が壊れると、index も summary も出力・印・injected なし、再送なし、次の Stop も止めない", async () => {
+  for (const mode of ["index", "summary"] as const) {
+    for (const [name, change] of Object.entries(CHANGES)) {
+      const w = fileWorld(mode);
+      w.on = (q) => { if (q.path === "/context/demo") change(w); return undefined; };
+      await assertNothingIssued(w, await w.hook("UserPromptSubmit", ups("発言")), [ME, POST], `${mode} ${name}`);
+    }
+  }
+});
+
+test("settings-changed-around-compat-get: summary の POST が 405 を返す間に設定が変われば互換 GET を送らず、互換 GET の間に変わればその本文を出さない", async () => {
+  for (const [name, change] of Object.entries(CHANGES)) {
+    for (const when of ["POST", "GET"] as const) {
+      const w = fileWorld("summary");
+      w.on = (q) => {
+        if (q.path !== "/context/demo") return undefined;
+        if (q.method === when) change(w);
+        return q.method === "POST" ? json({}, 405) : undefined;
+      };
+      const out = await w.hook("UserPromptSubmit", ups("発言"));
+      await assertNothingIssued(w, out, when === "POST" ? [ME, POST] : [ME, POST, GET], `${name} ${when}`);
+    }
+  }
+});
+
+test("settings-rewritten-same: /context の間に .isac.yaml・config.yaml を同じ値で書き直しても、照合に使わない項目（context_mode）だけが変わっても、通常どおり案内する", async () => {
+  for (const mode of ["index", "summary"] as const) {
+    const w = fileWorld(mode);
+    delete w.env.ISAC_CONTEXT_MODE;
+    writeSettings(w, { extra: `context_mode: ${mode}\n` });
+    w.on = (q) => {
+      if (q.path === "/context/demo") writeSettings(w, { yaml: "# 書き直し\nproject_id: demo\n", extra: `context_mode: ${mode === "index" ? "summary" : "index"}\n` });
+      return undefined;
+    };
+    const out = await w.hook("UserPromptSubmit", ups("発言"));
+    if (mode === "index") {
+      assert.equal(routeOf(w)!.stopTurn, turnOf(out));
+      assert.notEqual(turnOf(out), null);
+    } else {
+      assert.ok(out.includes("BODY-m1"), out);
+      assert.deepEqual(sessionOf(w)!.injected, ["m1"]);
+    }
+  }
+});
+
+test("changed-during-relock: /context の後に経路の鍵を待つ間に、所属・本人・設定が変わると、index も summary も何も保存せず出力もしない。変わらなければ案内する", async () => {
+  const save = async (w: World, over: { teamId?: string; principal?: string; userId?: string }) => {
+    const s = storeOf(w);
+    const r = s.read(w.t);
+    assert.equal(await s.save({ ...r.identity!, ...over }, w.t, r.stamp), "saved", "試験の前提");
+  };
+  const during: Record<string, (w: World) => void | Promise<void>> = {
+    none: () => {},
+    team: (w) => save(w, { teamId: "t2" }),
+    principal: (w) => save(w, { principal: U2, userId: "u2" }),
+    ...CHANGES,
+  };
+  for (const mode of ["index", "summary"] as const) {
+    for (const [name, change] of Object.entries(during)) {
+      const label = `${mode} ${name}`;
+      const w = fileWorld(mode);
+      let done: Promise<void> | null = null;
+      w.on = (q) => {
+        if (q.path !== "/context/demo") return undefined;
+        // 別の接続で経路の鍵を持ち、2 回目の照合の後（鍵の待ちの間）に変えてから放す
+        const h = hold(lockFile(w.paths, "route", RIDX));
+        done = new Promise((resolve, reject) => setTimeout(() => {
+          void (async () => { try { await change(w); } finally { h.release(); } })().then(resolve, reject);
+        }, 40));
+        return undefined;
+      };
+      const out = await w.hook("UserPromptSubmit", ups("発言"));
+      await done;
+      if (name === "none") {
+        assert.notEqual(out, "", `${label}: 対照`);
+        continue;
+      }
+      await assertNothingIssued(w, out, [ME, POST], label);
+    }
+  }
+});
+
+test("settings-changed-before-output: 状態を保存した後・出力の前に設定が変わっても、発言の案内・状態表示・Stop の block を出さない", async () => {
+  // 発言と Stop: 本物の handle が戻った直後に変える
+  const { handleDetailed } = await import("../runtime/src/turn/handle");
+  for (const [name, change] of Object.entries(CHANGES)) {
+    for (const mode of ["index", "summary"] as const) {
+      const w = fileWorld(mode);
+      let guided = false;
+      const out = await w.hook("UserPromptSubmit", ups("発言"), {
+        handle: async (...a) => { const r = await handleDetailed(...a); guided = r.effect.guidance !== undefined; change(w); return r; },
+      });
+      assert.deepEqual([guided, out], [true, ""], `${mode} ${name}`);
+    }
+    {
+      const w = fileWorld("index");
+      await issue(w, "aaaa0001");
+      let blocked = false;
+      const out = await w.hook("Stop", stopIn(), {
+        handle: async (...a) => { const r = await handleDetailed(...a); blocked = r.effect.block !== undefined; change(w); return r; },
+      });
+      assert.deepEqual([blocked, out], [true, ""], `Stop ${name}`);
+    }
+    {
+      const w = fileWorld("index");
+      const out = await w.hook("UserPromptSubmit", ups("isac status"), {
+        statusFile: join(w.dir, "status-entry"),
+        runStatus: async (): Promise<StatusResult> => { change(w); return { outcome: "ok", output: "状態", pgid: null }; },
+      });
+      assert.equal(out, "", `状態表示 ${name}`);
+    }
+  }
+});
+
+test("settings-changed-during-stop: Stop が経路の鍵を待つ間に設定・所属が変わると、止めも確定もしない。設定を戻した Stop は 1 回止める", async () => {
+  const teamOf = async (w: World, teamId: string) => {
+    const s = storeOf(w);
+    const r = s.read(w.t);
+    assert.equal(await s.save({ ...r.identity!, teamId }, w.t, r.stamp), "saved", "試験の前提");
+  };
+  const cases: Record<string, (w: World) => void | Promise<void>> = { ...CHANGES, team: (w) => teamOf(w, "t2") };
+  for (const [name, change] of Object.entries(cases)) {
+    const w = fileWorld("index");
+    await issue(w, "aaaa0001");
+    const before = rawSession(w);
+    const h = hold(lockFile(w.paths, "route", RIDX));
+    setTimeout(() => { void (async () => { try { await change(w); } finally { h.release(); } })(); }, 40);
+    assert.equal(await w.hook("Stop", stopIn()), "", name);
+    assert.equal(rawSession(w), before, `${name}: 状態を変えない`);
+    writeSettings(w);
+    if (name === "team") await teamOf(w, "t1");
+    assert.notEqual(await w.hook("Stop", stopIn()), "", `${name}: 戻した後`);
+  }
+});
+
+test("settings-recheck-no-salt-write: 設定の照らし直しは塩を作り直さない（鍵の中では読むだけ）", async () => {
+  const w = fileWorld("index");
+  let calls = 0;
+  const out = await w.hook("UserPromptSubmit", ups("発言"), { salt: (p) => { calls++; return fingerprintSalt(p); } });
+  assert.notEqual(turnOf(out), null);
+  assert.equal(calls, 1);
 });
 
 // ---- PR #210 レビュー D1: 同じ本人の所属が変わった後の、旧い印の report・none ----

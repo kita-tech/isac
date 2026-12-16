@@ -265,13 +265,15 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
 
 /**
  * 処理の開始時に使った本人（start）が今も有効か（HTTP 0 回。ターン付き操作の stillValid の本人の部分）。
- * 世代が開始時と同じで、キャッシュの本人・所属が開始時と同じこと（版は比べない: 強制の /me が同じ本人・所属を書き直しても有効のまま）。
- * 設定の解決し直し（接続先・鍵・起点）は呼び出し側（Task 11）が行う。
+ * 世代が開始時と同じ（世代のファイルと、読んだ本体の stamp の両方。2 つの読み取りの間の取り直しも見分ける）で、
+ * キャッシュの本人・所属が開始時と同じこと（版は比べない: 強制の /me が同じ本人・所属を書き直しても有効のまま）。
+ * 設定の解決し直し（接続先・鍵・起点・プロジェクト）は呼び出し側（Hook・ターン付き CLI）が行う。
  */
 export function cacheStillValid(store: IdentityStore, start: { gen: string; identity: Identity }, now: number): boolean {
   if (store.genNow() !== start.gen) return false;
   const r = store.read(now);
   if ((r.state !== "fresh" && r.state !== "expired") || r.identity === null) return false;
+  if (r.stamp.gen !== start.gen) return false;
   return sameIdentity(r.identity, start.identity);
 }
 

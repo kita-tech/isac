@@ -75,6 +75,11 @@ export type HandleContext = {
    * Stop は経路の stopGen と now() を比べる（決めること 4。Ruling P4）。
    */
   gen: { start: string; now(): string | null };
+  /**
+   * 発言の開始時の起点で解決し直した設定と、キャッシュの本人・所属が、どちらも開始時のままか。状態の鍵を持ったまま呼ぶので、
+   * HTTP 0 回・鍵なしでファイルを読むだけにする。例外は false とみなす。発行・summary の記録は書く前に、Stop は止める・確定する前に照らす。
+   */
+  stillValid(): boolean;
   /** 今の組（決めること 8。ターン付きの案内を出さないときは null）。発行した印に残し、Stop で印の組と照らす。 */
   combo?: string | null;
   /** 発言を作ったときの送信禁止の設定 */
@@ -146,6 +151,11 @@ function genNow(ctx: HandleContext): string | null {
 /** 本人を使い始めたときの世代のままか（決めること 4 の条件 1。書く前に照らす）。 */
 function genValid(ctx: HandleContext): boolean {
   return genNow(ctx) === ctx.gen.start;
+}
+
+/** 設定・本人・所属が開始時のままか（ctx.stillValid。確かめられなければ false）。 */
+function stillValid(ctx: HandleContext): boolean {
+  try { return ctx.stillValid() === true; } catch { return false; }
 }
 
 /** 印の組が空でない文字列で、今の組と同じか（決めること 8。null どうし・組の無い 3B の形の印では止めない）。 */
@@ -472,7 +482,7 @@ function tryWrite(fn: () => void): boolean {
 }
 
 /**
- * 印の発行。経路 → 本人 → セッションの鍵を 1 回で取り、発言・起点・無効化の世代・照合値を照らし直して、予約 → セッション → 経路の順に保存する。
+ * 印の発行。経路 → 本人 → セッションの鍵を 1 回で取り、発言・起点・無効化の世代・設定と本人・照合値を照らし直して、予約 → セッション → 経路の順に保存する。
  * 保存した照合値と鍵の指紋・所属だけが違えば、照合値を付け替えた状態に発行する（reconcileBinding。同じ書き込みで保存する。決めること 2）。
  * 印には発行時の組と所属を、経路には Stop の対象と発行時の世代（stopGen）を残す（決めること 4・8）。
  * どれかの保存に失敗したら印を案内しない（予約だけが残った分は pruneReservations が外す。ただし持ち主のセッションに
@@ -496,8 +506,9 @@ async function issue(ctx: HandleContext, ports: HandlePorts, budget: LockBudget,
       note(ctx, "user_message", "issue", "ORIGIN_MISMATCH");
       return { kind: "unavailable" };
     }
-    // 本人を使い始めた後に無効化されていれば書かない（印・stopTurn・injected を残さない。決めること 4）
-    if (!genValid(ctx)) return { kind: "stale" };
+    // 本人を使い始めた後に無効化された（決めること 4）・通信や鍵の待ちの間に設定・本人・所属が変わったなら、
+    // 書かない（予約・印・stopTurn・injected・照合値の付け替えを残さない）
+    if (!genValid(ctx) || !stillValid(ctx)) return { kind: "stale" };
     let current: SessionState | null = null;
     if (sr.kind === "ok") {
       if (sr.value.sessionRef !== ctx.session.ref || sr.value.httpSessionId !== ctx.session.httpSessionId) return { kind: "unavailable" };
@@ -561,8 +572,8 @@ async function recordSummary(
       note(ctx, "user_message", "write", "ORIGIN_MISMATCH");
       return res("unverified");
     }
-    // 本人を使い始めた後に無効化されていれば書かない（決めること 4）
-    if (!genValid(ctx)) return res("unverified");
+    // 本人を使い始めた後に無効化された（決めること 4）・設定・本人・所属が変わったなら書かない
+    if (!genValid(ctx) || !stillValid(ctx)) return res("unverified");
     // 足すものが無いときは、履歴を残せなくても recorded（従来どおり）
     const failed: SummaryRecord = ids.length === 0 ? "recorded" : "unsaved";
     try {
@@ -724,7 +735,8 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
       && route.value.sessionRef === ctx.session.ref;
     const routeStopTurn = route.kind === "ok" ? route.value.stopTurn : null;
     // 発行時の世代が今の世代と違えば（出力の前に無効化された・読めない）見せていない印なので、止めも確定もしない（決めること 4）
-    const genOk = route.kind === "ok" && route.value.stopGen !== undefined && route.value.stopGen === genNow(ctx);
+    // 鍵の待ちの間に設定・本人・所属が変わった場合も同じに扱う
+    const genOk = route.kind === "ok" && route.value.stopGen !== undefined && route.value.stopGen === genNow(ctx) && stillValid(ctx);
     // 印の組が今の組と同じときだけターン付きの案内を出した印として止める（決めること 8）
     const turnCommands = ctx.capabilities.turnCommands && comboMatches(t, ctx.combo);
     const r = genOk

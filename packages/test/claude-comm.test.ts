@@ -101,12 +101,13 @@ function holdCacheLock(paths: StatePaths, cfg: HookConfig): () => void {
 type Comm = ReturnType<typeof createCommPorts>;
 function comm(paths: StatePaths, cfg: HookConfig, fetchFn: typeof fetch, o: {
   now?: number; deadline?: number; git?: string | null; gitCalls?: { n: number }; store?: IdentityStore; diags?: unknown[];
+  settingsUnchanged?: () => boolean;
 } = {}): Comm {
   return createCommPorts({
     cfg, store: o.store ?? identityStore(paths, cfg), fetch: fetchFn, sessionId: "s1", now: () => o.now ?? T0,
     clock: Date.now, deadline: o.deadline ?? Date.now() + 4500,
     gitEmail: async () => { if (o.gitCalls) o.gitCalls.n++; return o.git === undefined ? null : o.git; },
-    diag: (d) => o.diags?.push(d),
+    diag: (d) => o.diags?.push(d), settingsUnchanged: o.settingsUnchanged ?? (() => true),
   });
 }
 /** handle と同じ順（照合値 → /context →（summary の 405 なら互換 GET）→ 照合値）で通信の ports を呼ぶ。 */
@@ -1106,6 +1107,64 @@ test("cache-still-valid: 強制の /me が同じ本人・所属を書き直し�
   await st2.revoke();
   await resolveIdentity(st2, cfg, ro(s.fetch, T0 + 1));
   assert.equal(cacheStillValid(st2, { gen: r2.gen, identity: r2.identity }, T0 + 2), false, "同じ本人を取り直しても世代が違えば無効");
+});
+
+test("cache-still-valid-stamp: 世代のファイルの値が開始時と同じでも、読んだ本体の stamp.gen が違えば無効。2 回目の照合値も unknown", async () => {
+  const paths = mkPaths();
+  const cfg = cfgOf(paths);
+  const real = identityStore(paths, cfg);
+  await seed(real, cfg, T0);
+  const g0 = real.genNow()!;
+  // genNow と read の間に別の処理が無効化して同じ本人を取り直した場合を、genNow だけ前の値を返すことで作る
+  let other = false;
+  const store: IdentityStore = {
+    ...real,
+    genNow: () => g0,
+    read: (now) => {
+      const r = real.read(now);
+      return other ? { ...r, stamp: { ...r.stamp, gen: "f".repeat(32) } } : r;
+    },
+  };
+  const start = { gen: g0, identity: U1 };
+  assert.equal(cacheStillValid(store, start, T0 + 1), true, "対照");
+  const c = comm(paths, cfg, memoryStub({ keys: KEYS }).fetch, { store });
+  assert.deepEqual(await c.binding(), toBinding(cfg, U1));
+  assert.deepEqual(await c.binding(), toBinding(cfg, U1), "対照");
+  other = true;
+  assert.equal(cacheStillValid(store, start, T0 + 1), false);
+  assert.equal(await c.binding(), "unknown");
+});
+
+test("comm-settings-changed: 設定が変わった・確かめられなければ、2 回目の照合値は unknown、405 の後の互換 GET は送らない。どちらも HTTP を足さない", async () => {
+  for (const bad of [() => false, () => { throw new Error("読めない"); }]) {
+    const paths = mkPaths();
+    const cfg = cfgOf(paths, { contextMode: "summary" });
+    let changed = false;
+    const s = memoryStub({ keys: KEYS, version: "current", on: (q) => (q.method === "POST" ? json({}, 405) : undefined) });
+    const c = comm(paths, cfg, s.fetch, { settingsUnchanged: () => (changed ? bad() : true) });
+    assert.equal(typeof (await c.binding()), "object");
+    assert.deepEqual(await c.context("summary", "q"), { kind: "http", status: 405 });
+    changed = true;
+    assert.deepEqual(await c.compatGet("q"), { kind: "unreachable" });
+    assert.equal(await c.binding(), "unknown");
+    assert.deepEqual(s.log(), ["GET /me", "POST /context/demo"]);
+  }
+});
+
+test("comm-compat-identity-changed: 405 の後に本人のキャッシュが無効化・別の所属になっていれば互換 GET を送らない", async () => {
+  for (const how of ["revoke", "team"] as const) {
+    const paths = mkPaths();
+    const cfg = cfgOf(paths, { contextMode: "summary" });
+    const store = identityStore(paths, cfg);
+    const s = memoryStub({ keys: KEYS, on: (q) => (q.method === "POST" ? json({}, 405) : undefined) });
+    const c = comm(paths, cfg, s.fetch, { store });
+    await c.binding();
+    await c.context("summary", "q");
+    if (how === "revoke") await store.revoke();
+    else assert.equal(await store.save({ ...U1, teamId: "t2" }, T0, store.read(T0).stamp), "saved");
+    assert.deepEqual(await c.compatGet("q"), { kind: "unreachable" }, how);
+    assert.deepEqual(s.log(), ["GET /me", "POST /context/demo"], how);
+  }
 });
 
 // 使わない import を型の検査で落とさない

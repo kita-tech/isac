@@ -735,22 +735,28 @@ test("b9-status-auth: 状態表示の 401 → /context 0 回・キャッシュ�
   assert.equal(statusSpawns(w2), 1);
 });
 
-test("b9-status-config-rewrite: 本人の取得の後、起動の直前に config.yaml を書き替えても、受け口の標準入力は照合済みの値", async () => {
-  const w = world({ viaConfig: true });
-  let req: { remainingMs: number } | null = null;
-  const { runStatusChild } = await import("../adapters/claude/src/status");
-  const wrapped: typeof runStatusChild = async (file, r, o) => {
-    req = r;
-    writeFileSync(join(w.gd, "config.yaml"), "memory_service_url: http://other.test\nmemory_api_key: k-other\ndefault_project: other\n");
-    writeFileSync(join(w.home, "expected"), JSON.stringify({
-      v: 1, url: URL_, project_id: "demo", auth: "key", api_key: KEY_A, remaining_ms: Math.max(0, Math.floor(r.remainingMs)),
-    }));
-    return runStatusChild(file, r, o);
-  };
-  const out = await w.run("UserPromptSubmit", ups("isac status"), { statusFile: join(STATUS, "contract.sh"), runStatus: wrapped });
-  assert.ok(req);
-  assert.equal(out.trim(), "CONTRACT-OK");
-  statusSpawns(w);
+test("b9-status-config-rewrite: 本人の取得の後、起動の直前に config.yaml を書き替えても、受け口の標準入力は照合済みの値。設定が変わったので表示は出さず、同じ値の書き直しなら出す", async () => {
+  for (const changed of [true, false]) {
+    const w = world({ viaConfig: true });
+    let res: StatusResult | null = null;
+    const { runStatusChild } = await import("../adapters/claude/src/status");
+    const wrapped: typeof runStatusChild = async (file, r, o) => {
+      writeFileSync(join(w.gd, "config.yaml"), changed
+        ? "memory_service_url: http://other.test\nmemory_api_key: k-other\ndefault_project: other\n"
+        : `# 書き直し\nmemory_service_url: ${URL_}\nmemory_api_key: ${KEY_A}\ndefault_project: demo\n`);
+      writeFileSync(join(w.home, "expected"), JSON.stringify({
+        v: 1, url: URL_, project_id: "demo", auth: "key", api_key: KEY_A, remaining_ms: Math.max(0, Math.floor(r.remainingMs)),
+      }));
+      res = await runStatusChild(file, r, o);
+      return res;
+    };
+    const out = await w.run("UserPromptSubmit", ups("isac status"), { statusFile: join(STATUS, "contract.sh"), runStatus: wrapped });
+    const got = res as StatusResult | null;
+    assert.equal(got?.outcome, "ok");
+    assert.ok(got!.output.includes("CONTRACT-OK"), "受け口が受けたのは照合済みの値");
+    assert.equal(out.trim(), changed ? "" : "CONTRACT-OK");
+    statusSpawns(w);
+  }
 });
 
 test("b9-status-identity-changed: 状態表示の出力を保留している間に本人のキャッシュの世代が進む → 状態表示も案内も出さない", async () => {

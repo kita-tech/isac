@@ -198,7 +198,7 @@ export function handleContext(paths: StatePaths, ids: SessionIds, o: CtxOpts = {
     paths, capabilities, mode: "index", routeIndex: ids.route,
     session: { ref: ids.ref, principalKey: ids.pk, httpSessionId: ids.sessionId, projectId: "demo" }, origin: ORIGIN,
     // 起点・無効化の世代は固定の合成値。組はターン付きの案内を出す手順（turnCommands が true）だけ値を持つ（決めること 8）
-    originHash: BIND.originHash, gen: { start: GEN, now: () => GEN }, combo: capabilities.turnCommands ? COMBO : null,
+    originHash: BIND.originHash, gen: { start: GEN, now: () => GEN }, stillValid: () => true, combo: capabilities.turnCommands ? COMBO : null,
     skipUsage: o.skipUsage ?? false, now: o.now ?? (() => T0), deadline: Date.now() + 60_000,
     lock: { now: Date.now, sleep, pollMs: 2 }, maxWaitMs: o.maxWaitMs ?? 2000, diag: o.diag ?? (() => {}),
     ...(o.issueWrite ? { issueWrite: o.issueWrite } : {}),

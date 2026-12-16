@@ -7,7 +7,7 @@
 //   3. 区切りの前半 beginBoundary（決めること 1）。鍵を取れない・起点が違う → 終える（HTTP 0 回）
 //   4. 鍵を持たずに本人を確かめる（新しいキャッシュか /me・/health）。分からない・401 / 403 → 終える（前半の記録は残る）
 //   5. 本人から ctx.session を作り、前半の結果を渡して handle（前半は 1 回だけ）
-//   6. 出力の前に、無効化の世代・本人が開始時のままで、経路の発言が前半の値のままかを照らす（違えば出力 0 件。決めること 4）
+//   6. 出力の前に、設定・無効化の世代・本人・所属が開始時のままで、経路の発言が前半の値のままかを照らす（違えば出力 0 件。決めること 4）
 //   7. 確定して送信待ちに入った印があれば spawnBackground("usage")
 // SessionStart（HTTP 0 回）: startup / clear は本人と関係なく前半を行い、キャッシュの本人（fresh・expired）があればその参照で後半。
 //   compact / resume はキャッシュの本人があるときだけ。
@@ -111,7 +111,8 @@ async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
   const body = parsed.event.body;
   // 背景の通知は、通信・案内・状態表示 0 回で、経路にも前の印にも触れない
   if (body.kind === "user_message" && body.origin !== "human") return "";
-  const resolved = resolveHookConfig(io.env, io.fs, io.salt ?? fingerprintSalt, io.originFs);
+  let salt: Buffer | null = null;
+  const resolved = resolveHookConfig(io.env, io.fs, (p) => (salt = (io.salt ?? fingerprintSalt)(p)), io.originFs);
   if ("skip" in resolved) return "";
   const cfg: HookConfig = resolved;
   const event: EventV1 = { ...parsed.event, projectId: cfg.projectId };
@@ -140,6 +141,22 @@ async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
   });
   const handleFn = io.handle ?? handleDetailed;
 
+  // 開始時の起点で設定を解決し直し、開始時の値と比べる（HTTP 0 回・読むだけ）。塩は開始時に読んだ値を使い、鍵の中で作り直さない
+  // （開始時に鍵が無く塩を読んでいなければ、鍵が増えた = 変わった）。解決できなければ変わったとみなす。
+  // 注入の形・トークンの予算・送信の停止は、応答の宛先を変えないので比べない
+  const settingsUnchanged = (): boolean => {
+    try {
+      const again = resolveHookConfig(io.env, io.fs, () => {
+        if (salt === null) throw new Error("salt not loaded");
+        return salt;
+      }, io.originFs);
+      return !("skip" in again) && again.originHash === cfg.originHash && again.baseUrl === cfg.baseUrl
+        && again.keyFingerprint === cfg.keyFingerprint && again.projectId === cfg.projectId;
+    } catch {
+      return false;
+    }
+  };
+
   const ctxFor = (identity: Identity, startGen: string): HandleContext => ({
     paths, capabilities: caps.capabilities, mode: caps.mode, routeIndex: rc.routeIndex,
     session: {
@@ -150,6 +167,7 @@ async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
     },
     origin: cfg.origin, originHash: cfg.originHash,
     gen: { start: startGen, now: () => store.genNow() },
+    stillValid: () => settingsUnchanged() && cacheStillValid(store, { gen: startGen, identity }, io.now()),
     combo: caps.combo, skipUsage: cfg.skipUsage, now: io.now, deadline, lock, diag: lockDiag,
   });
 
@@ -159,7 +177,7 @@ async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
   };
 
   if (body.kind === "user_message") {
-    return userMessage(io, cfg, paths, rc, store, event, mask, caps.mode, deadline, ctxFor, handleFn, spawnIfQueued, diag);
+    return userMessage(io, cfg, paths, rc, store, event, mask, caps.mode, deadline, ctxFor, handleFn, spawnIfQueued, settingsUnchanged, diag);
   }
 
   // ---- SessionStart・Stop（HTTP 0 回） ----
@@ -182,8 +200,8 @@ async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
   const r: HandleResult = await handleFn(ctx, ports, event, boundary ? { boundary } : undefined);
   spawnIfQueued(r.effect);
   if (body.kind !== "turn_ended" || !r.effect.block) return "";
-  // 出力の前に、無効化の世代が使い始めたときのままかを照らす（決めること 4）
-  if (store.genNow() !== c.gen) return "";
+  // 出力の前に、設定・無効化の世代・本人・所属が使い始めたときのままかを照らす（決めること 4）
+  if (!ctx.stillValid()) return "";
   return renderBlock(r.effect.block, ctx.session.ref, io.style, io.entry);
 }
 
@@ -200,7 +218,7 @@ async function userMessage(
   io: HookIo, cfg: HookConfig, paths: StatePaths, rc: RouteContext, store: IdentityStore, event: EventV1,
   mask: (text: string) => Promise<string>, mode: "index" | "summary", deadline: number,
   ctxFor: (identity: Identity, startGen: string) => HandleContext, handleFn: typeof handleDetailed,
-  spawnIfQueued: (e: Effect) => void, diag: (d: { op: string; reason: string; count: 1 }) => void,
+  spawnIfQueued: (e: Effect) => void, settingsUnchanged: () => boolean, diag: (d: { op: string; reason: string; count: 1 }) => void,
 ): Promise<string> {
   // 3. 区切りの前半（本人より先。鍵を持ったまま /me を呼ばない）
   const b0 = await beginBoundary(rc, "user_message");
@@ -211,7 +229,7 @@ async function userMessage(
   if (store.read(io.now()).state === "revoked") await store.sweepStaleBody();
   const comm = createCommPorts({
     cfg, store, fetch: io.fetch, sessionId: event.sessionId, now: io.now, clock: io.clock, deadline,
-    gitEmail: () => io.gitEmail(cfg.origin), diag,
+    gitEmail: () => io.gitEmail(cfg.origin), settingsUnchanged, diag,
   });
   const first = await comm.binding();
   const r0 = comm.state.first;
@@ -219,7 +237,7 @@ async function userMessage(
   const startGen = r0.gen;
   const ctx = ctxFor(r0.identity, startGen);
 
-  // 5. ports。binding は 1 回目に手順 4 の結果を返し、2 回目以降はキャッシュを読む（HTTP 0 回。世代・本人が違えば unknown）
+  // 5. ports。binding は 1 回目に手順 4 の結果を返し、2 回目以降はキャッシュを読む（HTTP 0 回。設定・世代・本人・所属が違えば unknown）
   let firstBinding = true;
   let statusOutput: string | null = null;
   let statusAuth = false;
@@ -261,9 +279,9 @@ async function userMessage(
   // 無効化を記録できなかった呼び出しは、その後の処理を起こさない
   if (!comm.state.aborted) spawnIfQueued(r.effect);
 
-  // 6. 出力の前の照合。401 / 403 の後・無効化の世代や本人が変わった・後の発言が経路を進めた → 状態表示を含めて出力 0 件
+  // 6. 出力の前の照合。401 / 403 の後・設定・無効化の世代・本人・所属が変わった・後の発言が経路を進めた → 状態表示を含めて出力 0 件
   if (comm.state.stopped || statusAuth) return "";
-  if (!cacheStillValid(store, { gen: startGen, identity: r0.identity }, io.now())) return "";
+  if (!ctx.stillValid()) return "";
   // 前半で発言を記録できなかった（utterance:null）なら、今の発言だと確かめられないので出さない（経路の値が null でも一致とみなさない）
   if (boundary.utterance === null) return "";
   if (peekRouteUtterance(paths, rc.routeIndex) !== boundary.utterance) return "";

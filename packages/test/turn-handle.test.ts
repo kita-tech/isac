@@ -109,7 +109,7 @@ function mkEnv(o: { dir?: string; sessionId?: string; ports?: PortsOpts; caps?: 
   const ctx: HandleContext = {
     paths, capabilities: { ...ALL_CAPS, ...o.caps }, mode: o.mode ?? "index", routeIndex: routeIndex("claude-code", sessionId),
     session: { ref, principalKey: pk, httpSessionId: sessionId, projectId: "demo" }, origin: ORIGIN, originHash: BIND.originHash,
-    combo: "c1", gen: { start: "g1", now: () => gen.v },
+    combo: "c1", gen: { start: "g1", now: () => gen.v }, stillValid: () => true,
     skipUsage: false, now: () => T0, deadline: Date.now() + 60_000,
     lock: {
       now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2,
@@ -2023,6 +2023,51 @@ test("gen-check-before-write: issue・recordSummary の状態の鍵を待つ間�
     const pr = readPrincipal(env.paths, env.pk);
     assert.ok(pr.kind !== "ok" || Object.keys(pr.value.reserved).length === 0, `${mode}: 予約も残さない`);
   }
+});
+
+test("still-valid-before-write: issue・recordSummary は状態の鍵の中で ctx.stillValid() を照らし、false・例外なら予約・印・stopTurn・stopGen・injected・照合値の付け替えを書かず案内しない", async () => {
+  for (const mode of ["index", "summary"] as const) {
+    for (const bad of ["false", "throw"] as const) {
+      const label = `${mode} ${bad}`;
+      const env = mkEnv({ mode, caps: mode === "summary" ? { turnCommands: false } : {}, ports: { random: ["aaaa0001", "bbbb0002"] } });
+      const first = await env.send(human("前の発言"));
+      assert.ok(first.guidance, `${label}: 試験の前提（true なら案内する）`);
+      // 付け替えの対象にする（鍵の指紋だけが違う）
+      writeSession(env.paths, env.ref, { ...env.state()!, binding: { ...env.state()!.binding, keyFingerprint: "old" }, injected: [] });
+      const prev = env.state()!;
+      const pr0 = readPrincipal(env.paths, env.pk);
+      const heldAt: number[] = [];
+      const stillValid = () => {
+        heldAt.push(env.held.n);
+        if (bad === "throw") throw new Error("読めない");
+        return false;
+      };
+      assert.deepEqual(await env.send(human(), { ctx: { stillValid } }), { enqueue: [] }, label);
+      assert.deepEqual(heldAt, [mode === "index" ? 3 : 2], `${label}: 状態の鍵をすべて持って 1 回だけ照らす`);
+      const s = env.state()!;
+      assert.deepEqual([s.injected, s.binding, Object.keys(s.turns), s.latest], [[], prev.binding, Object.keys(prev.turns), null], label);
+      assert.deepEqual([routeOf(env).stopTurn, routeOf(env).stopGen], [null, undefined], label);
+      assert.deepEqual(readPrincipal(env.paths, env.pk), pr0, `${label}: 予約`);
+      assert.deepEqual(await env.send(stop), { enqueue: [] }, `${label}: 次の Stop`);
+    }
+  }
+});
+
+test("still-valid-stop: Stop は鍵の中で ctx.stillValid() を照らし、false・例外なら止めも確定もしない。true に戻れば 1 回止める", async () => {
+  const env = mkEnv();
+  const t = await issued(env);
+  const before = rawState(env);
+  for (const bad of [() => false, () => { throw new Error("読めない"); }]) {
+    let held = -1;
+    assert.deepEqual(await env.send(stop, { ctx: { stillValid: () => { held = env.held.n; return bad(); } } }), { enqueue: [] });
+    assert.equal(held, 2, "経路とセッションの鍵の中で照らす");
+    assert.equal(rawState(env), before);
+  }
+  assert.deepEqual(await env.send(stop), { block: { turn: t, reason: "find" }, enqueue: [] });
+  // 停止済みの印も、照らせない間は missing に確定しない
+  const blocked = rawState(env);
+  assert.deepEqual(await env.send(stop, { ctx: { stillValid: () => false } }), { enqueue: [] });
+  assert.equal(rawState(env), blocked);
 });
 
 test("stop-gen-mismatch: 発行して経路に stopGen を書いた後に世代が変わると Stop は止めない。区切りで stopGen を外し、後の発言の印は今の世代なので 1 回止める", async () => {
