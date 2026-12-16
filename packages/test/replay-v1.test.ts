@@ -520,7 +520,10 @@ test("replay-v1-accepted-diffs: 承認した差は R184 と R310 の spawns だ�
     ["state", "R184", true, false], ["stdout", "R185", true, false],
   ]);
   const failures = await run("failures");
-  assert.deepEqual(loadGolden("failures").filter((x) => x.step_id === "unwritable-start").map((x) => x.spawns), [[]]);
+  assert.deepEqual(loadGolden("failures").filter((x) => x.step_id === "unwritable-start").map((x) => [x.name, x.spawns]), [
+    ["on-session-start.sh", []],
+    ["on-auto-summary.sh session-start", []],
+  ]);
   assert.deepEqual(failures.steps.get("unwritable-start")!.spawns, ["usage"]);
   assert.deepEqual(compareStep(failures, "unwritable-start").map((v) => [v.field, v.id, v.ok, v.accepted !== undefined]).sort(), [
     ["spawns", "R310", true, true], ["state", "R310", true, false],
