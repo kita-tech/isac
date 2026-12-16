@@ -1597,7 +1597,8 @@ for (const [name, breakIt] of Object.entries(UNUSABLE)) {
         assert.equal(rawSession(w), session);
         assert.equal(routeOf(w)?.provisional, half === "written" ? true : undefined);
         assert.equal(raw(), broken, "記録を動かさない・上書きしない");
-        rmSync(recordFile(w), { recursive: true, force: true });
+        if (name === "directory") rmSync(recordFile(w), { recursive: true });
+        else unlinkSync(recordFile(w));   // Node 24.0 の rmSync は、先の無いリンクを消さずに戻る
         writeFileSync(recordFile(w), record);
         await continues(w, resets(event) && half === "written");
       });
