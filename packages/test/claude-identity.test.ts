@@ -677,7 +677,8 @@ function writeSettings(w: World, o: { url?: string; key?: string; yaml?: string;
 }
 function relink(w: World, to: string): void {
   const link = join(w.dir, "link");
-  rmSync(link, { force: true });
+  // ディレクトリを指すリンクは、Node 24.0 の rmSync が断る（ERR_FS_EISDIR）
+  if (existsSync(link)) unlinkSync(link);
   symlinkSync(to, link);
 }
 const CHANGES: Record<string, (w: World) => void> = {
