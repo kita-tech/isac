@@ -95,7 +95,7 @@ type World = {
   ref: string;
   hook(name: ClaudeHookName, input: unknown): Promise<string>;
   /** 標準入力に req を渡して runTurnCli を呼ぶ。args を省けば --json --session <ref> --agent claude-code */
-  cli(req: unknown, o?: { args?: string[]; cwd?: string; stdin?: string; fetch?: typeof fetch }): Promise<CliRun>;
+  cli(req: unknown, o?: { args?: string[]; cwd?: string; stdin?: string; fetch?: typeof fetch; mask?: (s: string) => Promise<string> }): Promise<CliRun>;
 };
 
 function world(): World {
@@ -139,7 +139,7 @@ function world(): World {
       const text = o.stdin ?? JSON.stringify(req);
       const r = await runTurnCli(o.args ?? ["--json", "--session", w.ref, "--agent", AGENT], {
         stdin: Readable.from([Buffer.from(text, "utf8")]), env: w.env, cwd: o.cwd ?? w.origin,
-        mask: async (s) => s, fetch: o.fetch ?? w.stub.fetch, now: () => w.t,
+        mask: o.mask ?? (async (s) => s), fetch: o.fetch ?? w.stub.fetch, now: () => w.t,
       });
       const http = w.stub.requests.slice(before).map((q) => `${q.method} ${q.path}`);
       assert.ok(r.stdout.endsWith("\n") && r.stdout.indexOf("\n") === r.stdout.length - 1, `標準出力は 1 行: ${JSON.stringify(r.stdout)}`);
@@ -811,6 +811,247 @@ test("turn-cli-still-valid: 通信中に設定の接続先が変われば、設�
     assert.equal(r.afterWrite, undefined);
     assert.equal(readFileSync(sessionFile(w), "utf8"), before, op);
   }
+});
+
+// ---- 設定は使うたびに起点で解決し直す（PR #210 の最後のレビューの修正） ----
+
+/** 接続先・鍵を config.yaml、プロジェクトを .isac.yaml で決める世界（動いている処理の途中で変わりうるのはファイルの値）。 */
+function fileWorld(): World {
+  const w = world();
+  delete w.env.MEMORY_SERVICE_URL;
+  delete w.env.ISAC_MEMORY_API_KEY;
+  writeSettings(w);
+  return w;
+}
+function writeSettings(w: World, o: { url?: string; key?: string | null; yaml?: string; extra?: string } = {}): void {
+  const key = o.key === null ? "" : `memory_api_key: ${o.key ?? KEY_A}\n`;
+  writeFileSync(join(w.gd, "config.yaml"), `memory_service_url: ${o.url ?? URL_}\n${key}${o.extra ?? ""}`);
+  writeFileSync(join(w.origin, ".isac.yaml"), o.yaml ?? "project_id: demo\n");
+}
+/** 設定の変化と、鍵の中の照合（binding）が返すコード。解決できなければ CONFIG、違えば DENIED。 */
+const CHANGES: [name: string, change: (w: World) => void, code: "DENIED" | "CONFIG"][] = [
+  ["project", (w) => writeSettings(w, { yaml: "project_id: other\n" }), "DENIED"],
+  ["key", (w) => writeSettings(w, { key: "k-other-SYNTH" }), "DENIED"],
+  ["key-removed", (w) => writeSettings(w, { key: null }), "DENIED"],
+  ["url", (w) => writeSettings(w, { url: "http://other.test" }), "DENIED"],
+  ["broken-yaml", (w) => writeSettings(w, { yaml: "project_id: 'broken id'\n" }), "CONFIG"],
+  ["broken-url", (w) => writeSettings(w, { url: "ftp://broken" }), "CONFIG"],
+];
+const rewriteSame = (w: World) => writeSettings(w, { extra: "context_mode: index\n", yaml: "# 書き直し\nproject_id: demo\n" });
+const NONE = { v: 1, op: "none", input: { turn: TURN } };
+const OPS: [name: string, req: unknown, kind: Kind, body: string][] = [
+  ["report", REPORT(), "shownM1", ""], ["none", NONE, "open", ""],
+  ["find", FIND(), "open", `POST ${FIND_PATH}`], ["read", READ(), "open", "GET /memory/m1"],
+];
+const answer = (q: StubRequest): StubAction | undefined =>
+  (q.path === FIND_PATH ? json({ scene: [M1], extra: [] }) : q.path === "/memory/m1" ? json(row()) : undefined);
+/** 塩の置き場の中身（名前と値）。解決し直しで作らない・変えないことを確かめる。 */
+const saltOf = (w: World): string[] =>
+  existsSync(w.paths.secret) ? readdirSync(w.paths.secret).map((f) => `${f} ${readFileSync(join(w.paths.secret, f), "hex")}`) : [];
+
+/**
+ * セッションの鍵を別の接続で持ち、fn がその鍵を待っている間に change を流してから放す。fn が設定を読み終えて（config.yaml の読み取り）
+ * 待ちに入ったことを見てから変えるので、変わるのは必ず開始時の解決の後になる。
+ */
+async function changeWhileLocked<T>(w: World, change: () => void, fn: () => Promise<T>): Promise<T> {
+  const held = hold(lockFile(w.paths, "session", w.ref));
+  let released = false;
+  let reads = 0;
+  const orig = fs.readFileSync;
+  (fs as { readFileSync: unknown }).readFileSync = (...a: unknown[]) => {
+    if (String(a[0]).endsWith("config.yaml")) reads++;
+    return (orig as (...x: unknown[]) => unknown)(...a);
+  };
+  syncBuiltinESMExports();
+  try {
+    let settled = false;
+    const p = fn().finally(() => { settled = true; });
+    p.catch(() => { /* 下で待つ */ });
+    await until(() => reads > 0);
+    await sleep(30);
+    assert.equal(settled, false, "試験の前提: 鍵を待っている");
+    change();
+    held.release();
+    released = true;
+    return await p;
+  } finally {
+    (fs as { readFileSync: unknown }).readFileSync = orig;
+    syncBuiltinESMExports();
+    if (!released) held.release();
+  }
+}
+/** 断られ、セッション・本人の無効化の世代・塩が変わっていないこと。 */
+async function assertRefused(w: World, code: string, http: string[], run: () => Promise<CliRun>): Promise<void> {
+  const before = [readFileSync(sessionFile(w), "utf8"), readFileSync(files(w).gen, "utf8"), ...saltOf(w)];
+  const r = await run();
+  assert.deepEqual([errOf(r).code, errOf(r).report_required, r.exitCode, r.http, r.afterWrite],
+    [code, undefined, code === "CONFIG" ? 2 : 3, http, undefined]);
+  assert.deepEqual([readFileSync(sessionFile(w), "utf8"), readFileSync(files(w).gen, "utf8"), ...saltOf(w)], before, "何も書かない");
+}
+
+test("settings-changed-lock-wait: 通信の前のセッションの鍵を待つ間に設定が変われば、report・none・find・read は HTTP 0 回で断り（違えば DENIED、壊れていれば CONFIG）、何も書かない", async () => {
+  const cases: Parameters<typeof eachCase>[0] = [];
+  for (const [op, req, kind] of OPS) {
+    for (const [name, change, code] of CHANGES) cases.push([`${op} ${name}`, async () => {
+      const w = fileWorld();
+      await reach(w, kind);
+      w.on = answer;
+      await assertRefused(w, code, [], () => changeWhileLocked(w, () => change(w), () => w.cli(req)));
+    }]);
+  }
+  await eachCase(cases);
+});
+
+test("settings-reverted-lock-wait: 開始時に解決した設定が保存と違えば、鍵を待つ間に保存と同じ値に戻っても DENIED（開始時の接続先に送らない）", async () => {
+  const cases: Parameters<typeof eachCase>[0] = [];
+  for (const [op, req, kind] of OPS) {
+    for (const [name, change, code] of CHANGES.filter((c) => c[2] === "DENIED")) cases.push([`${op} ${name}`, async () => {
+      const w = fileWorld();
+      await reach(w, kind);
+      w.on = answer;
+      change(w);
+      await assertRefused(w, code, [], () => changeWhileLocked(w, () => writeSettings(w), () => w.cli(req)));
+    }]);
+  }
+  await eachCase(cases);
+});
+
+test("settings-changed-during-me: /me の間に設定が変われば、find・read は本体を送らず DENIED。find は印を免除しない", async () => {
+  const cases: Parameters<typeof eachCase>[0] = [];
+  for (const [op, req, kind] of OPS.slice(2)) {
+    for (const [name, change] of CHANGES) cases.push([`${op} ${name}`, async () => {
+      const w = fileWorld();
+      await reach(w, kind);
+      w.t += 300_000;
+      w.on = (q) => { if (q.path === "/me") change(w); return answer(q); };
+      await assertRefused(w, "DENIED", ["GET /me"], () => w.cli(req));
+    }]);
+  }
+  await eachCase(cases);
+});
+
+test("settings-changed-during-mask: マスクの間に設定が変われば、find は検索を送らず DENIED", async () => {
+  await eachCase(CHANGES.map(([name, change]) => [name, async () => {
+    const w = fileWorld();
+    await reach(w, "open");
+    w.on = answer;
+    await assertRefused(w, "DENIED", [], () => w.cli(FIND(), { mask: async (s) => { change(w); return s; } }));
+  }]));
+});
+
+test("identity-changed-during-mask: マスクの間に本人のキャッシュが無効化・取り直しされれば、find は検索を送らず DENIED", async () => {
+  const w = fileWorld();
+  await reach(w, "open");
+  w.on = answer;
+  const before = readFileSync(sessionFile(w), "utf8");
+  const r = await w.cli(FIND(), { mask: async (s) => { await storeOf(w).revoke(); return s; } });
+  assert.deepEqual([errOf(r).code, r.http], ["DENIED", []]);
+  assert.equal(readFileSync(sessionFile(w), "utf8"), before);
+});
+
+test("settings-changed-unknown-me: /me が 503 を返す間に設定が変われば、find は免除せず断る（違えば DENIED、壊れていれば CONFIG）。設定が同じ・同じ値の書き直しなら今までどおり免除する", async () => {
+  const cases: Parameters<typeof eachCase>[0] = CHANGES.map(([name, change, code]) => [name, async () => {
+    const w = fileWorld();
+    await reach(w, "open");
+    w.t += 300_000;
+    w.on = (q) => { if (q.path !== "/me") return undefined; change(w); return json({}, 503); };
+    await assertRefused(w, code, ["GET /me"], () => w.cli(FIND()));
+    assert.equal(sessionOf(w).turns[TURN].status, "open");
+  }]);
+  for (const [name, change] of [["変わらない", () => {}], ["同じ値の書き直し", rewriteSame]] as [string, (w: World) => void][]) {
+    cases.push([name, async () => {
+      const w = fileWorld();
+      await reach(w, "open");
+      w.t += 300_000;
+      w.on = (q) => { if (q.path !== "/me") return undefined; change(w); return json({}, 503); };
+      const r = await w.cli(FIND());
+      assert.deepEqual([errOf(r).code, errOf(r).report_required, r.http, sessionOf(w).turns[TURN].status], ["UNAVAILABLE", false, ["GET /me"], "exempt"]);
+    }]);
+  }
+  await eachCase(cases);
+});
+
+test("settings-changed-reacquire: find・read の本体の応答の後、鍵を取り直す待ちの間に設定が変われば、見出し・本文を返さず断る", async () => {
+  const cases: Parameters<typeof eachCase>[0] = [];
+  for (const [op, req, kind, body] of OPS.slice(2)) {
+    for (const [name, change, code] of CHANGES) cases.push([`${op} ${name}`, async () => {
+      const w = fileWorld();
+      await reach(w, kind);
+      let timer: Promise<void> | null = null;
+      w.on = (q) => {
+        const a = answer(q);
+        if (a !== undefined) {
+          const held = hold(lockFile(w.paths, "session", w.ref));
+          // 応答の直後の照合（鍵の外）が済み、取り直しの待ちに入ってから変える
+          timer = sleep(60).then(() => { try { change(w); } finally { held.release(); } });
+        }
+        return a;
+      };
+      await assertRefused(w, code, [body], () => w.cli(req));
+      await timer;
+      assert.notEqual(timer, null, "試験の前提: 鍵を待った");
+    }]);
+  }
+  await eachCase(cases);
+});
+
+test("settings-unchanged-rewrite: 同じ値の書き直しなら、鍵を待つ間・/me の間・マスクの間でも、report・none・find・read は通る。塩は作り直さない", async () => {
+  const cases: Parameters<typeof eachCase>[0] = [];
+  for (const [op, req, kind, body] of OPS) {
+    cases.push([`${op} 鍵の待ち`, async () => {
+      const w = fileWorld();
+      await reach(w, kind);
+      w.on = answer;
+      const salt = saltOf(w);
+      const r = await changeWhileLocked(w, () => rewriteSame(w), () => w.cli(req));
+      dataOf(r);
+      assert.deepEqual([r.http, saltOf(w)], [body === "" ? [] : [body], salt]);
+    }]);
+    if (body === "") continue;
+    cases.push([`${op} /me・マスク`, async () => {
+      const w = fileWorld();
+      await reach(w, kind);
+      w.t += 300_000;
+      w.on = (q) => { if (q.path === "/me") rewriteSame(w); return answer(q); };
+      const r = await w.cli(req, { mask: async (s) => { rewriteSame(w); return s; } });
+      dataOf(r);
+      assert.deepEqual(r.http, ["GET /me", body]);
+    }]);
+  }
+  await eachCase(cases);
+});
+
+test("settings-salt-untouched: 鍵を待つ間に塩が消えても、解決し直しでは塩を作らない。鍵なしで始めた操作の途中で鍵が増えたときも作らずに DENIED", async () => {
+  {
+    const w = fileWorld();
+    await reach(w, "open");
+    const r = await changeWhileLocked(w, () => rmSync(w.paths.secret, { recursive: true }), () => w.cli(NONE));
+    assert.equal(dataOf(r).recorded, true, "設定は同じ");
+    assert.deepEqual(saltOf(w), [], "作り直さない");
+  }
+  const w = fileWorld();
+  writeSettings(w, { key: null });
+  await issue(w);
+  w.ref = sessionRef({ url: URL_, principal: "anonymous", projectId: "demo", agent: AGENT, sessionId: SID });
+  assert.deepEqual(saltOf(w), [], "試験の前提: 鍵なしなら塩を作らない");
+  const before = readFileSync(sessionFile(w), "utf8");
+  const r = await changeWhileLocked(w, () => writeSettings(w), () => w.cli(NONE));
+  assert.deepEqual([errOf(r).code, r.http, saltOf(w)], ["DENIED", [], []]);
+  assert.equal(readFileSync(sessionFile(w), "utf8"), before);
+});
+
+test("settings-changed-after-write: 見出しを返した後、seen に足す前に設定が変わっていれば足さない（例外も投げない）", async () => {
+  await eachCase(CHANGES.map(([name, change]) => [name, async () => {
+    const w = fileWorld();
+    await reach(w, "open");
+    w.on = answer;
+    const r = await w.cli(FIND());
+    assert.deepEqual(dataOf(r).scene, [M1]);
+    change(w);
+    const before = readFileSync(sessionFile(w), "utf8");
+    await r.afterWrite!();
+    assert.equal(readFileSync(sessionFile(w), "utf8"), before);
+  }]));
 });
 
 // ---- 前の版のまま（G5） ----

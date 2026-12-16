@@ -1111,7 +1111,7 @@ test("turnops-stale-after-relock: 通信の後、鍵を取り直すまでの間�
     assert.ok(!JSON.stringify(r.response).includes("接続先"), `${op}: 本文・見出しを返さない`);
     assert.equal(env.raw(), before, `${op}: 状態（候補・seen）を変えない`);
     assert.deepEqual(env.state()!.seen, []);
-    assert.equal(env.validCalls(), 2, `${op}: 鍵の外と取り直した後の 2 回`);
+    assert.equal(env.validCalls(), 3, `${op}: 本体を送る直前・通信の後（鍵の外）・取り直した後の 3 回`);
     assert.deepEqual(env.revokes, []);
   }
 });
@@ -1142,7 +1142,7 @@ test("turnops-identity-changed-during: find・read の通信中に本人のキ�
       assert.equal(env.raw(), before, `${label} ${op}: 状態を変えない`);
       // 通信の直後（鍵を取り直す前）に照らし直している
       assert.equal(env.log[afterHttp], "stillValid", `${label} ${op}: ${JSON.stringify(env.log)}`);
-      assert.deepEqual(free, [true], `${label} ${op}: 鍵を取り直す前（鍵の外）で断る`);
+      assert.deepEqual(free, [true, true], `${label} ${op}: 本体を送る直前と、鍵を取り直す前（どちらも鍵の外）だけで断る`);
     }
   }
 });
@@ -1282,5 +1282,15 @@ test("turnops-find-unknown-local-team: 本人が分からない find も、取�
     assert.equal(errOf(r).code, code, label);
     assert.equal(env.state()!.turns[TURN].status, status, label);
     assert.deepEqual([env.calls.length, env.idCalls.length], [0, 1], `${label}: 本人を確かめる前には断らない`);
+  }
+});
+
+test("turnops-valid-before-send: 本人を確かめた後・本体を送る直前に stillValid() が false なら、find・read は本体を送らず DENIED。免除も無効化もしない", async () => {
+  for (const op of ["find", "read"]) {
+    const env = mkEnv({ handler: handlerFor(op), stillValid: () => false });
+    const before = env.raw();
+    const r = await executeTurn(env.ctx, op === "find" ? FIND() : READ);
+    assert.deepEqual([errOf(r).code, errOf(r).report_required, r.exit], ["DENIED", undefined, 3], op);
+    assert.deepEqual([env.log, env.raw(), env.revokes], [["identity false", "stillValid"], before, []], op);
   }
 });

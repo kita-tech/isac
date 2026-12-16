@@ -2,7 +2,7 @@
 // 鍵を放して通信し、同じ待ちの予算で鍵を取り直して照らし直してから、最新の状態に差分を当てて保存する（IF-02「状態を更新するときの順序」）。
 // report・none はローカルの状態だけを変え、通信しない。例外は投げず、失敗は {v:1, ok:false, error} で返す。
 // 本人の確認（Phase 3C 決めること 15）: find・read はローカルの照合の後、鍵の外で本人を確かめてから通信し、
-// 通信の後と鍵を取り直した後に stillValid() で照らし直す。report・none は HTTP 0 回で、キャッシュの本人と所属だけを照らす。
+// 本体を送る直前・通信の後・鍵を取り直した後に stillValid() で照らし直す。report・none は HTTP 0 回で、キャッシュの本人と所属だけを照らす。
 import type { MemoryRow } from "../../../client/src/client";
 import { IsacError, exitCodeOf, type ErrorCode } from "../../../client/src/errors";
 import { pyLen, pyStrip } from "../../../../memory-service/src/core/py";
@@ -22,7 +22,10 @@ export type TurnContext = RuntimeContext & {
   sessionRef: string;
   httpSessionId: string;
   paths: StatePaths;
-  /** ローカルの照合値（接続先・鍵の指紋・起点・agent・project）。鍵の中で呼ぶ。試験から差し替える。 */
+  /**
+   * ローカルの照合値（接続先・鍵の指紋・起点・agent・project）。鍵の中で呼ぶたびに、設定を保存した起点で解決し直す（読むだけ。HTTP 0 回・
+   * 鍵を取らない）。操作の開始時から変わっていれば DENIED、解決できなければ CONFIG を投げる。試験から差し替える。
+   */
   binding(): SessionBinding;
   /** HTTP 0 回。本人のキャッシュの fresh・expired だけを値にする（決めること 4・5）。report・none が鍵の中で呼ぶ。 */
   localIdentity(): Identity | "unknown";
@@ -149,7 +152,7 @@ async function verifyIdentity(ctx: TurnContext, want: Expected, force: boolean):
   return id;
 }
 
-/** 通信の後（鍵の外・取り直した後）に、設定と本人のキャッシュが通信の前と同じかを照らす。違えば本文を返さず DENIED。 */
+/** 本体を送る直前と通信の後（鍵の外・取り直した後）に、設定と本人のキャッシュが本人を確かめたときと同じかを照らす。違えば送らず・本文を返さず DENIED。 */
 function checkStillValid(ctx: TurnContext): void {
   if (!ctx.stillValid()) throw deniedBinding();
 }
@@ -205,6 +208,8 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
     const query = await ctx.mask(req.input.query);
     const n = pyLen(query);
     if (n < 1 || n > LIMITS.query || pyStrip(query) === "") throw new IsacError("INVALID_INPUT", "マスク後の query が範囲外です");
+    // /me とマスクの間に変わっていれば送らない
+    checkStillValid(ctx);
     let res;
     try {
       res = await ctx.client.find(ctx.projectId, { scenes, query, extra, session_id: sessionId });
@@ -220,7 +225,8 @@ async function doFind(ctx: TurnContext, req: FindReq): Promise<TurnResult> {
     found = { ok: false, error: timedOut ? new IsacError("UNAVAILABLE", "検索が時間切れになりました") : e };
   }
   // 通信の間に設定・本人のキャッシュが変わっていれば、成功も失敗も当てない（見出しを返さず、免除も残さない）。
-  // 本人を確かめられなかった失敗には照らす相手が無いので、report・none と同じくキャッシュの本人と所属だけを鍵の中で照らす（決めること 5）
+  // 本人を確かめられなかった失敗には照らす相手が無いので、report・none と同じくキャッシュの本人と所属だけを鍵の中で照らす（決めること 5）。
+  // 設定は、どちらの場合も loadVerified の binding() が鍵の中で照らす（変わっていれば免除も残さない）
   if (me !== null) checkStillValid(ctx);
   // 3. 同じ予算で取り直し、照らし直してから最新の状態に当てて保存する
   return underLock(ctx, budget, "find", "reacquire", (): TurnResult => {
@@ -293,6 +299,7 @@ async function doRead(ctx: TurnContext, req: ReadReq): Promise<TurnResult> {
   });
   // 鍵を放して本人を確かめてから本文を取る（違えば通信 0 回）
   await verifyIdentity(ctx, want, false);
+  checkStillValid(ctx);
   let row;
   try {
     row = await ctx.client.readTurn(id, turn);

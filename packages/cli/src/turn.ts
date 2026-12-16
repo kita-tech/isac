@@ -8,6 +8,7 @@
 //   → 保存した起点で設定を解決（claudeProject:true。起点の下の別の .isac.yaml で解決し直さない）→ --agent の照合 → executeTurn
 // 本人: localIdentity は本人のキャッシュの fresh・expired だけ（HTTP 0 回）。identity は resolveIdentity（通信失敗の記録を読まず、
 // 401 / 403 では無効にしない: turnops が ctx.revoke を 1 回呼ぶ）。stillValid は設定を起点で解決し直し、開始時の世代・本人と照らす。
+// 設定: binding（鍵の中の照合）と stillValid は、呼ばれるたびに起点で解決し直して開始時の値と比べる（読むだけ。HTTP 0 回・塩に触れない）。
 // 期限は単発と同じ 10 秒。標準エラーは `isac memory <op|-> <ok|CODE> <ms>ms` の 1 行だけ。
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
@@ -80,9 +81,12 @@ const under = (p: string, origin: string): boolean => p === origin || p.startsWi
 
 type Resolved = ResolvedConfig & { keyFingerprint: string };
 
-/** 起点で設定を解決し、照合に使う値（接続先・鍵・指紋・プロジェクト）を作る。失敗は CONFIG（resolveConfig が投げる）。 */
+/** 起点で設定を解決する。失敗は CONFIG（resolveConfig が投げる）。 */
+const settingsAt = (env: TurnCliIo["env"], origin: string): ResolvedConfig => resolveConfig(env, origin, fsReader, { claudeProject: true });
+
+/** 開始時の解決。照合に使う値（接続先・鍵・指紋・プロジェクト）を作る。塩を読む（無ければ作る）のはここだけ。 */
 function resolveAt(env: TurnCliIo["env"], origin: string, paths: StatePaths): Resolved {
-  const cfg = resolveConfig(env, origin, fsReader, { claudeProject: true });
+  const cfg = settingsAt(env, origin);
   return { ...cfg, keyFingerprint: cfg.apiKey === null ? "none" : keyFingerprint(fingerprintSalt(paths), cfg.apiKey) };
 }
 
@@ -140,6 +144,12 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
     url: cfg.baseUrl, keyFingerprint: cfg.keyFingerprint, originHash: sha256(origin), agent, projectId: cfg.projectId,
     principal: s.binding.principal, teamId: s.binding.teamId,
   };
+  // 起点で設定を解決し直し、接続先・鍵・プロジェクトが開始時のままか（解決できなければ CONFIG を投げる）。鍵はそのまま比べるので塩は要らない。
+  // client と本人のキャッシュは開始時の設定に結び付いているので、保存した照合値ではなく開始時の値と比べる
+  const settingsUnchanged = (): boolean => {
+    const again = settingsAt(io.env, origin);
+    return again.baseUrl === cfg.baseUrl && again.apiKey === cfg.apiKey && again.projectId === cfg.projectId;
+  };
   const store = identityStore(paths, cfg, { clock, deadline: () => Math.min(clock() + CACHE_LOCK_MAX_WAIT_MS, deadline) });
   // 本人を確かめ始めたときの世代と本人（stillValid の相手。強制の /me で同じ本人を取り直しても置き換えない）
   let start: { gen: string; identity: Identity } | null = null;
@@ -155,7 +165,11 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
   const ctx: TurnContext = {
     projectId: cfg.projectId, projectSource: cfg.projectSource, client, agent, writable: true, mask: (t) => io.mask(t),
     sessionRef: args.session, httpSessionId: s.httpSessionId, paths,
-    binding: () => local,
+    // 開始時から変わっていれば DENIED。変わっていなければ開始時の照合値を返し、保存した照合値とは loadVerified が比べる
+    binding: () => {
+      if (!settingsUnchanged()) throw deniedBinding();
+      return local;
+    },
     localIdentity: () => {
       const r = store.read(now());
       return (r.state === "fresh" || r.state === "expired") && r.identity !== null ? r.identity : "unknown";
@@ -171,13 +185,11 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
     },
     stillValid: () => {
       if (start === null) return false;
-      let again: Resolved;
       try {
-        again = resolveAt(io.env, origin, paths);
+        if (!settingsUnchanged()) return false;
       } catch {
         return false;
       }
-      if (again.baseUrl !== cfg.baseUrl || again.keyFingerprint !== cfg.keyFingerprint || again.projectId !== cfg.projectId) return false;
       return cacheStillValid(store, start, now());
     },
     revoke: async () => {
