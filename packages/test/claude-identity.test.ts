@@ -8,8 +8,9 @@ const { DatabaseSync } = await import("node:sqlite");
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs, {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +18,9 @@ import { Readable } from "node:stream";
 import { nodeOriginFs } from "../adapters/claude/src/config";
 import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook";
 import { handleDetailed } from "../runtime/src/turn/handle";
-import { cacheFiles, identityStore, resolveIdentity, type IdentityStore } from "../adapters/claude/src/identity";
+import {
+  IDENTITY_TTL_MS, cacheFiles, identityStore, resolveIdentity, type IdentityStore, type IdentityStoreOptions, type ResolveOptions,
+} from "../adapters/claude/src/identity";
 import type { ClaudeHookName } from "../adapters/claude/src/input";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import type { StatusResult } from "../adapters/claude/src/status";
@@ -2061,3 +2064,400 @@ for (const [scene, c] of Object.entries(AFTER_POST)) {
     });
   }
 }
+
+// ---- Phase 3D Task 4: 送信役の本人確認の世代（expectGen）と、通信中の保留印（drain-hold/） ----
+
+const holdDir = (w: World) => join(w.paths.root, "drain-hold");
+const markers = (w: World) => (existsSync(holdDir(w)) ? readdirSync(holdDir(w)).sort() : []);
+/** 保留印の名前の先頭（本体と同じ sha）。 */
+const holdId = (w: World, projectId = "demo") =>
+  createHash("sha256").update(JSON.stringify([URL_, fp(w, KEY_A), projectId]), "utf8").digest("hex");
+const filesOf = (w: World, projectId = "demo") => cacheFiles(w.paths, { baseUrl: URL_, keyFingerprint: fp(w, KEY_A), projectId });
+/** 状態の時計を世界の時刻にした store。 */
+function holdStore(w: World, o: IdentityStoreOptions & { projectId?: string } = {}): IdentityStore {
+  const { projectId = "demo", ...opts } = o;
+  return identityStore(w.paths, { baseUrl: URL_, keyFingerprint: fp(w, KEY_A), projectId }, { now: () => w.t, ...opts });
+}
+function resolveA(w: World, store: IdentityStore, over: Partial<ResolveOptions> = {}, apiKey: string | null = KEY_A) {
+  return resolveIdentity(store, { baseUrl: URL_, apiKey }, { now: () => w.t, clock: Date.now, deadline: Date.now() + 2000, fetch: w.stub.fetch, ...over });
+}
+/** 本人のキャッシュのある世界。 */
+async function seeded(): Promise<{ w: World; store: IdentityStore }> {
+  const w = world();
+  const store = holdStore(w);
+  assert.equal((await resolveA(w, store)).kind, "ok", "試験の前提");
+  return { w, store };
+}
+let markerNo = 0;
+/** 手で印を置く（content が文字列ならそのまま）。 */
+function putMarker(w: World, content: unknown, projectId = "demo"): string {
+  mkdirSync(holdDir(w), { recursive: true, mode: 0o700 });
+  const name = `${holdId(w, projectId)}.${(++markerNo).toString(16).padStart(32, "0")}.json`;
+  writeFileSync(join(holdDir(w), name), typeof content === "string" ? content : JSON.stringify(content));
+  return name;
+}
+const FAILED = { v: 1, kind: "failed" };
+const sending = (until: number) => ({ v: 1, kind: "sending", until });
+const CONFLICT = { kind: "unknown", reason: "conflict" };
+
+test("identity-expect-gen: 世代が expectGen と違う・無い・読めないときは HTTP 0 回の conflict で、世代のファイルを作らない・変えない（新しいキャッシュがあっても）", async () => {
+  for (const apiKey of [KEY_A, null]) {
+    const w = world();
+    const store = holdStore(w);
+    const f = filesOf(w);
+    for (const expectGen of ["a".repeat(32), ""]) {
+      for (const force of [true, false]) {
+        assert.deepEqual(await resolveA(w, store, { expectGen, force }, apiKey), CONFLICT, `無い ${apiKey} ${force}`);
+      }
+    }
+    assert.equal(existsSync(f.gen), false, "世代を作らない");
+    assert.deepEqual(w.stub.log(), []);
+    assert.equal((await resolveA(w, store, {}, apiKey)).kind, "ok", "試験の前提");
+    const n = w.stub.requests.length;
+    const before = [readFileSync(f.gen, "utf8"), readFileSync(f.body, "utf8")];
+    for (const force of [true, false]) {
+      assert.deepEqual(await resolveA(w, store, { expectGen: "a".repeat(32), force }, apiKey), CONFLICT, `違う ${apiKey} ${force}`);
+    }
+    assert.deepEqual([readFileSync(f.gen, "utf8"), readFileSync(f.body, "utf8")], before);
+    writeFileSync(f.gen, "{");
+    assert.deepEqual(await resolveA(w, store, { expectGen: "a".repeat(32), force: true }, apiKey), CONFLICT, "壊れた世代");
+    assert.equal(readFileSync(f.gen, "utf8"), "{", "置き換えない");
+    assert.equal(w.stub.requests.length, n, "HTTP 0 回");
+  }
+});
+
+test("identity-expect-gen-match: 世代が同じなら 1 回確かめて保存する。/me の間に世代が変わる・消えると保存しない", async () => {
+  {
+    const { w, store } = await seeded();
+    const gen = store.genNow()!;
+    const n = w.stub.requests.length;
+    const fresh = await resolveA(w, store, { expectGen: gen });
+    assert.deepEqual([fresh.kind === "ok" && fresh.fetched, w.stub.requests.length], [false, n], "新しいキャッシュは HTTP 0 回");
+    w.t += 1;
+    const r = await resolveA(w, store, { expectGen: gen, force: true });
+    assert.deepEqual([r.kind === "ok" && r.gen, r.kind === "ok" && r.fetched], [gen, true]);
+    assert.deepEqual(w.stub.log().slice(n), ["GET /me"]);
+    assert.equal(JSON.parse(readFileSync(filesOf(w).body, "utf8")).fetchedAt, w.t, "保存する");
+  }
+  for (const how of ["replaced", "removed"] as const) {
+    const { w, store } = await seeded();
+    const f = filesOf(w);
+    const gen = store.genNow()!;
+    const body = readFileSync(f.body, "utf8");
+    const next = JSON.stringify({ v: 1, gen: "b".repeat(32) });
+    w.on = (q) => {
+      if (q.path !== "/me") return undefined;
+      if (how === "replaced") writeFileSync(f.gen, next);
+      else unlinkSync(f.gen);
+      return undefined;
+    };
+    w.t += 1;
+    assert.deepEqual(await resolveA(w, store, { expectGen: gen, force: true }), CONFLICT, how);
+    assert.equal(readFileSync(f.body, "utf8"), body, `${how}: 本体を書かない`);
+    assert.equal(existsSync(f.gen) ? readFileSync(f.gen, "utf8") : null, how === "replaced" ? next : null, `${how}: 世代を戻さない`);
+  }
+});
+
+test("identity-expect-gen-recheck: 最初の照合の後・本体を読む前に世代が変わる・消える（別世代の新しい本体の作り直しも）と、force の有無によらず HTTP 0 回の conflict", async () => {
+  const NEXT = "b".repeat(32);
+  const changes: [string, (w: World) => void][] = [
+    ["recreated", (w) => {
+      const f = filesOf(w);
+      writeFileSync(f.gen, JSON.stringify({ v: 1, gen: NEXT }));
+      writeFileSync(f.body, JSON.stringify({ ...JSON.parse(readFileSync(f.body, "utf8")), gen: NEXT, ver: "c".repeat(32) }));
+    }],
+    ["replaced", (w) => { writeFileSync(filesOf(w).gen, JSON.stringify({ v: 1, gen: NEXT })); }],
+    ["removed", (w) => { unlinkSync(filesOf(w).gen); }],
+  ];
+  const files = (w: World) => [filesOf(w).gen, filesOf(w).body].map((p) => (existsSync(p) ? readFileSync(p, "utf8") : null));
+  for (const apiKey of [KEY_A, null]) {
+    for (const force of [true, false]) {
+      // genNow: 最初の照合の直後。offline: 新しいキャッシュでないときの、1 回目と 2 回目の読みの間
+      for (const at of force ? (["genNow"] as const) : (["genNow", "offline"] as const)) {
+        await eachCase(changes.map(([how, change]) => [`${apiKey} ${force} ${at} ${how}`, async () => {
+          const w = world();
+          const store = holdStore(w);
+          assert.equal((await resolveA(w, store, {}, apiKey)).kind, "ok", "試験の前提");
+          const expectGen = store.genNow()!;
+          if (at === "offline") w.t += IDENTITY_TTL_MS;
+          const n = w.stub.requests.length;
+          let after: (string | null)[] = [];
+          const mutate = () => { change(w); after = files(w); };
+          const racing: IdentityStore = {
+            ...store,
+            genNow: () => { const g = store.genNow(); if (at === "genNow") mutate(); return g; },
+            offline: (now) => { if (at === "offline") mutate(); return store.offline(now); },
+          };
+          assert.deepEqual(await resolveA(w, racing, { expectGen, force }, apiKey), CONFLICT);
+          assert.equal(w.stub.requests.length, n, "HTTP 0 回");
+          assert.equal(after.length, 2, "試験の前提（割り込んだ）");
+          assert.deepEqual(files(w), after, "世代も本体も書かない");
+        }]));
+      }
+    }
+  }
+});
+
+test("identity-hold-take:本体が fresh・expired で印が無ければ sending の印を 1 つ書く。自分の印のほかは held にならず、通信中は鍵を持たない。別のプロジェクトは止めない", async () => {
+  for (const age of [0, IDENTITY_TTL_MS]) {
+    const { w, store } = await seeded();
+    const other = holdStore(w, { projectId: "other" });
+    assert.equal((await resolveA(w, other)).kind, "ok", "試験の前提");
+    w.t += age;
+    assert.equal(store.read(w.t).state, age === 0 ? "fresh" : "expired", "試験の前提");
+    assert.equal(store.held(), false);
+    const mark = await store.hold(w.t + 65_000);
+    assert.ok(mark, `age ${age}`);
+    assert.match(mark.name, new RegExp(`^${holdId(w)}\\.[0-9a-f]{32}\\.json$`));
+    assert.deepEqual(markers(w), [mark.name]);
+    const file = join(holdDir(w), mark.name);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), sending(w.t + 65_000));
+    assert.deepEqual([statSync(file).mode & 0o777, statSync(holdDir(w)).mode & 0o777], [0o600, 0o700]);
+    assert.deepEqual([store.held(), store.held(new Set([mark.name])), store.held(new Set(["x"]))], [true, false, true]);
+    hold(lockFile(w.paths, "cache", filesOf(w).lockKey)).release();   // 持たれていれば投げる
+    assert.equal(await store.hold(w.t + 65_000), null, "印があれば取れない");
+    assert.equal(await holdStore(w).hold(w.t + 65_000), null, "別の送信役も取れない");
+    assert.deepEqual(markers(w), [mark.name]);
+    assert.equal(other.held(), false);
+    assert.ok(await other.hold(w.t + 65_000), "別のプロジェクトは取れる");
+    assert.equal(markers(w).length, 2);
+  }
+});
+
+test("identity-hold-refused: 本体が無い・無効・壊れた・取得時刻が未来、世代が無い、鍵が取れない、書けないときは null で印を残さない", async () => {
+  await eachCase(([
+    ["absent", async (w) => { unlinkSync(filesOf(w).body); }],
+    ["revoked", async (w) => { assert.equal(await holdStore(w).revoke(), "revoked"); }],
+    ["broken", async (w) => { writeFileSync(filesOf(w).body, "{"); }],
+    ["future", async (w) => { w.t -= 1; }],
+    ["no-gen", async (w) => { unlinkSync(filesOf(w).gen); }],
+  ] as [string, (w: World) => Promise<void>][]).map(([name, breakIt]) => [name, async () => {
+    const { w, store } = await seeded();
+    await breakIt(w);
+    assert.equal(await store.hold(w.t + 1000), null);
+    assert.deepEqual(markers(w), []);
+  }]));
+  {
+    const { w } = await seeded();
+    const diags: string[] = [];
+    const store = holdStore(w, { diag: (d) => { diags.push(d.reason); } });
+    const k = hold(lockFile(w.paths, "cache", filesOf(w).lockKey));
+    try {
+      assert.equal(await store.hold(w.t + 1000), null, "本人のキャッシュの鍵の下で取る");
+    } finally { k.release(); }
+    assert.deepEqual([markers(w), diags], [[], ["LOCK_TIMEOUT"]]);
+  }
+  {
+    const { w, store } = await seeded();
+    const r = await withWriteFaults(["efbig"], () => store.hold(w.t + 1000));
+    assert.deepEqual([r.error, r.value, r.log.steps, markers(w)], [undefined, null, ["efbig"], []]);
+  }
+});
+
+test("identity-hold-race: 同時に取りに行っても取れるのは 1 つだけ", async () => {
+  const { w } = await seeded();
+  const got = await Promise.all([holdStore(w).hold(w.t + 1000), holdStore(w).hold(w.t + 1000)]);
+  assert.equal(got.filter((x) => x !== null).length, 1);
+  assert.equal(markers(w).length, 1);
+});
+
+test("identity-hold-release-fail: release は自分の印だけを消す。fail は failed を新しい名前で書いてから sending を消し、書けなければ sending を残して false", async () => {
+  const { w, store } = await seeded();
+  const first = (await store.hold(w.t + 1000))!;
+  const theirs = putMarker(w, FAILED);
+  first.release();
+  assert.deepEqual(markers(w), [theirs], "他者の印は残る");
+  first.release();
+  assert.deepEqual(markers(w), [theirs]);
+  unlinkSync(join(holdDir(w), theirs));
+
+  const second = (await store.hold(w.t + 1000))!;
+  assert.equal(second.fail(), true);
+  const [failed, ...rest] = markers(w);
+  assert.deepEqual(rest, []);
+  assert.notEqual(failed, second.name, "別の名前");
+  assert.ok(failed.startsWith(`${holdId(w)}.`));
+  assert.deepEqual(JSON.parse(readFileSync(join(holdDir(w), failed), "utf8")), FAILED);
+  second.release();
+  assert.deepEqual(markers(w), [failed], "failed は release で消えない");
+  assert.equal(store.held(new Set([second.name])), true);
+  unlinkSync(join(holdDir(w), failed));
+
+  const third = (await store.hold(w.t + 1000))!;
+  const bytes = readFileSync(join(holdDir(w), third.name), "utf8");
+  const r = await withWriteFaults(["efbig"], () => third.fail());
+  assert.deepEqual([r.error, r.value, r.log.steps], [undefined, false, ["efbig"]]);
+  assert.deepEqual(markers(w), [third.name]);
+  assert.equal(readFileSync(join(holdDir(w), third.name), "utf8"), bytes);
+});
+
+test("identity-held-unreadable: 壊れた印・読めない drain-hold/ は保留で、解いてよい印に入れない。書きかけの一時ファイル・別のプロジェクトの印は数えない", async () => {
+  const entry = (w: World) => join(holdDir(w), `${holdId(w)}.${"f".repeat(32)}.json`);
+  const dir = (w: World) => mkdirSync(holdDir(w), { recursive: true, mode: 0o700 });
+  const cases: [string, boolean, (w: World) => void][] = [
+    ["ディレクトリなし", false, () => {}],
+    ["一時ファイルだけ", false, (w) => { dir(w); writeFileSync(join(holdDir(w), `.${holdId(w)}.${"f".repeat(32)}.json.1.ab.tmp`), "{"); }],
+    ["別のプロジェクト", false, (w) => { putMarker(w, FAILED, "other"); }],
+    ["切れた JSON", true, (w) => { putMarker(w, "{"); }],
+    ["配列", true, (w) => { putMarker(w, [FAILED]); }],
+    ["v:2", true, (w) => { putMarker(w, { v: 2, kind: "failed" }); }],
+    ["知らない kind", true, (w) => { putMarker(w, { v: 1, kind: "done", until: 0 }); }],
+    ["until なし", true, (w) => { putMarker(w, { v: 1, kind: "sending" }); }],
+    ["until が文字列", true, (w) => { putMarker(w, { v: 1, kind: "sending", until: "0" }); }],
+    ["知らない名前", true, (w) => { dir(w); writeFileSync(join(holdDir(w), `${holdId(w)}.x`), JSON.stringify(FAILED)); }],
+    ["読むと消えている", true, (w) => { dir(w); symlinkSync(join(w.dir, "nowhere"), entry(w)); }],
+    ["印がディレクトリ", true, (w) => { mkdirSync(entry(w), { recursive: true }); }],
+    ["drain-hold がファイル", true, (w) => { writeFileSync(holdDir(w), "x"); }],
+    ["drain-hold が先の無いリンク", true, (w) => { symlinkSync(join(w.dir, "nowhere"), holdDir(w)); }],
+    ...(ROOT_SKIP ? [] : [["drain-hold が読めない", true, (w: World) => { dir(w); chmodSync(holdDir(w), 0); }] as [string, boolean, (w: World) => void]]),
+  ];
+  await eachCase(cases.map(([name, held, make]) => [name, async () => {
+    const { w, store } = await seeded();
+    make(w);
+    try {
+      assert.equal(store.held(), held);
+      assert.deepEqual(store.releasableHolds(w.t + 1_000_000), []);
+      const mark = await store.hold(w.t + 1000);
+      assert.equal(mark === null, held);
+    } finally {
+      if (name === "drain-hold が読めない") chmodSync(holdDir(w), 0o700);
+    }
+  }]));
+});
+
+test("identity-releasable: 解いてよいのは failed と until を過ぎた sending（ちょうどは残す）。dropHolds はこのプロジェクトの挙げた印だけを消し、消せなければ残す", async () => {
+  const { w, store } = await seeded();
+  const failed = putMarker(w, FAILED);
+  const past = putMarker(w, sending(w.t - 1));
+  const exact = putMarker(w, sending(w.t));
+  const active = putMarker(w, sending(w.t + 1));
+  const theirs = putMarker(w, FAILED, "other");
+  assert.deepEqual(store.releasableHolds(w.t).sort(), [failed, past].sort());
+  store.dropHolds([failed, theirs, `../identity-gen-${holdId(w)}.json`]);
+  assert.deepEqual(markers(w), [past, exact, active, theirs].sort(), "挙げた自分の印だけ");
+  assert.equal(existsSync(filesOf(w).gen), true, "drain-hold の外は消さない");
+  store.dropHolds([failed, past]);   // 消えた印があっても残りを消す
+  assert.deepEqual(markers(w), [exact, active, theirs].sort());
+});
+
+test("identity-releasable-undeletable: 消せない印は残り、投げない", { skip: ROOT_SKIP }, async () => {
+  const { w, store } = await seeded();
+  const failed = putMarker(w, FAILED);
+  chmodSync(holdDir(w), 0o500);
+  try {
+    store.dropHolds([failed]);
+  } finally { chmodSync(holdDir(w), 0o700); }
+  assert.deepEqual([markers(w), store.held()], [[failed], true]);
+});
+
+/** failed・期限切れの sending・通信中の sending・別のプロジェクトの failed を置く。 */
+function fourMarkers(w: World) {
+  const released = [putMarker(w, FAILED), putMarker(w, sending(w.t - 1))];
+  const kept = [putMarker(w, sending(w.t + 1_000_000)), putMarker(w, FAILED, "other")];
+  return { all: [...released, ...kept].sort(), kept: kept.sort() };
+}
+
+test("identity-hold-human-release: 人の側の照合は /me（匿名なら /health）が通って saved・same になった後に解く。新しいキャッシュと expectGen ありでは解かない", async () => {
+  for (const apiKey of [KEY_A, null]) {
+    const w = world();
+    const store = holdStore(w);
+    assert.equal((await resolveA(w, store, {}, apiKey)).kind, "ok", "試験の前提");
+    const m = fourMarkers(w);
+    assert.equal((await resolveA(w, store, {}, apiKey)).kind, "ok");
+    assert.deepEqual(markers(w), m.all, `${apiKey}: 新しいキャッシュ`);
+    const n = w.stub.requests.length;
+    assert.equal((await resolveA(w, store, { expectGen: store.genNow()!, force: true }, apiKey)).kind, "ok");
+    assert.equal(w.stub.requests.length, n + 1, "試験の前提（通信した）");
+    assert.deepEqual(markers(w), m.all, `${apiKey}: 送信役の照合`);
+    w.t += IDENTITY_TTL_MS;
+    const added: string[] = [];
+    w.on = () => { added.push(putMarker(w, FAILED)); return undefined; };
+    assert.equal((await resolveA(w, store, {}, apiKey)).kind, "ok");
+    assert.deepEqual(markers(w), [...m.kept, ...added].sort(), `${apiKey}: 照合の途中に増えた印は残る`);
+  }
+});
+
+test("identity-hold-human-same: 保存が same（同じ世代で先に同じ本人が保存された）でも解く", async () => {
+  const { w, store } = await seeded();
+  const m = fourMarkers(w);
+  const f = filesOf(w);
+  w.on = () => {
+    writeFileSync(f.body, JSON.stringify({ ...JSON.parse(readFileSync(f.body, "utf8")), ver: "c".repeat(32) }));
+    return undefined;
+  };
+  assert.equal((await resolveA(w, store, { force: true })).kind, "ok");
+  assert.equal(JSON.parse(readFileSync(f.body, "utf8")).ver, "c".repeat(32), "試験の前提（same）");
+  assert.deepEqual(markers(w), m.kept);
+});
+
+test("identity-hold-human-failure: 401・403・無効化の失敗・404・500・接続の失敗・時間切れ・保存の競合・認証の要る /health では解かない", async () => {
+  type Case = [string, (w: World, q: StubRequest) => StubAction | undefined, { apiKey?: null; faults?: IdentityStoreOptions["faults"] }?];
+  const otherGen = (w: World) => { writeFileSync(filesOf(w).gen, JSON.stringify({ v: 1, gen: "b".repeat(32) })); return undefined; };
+  const otherBody = (w: World) => {
+    const b = JSON.parse(readFileSync(filesOf(w).body, "utf8"));
+    writeFileSync(filesOf(w).body, JSON.stringify({ ...b, identity: { ...b.identity, teamId: "t9" }, ver: "c".repeat(32) }));
+    return undefined;
+  };
+  const cases: Case[] = [
+    ["401", () => json({}, 401)],
+    ["403", () => json({}, 403)],
+    ["401 と無効化の失敗", () => json({}, 401), { faults: { failGenReplace: true, failGenUnlink: true } }],
+    ["404", () => json({}, 404)],
+    ["500", () => json({}, 500)],
+    ["接続の失敗", () => ({ kind: "connect-fail" })],
+    ["時間切れ", () => ({ kind: "hang" })],
+    ["世代の競合", otherGen],
+    ["別の本人の保存との競合", otherBody],
+    ["health 認証あり", () => json({ status: "healthy", auth_required: true }), { apiKey: null }],
+    ["health 500", () => json({}, 500), { apiKey: null }],
+  ];
+  await eachCase(cases.map(([name, on, o]) => [name, async () => {
+    const { w } = await seeded();
+    const m = fourMarkers(w);
+    w.on = (q) => on(w, q);
+    const r = await resolveA(w, holdStore(w, { faults: o?.faults }), { force: true, deadline: Date.now() + 200 }, o?.apiKey === null ? null : KEY_A);
+    assert.notEqual(r.kind, "ok", "試験の前提");
+    assert.deepEqual(markers(w), m.all);
+  }]));
+});
+
+test("identity-hold-human-before-send: 送る前に控える。until は控えた時刻で見るので、ちょうど・照合の途中に過ぎた sending と、途中で failed に変わった分は残る", async () => {
+  {
+    const { w, store } = await seeded();
+    const exact = putMarker(w, sending(w.t));
+    const during = putMarker(w, sending(w.t + 10));
+    w.on = () => { w.t += 100; return undefined; };
+    assert.equal((await resolveA(w, store, { force: true })).kind, "ok");
+    assert.deepEqual(markers(w), [exact, during].sort());
+    w.on = null;
+    assert.equal((await resolveA(w, store, { force: true })).kind, "ok");
+    assert.deepEqual(markers(w), [], "後に始めた照合で解ける");
+  }
+  {
+    const { w, store } = await seeded();
+    const mark = (await store.hold(w.t + 60_000))!;
+    w.on = () => { assert.equal(mark.fail(), true); return undefined; };
+    assert.equal((await resolveA(w, store, { force: true })).kind, "ok");
+    assert.equal(markers(w).length, 1, "失敗の確定の前に始めた照合では解けない");
+    w.on = null;
+    assert.equal((await resolveA(w, store, { force: true })).kind, "ok");
+    assert.deepEqual(markers(w), []);
+  }
+});
+
+test("identity-hold-human-paths: 呼び出し側を変えずに、Hook の発言とターン付き CLI の /me の成功で解ける。新しいキャッシュの発言では残る", async () => {
+  const w = world();
+  await issue(w, "aaaa0001");
+  const first = putMarker(w, FAILED);
+  await issue(w, "aaaa0002");
+  assert.deepEqual(markers(w), [first], "/me を呼ばない発言");
+  w.t += IDENTITY_TTL_MS;
+  await issue(w, "aaaa0003");
+  assert.deepEqual(markers(w), [], "Hook の /me");
+  putMarker(w, FAILED);
+  w.t += IDENTITY_TTL_MS;
+  w.on = findM1;
+  const r = await w.cli(FIND("aaaa0003"), { ref: REF_A });
+  assert.ok(r.http.includes("GET /me"), `試験の前提: ${r.http}`);
+  assert.deepEqual(markers(w), [], "ターン付き CLI の /me");
+});
