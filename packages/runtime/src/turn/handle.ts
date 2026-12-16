@@ -77,7 +77,8 @@ export type HandleContext = {
   gen: { start: string; now(): string | null };
   /**
    * 発言の開始時の起点で解決し直した設定と、キャッシュの本人・所属が、どちらも開始時のままか。状態の鍵を持ったまま呼ぶので、
-   * HTTP 0 回・鍵なしでファイルを読むだけにする。例外は false とみなす。発行・summary の記録は書く前に、Stop は止める・確定する前に照らす。
+   * HTTP 0 回・鍵なしでファイルを読むだけにする。例外は false とみなす。区切りの後半（人の発言・startup・clear）・compact・resume・
+   * 発行・summary の記録・Stop が、状態の鍵を取った後、セッションと経路に書く前に照らし、false なら何も書かない。
    */
   stillValid(): boolean;
   /** 今の組（決めること 8。ターン付きの案内を出さないときは null）。発行した印に残し、Stop で印の組と照らす。 */
@@ -369,6 +370,7 @@ async function sessionStarted(
         note(ctx, "session_started", "write", "ORIGIN_MISMATCH");
         return none();
       }
+      if (!stillValid(ctx)) return none();
       return apply(r, reason);
     }), none());
   }
@@ -378,6 +380,8 @@ async function sessionStarted(
   const m = boundary ?? await ownBoundary(ctx, budget, reason);
   if (m === null || m === "origin-mismatch") return none();
   const out = await confirmUtterance(ctx, budget, "session_started", "write", m, (r, current, route): Outcome => {
+    // 設定・本人・所属が変わっていれば当てない（リセットは経路に残り、次にセッションを参照する処理が当てる）
+    if (!stillValid(ctx)) return none();
     try {
       if (m.utterance !== null) {
         // 経路に記録したリセットを、まだ当てていなければ当てる。後の発言などが先に当てていれば何もしない
@@ -421,7 +425,8 @@ function renewRoute(rc: RouteCore, prev: ReturnType<typeof readRoute>, now: numb
 // ---- user_message ----
 
 /**
- * utterance は 1 段目で記録した発言。stale は 2 段目までに後の発言が割り込んだこと。stored は 2 段目で読んだセッションの
+ * utterance は 1 段目で記録した発言。stale は 2 段目までに後の発言が割り込んだか、
+ * 設定・本人・所属が変わったこと。stored は 2 段目で読んだセッションの
  * injected と照合値の所属（/context の exclude_ids の元。セッションが無い・読めなければ null。Ruling P7）。
  */
 type Detached = {
@@ -439,6 +444,8 @@ async function detach(ctx: HandleContext, budget: LockBudget, boundary?: Marked)
     const d: Detached = { utterance: m.utterance, usable: m.routeUsable, stale: !current, enqueue: [], stored: null };
     // 後の発言が割り込んでいれば、セッション側はその発言の処理に任せる（後の印を外さない）
     if (!current) return d;
+    // /me や鍵の待ちの間に設定・本人・所属が変わっていれば、セッションに触れず、この発言では何も出さない（割り込まれた場合と同じ）
+    if (!stillValid(ctx)) return { ...d, stale: true };
     if (r.kind === "quarantined") d.usable = false;
     if (r.kind === "ok") {
       // 前の startup/clear のリセットが残っていれば先に当てる（前の報告はそこで確定する）
@@ -624,7 +631,7 @@ async function userMessage(
   const d = await detach(ctx, budget, boundary);
   if (d === null) return none();
   const enqueue = d.enqueue;
-  // 後の発言が割り込んでいれば、この発言では何も出さない（後の発言の案内・印を優先する）
+  // 後の発言が割り込んだ・設定や本人が変わったなら、この発言では何も出さない（後の発言の案内・印を優先する）
   if (d.stale || text.trim() === "") return none(enqueue);
   const caps = ctx.capabilities;
   if (!caps.userMessage || !caps.contextInjection) return none(enqueue);
@@ -707,6 +714,8 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
   return guarded(() => withLocks(set, budget, lockOpts(ctx, "turn_ended", "stop"), (): Outcome => {
     const sr = readSession(ctx.paths, ctx.session.ref);
     if (sr.kind !== "ok" || !sessionFits(ctx, sr.value, b)) return none();
+    // 鍵の待ちの間に設定・本人・所属が変わっていれば、止めも確定もせず、残っているリセットや起点の書き足しも含めて何も書かない
+    if (!stillValid(ctx)) return none();
     const route = readRoute(ctx.paths, ctx.routeIndex);
     const s0 = sr.value;
     // 起点（決めること 1）: 保存した起点・経路に固定した起点が今と違えば何もしない
@@ -735,8 +744,7 @@ async function turnEnded(ctx: HandleContext, ports: HandlePorts, budget: LockBud
       && route.value.sessionRef === ctx.session.ref;
     const routeStopTurn = route.kind === "ok" ? route.value.stopTurn : null;
     // 発行時の世代が今の世代と違えば（出力の前に無効化された・読めない）見せていない印なので、止めも確定もしない（決めること 4）
-    // 鍵の待ちの間に設定・本人・所属が変わった場合も同じに扱う
-    const genOk = route.kind === "ok" && route.value.stopGen !== undefined && route.value.stopGen === genNow(ctx) && stillValid(ctx);
+    const genOk = route.kind === "ok" && route.value.stopGen !== undefined && route.value.stopGen === genNow(ctx);
     // 印の組が今の組と同じときだけターン付きの案内を出した印として止める（決めること 8）
     const turnCommands = ctx.capabilities.turnCommands && comboMatches(t, ctx.combo);
     const r = genOk

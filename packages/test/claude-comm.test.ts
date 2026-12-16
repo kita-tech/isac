@@ -101,13 +101,15 @@ function holdCacheLock(paths: StatePaths, cfg: HookConfig): () => void {
 type Comm = ReturnType<typeof createCommPorts>;
 function comm(paths: StatePaths, cfg: HookConfig, fetchFn: typeof fetch, o: {
   now?: number; deadline?: number; git?: string | null; gitCalls?: { n: number }; store?: IdentityStore; diags?: unknown[];
+  /** 設定の照らし直しの結果（本人の部分は本物の cacheStillValid） */
   settingsUnchanged?: () => boolean;
 } = {}): Comm {
+  const store = o.store ?? identityStore(paths, cfg);
   return createCommPorts({
-    cfg, store: o.store ?? identityStore(paths, cfg), fetch: fetchFn, sessionId: "s1", now: () => o.now ?? T0,
+    cfg, store, fetch: fetchFn, sessionId: "s1", now: () => o.now ?? T0,
     clock: Date.now, deadline: o.deadline ?? Date.now() + 4500,
     gitEmail: async () => { if (o.gitCalls) o.gitCalls.n++; return o.git === undefined ? null : o.git; },
-    diag: (d) => o.diags?.push(d), settingsUnchanged: o.settingsUnchanged ?? (() => true),
+    diag: (d) => o.diags?.push(d), stillValid: (start) => (o.settingsUnchanged?.() ?? true) && cacheStillValid(store, start, o.now ?? T0),
   });
 }
 /** handle と同じ順（照合値 → /context →（summary の 405 なら互換 GET）→ 照合値）で通信の ports を呼ぶ。 */
@@ -1135,16 +1137,17 @@ test("cache-still-valid-stamp: 世代のファイルの値が開始時と同じ�
   assert.equal(await c.binding(), "unknown");
 });
 
-test("comm-settings-changed: 設定が変わった・確かめられなければ、2 回目の照合値は unknown、405 の後の互換 GET は送らない。どちらも HTTP を足さない", async () => {
-  for (const bad of [() => false, () => { throw new Error("読めない"); }]) {
+test("comm-settings-changed: 設定が変わっていれば、2 回目の照合値は unknown、最初の POST も 405 の後の互換 GET も送らない。どれも HTTP を足さない", async () => {
+  {
     const paths = mkPaths();
     const cfg = cfgOf(paths, { contextMode: "summary" });
     let changed = false;
     const s = memoryStub({ keys: KEYS, version: "current", on: (q) => (q.method === "POST" ? json({}, 405) : undefined) });
-    const c = comm(paths, cfg, s.fetch, { settingsUnchanged: () => (changed ? bad() : true) });
+    const c = comm(paths, cfg, s.fetch, { settingsUnchanged: () => !changed });
     assert.equal(typeof (await c.binding()), "object");
     assert.deepEqual(await c.context("summary", "q"), { kind: "http", status: 405 });
     changed = true;
+    assert.deepEqual(await c.context("summary", "q"), { kind: "unreachable" }, "POST も送らない");
     assert.deepEqual(await c.compatGet("q"), { kind: "unreachable" });
     assert.equal(await c.binding(), "unknown");
     assert.deepEqual(s.log(), ["GET /me", "POST /context/demo"]);

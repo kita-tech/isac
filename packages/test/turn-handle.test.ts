@@ -2039,11 +2039,13 @@ test("still-valid-before-write: issue・recordSummary は状態の鍵の中で c
       const heldAt: number[] = [];
       const stillValid = () => {
         heldAt.push(env.held.n);
+        // 区切りの後半（1 回目）の後に変わった場合
+        if (heldAt.length === 1) return true;
         if (bad === "throw") throw new Error("読めない");
         return false;
       };
       assert.deepEqual(await env.send(human(), { ctx: { stillValid } }), { enqueue: [] }, label);
-      assert.deepEqual(heldAt, [mode === "index" ? 3 : 2], `${label}: 状態の鍵をすべて持って 1 回だけ照らす`);
+      assert.deepEqual(heldAt, [2, mode === "index" ? 3 : 2], `${label}: 区切りの後半と、書く前に、状態の鍵をすべて持って照らす`);
       const s = env.state()!;
       assert.deepEqual([s.injected, s.binding, Object.keys(s.turns), s.latest], [[], prev.binding, Object.keys(prev.turns), null], label);
       assert.deepEqual([routeOf(env).stopTurn, routeOf(env).stopGen], [null, undefined], label);
@@ -2064,6 +2066,14 @@ test("still-valid-stop: Stop は鍵の中で ctx.stillValid() を照らし、fal
     assert.equal(rawState(env), before);
   }
   assert.deepEqual(await env.send(stop), { block: { turn: t, reason: "find" }, enqueue: [] });
+  // 3B の形の経路に起点を書き足すのも、照らした後だけ
+  const r0 = routeOf(env);
+  const { originHash: _o, ...old } = r0;
+  writeRoute(env.paths, env.ctx.routeIndex, old);
+  const bare = rawState(env);
+  assert.deepEqual(await env.send(stop, { ctx: { stillValid: () => false } }), { enqueue: [] });
+  assert.equal(rawState(env), bare, "起点を書き足さない");
+  writeRoute(env.paths, env.ctx.routeIndex, r0);
   // 停止済みの印も、照らせない間は missing に確定しない
   const blocked = rawState(env);
   assert.deepEqual(await env.send(stop, { ctx: { stillValid: () => false } }), { enqueue: [] });

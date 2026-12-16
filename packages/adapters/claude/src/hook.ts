@@ -141,17 +141,19 @@ async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
   });
   const handleFn = io.handle ?? handleDetailed;
 
-  // 開始時の起点で設定を解決し直し、開始時の値と比べる（HTTP 0 回・読むだけ）。塩は開始時に読んだ値を使い、鍵の中で作り直さない
+  // 開始時の起点で設定を解決し直し、キャッシュの世代・本人・所属とあわせて開始時の値と比べる（HTTP 0 回・読むだけ）。
+  // handle（ctx.stillValid）・通信（createCommPorts）・出力の直前の照合は、どれもこの 1 つを使う。塩は開始時に読んだ値を使い、鍵の中で作り直さない
   // （開始時に鍵が無く塩を読んでいなければ、鍵が増えた = 変わった）。解決できなければ変わったとみなす。
   // 注入の形・トークンの予算・送信の停止は、応答の宛先を変えないので比べない
-  const settingsUnchanged = (): boolean => {
+  const validSince = (start: { gen: string; identity: Identity }): boolean => {
     try {
       const again = resolveHookConfig(io.env, io.fs, () => {
         if (salt === null) throw new Error("salt not loaded");
         return salt;
       }, io.originFs);
       return !("skip" in again) && again.originHash === cfg.originHash && again.baseUrl === cfg.baseUrl
-        && again.keyFingerprint === cfg.keyFingerprint && again.projectId === cfg.projectId;
+        && again.keyFingerprint === cfg.keyFingerprint && again.projectId === cfg.projectId
+        && cacheStillValid(store, start, io.now());
     } catch {
       return false;
     }
@@ -167,7 +169,7 @@ async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
     },
     origin: cfg.origin, originHash: cfg.originHash,
     gen: { start: startGen, now: () => store.genNow() },
-    stillValid: () => settingsUnchanged() && cacheStillValid(store, { gen: startGen, identity }, io.now()),
+    stillValid: () => validSince({ gen: startGen, identity }),
     combo: caps.combo, skipUsage: cfg.skipUsage, now: io.now, deadline, lock, diag: lockDiag,
   });
 
@@ -177,7 +179,7 @@ async function run(name: ClaudeHookName, io: HookIo): Promise<string> {
   };
 
   if (body.kind === "user_message") {
-    return userMessage(io, cfg, paths, rc, store, event, mask, caps.mode, deadline, ctxFor, handleFn, spawnIfQueued, settingsUnchanged, diag);
+    return userMessage(io, cfg, paths, rc, store, event, mask, caps.mode, deadline, ctxFor, handleFn, spawnIfQueued, validSince, diag);
   }
 
   // ---- SessionStart・Stop（HTTP 0 回） ----
@@ -218,7 +220,7 @@ async function userMessage(
   io: HookIo, cfg: HookConfig, paths: StatePaths, rc: RouteContext, store: IdentityStore, event: EventV1,
   mask: (text: string) => Promise<string>, mode: "index" | "summary", deadline: number,
   ctxFor: (identity: Identity, startGen: string) => HandleContext, handleFn: typeof handleDetailed,
-  spawnIfQueued: (e: Effect) => void, settingsUnchanged: () => boolean, diag: (d: { op: string; reason: string; count: 1 }) => void,
+  spawnIfQueued: (e: Effect) => void, validSince: (start: { gen: string; identity: Identity }) => boolean, diag: (d: { op: string; reason: string; count: 1 }) => void,
 ): Promise<string> {
   // 3. 区切りの前半（本人より先。鍵を持ったまま /me を呼ばない）
   const b0 = await beginBoundary(rc, "user_message");
@@ -229,7 +231,7 @@ async function userMessage(
   if (store.read(io.now()).state === "revoked") await store.sweepStaleBody();
   const comm = createCommPorts({
     cfg, store, fetch: io.fetch, sessionId: event.sessionId, now: io.now, clock: io.clock, deadline,
-    gitEmail: () => io.gitEmail(cfg.origin), settingsUnchanged, diag,
+    gitEmail: () => io.gitEmail(cfg.origin), stillValid: validSince, diag,
   });
   const first = await comm.binding();
   const r0 = comm.state.first;

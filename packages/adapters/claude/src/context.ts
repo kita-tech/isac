@@ -7,7 +7,7 @@ import type { ContextItem, SessionBinding, Todo } from "../../../runtime/src/tur
 import type { Identity } from "../../../runtime/src/turn/turnops";
 import type { HookConfig } from "./config";
 import {
-  CONNECT_TIMEOUT_MS, cacheStillValid, health, ownerFor, resolveIdentity, toBinding, type IdentityStore, type ResolveResult,
+  CONNECT_TIMEOUT_MS, health, ownerFor, resolveIdentity, toBinding, type IdentityStore, type ResolveResult,
 } from "./identity";
 import { isTransportError } from "./transport";
 
@@ -176,8 +176,8 @@ export type CommOptions = {
   deadline: number;
   /** 起点を作業場所にした git config user.email（無ければ null） */
   gitEmail(): Promise<string | null>;
-  /** 発言の開始時の起点で解決し直した設定が cfg と同じか（HTTP 0 回）。例外は false とみなす */
-  settingsUnchanged(): boolean;
+  /** 設定と、キャッシュの世代・本人・所属が、本人を決めたとき（start）のままか（HTTP 0 回。handle の ctx.stillValid と同じ判定） */
+  stillValid(start: { gen: string; identity: Identity }): boolean;
   diag?: CommDiag;
 };
 
@@ -185,7 +185,7 @@ export type CommOptions = {
  * 1 回の Hook の呼び出しの通信（handle の ports の binding・context・compatGet）。
  * - binding: 1 回目は resolveIdentity（新しいキャッシュか /me・/health）。2 回目以降は HTTP 0 回で、設定とキャッシュの世代・本人・所属が
  *   1 回目と同じときだけ同じ照合値を返す（違う・分からなければ "unknown"）。
- * - context: POST /context。接続の確立に失敗 → unreachable（通信失敗を残す）。接続した後の時間切れは、同じ呼び出しで応答を
+ * - context: POST /context。送る直前に 2 回目の照合値と同じ条件を見て、変わっていれば送らない。接続の確立に失敗 → unreachable（通信失敗を残す）。接続した後の時間切れは、同じ呼び出しで応答を
  *   得ていれば reachable:true、得ていなければ index に限り /health を 1 回（残り時間と 500 ms の短い方）呼んで決める。
  *   401 / 403 は本人のキャッシュを無効にし、以後の通信をしない（無効化を記録できなければ aborted）。
  * - compatGet: summary の POST が 405 だったときだけ 1 回。送る前に 2 回目の照合値と同じ条件を見て、変わっていれば送らない
@@ -215,15 +215,6 @@ export function createCommPorts(o: CommOptions): {
     }
   }
 
-  /** 設定・世代・本人・所属が 1 回目と同じか（HTTP 0 回）。確かめられなければ false。 */
-  function unchanged(s: { gen: string; identity: Identity }): boolean {
-    try {
-      return o.settingsUnchanged() && cacheStillValid(o.store, s, o.now());
-    } catch {
-      return false;
-    }
-  }
-
   async function binding(): Promise<SessionBinding | "unknown" | "denied"> {
     if (state.stopped) return state.aborted ? "unknown" : "denied";
     if (start === null) {
@@ -248,7 +239,7 @@ export function createCommPorts(o: CommOptions): {
       return toBinding(o.cfg, r.identity);
     }
     // 2 回目以降: HTTP 0 回
-    return unchanged(start) ? toBinding(o.cfg, start.identity) : "unknown";
+    return o.stillValid(start) ? toBinding(o.cfg, start.identity) : "unknown";
   }
 
   async function context(mode: "index" | "summary", query: string, excludeIds: string[] = []): Promise<ContextResult> {
@@ -265,6 +256,8 @@ export function createCommPorts(o: CommOptions): {
     const until = mode === "index"
       ? Math.min(o.clock() + INDEX_CONTEXT_MAX_MS, o.deadline - CONTEXT_RESERVE_MS)
       : o.deadline - CONTEXT_RESERVE_MS;
+    // 状態表示・マスクなどの間に設定・本人・所属が変わっていれば送らない
+    if (!o.stillValid(start)) return { kind: "unreachable" };
     const s = await sendContext(o.fetch, url, { method: "POST", apiKey: o.cfg.apiKey, body }, until, o.clock, false);
     lastPost = s.result.kind === "http" ? { mode, status: s.result.status } : { mode, status: 0 };
     if (s.connectFailed) o.store.markOffline(o.now());
@@ -297,7 +290,7 @@ export function createCommPorts(o: CommOptions): {
       return { kind: "unreachable" };
     }
     lastPost = null;
-    if (!unchanged(start)) return { kind: "unreachable" };
+    if (!o.stillValid(start)) return { kind: "unreachable" };
     const url = compatUrl(o.cfg.baseUrl, o.cfg.projectId, { query, maxTokens: o.cfg.maxTokens, sessionId: o.sessionId, exclude: excludeIds });
     if (url === null) return { kind: "invalid" };
     const s = await sendContext(o.fetch, url, { method: "GET", apiKey: o.cfg.apiKey }, o.deadline - COMPAT_RESERVE_MS, o.clock, true);
