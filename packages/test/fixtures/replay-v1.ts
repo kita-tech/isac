@@ -850,22 +850,29 @@ export async function replayV1(
 
 // ---- 比較 ----
 
-/** found: FOUND_DIFFS の差として通したとき、その理由 */
-export type Verdict = { field: Field; cls: Cls; id: string; ok: boolean; detail: string; found?: string };
+/** accepted: 承認した差（ACCEPTED_DIFFS）のとおりとして通したとき、その理由 */
+export type Verdict = { field: Field; cls: Cls; id: string; ok: boolean; detail: string; accepted?: string };
 
 /**
- * 再生で見つけた、expectations.json の class が認めていない差（semantic・exact の項目で legacy と v1 が違う）。
- * 隠さずにここへ載せ、報告して決めてもらう。legacy・v1 の値（JSON）がこのとおりのときだけ判定を通す。
+ * semantic の項目のうち、legacy と違うことを意図した差として承認したもの。legacy と v1 の起動の種類が、それぞれこの値と
+ * 同じときだけ通す（legacy と v1 が同じになっても、ほかの値でも落とす）。expectations.json の行（id）のほかの項目は、ほかの行と同じに legacy と比べる。
  */
-export const FOUND_DIFFS: readonly { scenario: string; step: string; field: Field; id: string; legacy: string; v1: string; reason: string }[] = [
+export const ACCEPTED_DIFFS: readonly {
+  scenario: string; step: string; field: "spawns"; id: string; legacy: readonly string[]; v1: readonly string[]; reason: string;
+}[] = [
   {
-    scenario: "turn-flow", step: "prompt-5", field: "spawns", id: "R184", legacy: "[]", v1: '["usage"]',
-    reason: "legacy の on-prompt.sh は、後から来た報告を発言の始めに確定しても送信役を起こさない（次の Stop・SessionStart で送る）。"
-      + "v1 は確定して送信待ちに入った印があればどのイベントでも usage を起こす（verification-p03.md「Effect.enqueue」）。"
-      + "R184 は * semantic で、spawns の差を認める行が無い。3C では受け入れた差として replay-p03a.md の 9 に書いた（2026-12-15）。"
-      + "意図した差（「起動する入口とプロセス」）とするか、v1 を legacy に合わせるかは Astra の確認待ち",
+    scenario: "turn-flow", step: "prompt-5", field: "spawns", id: "R184", legacy: [], v1: ["usage"],
+    reason: "v1 は、後から来た報告を発言の始めに確定して送信待ちになった時点で usage を起こす（IF-02 の Effect.enqueue）。"
+      + "legacy の on-prompt.sh は起こさず、次の Stop・SessionStart で送る。意図した差（Astra 承認、2026-12-16。replay-p03a.md の 9）",
   },
 ];
+
+/** 承認した差 d のとおりなら空文字、違えば食い違いの説明。 */
+export function acceptedDetail(d: (typeof ACCEPTED_DIFFS)[number], legacy: readonly string[], v1: readonly string[]): string {
+  return [["legacy", legacy, d.legacy], ["v1", v1, d.v1]]
+    .filter(([, got, want]) => JSON.stringify(got) !== JSON.stringify(want))
+    .map(([who, got, want]) => `${d.id} の承認した差と違う: ${who} ${JSON.stringify(got)}（承認した値 ${JSON.stringify(want)}）`).join("\n");
+}
 
 const SPAWN_KIND: [RegExp, string][] = [[/memory-report-send\.sh$/, "usage"], [/memory-backup\.py$/, "backup"], [/auto-summary-worker\.py$/, "summary"]];
 function legacySpawnKinds(spawns: string[][]): string[] {
@@ -981,6 +988,12 @@ export function compareStep(run: ReplayRun, step: string): Verdict[] {
   const out: Verdict[] = [];
   for (const field of comparedFields(run.scenario, step)) {
     const { cls, id } = classOf(rows, run.scenario, step, field);
+    const accepted = ACCEPTED_DIFFS.find((d) => d.scenario === run.scenario && d.step === step && d.field === field);
+    if (accepted) {
+      const bad = acceptedDetail(accepted, L.spawns, [...s.spawns].sort());
+      out.push({ field, cls, id, ok: bad === "", detail: bad, ...(bad === "" ? { accepted: accepted.reason } : {}) });
+      continue;
+    }
     let detail = "";
     if (cls === "intended") {
       const check = V1_EXPECT[id];
@@ -1008,11 +1021,6 @@ export function compareStep(run: ReplayRun, step: string): Verdict[] {
         const unobs = unobservable(run.scenario, step, L.state);
         detail = same(expectedState(run, step, legacyState(L.state), prev ? prev.state : null, unobs), s.state);
       }
-    }
-    const fd = FOUND_DIFFS.find((d) => d.scenario === run.scenario && d.step === step && d.field === field);
-    if (fd && detail === `legacy ${fd.legacy}\n    v1 ${fd.v1}`) {
-      out.push({ field, cls, id, ok: true, detail, found: fd.reason });
-      continue;
     }
     out.push({ field, cls, id, ok: detail === "", detail });
   }

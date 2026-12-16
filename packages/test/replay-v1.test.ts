@@ -11,7 +11,7 @@ import { IsacError } from "../client/src/errors";
 import { parseContext } from "../adapters/claude/src/context";
 import { ADAPT_TABLE, SCENARIO_STUB, adaptScenario, type AdaptRow } from "./fixtures/replay-v1-adapt";
 import {
-  FOUND_DIFFS, OUT_OF_SCOPE, SCENARIO_NAMES, UNWRITABLE_MAP, V1_EXPECT, classOf, compareStep, comparedFields, expectedOutOfScope,
+  ACCEPTED_DIFFS, OUT_OF_SCOPE, SCENARIO_NAMES, UNWRITABLE_MAP, V1_EXPECT, acceptedDetail, classOf, compareStep, comparedFields, expectedOutOfScope,
   intendedReasonCites, loadExpectations, loadGolden, loadScenario, noOwnerTodoSteps, replayV1, type ReplayRun,
 } from "./fixtures/replay-v1";
 
@@ -379,25 +379,67 @@ test("replay-v1-unwritable-alignment: legacy の書けない手順と、v1 の�
   assert.deepEqual(rw.writable, { routes: true, sessions: true, principals: true });
 });
 
-test("replay-v1-found-diffs: 再生で見つけた、expectations.json が認めていない差は一覧のとおりで、それぞれ今も起きている", async () => {
-  // 一覧に載せた差は判定を通すが、隠さない（報告して決めてもらう）。一覧は 1 件だけで、値も決めた値のときだけ通す
-  assert.deepEqual(FOUND_DIFFS.map((d) => [d.scenario, d.step, d.field, d.id, d.legacy, d.v1]), [
-    ["turn-flow", "prompt-5", "spawns", "R184", "[]", '["usage"]'],
+/** 手順 1 つの spawns だけを替えた再生（元の再生は変えない）。 */
+const withSpawns = (r: ReplayRun, step: string, spawns: string[]): ReplayRun =>
+  ({ ...r, steps: new Map(r.steps).set(step, { ...r.steps.get(step)!, spawns }) });
+
+test("replay-v1-accepted-diffs: 承認した差は turn-flow の prompt-5 の spawns（R184。legacy は起動なし、v1 は usage を 1 回）だけ", async () => {
+  // 2026-12-16 に Astra が意図した差として承認した（送信待ちになった時点で起こす Effect.enqueue に合う）
+  assert.deepEqual(ACCEPTED_DIFFS.map((d) => [d.scenario, d.step, d.field, d.id, d.legacy, d.v1]), [
+    ["turn-flow", "prompt-5", "spawns", "R184", [], ["usage"]],
   ]);
-  for (const d of FOUND_DIFFS) {
-    assert.equal(classOf(loadExpectations(), d.scenario, d.step, d.field).id, d.id);
-    const v = compareStep(await run(d.scenario), d.step).find((x) => x.field === d.field)!;
-    assert.equal(v.ok, true);
-    assert.equal(v.found, d.reason, "一覧の差として通した");
-  }
-  // 一覧に無い差は通さない: 一覧の外の手順の判定に found は付かない
+  assert.equal(classOf(loadExpectations(), "turn-flow", "prompt-5", "spawns").id, "R184");
+  // 基準データと再生の値そのもの
+  assert.deepEqual(loadGolden("turn-flow").filter((x) => x.step_id === "prompt-5").map((x) => x.spawns), [[]]);
+  const r = await run("turn-flow");
+  assert.deepEqual(r.steps.get("prompt-5")!.spawns, ["usage"]);
+  // 承認した差として通すのはこの 1 項目だけ。R184 の状態と、この手順のほかの項目は今までどおり legacy と比べる
+  assert.deepEqual(compareStep(r, "prompt-5").map((v) => [v.field, v.id, v.ok, v.accepted !== undefined]).sort(), [
+    ["exit", "R187", true, false], ["http", "R186", true, false], ["spawns", "R184", true, true],
+    ["state", "R184", true, false], ["stdout", "R185", true, false],
+  ]);
   for (const name of SCENARIO_NAMES) {
-    const r = await run(name);
-    for (const step of r.order) {
-      for (const v of compareStep(r, step)) {
-        if (v.found !== undefined) assert.ok(FOUND_DIFFS.some((d) => d.scenario === name && d.step === step && d.field === v.field), `${name}:${step}`);
+    const x = await run(name);
+    for (const step of x.order) {
+      for (const v of compareStep(x, step)) {
+        assert.equal(v.accepted !== undefined, name === "turn-flow" && step === "prompt-5" && v.field === "spawns", `${name}:${step}:${v.field}`);
       }
     }
+  }
+});
+
+test("replay-v1-accepted-diffs-exact: 承認した値のほかは、legacy と同じ（起動なし）でも落ち、ほかの手順では usage の起動を認めない", async () => {
+  const r = await run("turn-flow");
+  const spawnsOf = (x: ReplayRun, step: string) => compareStep(x, step).find((v) => v.field === "spawns")!;
+  for (const spawns of [[], ["usage", "usage"], ["backup"], ["backup", "usage"]]) {
+    const v = spawnsOf(withSpawns(r, "prompt-5", spawns), "prompt-5");
+    assert.equal(v.ok, false, `v1 ${JSON.stringify(spawns)}`);
+    assert.equal(v.accepted, undefined, `v1 ${JSON.stringify(spawns)}`);
+  }
+  // legacy の側の値も固定する
+  const d = ACCEPTED_DIFFS[0];
+  assert.equal(acceptedDetail(d, [], ["usage"]), "");
+  for (const legacy of [["usage"], ["backup"]]) assert.notEqual(acceptedDetail(d, legacy, ["usage"]), "", `legacy ${JSON.stringify(legacy)}`);
+  // 同じ起動の差でも、ほかの人の発言では通さない
+  for (const step of ["prompt-2", "prompt-3", "prompt-4"]) {
+    assert.equal(spawnsOf(r, step).ok, true, step);
+    assert.equal(spawnsOf(withSpawns(r, step, ["usage"]), step).ok, false, step);
+  }
+});
+
+test("replay-v1-accepted-diffs-skip: 送信の対象でない印なら、同じ prompt-5 で確定しても usage を起こさない", async () => {
+  const r = await replayV1("turn-flow", (sc) => { (sc.sandbox as Json).send_enabled = false; });
+  try {
+    const s = r.steps.get("prompt-5")!;
+    assert.ok(r.allSkipUsage);
+    // 前の発言の報告は、送信する設定のときと同じく確定している
+    const status = (x: ReplayRun) => Object.values(x.steps.get("prompt-5")!.state.s2.turns).map((t) => t.status).sort();
+    assert.deepEqual(status(r), ["open", "reported"]);
+    assert.deepEqual(status(r), status(await run("turn-flow")));
+    assert.deepEqual([...new Set(Object.values(s.sends))].includes("queued"), false);
+    assert.deepEqual(s.spawns, []);
+  } finally {
+    r.cleanup();
   }
 });
 
