@@ -535,7 +535,7 @@ python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
 
 ## 9. 3C・3D の v1 の再生の結果
 
-2026-12-15、3A の台本と direct の基準データを、v1 の Claude Adapter（`runHook`）とターン付きの操作（`runTurnCli`）で流して比べた（[packages/test/replay-v1.test.ts](../../../../packages/test/replay-v1.test.ts)。世界は [fixtures/replay-v1.ts](../../../../packages/test/fixtures/replay-v1.ts)、台本の補いは [fixtures/replay-v1-adapt.ts](../../../../packages/test/fixtures/replay-v1-adapt.ts)）。一時の HOME と `ISAC_GLOBAL_DIR`、台本のスタブ規則を返す偽の fetch（ループバックの外に出ない）だけを使い、台本・基準データ・`expectations.json` は変えていない ✅検証済。
+最初の比較は 3C の時点（2026-12-15）。3A の台本と direct の基準データを、v1 の Claude Adapter（`runHook`）とターン付きの操作（`runTurnCli`）で流して比べた（[packages/test/replay-v1.test.ts](../../../../packages/test/replay-v1.test.ts)。世界は [fixtures/replay-v1.ts](../../../../packages/test/fixtures/replay-v1.ts)、台本の補いは [fixtures/replay-v1-adapt.ts](../../../../packages/test/fixtures/replay-v1-adapt.ts)）。一時の HOME と `ISAC_GLOBAL_DIR`、台本のスタブ規則を返す偽の fetch（ループバックの外に出ない）だけを使い、この時点では台本・基準データ・`expectations.json` は変えていない ✅検証済（3D での変更は下の「3C で比べた数」の後の段落）。
 
 ### 3C で比べた数
 
@@ -573,7 +573,7 @@ python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
 | 手順・項目 | 理由 |
 |---|---|
 | isac-status-direct の status-index の stdout・http | 3F（本物の `bin/isac status` の受け口。計画の「範囲と範囲外」の表）。legacy は実際の CLI の出力と通信を出す。v1 は試験用の受け口で流し、状態（R121）・終了値・起動は比べる。status-summary も試験用の受け口で流す |
-| SessionStart の stdout・http・exit（自動要約のワーカー内を除く） | 3F（決めること 12: 接続表示・更新通知・/projects/suggest）。送信役・バックアップの起動は 3D。状態だけを比べる |
+| SessionStart の stdout・http・exit（自動要約のワーカー内を除く） | 3F（決めること 12: 接続表示・更新通知・/projects/suggest）。送信役・バックアップの起動は 3D。状態と起動（spawns）を比べる |
 
 owner の値は比べない。v1 は API キーで本人を決める（Task 6 の owner の規則）ので、送る値が legacy と同じとは限らないため。ヘッダーも比べない（基準データの `http` がヘッダーを記録しておらず、API キーの有無は試験の環境で決まるため）。
 
@@ -585,5 +585,9 @@ owner の値は比べない。v1 は API キーで本人を決める（Task 6 �
 | failures の unwritable-start の spawns（行は R310。`*` の semantic） | 起動なし | usage を 1 回 | 送信禁止（`ISAC_SKIP_USAGE_SEND=1`）でも v1 は SessionStart で手元の巡回と予約の掃除のために送信役を起こす。送信役の通信が 0 件であることは別の試験で確かめる。**意図した差として承認（2026-12-17、Astra 確認・利用者承認）**。状態の比較は維持する。 |
 
 `ACCEPTED_DIFFS` は R184・R310 の spawns の 2 件だけ。両方とも legacy が起動なし、v1 が usage を 1 回だけ起動したときに限り通す。旧版での起動、新版での起動なし・二重起動・別種の起動は失敗にする。
+
+`expectations.json` の R310 の理由（4 節の表も同じ）の「送信を止めているので送信役は起こさない」は、legacy の動きの説明。v1 はこの手順で、巡回のために usage を 1 回起こす（上の表の承認した差）。
+
+再生の途中でエラーがあった手順は、比べ方や承認した差にかかわらず、比べる項目をすべて失敗にする（`43f7562`）。
 
 summary の記憶は、v1 では見出しと本文を同じ行に出す（見出しが無ければ本文だけ）。3A の台本の `/context` の行には見出しが無いので、見出しを足した変種でも流し、見出しを落とした出力が比較で落ちることを確かめた ✅検証済。
