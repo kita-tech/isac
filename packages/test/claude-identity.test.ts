@@ -1915,3 +1915,24 @@ test("late-half-confirmed-later（対照）: 後の発言が同じ起点の経�
   await observed(w, "SessionStart", ssIn("clear"), { handle });
   assert.deepEqual([routeOf(w)!.provisional, sessionOf(w)!.displayGen, sessionOf(w)!.latest], [undefined, 1, T_NEW]);
 });
+
+for (const [event, e] of Object.entries(O2_EVENTS)) {
+  for (const prior of ["confirmed", "provisional"] as const) {
+    test(`record-between-halves-${event}-${prior}: 前半の後に別の起点が記録を書いていれば、後半はセッションも記録も変えず、自分の仮の経路だけを消す`, async () => {
+      const w = prior === "confirmed" ? world() : (await lostRoute("missing")).w;
+      if (prior === "confirmed") await aShowsAndReports(w, T_OLD);
+      const session = rawSession(w);
+      let route = "";
+      const handle: HandleOver = (...a) => {
+        seedRecord(w, "f".repeat(64));
+        route = rawRoute(w)!;
+        return handleDetailed(...a);
+      };
+      const r = await observed(w, e.name, e.input, { handle, env: { ...w.env, ISAC_CONTEXT_MODE: e.mode } });
+      assert.deepEqual([quiet(r), r.mismatch, rawSession(w)], [NOTHING, 1, session]);
+      assert.equal(JSON.parse(rawRecord(w)!).originHash, "f".repeat(64));
+      if (prior === "confirmed") assert.equal(rawRoute(w), route);
+      else assert.equal(existsSync(routeFile(w)), false);
+    });
+  }
+}
