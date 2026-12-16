@@ -1959,6 +1959,26 @@ async function duringFile<T>(hit: (op: FileOp, path: string) => boolean, act: ()
     syncBuiltinESMExports();
   }
 }
+for (const [event, e] of Object.entries(O2_EVENTS)) {
+  for (const [bound, ms] of [["limit", 500], ["deadline", 100]] as const) {
+    test(`record-deadline-${bound}-${event}: 起点の記録を書く間に期限に達したら仮のまま止め、次の発言で続ける`, async () => {
+      const { w, session } = await lostRoute("missing");
+      const { shift, over } = scanClock(bound);
+      const { value: r, acted } = await duringFile(
+        (op, path) => op === "written" && path === recordFile(w),
+        () => { shift.ms += ms; },
+        () => observed(w, e.name, e.input, { env: { ...w.env, ISAC_CONTEXT_MODE: e.mode }, ...over }),
+      );
+      assert.equal(acted, true);
+      assert.equal(JSON.parse(rawRecord(w) ?? "{}").originHash, O1_HASH(w));
+      assert.equal(routeOf(w)?.provisional, true);
+      assert.equal(rawSession(w), session);
+      assert.deepEqual(quiet(r), NOTHING);
+      await continues(w, resets(event));
+    });
+  }
+}
+
 const IO_EVENTS = { ...O2_EVENTS, stop: { name: "Stop", input: stopIn(), mode: "index" } } as typeof O2_EVENTS;
 const IO_CHANGES: Record<string, (w: World) => void> = {
   settings: (w) => SCAN_CHANGES.settings(w, w.env, { ms: 0 }, "demo"),

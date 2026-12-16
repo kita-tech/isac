@@ -419,7 +419,7 @@ function settleOrigin(
   if (left === "found") return mismatch();
   if (left === "stopped" || !unchanged()) return false;
   // 記録が先。後の経路の書き込みに失敗しても仮のままで、次のイベントが続きをする
-  if (!record() || !stillValid(ctx)) return false;
+  if (!record() || !unchanged()) return false;
   if (!mine) return true;
   const { provisional: _confirmed, ...confirmed } = mine;
   return tryWrite(() => writeRoute(ctx.paths, ctx.routeIndex, confirmed)) && stillValid(ctx);
