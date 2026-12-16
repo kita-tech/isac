@@ -1200,3 +1200,87 @@ test("turnops-identity-no-null-skip: localIdentity が unknown でも find は�
   assert.equal(errOf(await executeTurn(env2.ctx, FIND())).code, "UNAVAILABLE");
   assert.equal(env2.calls.length, 0);
 });
+
+// ---- report・none の所属の照合（PR #210 レビュー D1） ----
+
+test("turnops-local-team: report・none は、キャッシュの所属が保存した照合値と違えば DENIED（null は所属なしという値）。同じ・unknown は受ける", async () => {
+  const stateWith = (team: string | null) => {
+    const s = issueTurn({ ...baseState(), binding: { ...BIND, teamId: team } }, TURN, "u1", false, T0, { team });
+    return applyFind(s, TURN, { scene: [M1], extra: [] }, ["design"], T0 + 1).state;
+  };
+  const cases: [string | null, string | null, boolean][] = [
+    ["t1", "t2", false], ["t1", null, false], [null, "t1", false], ["t1", "t1", true], [null, null, true],
+  ];
+  for (const req of [REPORT(), NONE]) {
+    for (const [saved, now, ok] of cases) {
+      const label = `${req.op} ${saved}→${now}`;
+      const env = mkEnv({ state: stateWith(saved), localIdentity: () => idOf(BIND, { teamId: now }) });
+      const before = env.raw();
+      const r = await executeTurn(env.ctx, req);
+      if (ok) dataOf(r);
+      else {
+        assert.deepEqual([errOf(r).code, errOf(r).message, r.exit], ["DENIED", "このセッションの照合値が合いません", 3], label);
+        assert.equal(env.raw(), before, `${label}: 状態を変えない`);
+      }
+      assert.deepEqual([env.idCalls.length, env.calls.length, env.revokes.length], [0, 0, 0], label);
+    }
+    for (const saved of ["t1", null]) {
+      const env = mkEnv({ state: stateWith(saved), localIdentity: () => "unknown" });
+      dataOf(await executeTurn(env.ctx, req));
+    }
+  }
+});
+
+test("turnops-local-identity-order: report・none は、未発行の印 → CONFLICT、本人・所属の不一致 → DENIED、確定済み・免除済み・期限切れ → CONFLICT の順に判定する", async () => {
+  const exempted = (): SessionState => {
+    const s = stateOf("open");
+    return { ...s, turns: { ...s.turns, [TURN]: { ...s.turns[TURN], status: "exempt", emptyReport: false } } };
+  };
+  const states: [string, () => SessionState, number, string][] = [
+    ["確定済み", () => stateOf("closed"), T0 + 10_000, "この印は確定済みです"],
+    ["免除済み", exempted, T0 + 10_000, "この印は免除済みです"],
+    ["期限切れ", () => stateOf("open"), T0 + EXPIRE_MS, "この印は期限切れです"],
+  ];
+  const others: [string, Identity][] = [
+    ["別の所属", idOf(BIND, { teamId: "t2" })], ["所属なし", idOf(BIND, { teamId: null })], ["別の本人", idOf(BIND, { principal: "user:u2" })],
+  ];
+  for (const base of [REPORT(), NONE]) {
+    for (const [name, state, now, message] of states) {
+      for (const [who, local] of others) {
+        const env = mkEnv({ state: state(), localIdentity: () => local });
+        env.ctx.now = () => now;
+        const before = env.raw();
+        const r = await executeTurn(env.ctx, base);
+        assert.deepEqual([errOf(r).code, r.exit], ["DENIED", 3], `${base.op} ${name} ${who}`);
+        assert.equal(env.raw(), before);
+        assert.deepEqual([env.calls.length, env.idCalls.length, env.revokes.length], [0, 0, 0]);
+      }
+      for (const local of [idOf(BIND), "unknown"] as const) {
+        const env = mkEnv({ state: state(), localIdentity: () => local });
+        env.ctx.now = () => now;
+        const r = await executeTurn(env.ctx, base);
+        assert.deepEqual([errOf(r).code, errOf(r).message], ["CONFLICT", message], `${base.op} ${name} 同じ本人・不明`);
+      }
+    }
+    const req = { ...base, input: { ...base.input, turn: "ffff0000" } };
+    for (const [who, local] of others) {
+      const env = mkEnv({ state: stateOf("shownM1"), localIdentity: () => local });
+      const r = await executeTurn(env.ctx, req);
+      assert.deepEqual([errOf(r).code, errOf(r).message, r.exit], ["CONFLICT", "この印は発行されていません", 5], `${base.op} 未発行 ${who}`);
+    }
+  }
+});
+
+test("turnops-find-unknown-local-team: 本人が分からない find も、取り直しでキャッシュの所属が違えば DENIED で、印を免除しない", async () => {
+  for (const [label, local, code, status] of [
+    ["別の所属", idOf(BIND, { teamId: "t2" }), "DENIED", "open"],
+    ["所属なし", idOf(BIND, { teamId: null }), "DENIED", "open"],
+    ["同じ", idOf(BIND), "UNAVAILABLE", "exempt"],
+  ] as const) {
+    const env = mkEnv({ handler: findOne, identity: async () => "unknown", localIdentity: () => local });
+    const r = await executeTurn(env.ctx, FIND());
+    assert.equal(errOf(r).code, code, label);
+    assert.equal(env.state()!.turns[TURN].status, status, label);
+    assert.deepEqual([env.calls.length, env.idCalls.length], [0, 1], `${label}: 本人を確かめる前には断らない`);
+  }
+});

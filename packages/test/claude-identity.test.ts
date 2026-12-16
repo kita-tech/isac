@@ -552,3 +552,96 @@ test("hook-auth-by-header: /me・/context（index・summary）・互換 GET の 
     }
   }
 });
+
+// ---- PR #210 レビュー D1: 同じ本人の所属が変わった後の、旧い印の report・none ----
+
+/** 本物のキャッシュの所属を team に替える（別の処理が /me で取り直した後の状態）。expired なら期限を過ぎさせる。 */
+async function cacheTeam(w: World, team: string | null, age: "fresh" | "expired"): Promise<void> {
+  const s = storeOf(w);
+  const r = s.read(w.t);
+  assert.equal(await s.save({ ...r.identity!, teamId: team }, w.t, r.stamp), "saved", "試験の前提");
+  w.keys[KEY_A] = { userId: "u1", teamId: team, shared: false };
+  if (age === "expired") w.t += 300_000;
+  assert.deepEqual([s.read(w.t).state, s.read(w.t).identity!.teamId], [age, team], "試験の前提");
+}
+const NONE = (turn: string) => ({ v: 1, op: "none", input: { turn } });
+const rawSession = (w: World) => readFileSync(join(w.paths.sessions, `${REF_A}.json`), "utf8");
+
+test("cached-team-change: キャッシュ（fresh・expired）だけが新しい所属を知っているとき、旧い印の report・none は HTTP 0 回で DENIED、状態・世代は変わらない。同じ所属・不明なら受ける", async () => {
+  const changes: [string | null, string | null][] = [["t1", "t2"], ["t1", null], [null, "t1"], ["t1", "t1"], [null, null]];
+  for (const op of ["report", "none"]) {
+    const prepare = async (team: string | null) => {
+      const w = world();
+      w.keys[KEY_A] = { userId: "u1", teamId: team, shared: false };
+      await issue(w, "aaaa0001");
+      if (op === "report") await showM1(w, REF_A, "aaaa0001");
+      assert.equal(sessionOf(w)!.binding.teamId, team, "試験の前提");
+      return w;
+    };
+    const req = op === "report" ? REPORT("aaaa0001") : NONE("aaaa0001");
+    for (const [from, to] of changes) {
+      for (const age of ["fresh", "expired"] as const) {
+        const label = `${op} ${from}→${to} ${age}`;
+        const w = await prepare(from);
+        await cacheTeam(w, to, age);
+        const before = rawSession(w);
+        const gen = storeOf(w).genNow();
+        const r = await w.cli(req, { ref: REF_A });
+        if (from === to) assert.equal(dataOf(r).recorded, true, label);
+        else {
+          assert.deepEqual([errOf(r).code, r.exitCode], ["DENIED", 3], label);
+          assert.equal(rawSession(w), before, `${label}: 状態を変えない`);
+          // 未発行の印は、所属の不一致より先に CONFLICT
+          const none = await w.cli({ ...req, input: { ...req.input, turn: "ffff0000" } }, { ref: REF_A });
+          assert.deepEqual([errOf(none).code, errOf(none).message], ["CONFLICT", "この印は発行されていません"], label);
+        }
+        assert.deepEqual(r.http, [], `${label}: HTTP 0 回`);
+        assert.deepEqual([storeOf(w).genNow(), storeOf(w).read(w.t).state], [gen, age], `${label}: 無効にしない`);
+      }
+    }
+    // 不明（無効化の後）は受ける
+    const w = await prepare("t1");
+    await cacheTeam(w, "t2", "fresh");
+    await storeOf(w).revoke();
+    const r = await w.cli(req, { ref: REF_A });
+    assert.equal(dataOf(r).recorded, true, `${op} 不明`);
+    assert.deepEqual(r.http, []);
+  }
+});
+
+test("cached-team-change-closed: 確定済みの旧い所属の印への report・none は、キャッシュが新しい所属なら DENIED、同じ所属なら CONFLICT", async () => {
+  for (const req of [REPORT("aaaa0001"), NONE("aaaa0001")]) {
+    const w = world();
+    await aShowsAndReports(w);
+    assert.equal(await w.hook("Stop", stopIn()), "");
+    assert.equal(sessionOf(w)!.turns.aaaa0001.status, "reported", "試験の前提");
+    const before = rawSession(w);
+    assert.deepEqual([errOf(await w.cli(req, { ref: REF_A })).code, rawSession(w)], ["CONFLICT", before], req.op);
+    await cacheTeam(w, "t2", "fresh");
+    const r = await w.cli(req, { ref: REF_A });
+    assert.deepEqual([errOf(r).code, r.http, rawSession(w)], ["DENIED", [], before], req.op);
+  }
+});
+
+test("cached-team-change-find: 期限切れのキャッシュが別の所属でも find はまず /me で確かめる。/me が 503 なら DENIED で免除せず、今の所属が印と同じなら通す", async () => {
+  {
+    const w = world();
+    await issue(w, "aaaa0001");
+    await cacheTeam(w, "t2", "expired");
+    const before = rawSession(w);
+    w.on = (q) => (q.path === "/me" ? json({}, 503) : undefined);
+    const r = await w.cli(FIND("aaaa0001"), { ref: REF_A });
+    assert.deepEqual([errOf(r).code, r.exitCode, r.http], ["DENIED", 3, ["GET /me"]]);
+    assert.equal(sessionOf(w)!.turns.aaaa0001.status, "open", "免除しない");
+    assert.equal(rawSession(w), before);
+  }
+  {
+    const w = world();
+    await issue(w, "aaaa0001");
+    await cacheTeam(w, "t2", "expired");
+    w.keys[KEY_A] = { userId: "u1", teamId: "t1", shared: false };
+    w.on = findM1;
+    const r = await w.cli(FIND("aaaa0001"), { ref: REF_A });
+    assert.deepEqual([dataOf(r).scene, r.http], [[M1], ["GET /me", `POST ${FIND_PATH}`]], "取り直した所属で判定する");
+  }
+});
