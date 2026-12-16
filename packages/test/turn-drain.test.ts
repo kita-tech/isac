@@ -13,7 +13,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pruneAllReservations, sweepSessions, SWEEP_LOCK_WAIT_MS, type DrainContext } from "../runtime/src/turn/drain";
+import {
+  drainUsage, pruneAllReservations, sweepSessions, SWEEP_LOCK_WAIT_MS, type DrainContext, type DrainPorts, type HoldSet,
+} from "../runtime/src/turn/drain";
 import { principalKey, sessionRef } from "../runtime/src/turn/ids";
 import {
   listPrincipalKeys, listSessionRefs, lockFile, peekPrincipal, readForDrain, readSession, statePaths, writePrincipal, writeSession,
@@ -593,4 +595,59 @@ test("prune-locked-owner: 持ち主の鍵は 50 ms だけ待って飛ばし、�
   assert.ok(elapsed < 1000, `${elapsed} ms`);
   assert.deepEqual(r, { removed: 1 });
   assert.deepEqual(reservedTurns(p, k), ["aaaa0001"]);
+});
+
+// ---- 送信の順序（DrainPorts を記録するだけの模型にする） ----
+
+/** 呼び出しを順に残す送り口。change で一部を差し替える。 */
+function ports(log: string[], change: Partial<DrainPorts> = {}): DrainPorts {
+  const holds: HoldSet = { names: new Set(), keep: (p) => { log.push(`keep ${p.join(",")}`); }, release: () => { log.push("release"); } };
+  return {
+    url: BIND.url,
+    originGen: () => "g", targetGen: () => "g",
+    identity: async () => { log.push("identity"); return { principal: BIND.principal, userId: "u1", teamId: null, sharedAdmin: false }; },
+    offline: () => false, configUnchanged: () => true, originMatches: () => true, targetMatches: () => true,
+    hold: async (p) => { log.push(`hold ${p.join(",")}`); return holds; },
+    send: async (body) => {
+      log.push(`send ${body.turns.map((t) => t.turn).join(",")}`);
+      return { kind: "ok", results: body.turns.map((t) => ({ turn: t.turn, session_id: t.session_id, result: "accepted" as const })) };
+    },
+    ...change,
+  };
+}
+const shownQueued = (id: string): TurnRecord => queued(id, 1000, { shown: true });
+
+test("drain-order: 本人の確認の後に保留印を取り、照らし直してから await を挟まずに send を呼ぶ", async () => {
+  const p = env();
+  const ref = put(p, session("s1", [shownQueued("00000001")]));
+  const log: string[] = [];
+  let ticked = false;
+  let armed = false;
+  const base = ports(log);
+  const r = await drainUsage(context(p), ports(log, {
+    originGen: (own) => {
+      // 印を取った後の照合で microtask を積む。send までに await があれば先に流れる
+      if (own) { armed = true; queueMicrotask(() => { ticked = true; }); }
+      return "g";
+    },
+    send: (body, holds) => {
+      assert.deepEqual([armed, ticked], [true, false]);
+      return base.send(body, holds);
+    },
+  }));
+  assert.deepEqual(log, ["identity", "hold demo", "keep demo", "send 00000001"]);
+  assert.deepEqual([r.sent, r.rejected, r.held, r.requests], [1, 0, 0, 1]);
+  assert.equal(stateOf(p, ref).turns["00000001"].send, "sent");
+});
+
+test("drain-order-null: ports が null・送信禁止・起動元の世代が無いときは本人も確かめず、候補は保留に数える", async () => {
+  for (const mode of ["null", "skip", "origin"] as const) {
+    const p = env();
+    put(p, session("s1", [shownQueued("00000001")]));
+    const log: string[] = [];
+    const r = await drainUsage(context(p, NOW, { skipUsage: mode === "skip" }),
+      mode === "null" ? null : ports(log, mode === "origin" ? { originGen: () => null } : {}));
+    assert.deepEqual(log, [], mode);
+    assert.deepEqual([r.sent, r.held, r.requests], [0, 1, 0]);
+  }
 });

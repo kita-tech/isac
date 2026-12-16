@@ -248,6 +248,23 @@ test("response-lost: 受理の後に応答を失った分を送り直しても�
   assert.equal(w.receiver.posts.length, 2, "同じ本文を 2 回送った");
   assert.deepEqual(w.receiver.posts[0], w.receiver.posts[1], "修正せず同じ確定内容で送り直す");
   assert.equal(w.receiver.received, 1);
+  // 受理の後の時間切れでは queued のままで、次の send で sent になる
+  const first = new World(mkdir(), sc.capabilities ?? {});
+  await first.run(sc.steps.slice(0, -1));
+  assert.equal(first.state()!.turns.abcd1234.send, "queued");
+  await first.run(sc.steps.slice(-1));
+  assert.equal(first.state()!.turns.abcd1234.send, "sent");
+});
+
+test("scenario-drain-real: flush と send はどちらも本物の drainUsage を通り、世界の側に送付済みの模型や自前の送信が無い", async () => {
+  const sc = scenarios.find((s) => s.name === "response-lost")!;
+  const w = new World(mkdir(), sc.capabilities ?? {});
+  await w.run([...sc.steps, { flush: true }]);
+  assert.equal(w.drains, 3, "send が 2 回と flush が 1 回");
+  const source = readFileSync(fileURLToPath(new URL("../test/fixtures/scenario-world.ts", import.meta.url)), "utf8");
+  assert.equal(/\backed\b|runtime\/src\/turn\/transition/.test(source), false, "送付済みの模型と自前の巡回が無い");
+  assert.equal(source.match(/receiver\.receive\(/g)!.length, 1, "受け手に渡すのは DrainPorts.send だけ");
+  assert.match(source, /await drainUsage\(/);
 });
 
 // ---- replay-find-locked-chain の続き ----

@@ -84,8 +84,12 @@ export type IdentityStoreOptions = {
   /**
    * 試験用の差し込み口。failGenReplace・failGenUnlink: revoke の世代の置換・削除を失敗させる。
    * beforeGenLink: establishGen が世代のファイルを link で置く直前に呼ぶ（作成の競合の模擬）。
+   * failHoldSending・failHoldFailed: 保留印（sending・failed）の書き込みを失敗させる。failHoldRemove: 印の削除を失敗させる。
    */
-  faults?: { failGenReplace?: boolean; failGenUnlink?: boolean; beforeGenLink?: () => void };
+  faults?: {
+    failGenReplace?: boolean; failGenUnlink?: boolean; beforeGenLink?: () => void;
+    failHoldSending?: boolean; failHoldFailed?: boolean; failHoldRemove?: boolean;
+  };
 };
 
 const sha256 = (s: string): string => createHash("sha256").update(s, "utf8").digest("hex");
@@ -196,6 +200,7 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
   function writeHold(content: { v: 1; kind: "sending"; until: number } | { v: 1; kind: "failed" }): string | null {
     const name = `${f.holdPrefix}${unique()}.json`;
     try {
+      if (content.kind === "sending" ? o.faults?.failHoldSending : o.faults?.failHoldFailed) throw new Error("injected");
       writeFileAtomic(join(f.holdDir, name), JSON.stringify(content));
       return name;
     } catch {
@@ -203,7 +208,10 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
     }
   }
   function removeHold(name: string): void {
-    try { unlinkSync(join(f.holdDir, name)); } catch { /* 無くてよい。消せなければ保留のまま */ }
+    try {
+      if (o.faults?.failHoldRemove) throw new Error("injected");
+      unlinkSync(join(f.holdDir, name));
+    } catch { /* 無くてよい。消せなければ保留のまま */ }
   }
 
   const store: IdentityStore = {
