@@ -172,15 +172,15 @@
 | R089 | `backup-none` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R090 | `backup-none` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R321 | `backup-none` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
-| R091 | `backup-placed` | * | semantic | 道具があり 24 時間たっていればバックアップを 1 回起こす。「起動する入口とプロセス」は v1 の SessionStart に移る（03-hook-typescript.md §3 の担当表） |
+| R091 | `backup-placed` | * | semantic | 道具（memory-backup.py）があり、ISAC_SKIP_BACKUP=1 も memory_backup_enabled: false も指定が無ければ Python を 1 回起こす。24 時間は起動の条件ではなく、Python の中で Docker を呼ぶかの条件（24 時間の境界は台本では試さず、backup-age で試す）。「起動する入口とプロセス」は v1 の SessionStart に移る（03-hook-typescript.md §3 の担当表） |
 | R092 | `backup-placed` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R093 | `backup-placed` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R322 | `backup-placed` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
-| R094 | `backup-skipped` | * | semantic | 前のバックアップから 24 時間たっていなければ起こさない |
+| R094 | `backup-skipped` | * | semantic | ISAC_SKIP_BACKUP=1 なら起こさない |
 | R095 | `backup-skipped` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R096 | `backup-skipped` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R323 | `backup-skipped` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
-| R097 | `backup-disabled` | * | semantic | ISAC_SKIP_BACKUP=1 なら起こさない |
+| R097 | `backup-disabled` | * | semantic | memory_backup_enabled: false なら起こさない |
 | R098 | `backup-disabled` | http | intended | 「通信削減」（3A 表 2 行目）の裏側。03-hook-typescript.md §4 の 1–2 で /projects/suggest と /me の確認を SessionStart に移すので、要求の数と種類が変わる |
 | R099 | `backup-disabled` | exit | exact | Hook は終了 0 でホストを続ける（03-hook-typescript.md §3、3A 表 5 行目の「ホストの継続」） |
 | R324 | `backup-disabled` | state | intended | 「startup / clear 後の停止対象」（B1）。未報告の印を開いたまま停止対象から外す。後続の startup でも戻さない |
@@ -533,11 +533,11 @@ python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
 | J4 | acceptEdits では、許可に無い形（限定の許可 `Bash(isac-memory-report:*)` だけのときの read の `isac-curl`）は、起動する前に拒否された（`-p` では承認できる人がいないので `asyncAgent`）。auto では同じ形が実行された ✅ | 計画の限定の許可での結果で、`isac init` が配る許可（`isac-curl`・`isac-memory-url` を含む）での read は流していない ⚠️未確認。3F では、配布版の許可で 4 操作を流す |
 | J5 | 指定と違う形の旧コマンドの起動が、多くの組で 1〜2 回ある（Stop の Hook に促された記憶の報告など） | 指定の書き方の判定には数えない（道具の `other-form-launches`）。3F で書き方を決めるときは、促された後の呼び方も見る |
 
-## 9. 3C の v1 の再生の結果
+## 9. 3C・3D の v1 の再生の結果
 
 2026-12-15、3A の台本と direct の基準データを、v1 の Claude Adapter（`runHook`）とターン付きの操作（`runTurnCli`）で流して比べた（[packages/test/replay-v1.test.ts](../../../../packages/test/replay-v1.test.ts)。世界は [fixtures/replay-v1.ts](../../../../packages/test/fixtures/replay-v1.ts)、台本の補いは [fixtures/replay-v1-adapt.ts](../../../../packages/test/fixtures/replay-v1-adapt.ts)）。一時の HOME と `ISAC_GLOBAL_DIR`、台本のスタブ規則を返す偽の fetch（ループバックの外に出ない）だけを使い、台本・基準データ・`expectations.json` は変えていない ✅検証済。
 
-### 比べた数
+### 3C で比べた数
 
 | class | 比べた行（expectations.json の行） | 比べた項目（手順 × 項目） | 比べ方 |
 |---|---|---|---|
@@ -545,7 +545,7 @@ python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
 | semantic | 78 | 133 | 射影の一致。出力は印の数・停止（どの印で、find か報告か）・本人の todo・注入した記憶の ID（summary は応答の見出しと本文に照らす）・要確認の数・状態表示の有無。HTTP は方法・パス・回数と本文の `session_id`・`exclude_ids`（集合）・`max_tokens`・`record_access`。状態はセッションごとの停止対象・`seen`・`injected`（集合）と、印ごとの確定の区分・停止・候補・合った場面・報告（`unread rest` は残りに展開）。spawns は起動の種類と回数 |
 | intended | 79 | 81 | legacy とは比べず、行ごとの v1 側の期待値（`V1_EXPECT`）で確かめる。理由が 3A 表の「v1 で認める差」の語句か find-locked 以降の表を引くことも確かめる（詳細設計の節だけを引くのは、3A 表に当たる語句の無い R268 だけ認める） |
 
-手順は 105 のうち 80 を流した。比べない項目は下の「比べないもの」だけ。
+3C では 105 手順のうち 80 を流した。3D では summary-and-edit の 19 手順と送信役の 6 手順を加え、105 手順すべてを流す。台本と基準データは維持し、`expectations.json` は R091・R094・R097 の理由だけを訂正した。
 
 - legacy が index で流した発言・Stop（`ISAC_CONTEXT_MODE` が summary でないもの）には、すべて試した組を補い、v1 でも index で流す（つながらない failures の down-prompt・down-stop、背景の通知・空の発言、isac-status-direct の status-index を含む）。補っていない発言は summary で流す。Hook が決めた mode は製品の `capabilitiesFor` に Hook と同じ入力を渡して記録し、handle を呼んだときの mode と同じことも確かめる。handle を呼ばないのは背景の通知と down-prompt（本人が取れない）だけ。
 
@@ -568,14 +568,12 @@ python3 -m pytest -q -p no:cacheprovider tests/test_replay_harness.py -k recheck
 | GET /memory の応答の `scope`・`scope_id`・`type`・`revision`・`review_flag`・`deprecated`・`provisional` | turn-flow の台本全体 | v1 の read は記憶の行の全項目を検証する |
 | `isac-curl` の read をターン付きの read に置き換える | turn-flow の read | 呼び方の置き換え。v1 の read は印を持つ操作（IF-01） |
 
-### 比べないもの
+### 3D で比べないもの
 
 | 手順・項目 | 理由 |
 |---|---|
-| summary-and-edit のすべての手順（19） | 3D（自動要約・編集の保存・PreCompact・SessionEnd とワーカー） |
-| 送信役の手順（session-lifecycle の send-1、turn-flow の send-accepted・send-rejected・send-500・send-retry、turn-flow-skip の send-after-skip） | 3D（送信役。3C の Adapter は送信待ちの起動を差し替え口に渡すだけ） |
 | isac-status-direct の status-index の stdout・http | 3F（本物の `bin/isac status` の受け口。計画の「範囲と範囲外」の表）。legacy は実際の CLI の出力と通信を出す。v1 は試験用の受け口で流し、状態（R121）・終了値・起動は比べる。status-summary も試験用の受け口で流す |
-| SessionStart の stdout・http・spawns・exit（session-lifecycle の 12 手順と failures の unwritable-start） | 3F（決めること 12: 接続表示・更新通知・/projects/suggest）。送信役・バックアップの起動は 3D。状態だけを比べる |
+| SessionStart の stdout・http・exit（自動要約のワーカー内を除く） | 3F（決めること 12: 接続表示・更新通知・/projects/suggest）。送信役・バックアップの起動は 3D。状態だけを比べる |
 
 owner の値は比べない。v1 は API キーで本人を決める（Task 6 の owner の規則）ので、送る値が legacy と同じとは限らないため。ヘッダーも比べない（基準データの `http` がヘッダーを記録しておらず、API キーの有無は試験の環境で決まるため）。
 
@@ -584,5 +582,8 @@ owner の値は比べない。v1 は API キーで本人を決める（Task 6 �
 | 手順・項目 | legacy | v1 | 扱い |
 |---|---|---|---|
 | turn-flow の prompt-5 の spawns（行は R184。`*` の semantic） | 起動なし | usage を 1 回 | legacy の `on-prompt.sh` は、後から来た報告を発言の始めに確定しても送信役を起こさず、次の Stop・SessionStart で送る。v1 は確定して送信待ちに入った印があればどのイベントでも起こす（受け入れ試験の「`Effect.enqueue`」）。**意図した差として承認（Astra 2026-12-16、PR #210 のレビュー）**。送信待ちになった時点で起こす IF-02 の `Effect.enqueue` に合い、早く起こしても送るのは確定済みの報告だけ。試験の比較条件（`ACCEPTED_DIFFS`）は、この手順の spawns だけを legacy `[]`・v1 `["usage"]` に固定し、ほかの値は、legacy と同じ（起動なし）でも落とす。この手順のほかの項目は今までどおり legacy と比べる。送信の対象でない印なら起動は 0 回 ✅検証済（`replay-v1-accepted-diffs`・`-exact`・`-skip`） |
+| failures の unwritable-start の spawns（行は R310。`*` の semantic） | 起動なし | usage を 1 回 | 送信禁止（`ISAC_SKIP_USAGE_SEND=1`）でも v1 は SessionStart で手元の巡回と予約の掃除のために送信役を起こす。送信役の通信が 0 件であることは別の試験で確かめる。**意図した差として承認（2026-12-17、Astra 確認・利用者承認）**。状態の比較は維持する。 |
+
+`ACCEPTED_DIFFS` は R184・R310 の spawns の 2 件だけ。両方とも legacy が起動なし、v1 が usage を 1 回だけ起動したときに限り通す。旧版での起動、新版での起動なし・二重起動・別種の起動は失敗にする。
 
 summary の記憶は、v1 では見出しと本文を同じ行に出す（見出しが無ければ本文だけ）。3A の台本の `/context` の行には見出しが無いので、見出しを足した変種でも流し、見出しを落とした出力が比較で落ちることを確かめた ✅検証済。
