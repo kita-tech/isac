@@ -428,9 +428,22 @@ test("status-unauthorized・全体の期限切れ: 両方式とも以後の通�
     assert.deepEqual(await env.send(human("isac status", true)), { enqueue: [] }, mode);
     assert.deepEqual([env.calls.status, env.calls.context, env.calls.binding], [1, 0, 0], mode);
   }
-  const env = mkEnv({ mode: "summary", ctx: { deadline: 0 } });
+  // 状態表示の間に期限が過ぎる
+  const env: Env = mkEnv({ mode: "summary", ports: { showStatus: () => { env.ctx.lock.now = () => env.ctx.deadline; return { ok: true, authFailed: false, outcome: "ok" }; } } });
   assert.deepEqual(await env.send(human("isac status", true)), { enqueue: [] });
   assert.deepEqual([env.calls.status, env.calls.context], [1, 0]);
+});
+
+test("status-deadline-confirmed: 起点を確かめた経路では、イベントの前に全体の期限が過ぎていても状態表示は 1 回出し、/context は呼ばない。起点を確かめていない経路では状態表示も出さない", async () => {
+  const env = mkEnv({ mode: "summary" });
+  await env.send(human("前の発言"));
+  assert.equal(routeOf(env).provisional, undefined, "試験の前提（確定した経路）");
+  const before = { ...env.calls };
+  assert.deepEqual(await env.send(human("isac status", true), { ctx: { deadline: 0 } }), { enqueue: [] });
+  assert.deepEqual([env.calls.status - before.status, env.calls.context - before.context], [1, 0]);
+  const first = mkEnv({ mode: "summary", ctx: { deadline: 0 } });
+  assert.deepEqual(await first.send(human("isac status", true)), { enqueue: [] });
+  assert.deepEqual([first.calls.status, first.calls.context, routeOf(first).provisional], [0, 0, true]);
 });
 
 test("background-notification: index でも summary でも印を変えず、ports を 1 回も呼ばない", async () => {

@@ -375,13 +375,19 @@ export const LEFTOVER_SCAN_MAX_MS = 500;
  * 会話の起点の記録も照らす: 別の起点なら起点が違うときと同じ、起点を新しく決めるときに使えなければ false。記録が無ければ、確かめ終えてから
  * 書き（書けなければ false）、その後で経路の仮を外す。確定した経路に記録が無ければ（以前の状態）足す。足せなくても進む。
  * 上限（LEFTOVER_SCAN_MAX_MS・全体の期限）までに探し終えなければ確かめられないとして false（仮のまま。次のイベントがやり直す）。
+ * 仮の経路を消す・記録を書く・仮を外すのどれの前にも、設定・本人・所属が開始時のままか、上限に達していないかを確かめ直す（探索は同期で、
+ * 最後のファイルの後や一覧が空のときは探索の側では見ないため。再レビュー R2）。変わっていれば経路もそのままで false。
  * 壊れたセッションは起点が分からないので、仮のときは false。前半が経路に書けなかった・後の発言が割り込んだときは経路に触れない。
  */
 function settleOrigin(
   ctx: HandleContext, m: Marked, r: ReturnType<typeof readSession>, route: ReturnType<typeof readRoute> | null, agent: string, op: string, stage: LockStage,
 ): boolean {
   const mine = m.utterance !== null && route?.kind === "ok" && route.value.utterance === m.utterance ? route.value : null;
+  const until = Math.min(ctx.lock.now() + LEFTOVER_SCAN_MAX_MS, ctx.deadline);
+  const inTime = (): boolean => ctx.lock.now() < until;
+  const unchanged = (): boolean => stillValid(ctx) && inTime();
   const mismatch = (): false => {
+    if (mine?.provisional && !unchanged()) return false;
     note(ctx, op, stage, "ORIGIN_MISMATCH");
     if (mine?.provisional) tryWrite(() => removeRoute(ctx.paths, ctx.routeIndex));
     return false;
@@ -400,12 +406,9 @@ function settleOrigin(
     return true;
   }
   if (rec.kind === "unusable") return false;
-  const until = Math.min(ctx.lock.now() + LEFTOVER_SCAN_MAX_MS, ctx.deadline);
-  const left = findOtherOriginSession(
-    ctx.paths, { httpSessionId: ctx.session.httpSessionId, agent, originHash: ctx.originHash }, () => ctx.lock.now() < until,
-  );
+  const left = findOtherOriginSession(ctx.paths, { httpSessionId: ctx.session.httpSessionId, agent, originHash: ctx.originHash }, inTime);
   if (left === "found") return mismatch();
-  if (left === "stopped") return false;
+  if (left === "stopped" || !unchanged()) return false;
   // 記録が先。後の経路の書き込みに失敗しても仮のままで、次のイベントが続きをする
   if (!record()) return false;
   if (!mine) return true;

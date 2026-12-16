@@ -7,16 +7,17 @@ const { DatabaseSync } = await import("node:sqlite");
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
+import fs, {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { nodeOriginFs } from "../adapters/claude/src/config";
 import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook";
 import { handleDetailed } from "../runtime/src/turn/handle";
-import { identityStore, resolveIdentity, type IdentityStore } from "../adapters/claude/src/identity";
+import { cacheFiles, identityStore, resolveIdentity, type IdentityStore } from "../adapters/claude/src/identity";
 import type { ClaudeHookName } from "../adapters/claude/src/input";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import type { StatusResult } from "../adapters/claude/src/status";
@@ -1700,3 +1701,129 @@ for (const record of ["o1", "none"] as const) {
     assert.equal(rawSession(w), session);
   });
 }
+
+// ---- PR #210 再レビュー R2: 探し終えた後、何かを変える前に、設定・本人と期限を確かめ直す ----
+
+/**
+ * 残ったセッションの探索の途中で act を 1 回流す。"list" は一覧を読んだ直後、数はその番号（0 から）のファイルの先頭を読んだ直後。
+ * 探索は fs を同期で読むので、一覧と先頭の読み取りだけに処理を挟む（終わったら戻す）。戻り値の acted は act を流したか。
+ */
+async function duringScan<T>(w: World, at: "list" | number, act: () => void, fn: () => Promise<T>): Promise<{ value: T; acted: boolean }> {
+  const { readdirSync: list, readSync: read } = fs;
+  let scanning = false;
+  let n = 0;
+  let acted = false;
+  const hit = () => { if (!acted) { acted = true; act(); } };
+  (fs as { readdirSync: unknown }).readdirSync = (path: string, ...rest: unknown[]) => {
+    if (path !== w.paths.sessions) return (list as (...a: unknown[]) => unknown)(path, ...rest);
+    try { return (list as (...a: unknown[]) => unknown)(path, ...rest); } finally { scanning = true; if (at === "list") hit(); }
+  };
+  (fs as { readSync: unknown }).readSync = (fd: number, buf: Buffer, off: number, len: number, pos: number) => {
+    const r = read(fd, buf, off, len, pos);
+    if (scanning && len === 4096 && pos === 0 && n++ === at) hit();
+    return r;
+  };
+  syncBuiltinESMExports();
+  try {
+    return { value: await fn(), acted };
+  } finally {
+    Object.assign(fs, { readdirSync: list, readSync: read });
+    syncBuiltinESMExports();
+  }
+}
+type Shift = { ms: number };
+/** 探索の途中で変わるもの。期限は、上限か全体の期限のちょうどの時刻まで進める。 */
+const SCAN_CHANGES: Record<string, (w: World, env: NodeJS.ProcessEnv, shift: Shift, projectId: string) => void> = {
+  settings: (_w, env) => writeFileSync(join(env.CLAUDE_PROJECT_DIR!, ".isac.yaml"), "project_id: third\n"),
+  revoked: (w, _e, _s, projectId) => unlinkSync(cacheFiles(w.paths, { baseUrl: URL_, keyFingerprint: fp(w, KEY_A), projectId }).gen),
+  team: (w, _e, _s, projectId) => {
+    const f = cacheFiles(w.paths, { baseUrl: URL_, keyFingerprint: fp(w, KEY_A), projectId }).body;
+    const text = readFileSync(f, "utf8");
+    assert.ok(text.includes('"t1"'), "試験の前提");
+    writeFileSync(f, text.replaceAll('"t1"', '"t2"'));
+  },
+  limit: (_w, _e, shift) => { shift.ms += 500; },
+  deadline: (_w, _e, shift) => { shift.ms += 100; },
+};
+/** 偽の時計（探索の間だけ進む）。deadline では全体の期限を 100 ms 後にする（探索の上限の 500 ms より先に来る）。 */
+function scanClock(change: string): { shift: Shift; over: Partial<HookIo> } {
+  const shift: Shift = { ms: 0 };
+  const now = () => 1_000_000 + shift.ms;
+  return {
+    shift, over: {
+      clock: now,
+      handle: (ctx, ...rest) => handleDetailed({ ...ctx, ...(change === "deadline" ? { deadline: now() + 100 } : {}) }, ...rest),
+    },
+  };
+}
+type Scene = { sessions: "lost" | "fresh" | "no-dir"; extra: number; at: "list" | number; unwritable?: true; by?: "O2" };
+const SCENES: Record<string, Scene> = {
+  only: { sessions: "lost", extra: 0, at: 0 },
+  first: { sessions: "lost", extra: 2, at: 0 },
+  last: { sessions: "lost", extra: 2, at: 2 },
+  "empty-list": { sessions: "fresh", extra: 0, at: "list" },
+  "no-directory": { sessions: "no-dir", extra: 0, at: "list" },
+  "unwritable-last": { sessions: "lost", extra: 2, at: 2, unwritable: true },
+  "unwritable-empty": { sessions: "fresh", extra: 0, at: "list", unwritable: true },
+  // 探索が別の起点（参照も違う O2）のセッションを見つけた場合: 自分の仮の経路を消すのも、確かめ直した後だけ
+  found: { sessions: "lost", extra: 0, at: 0, by: "O2" },
+};
+for (const [scene, c] of Object.entries(SCENES)) {
+  for (const [change, act] of Object.entries(SCAN_CHANGES)) {
+    for (const event of ["summary", "index", "clear", "startup"]) {
+      test(`after-scan-${scene}-${change}-${event}: 探索の間に変わった・期限に達したら、経路もセッションも記録もそのままで、何も送らない・出さない`, async () => {
+        const e = O2_EVENTS[event];
+        let w: World;
+        let env: NodeJS.ProcessEnv;
+        if (c.sessions === "lost") {
+          const lost = await lostRoute("missing");
+          w = lost.w;
+          env = c.by === "O2" ? lost.env2 : { ...w.env };
+          if (c.by === "O2") {
+            applyO2(env, OTHER_O2.project, e.mode);
+            await cacheO2(w, OTHER_O2.project);
+          }
+        } else {
+          w = world();
+          env = { ...w.env };
+          await cacheO2(w, {});
+          if (c.sessions === "fresh") mkdirSync(w.paths.sessions, { recursive: true });
+        }
+        env.ISAC_CONTEXT_MODE = e.mode;
+        for (let i = 0; i < c.extra; i++) {
+          const s = JSON.parse(rawSession(w)) as SessionState;
+          writeFileSync(join(w.paths.sessions, `${String(i).repeat(64)}.json`), JSON.stringify({ ...s, httpSessionId: `unrelated-${i}` }));
+        }
+        const before = c.sessions === "lost" ? rawSession(w) : null;
+        const { shift, over } = scanClock(change);
+        const run = () => observed(w, e.name, e.input, { env, ...over });
+        const { value: r, acted } = await duringScan(w, c.at, () => act(w, env, shift, c.by === "O2" ? "other" : "demo"),
+          async () => (c.unwritable ? (await withWriteFaults(["efbig"], run)).value! : run()));
+        assert.equal(acted, true, "試験の前提（探索の間に変えた）");
+        assert.deepEqual([quiet(r), r.mismatch], [NOTHING, 0]);
+        assert.equal(sessionOf(w) === null ? null : rawSession(w), before, "セッション");
+        assert.equal(routeOf(w)?.provisional, c.unwritable ? undefined : true, "経路は前半のまま");
+        assert.equal(existsSync(routeFile(w)), c.unwritable !== true);
+        assert.equal(rawRecord(w), null, "記録");
+      });
+    }
+  }
+}
+
+test("after-scan-just-in-time（対照）: 上限・全体の期限の 1 ms 前なら、探索の後も今までどおり確定する", async () => {
+  for (const [change, ms] of [["limit", 499], ["deadline", 99]] as const) {
+    const { w } = await lostRoute("missing");
+    const { shift, over } = scanClock(change);
+    const { value: r, acted } = await duringScan(w, 0, () => { shift.ms += ms; }, () => observed(w, "SessionStart", ssIn("clear"), over));
+    assert.deepEqual([acted, r.spawned, routeOf(w)!.provisional, sessionOf(w)!.displayGen], [true, ["usage"], undefined, 1], change);
+  }
+});
+
+test("after-scan-own-mismatch: 自分のセッションが別の起点だと分かったときも、その間に設定が変わっていれば仮の経路を消さない", async () => {
+  const { w, env2, session } = await lostRoute("missing");
+  // 記録を読んだ後（＝照合の途中）に変わったことを、stillValid の 2 回目から false にして模す
+  let n = 0;
+  const handle: HandleOver = (ctx, ...rest) => handleDetailed({ ...ctx, stillValid: () => ++n === 1 }, ...rest);
+  const r = await observed(w, "UserPromptSubmit", ups("O2"), { env: env2, handle });
+  assert.deepEqual([quiet(r), r.mismatch, routeOf(w)?.provisional, rawSession(w)], [NOTHING, 0, true, session]);
+});
