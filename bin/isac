@@ -1,5 +1,6 @@
 #!/bin/bash
 # isac-session-forward: 1
+# isac-status-intake: 1
 # ISAC CLI - Intelligent System with Augmented Context
 # メインエントリーポイント
 
@@ -2045,8 +2046,125 @@ setup_claude_directory() {
 }
 
 # 状態表示
+# 受け口だけは呼び出し元と同じ Node を使い、Git と HTTP に共通の残り時間を適用する。
+# fd 3 は要求専用。標準出力には表示に必要な値だけを 1 行ずつ返す。
+status_intake() {
+    node - "$ISAC_SOURCE_DIR" 3<&0 <<'JS'
+const { readFileSync, closeSync, existsSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const fail = () => process.exit(1);
+try {
+    const raw = readFileSync(3, "utf8");
+    closeSync(3);
+    const req = JSON.parse(raw);
+    const { url, project_id: id, auth, api_key: key, remaining_ms: ms } = req;
+    if (req.v !== 1 || !Number.isSafeInteger(ms) || ms <= 0 ||
+        typeof id !== "string" || !id || [...id].length > 64 || /[\s/\\\x00-\x1f\x7f]|^[.-]|[.-]$/.test(id) ||
+        typeof url !== "string" || !/^https?:\/\//i.test(url) || /[?#\\\s\x00-\x1f\x7f]/.test(url)) fail();
+    const base = new URL(url);
+    if (base.username || base.password) fail();
+    if (auth === "key") {
+        if (typeof key !== "string" || !key.trim() || /[\x00-\x1f\x7f]/.test(key)) fail();
+    } else if (auth !== "anonymous" || key !== null) fail();
+
+    const env = { PATH: process.env.PATH, HOME: process.env.HOME, GIT_TERMINAL_PROMPT: "0",
+        GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
+    const left = () => {
+        const timeout = Math.floor(ms - process.uptime() * 1000 - 100);
+        if (timeout <= 0) fail();
+        return timeout;
+    };
+    const run = (cmd, args, input = "") => {
+        const r = spawnSync(cmd, args, { env, input, encoding: "utf8", timeout: left(), killSignal: "SIGKILL" });
+        if (r.status !== 0) fail();
+        return r.stdout;
+    };
+    const src = process.argv[2];
+    const git = (...args) => run("git", ["-C", src, ...args]).trimEnd();
+    let version = "";
+    if (existsSync(src + "/.git")) {
+        const head = git("rev-parse", "--short", "HEAD");
+        const date = git("log", "-1", "--format=%cd", "--date=short");
+        const changes = git("log", "--oneline", "-3").split("\n").map(line => "  " + line).join("\n");
+        version = "Version:\n  Local: " + head + " (" + date + ")\n  Status: ? Could not check remote\n\nRecent Changes:\n" + changes;
+    }
+    const config = key === null ? "" : "header = " + JSON.stringify("X-API-Key: " + key) + "\n";
+    const get = path => {
+        const raw = run("curl", ["-q", "--silent", "--globoff", "--config", "-", "--max-time",
+            String(left() / 1000), "--write-out", "\n%{http_code}", base.href.replace(/\/+$/, "") + path], config);
+        const split = raw.lastIndexOf("\n"), code = raw.slice(split + 1);
+        if (code === "401" || code === "403") process.exit(3);
+        if (split < 0 || !/^2\d\d$/.test(code)) fail();
+        const data = JSON.parse(raw.slice(0, split));
+        if (!data || typeof data !== "object" || Array.isArray(data)) fail();
+        return JSON.stringify(data);
+    };
+    const project = encodeURIComponent(id);
+    const rows = [id, auth, get("/health"), get("/stats/" + project),
+        get("/search?scope=project&scope_id=" + project + "&type=decision&limit=3&query=decision"), version];
+    left();
+    console.log(rows.join("\n"));
+} catch { fail(); }
+JS
+}
+
+status_runtime() {
+    local root="$ISAC_GLOBAL_DIR/state/runtime" runtime="$ISAC_GLOBAL_DIR/runtime"
+    local version= control= stopped=有効 common=欠落 lost=0 log="$ISAC_GLOBAL_DIR/logs/runtime-usage.log"
+    local f line unsent=0 open=0
+    [ -d "$runtime" ] || [ -d "$root/pending" ] || return 0
+    local current="$runtime/current" route="$ISAC_GLOBAL_DIR/hooks/_runtime_route.sh"
+    if [ ! -L "$runtime" ] && [ -f "$current" ] && [ ! -L "$current" ] &&
+        IFS= read -r version 2>/dev/null < "$current" && [[ "$version" =~ ^[0-9a-f]{64}$ ]] &&
+        printf '%s\n' "$version" | cmp -s - "$current"; then
+        version=${version:0:12}
+    else
+        version=不明
+    fi
+    if [ -f "$root/v1-control" ] && [ ! -L "$root/v1-control" ]; then
+        control=$(cat "$root/v1-control" 2>/dev/null || true)
+        if [[ "$control" =~ ^on\ (initial|[0-9a-f]{32})$ ]] &&
+            printf '%s\n' "$control" | cmp -s - "$root/v1-control"; then stopped=無効; fi
+    fi
+    if [ ! -L "$ISAC_GLOBAL_DIR/hooks" ] && [ -f "$route" ] && [ ! -L "$route" ] && [ -r "$route" ]; then common=あり; fi
+    for f in "$root/pending/v1/"*; do
+        [ -f "$f" ] && [ ! -L "$f" ] && [[ "${f##*/}" =~ ^[0-9a-f]{64}$ ]] || continue
+        while IFS= read -r line; do
+            if [[ "$line" =~ ^unsent=([0-9]{1,12})$ ]]; then unsent=$((unsent + 10#${BASH_REMATCH[1]})); fi
+            if [[ "$line" =~ ^open=([0-9]{1,12})$ ]]; then open=$((open + 10#${BASH_REMATCH[1]})); fi
+        done 2>/dev/null < "$f" || true
+    done
+    if [ -f "$log" ] && [ ! -L "$log" ]; then
+        lost=$(jq -Rn '
+            reduce (inputs | fromjson? | objects) as $row (0;
+                if $row.reason == "expired" and
+                    ($row.count | type == "number" and isfinite and . >= 0 and . == floor)
+                then $row.count else . end)
+        ' "$log" 2>/dev/null || echo 0)
+    fi
+    printf '\nRuntime v1:\n  版: %s\n  非常停止: %s\n  共通スクリプト: %s\n  未送信: %s\n  保留: %s\n  直近の破棄: %s\n' "$version" "$stopped" "$common" "$unsent" "$open" "$lost"
+}
+
 cmd_status() {
     local use_cache="true"
+
+    local line= intake= data= version= project_id="(not set)" project_source=none health stats decisions memory_url
+    if [ ! -t 0 ]; then
+        IFS= read -r line || true
+        if [[ "$line" = '{'* ]]; then
+            command -v node >/dev/null || return 1
+            data=$(printf '%s' "$line" | status_intake) || return $?
+            unset line
+            {
+                IFS= read -r project_id
+                IFS= read -r intake
+                IFS= read -r health
+                IFS= read -r stats
+                IFS= read -r decisions
+                version=$(cat)
+            } <<< "$data"
+        fi
+    fi
 
     # 引数処理
     while [ $# -gt 0 ]; do
@@ -2063,7 +2181,9 @@ cmd_status() {
 
     # バージョン情報（Git管理下の場合のみ）
     # -e: ファイルでもディレクトリでも存在すれば真（git worktree では .git はファイル）
-    if [ -e "${ISAC_SOURCE_DIR}/.git" ]; then
+    if [ -n "$intake" ]; then
+        if [ -n "$version" ]; then printf '%s\n\n' "$version"; fi
+    elif [ -e "${ISAC_SOURCE_DIR}/.git" ]; then
         local local_head local_date remote_head commits_behind
         local_head=$(git -C "${ISAC_SOURCE_DIR}" rev-parse --short HEAD 2>/dev/null || echo "unknown")
         local_date=$(git -C "${ISAC_SOURCE_DIR}" log -1 --format=%cd --date=short 2>/dev/null || echo "unknown")
@@ -2118,10 +2238,9 @@ cmd_status() {
     fi
 
     # 現在のプロジェクト
-    local project_id="(not set)"
-    local project_source="none"
-
-    if [ -f ".isac.yaml" ]; then
+    if [ -n "$intake" ]; then
+        if [ -f ".isac.yaml" ]; then project_source=".isac.yaml"; fi
+    elif [ -f ".isac.yaml" ]; then
         project_id=$(grep -E "^project_id:" .isac.yaml | sed 's/project_id: *//' | tr -d '"' || echo "(not set)")
         project_source=".isac.yaml"
     elif [ -n "${CLAUDE_PROJECT:-}" ]; then
@@ -2132,18 +2251,16 @@ cmd_status() {
     echo -e "Project: ${CYAN}${project_id}${NC} (${project_source})"
 
     # Memory Service 接続
-    local memory_url
-    memory_url=$(get_memory_url)
-
-    local health
-    if health=$(isac_curl -s --connect-timeout 2 "${memory_url}/health" 2>/dev/null) && [ -n "${health}" ]; then
+    if [ -z "$intake" ]; then memory_url=$(get_memory_url); fi
+    if [ -n "$intake" ] || health=$(isac_curl -s --connect-timeout 2 "${memory_url}/health" 2>/dev/null) && [ -n "${health}" ]; then
         echo -e "Memory Service: ${GREEN}Connected${NC}"
-        show_auth_status "${health}"
+        show_auth_status "${health}" "$intake"
 
         # プロジェクト統計
         if [ "${project_id}" != "(not set)" ]; then
-            local stats
-            stats=$(isac_curl -s "${memory_url}/stats/${project_id}" 2>/dev/null || echo "{}")
+            if [ -z "$intake" ]; then
+                stats=$(isac_curl -s "${memory_url}/stats/${project_id}" 2>/dev/null || echo "{}")
+            fi
 
             local memory_count decision_count
             # 合計は total_memories（プロジェクトの記憶 + 全体共有の記憶）。以前は最初の "count"（＝1 つの区分の件数）を表示していた
@@ -2160,10 +2277,11 @@ cmd_status() {
             echo "  Decisions: ${decision_count:-0}"
 
             # 直近の決定事項を表示
-            local encoded_project_id
-            encoded_project_id=$(printf '%s' "${project_id}" | jq -sRr @uri 2>/dev/null || printf '%s' "${project_id}" | sed 's/ /%20/g; s/&/%26/g; s/?/%3F/g; s/#/%23/g')
-            local decisions
-            decisions=$(isac_curl -s "${memory_url}/search?scope=project&scope_id=${encoded_project_id}&type=decision&limit=3&query=decision" 2>/dev/null)
+            if [ -z "$intake" ]; then
+                local encoded_project_id
+                encoded_project_id=$(printf '%s' "${project_id}" | jq -sRr @uri 2>/dev/null || printf '%s' "${project_id}" | sed 's/ /%20/g; s/&/%26/g; s/?/%3F/g; s/#/%23/g')
+                decisions=$(isac_curl -s "${memory_url}/search?scope=project&scope_id=${encoded_project_id}&type=decision&limit=3&query=decision" 2>/dev/null)
+            fi
 
             echo ""
             echo -e "${YELLOW}Recent Decisions:${NC}"
@@ -2201,6 +2319,7 @@ except:
     else
         echo -e "  ~/.isac/: ${YELLOW}Not installed${NC} (run 'isac install')"
     fi
+    if [ -z "$intake" ]; then status_runtime; fi
 }
 
 # プロジェクト一覧
@@ -2278,7 +2397,9 @@ isac_curl() {
 show_auth_status() {
     local health="$1" auth_required key_source="" mode=""
     auth_required=$(printf '%s\n' "${health}" | jq -r '.auth_required // false' 2>/dev/null || echo "false")
-    if [ -n "${ISAC_MEMORY_API_KEY:-}" ]; then
+    if [ -n "${2:-}" ]; then
+        if [ "$2" = key ]; then key_source="Hook"; fi
+    elif [ -n "${ISAC_MEMORY_API_KEY:-}" ]; then
         key_source="env:ISAC_MEMORY_API_KEY"
     elif grep -qE '^memory_api_key:[[:space:]]*[^[:space:]]' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null; then
         key_source="config.yaml"

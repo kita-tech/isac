@@ -125,3 +125,12 @@ export function renderStart(project: string | null, update: boolean): string {
   return (project ? "ISAC: Memory connected | project: " + project + "\n" : "")
     + (update ? "ISAC: Update available (run 'isac status' for details)\n" : "");
 }
+
+/** legacy の on-prompt.sh と同じ説明と囲みで、CLI の色指定を外して表示する。 */
+export function renderStatus(output: string): string {
+  return [
+    "## ISAC Status (CLI出力)",
+    "以下は `isac status` コマンドの実際の出力です。この内容をそのまま表示してください。",
+    "```", output.replace(/\x1b\[[0-9;]*m/g, "").replace(/\n$/, ""), "```",
+  ].join("\n");
+}

@@ -675,7 +675,7 @@ test("index-review-unknown: 接続した後に /context だけが時間切れ �
 test("b9-status-index: 入口ありの index は状態表示だけ（/context 0 回・印なし）。一致しない発言は起動 0 回", async () => {
   const w = world();
   const out = await w.run("UserPromptSubmit", ups("  ISAC\tSTATUS "), { statusFile: join(STATUS, "ok.sh") });
-  assert.equal(out.trim(), "ISAC status (synthetic)");
+  assert.match(out.trim(), /^## ISAC Status .*\n.*\n```\nISAC status \(synthetic\)\n```$/);
   assert.equal(posts(w).length, 0);
   assert.equal(routeOf(w)!.stopTurn, null);
   assert.equal(statusSpawns(w), 1);
@@ -753,7 +753,7 @@ test("b9-status-config-rewrite: 本人の取得の後、起動の直前に confi
     const got = res as StatusResult | null;
     assert.equal(got?.outcome, "ok");
     assert.ok(got!.output.includes("CONTRACT-OK"), "受け口が受けたのは照合済みの値");
-    assert.equal(out.trim(), changed ? "" : "CONTRACT-OK");
+    if (changed) assert.equal(out, ""); else assert.match(out, /```\nCONTRACT-OK\n```/);
     statusSpawns(w);
   }
 });

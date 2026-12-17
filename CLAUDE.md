@@ -209,6 +209,8 @@ Recent Changes:
   0d4c93d Add beginner-friendly...
 ```
 
+配布先に `runtime/` または `state/runtime/pending/` があれば、通常の `isac status` は Node なしで v1 の版・非常停止・経路スクリプトの有無・未送信・保留・直近の破棄件数も表示する。配布の入口は配置場所から `ISAC_GLOBAL_DIR` を決める。v1 の Hook は照合済みの接続情報を標準入力の 1 行の JSON で渡す。この場合は Node を使い、Git は手元の履歴だけを読み、v1 の節は表示しない。受け口のない古いソースでは、配布の入口は端末以外からの `status` を終了 2 で断る。
+
 **キャッシュ**: リモートチェックは24時間キャッシュされる。開発中は以下で無効化：
 
 ```bash

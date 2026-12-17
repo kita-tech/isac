@@ -63,6 +63,121 @@ mkdir "$work/tools" "$work/no-node"
 for tool in bash sleep cmp dirname readlink mkdir rmdir cp rm chmod ls ln mv sed grep cat jq basename mktemp uname tr head cut awk date sort find; do
     ln -s "$(command -v "$tool")" "$work/no-node/$tool"
 done
+# 状態表示は配布先の配置で決める。古いソースには入力を一切渡さない。
+(
+    dir="$work/status"
+    mkdir -p "$dir/bin" "$dir/source/bin" "$dir/tools" "$dir/source/.git"
+    cd "$dir"
+    cp "$ROOT/bin/isac-dispatch" bin/isac
+    printf '%s\n' "$dir/source" > .source_dir
+    printf '#!/bin/bash\ntouch called\n' > source/bin/isac
+    chmod +x source/bin/isac
+    code=0
+    ISAC_GLOBAL_DIR="$dir" bin/isac status <<< '{}' || code=$?
+    [ "$code" = 2 ] && [ ! -e called ] || exit 1
+    printf '#!/bin/bash\necho private-path >&2\nexit 2\n' > tools/grep
+    chmod +x tools/grep
+    code=0
+    PATH="$dir/tools:$PATH" bin/isac status <<< '{}' 2>err || code=$?
+    [ "$code" = 2 ] && [ ! -s err ] && [ ! -e called ] || exit 1
+    rm tools/grep
+    cp "$ROOT/bin/isac" source/bin/isac
+    export PATH="$dir/tools:$PATH"
+    cat > tools/git <<'SH'
+#!/bin/bash
+if env | grep -q synthetic-F9 || [[ "$*" = *synthetic-F9* ]]; then touch leaked; fi
+echo test
+SH
+    cat > tools/curl <<'SH'
+#!/bin/bash
+if env | grep -q synthetic-F9 || [[ "$*" = *synthetic-F9* ]]; then touch leaked; fi
+if [ -r /proc/$$/cmdline ] && grep -aq synthetic-F9 /proc/{$$,$PPID}/{cmdline,environ}; then touch leaked; fi
+echo "${!#}" >> calls
+[[ "$*" = *"--config -"* ]] && grep -q "X-API-Key: synthetic-F9" || exit 9
+if [ -f failure ]; then read -r failure http < failure; fi
+if [[ "${!#}" = *"$failure" ]] && [ -n "$failure" ]; then
+    printf '{}\n%s' "$http"
+else
+    printf '{"memories":[]}\n200'
+fi
+SH
+    chmod +x tools/*
+    printf 'project_id: wrong\n' > .isac.yaml
+    printf 'memory_api_key: wrong\nmemory_service_url: http://127.0.0.1:2\n' > config.yaml
+    request='{"v":1,"url":"http://127.0.0.1:3","project_id":"right","auth":"key","api_key":"synthetic-F9","remaining_ms":3500}'
+    for bad in '{' "${request/1,/2,}" "${request/\"synthetic-F9\"/null}" "${request/3500/0}" "${request/3500/0.5}" "${request/key\"/anonymous\"}" "${request/http:/file:}" "${request/right/..}"; do
+        code=0
+        bin/isac status <<< "$bad" >out 2>err || code=$?
+        [ "$code" = 1 ] && [ ! -e calls ] && [ ! -s out ] || exit 1
+    done
+    bin/isac status <<< "$request" >out 2>err
+    grep -q right out
+    grep -Fxq 'http://127.0.0.1:3/stats/right' calls
+    [ "$(wc -l < calls)" -eq 3 ]
+    [ ! -e leaked ]
+    if grep -q 'synthetic-F9' out err; then exit 1; fi
+    for spec in 'health 401 1 3' 'stats/right 403 2 3' 'decision 500 3 1'; do
+        read -r failure http n expected <<< "$spec"
+        : > calls
+        code=0
+        echo "$failure $http" > failure
+        bin/isac status <<< "$request" >out || code=$?
+        [ "$code" = "$expected" ] && [ "$(wc -l < calls)" -eq "$n" ] || exit 1
+    done
+    rmdir source/.git
+    # 時間切れの子を残さず、次の要求へ進まない。
+    printf '#!/bin/bash\necho start >> slow\nexec sleep 10\n' > tools/curl
+    python3 - <<'PY'
+import json, subprocess
+req = dict(v=1, url="http://127.0.0.1:3", project_id="right", auth="anonymous", api_key=None, remaining_ms=800)
+p = subprocess.run(["bin/isac", "status"], input=json.dumps(req), text=True, capture_output=True, timeout=2)
+assert p.returncode == 1 and not p.stdout and open("slow").read() == "start\n"
+PY
+    python=$(command -v python3)
+    ln -s "$(command -v wc)" "$work/no-node/wc"
+    export PATH="$work/no-node"
+    bin/isac status </dev/null >plain
+    echo '' | bin/isac status >empty
+    cmp plain empty
+    grep -q 'ISAC Status' plain
+    if grep -q 'Runtime v1' plain; then exit 1; fi
+    "$python" - <<'PY'
+import pty, subprocess
+master, slave = pty.openpty()
+assert subprocess.check_output(["bin/isac", "status"], stdin=slave, timeout=5) == open("plain","rb").read()
+PY
+    mkdir -p state/runtime/pending/v1 logs runtime
+    printf '%064d\n' 1 > runtime/current
+    for i in 1 2; do
+        printf 'version=%064d\nupdated=1\nunsent=1\nopen=2\n' 1 > "state/runtime/pending/v1/$(printf '%064d' "$i")"
+    done
+    printf '{"reason":"expired","count":9}\n{"reason":"expired","count":3}\n' > logs/runtime-usage.log
+    bin/isac status </dev/null >out
+    for expected in 'Runtime v1' '000000000000' '非常停止: 有効' '共通スクリプト: 欠落' '未送信: 2' '保留: 4' '直近の破棄: 3'; do
+        grep -Fq "$expected" out
+    done
+    printf '%s\n' '{' '[]' '"text"' '{"reason":"expired","count":-1}' '{"reason":"expired","count":1.5}' >> logs/runtime-usage.log
+    mkdir hooks
+    route_script=hooks/_runtime_route.sh
+    : > "$route_script"
+    bin/isac status </dev/null >out
+    grep -Fxq '  共通スクリプト: あり' out
+    grep -Fxq '  直近の破棄: 3' out
+    mv runtime/current runtime/version
+    ln -s version runtime/current
+    mv "$route_script" hooks/common
+    ln -s common "$route_script"
+    bin/isac status </dev/null >out
+    grep -Fxq '  版: 不明' out
+    grep -Fxq '  共通スクリプト: 欠落' out
+    rm runtime/current
+    printf '%064d\n\n' 1 > runtime/current
+    bin/isac status </dev/null | grep -Fx '  版: 不明' >/dev/null
+    echo 'on initial' > state/runtime/v1-control
+    bin/isac status </dev/null | grep '非常停止: 無効' >/dev/null
+    echo >> state/runtime/v1-control
+    bin/isac status </dev/null | grep '非常停止: 有効' >/dev/null
+)
 for tool in curl claude git npm; do
     printf '#!/bin/bash\nexit 1\n' > "$work/tools/$tool"
 done
@@ -596,7 +711,28 @@ jq -e '.v == 1 and .reserved == {}' "$v1/principals/$ref.json" >/dev/null
 echo 'on initial' > "$c"
 rm -rf "$v1"
 ln -s "$HOME" "$work/parent"
-ISAC_GLOBAL_DIR="$work/parent/isac-global///" r="$work/parent/isac-global/runtime" pinned_a "$link" memory --json --session "$ref"
+parent_global="$work/parent/isac-global"
+r="$parent_global/runtime" pinned_a "$parent_global/bin/isac" memory --json --session "$ref"
+ISAC_GLOBAL_DIR="$parent_global///" r="$parent_global/runtime" pinned_a "$cli" memory --json --session "$ref"
+# 正常な配布先をリンク先にする。別の配布入口で選んだ版を起動してはならない。
+(
+    mkdir -p "$work/other/bin" "$work/path"
+    cd "$work/other"
+    ln -s "$entry" bin/isac
+    ln -s ../other/bin/./isac "$work/path/isac"
+    for marker in .source_dir runtime state/runtime; do
+        if [ "$marker" = .source_dir ]; then echo "$src" > "$marker"; else mkdir -p "$marker"; fi
+        for via in bin/isac "$PWD/bin/isac" "$work/path/isac"; do
+            memory_error CONFIG "$via" memory --json --session "$ref"
+            [ ! -s "$work/node.log" ]
+            status=0
+            "$via" runtime status > "$work/out" 2> "$work/err" || status=$?
+            [ "$status" = 2 ] && [ ! -s "$work/node.log" ] && [ ! -s "$work/out" ] || exit 1
+            grep -Fxq '配布版を確認できません' "$work/err"
+        done
+        if [ "$marker" = .source_dir ]; then rm "$marker"; else rmdir "$marker"; fi
+    done
+)
 mv "$r/$a" "$work/away"
 blocked CONFIG --session "$ref"
 mv "$work/away" "$r/$a"

@@ -44,7 +44,7 @@ import { recordEdit } from "./edit";
 import { cacheStillValid, identityStore, toBinding, type IdentityStore } from "./identity";
 import { CLAUDE_AGENT, exceedsInputLimit, parseHookInput, type ClaudeHookName } from "./input";
 import { lockSupportFor } from "./probe";
-import { composeOutput, renderBlock, renderIndex, renderSummary, renderTodos, type EntryText } from "./render";
+import { composeOutput, renderStatus, renderBlock, renderIndex, renderSummary, renderTodos, type EntryText } from "./render";
 import type { BackgroundKind } from "./spawn";
 import { runStatusChild } from "./status";
 import { capabilitiesFor, optInFromEnv, type CommandStyles, type TrialSelection } from "./trial";
@@ -410,7 +410,7 @@ async function userMessage(
           diag({ op: "status", reason: "REVOKE_FAILED", count: 1 });
         }
       }
-      if (res.outcome === "ok") statusOutput = res.output;
+      if (res.outcome === "ok") statusOutput = renderStatus(res.output);
       return { ok: res.outcome === "ok", authFailed: res.outcome === "auth", outcome: res.outcome };
     };
   }

@@ -1,12 +1,26 @@
 #!/bin/bash
 set -e
-global="${ISAC_GLOBAL_DIR:-${HOME:+$HOME/.isac}}"
-while [[ "$global" = */ || "$global" = */. ]]; do
-    [ "$global" != / ] || break
-    global=${global%.}
-    global=${global%/}
-    global=${global:-/}
+# PATH のリンクは各段で論理絶対パスに直す。配布先自身のリンクは
+# その場所に留め、resolve_turn / resolve_runtime の検査で拒否する。
+entry=${BASH_SOURCE[0]}
+hops=0
+while :; do
+    dir=$(CDPATH= cd -L -- "$(dirname "$entry")" && pwd -L) || exit 2
+    entry="$dir/${entry##*/}"
+    [ -L "$entry" ] || break
+    if [[ "$entry" = */bin/isac ]]; then
+        base=${entry%/bin/isac}
+        for marker in "$base/.source_dir" "$base/runtime" "$base/state/runtime" "$base/hooks/_runtime_route.sh"; do
+            if [ -e "$marker" ] || [ -L "$marker" ]; then break 2; fi
+        done
+    fi
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || exit 2
+    target=$(readlink "$entry") || exit 2
+    case "$target" in /*) entry=$target ;; *) entry="$dir/$target" ;; esac
 done
+global=$(CDPATH= cd -L -- "$dir/.." && pwd -L) || exit 2
+export ISAC_GLOBAL_DIR="$global"
 
 memory_error() {
     printf '{"v":1,"ok":false,"error":{"code":"%s","message":"%s","retryable":false}}\n' "$1" "$2"
@@ -112,6 +126,9 @@ fi
 if [ -n "$global" ] && [ -f "$global/.source_dir" ] && IFS= read -r source_dir 2>/dev/null < "$global/.source_dir" &&
     [[ "$source_dir" = /* ]] && [ -f "$source_dir/bin/isac" ] && [ -x "$source_dir/bin/isac" ] &&
     [ ! "$source_dir/bin/isac" -ef "$0" ]; then
+    if [ "${1:-}" = status ] && [ ! -t 0 ]; then
+        grep -Fxq '# isac-status-intake: 1' "$source_dir/bin/isac" 2>/dev/null || exit 2
+    fi
     exec "$source_dir/bin/isac" "$@"
 fi
 if [ "${1:-}" = memory ]; then
