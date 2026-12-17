@@ -22,84 +22,54 @@ else
     INPUT_TEXT=$(cat)
 fi
 
-# マスキングパターン定義
-# フォーマット: "パターン名:正規表現"
-# Note: [[:space:]] for whitespace, extended regex for grep -E
-PATTERNS=(
-    # APIキー・トークン（16文字以上）
-    "api_key:api[_-]?key[[:space:]]*[=:][[:space:]]*['\"]?[A-Za-z0-9_-]{16,}['\"]?"
-    "api_token:api[_-]?token[[:space:]]*[=:][[:space:]]*['\"]?[A-Za-z0-9_-]{16,}['\"]?"
-    "access_token:access[_-]?token[[:space:]]*[=:][[:space:]]*['\"]?[A-Za-z0-9_-]{16,}['\"]?"
-    "secret_key:secret[_-]?key[[:space:]]*[=:][[:space:]]*['\"]?[A-Za-z0-9_-]{16,}['\"]?"
-    "auth_token:auth[_-]?token[[:space:]]*[=:][[:space:]]*['\"]?[A-Za-z0-9_-]{16,}['\"]?"
-    "bearer_token:bearer[[:space:]]+[A-Za-z0-9_-]{20,}"
-
-    # パスワード（4文字以上）
-    "password:password[[:space:]]*[=:][[:space:]]*['\"]?[^[:space:]'\"]{4,}['\"]?"
-    "passwd:passwd[[:space:]]*[=:][[:space:]]*['\"]?[^[:space:]'\"]{4,}['\"]?"
-
-    # AWS
-    "aws_access_key:AKIA[0-9A-Z]{16}"
-    "aws_secret:aws[_-]?secret[_-]?access[_-]?key[[:space:]]*[=:][[:space:]]*['\"]?[A-Za-z0-9/+=]{40}['\"]?"
-
-    # Database URLs
-    "database_url:postgres(ql)?://[^[:space:]]+"
-    "database_url:mysql://[^[:space:]]+"
-    "database_url:mongodb(\\+srv)?://[^[:space:]]+"
-
-    # Private Keys
-    # 1) PEM ブロック全体（見出し〜END までを複数行でマスク。[\s\S] で改行を跨ぐ）
-    "private_key:-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\\s\\S]*?-----END (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"
-    # 2) END が欠けた截断ケースの保険（見出し行だけでもマスク）
-    "private_key:-----(BEGIN|END) (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"
-
-    # JWT
-    "jwt:eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"
-
-    # ISAC の Memory Service の API キー（generate_api_key: isac_ + token_urlsafe(32) = 43 文字）
-    "isac_api_key:isac_[A-Za-z0-9_-]{40,}"
-
-    # Anthropic / OpenAI の API キー
-    "anthropic_api_key:sk-ant-[A-Za-z0-9_-]{20,}"
-    "openai_api_key:\\bsk-(proj-)?[A-Za-z0-9_-]{20,}"
-
-    # Stripe の秘密鍵・制限付きキー（本番・テスト）
-    "stripe_key:\\b(sk|rk)_(live|test)_[A-Za-z0-9]{16,}"
-
-    # Google の API キー
-    "google_api_key:AIza[0-9A-Za-z_-]{35}"
-
-    # Slack の Incoming Webhook の URL（URL 自体が書き込みの資格情報）
-    "slack_webhook:https://hooks\\.slack\\.com/services/[A-Za-z0-9/_-]+"
-
-    # URL に埋め込まれた資格情報（scheme://user:password@host。redis / amqp / https など、DB 以外も）
-    "url_credentials:[a-z][a-z0-9+.-]*://[^/[:space:]:@]+:[^/[:space:]@]+@"
-
-    # Context7 API Key
-    "context7_api_key:ctx7sk-[0-9a-f-]{36}"
-
-    # GitHub Token
-    "github_token:ghp_[A-Za-z0-9]{36}"
-    "github_token:gho_[A-Za-z0-9]{36}"
-    "github_token:ghu_[A-Za-z0-9]{36}"
-    "github_token:ghs_[A-Za-z0-9]{36}"
-    "github_token:ghr_[A-Za-z0-9]{36}"
-    "github_token:github_pat_[A-Za-z0-9_]{22,}"
-
-    # Slack Token
-    "slack_token:xoxb-[0-9A-Za-z-]+"
-    "slack_token:xoxp-[0-9A-Za-z-]+"
-    "slack_token:xoxa-[0-9A-Za-z-]+"
-    "slack_token:xoxr-[0-9A-Za-z-]+"
-
-    # Notion Token
-    "notion_token:ntn_[A-Za-z0-9]+"
-    "notion_token:secret_[A-Za-z0-9]+"
-
-    # Generic secrets（8文字以上）
-    "secret:secret[[:space:]]*[=:][[:space:]]*['\"]?[^[:space:]'\"]{8,}['\"]?"
-    "credential:credential[[:space:]]*[=:][[:space:]]*['\"]?[^[:space:]'\"]{8,}['\"]?"
-)
+# 検出パターンの定義（sensitive-patterns.json。TypeScript のマスク packages/runtime/src/mask.ts と同じファイルを読む）。
+# 自分のリンクを最後までたどった先のディレクトリの定義を読む（readlink -f は macOS に無いので使わない）。
+# 定義が読めない・形が不正・perl が正規表現を扱えないときは、何も出力せずに終了 3（呼び出し元は保存しない）。
+definition_error() {
+    echo "sensitive-filter: 検出の定義を使えません（$1）" >&2
+    exit 3
+}
+# パスのディレクトリ部分（外部の dirname は使わない。使う外部コマンドを増やさない）
+dir_of() {
+    case "$1" in
+        */*) local d="${1%/*}"; CDPATH= cd -P -- "${d:-/}" && pwd ;;
+        *) pwd -P ;;
+    esac
+}
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+    dir=$(dir_of "$src")
+    src=$(readlink "$src")
+    case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+DEF_FILE="$(dir_of "$src")/sensitive-patterns.json"
+[ -r "$DEF_FILE" ] || definition_error "読めません"
+# 1 項目を 3 行（名前・keep_prefix・正規表現）にする。block は「begin + [\s\S]*? + end」にする
+DEF_LINES=$(jq -r '
+    def text: type == "string" and . != "" and (test("[\n\r]") | not);
+    if type == "object" and .v == 1 and (.patterns | type) == "array" and (.patterns | length) > 0
+    then . else error("form") end
+    | .patterns[]
+    | if type == "object" and (.name | type) == "string" and (.name | test("\\A[a-z0-9_]+\\z"))
+         and ((has("keep_prefix") | not) or (.keep_prefix | type) == "boolean")
+         and (if has("regex")
+              then (has("block") | not) and (.regex | text)
+              else (.block | type) == "object" and (.block.begin | text) and (.block.end | text) and .keep_prefix != true
+              end)
+      then . else error("item") end
+    | .name,
+      (if .keep_prefix == true then "1" else "0" end),
+      (if has("regex") then .regex else .block.begin + "[\\s\\S]*?" + .block.end end)
+' "$DEF_FILE" 2>/dev/null) || definition_error "形が不正です"
+[ -n "$DEF_LINES" ] || definition_error "空です"
+NAMES=()
+KEEPS=()
+REGEXES=()
+while IFS= read -r name && IFS= read -r keep && IFS= read -r regex; do
+    NAMES+=("$name")
+    KEEPS+=("$keep")
+    REGEXES+=("$regex")
+done <<< "$DEF_LINES"
 
 # 検出結果
 DETECTED=()
@@ -114,43 +84,54 @@ MASK_ERROR="false"
 #  - grep/sed は行単位のため PEM 秘密鍵の本体（複数行 base64）をマスクできなかった。
 #    perl -0777（slurp）＋パターンの [\s\S]*? で複数行ブロックをまとめてマスクする。
 
-# 1文字でもマッチするか（perl・slurp・大小無視）。マッチ=0, 非マッチ=1 を返す。
+# 1文字でもマッチするか（perl・slurp・大小無視）。マッチ=0, 非マッチ=1 を返す。ほかの値は正規表現の誤りなど。
 detect_match() {
-    REGEX="$1" perl -0777 -ne 'exit(($_ =~ /$ENV{REGEX}/i) ? 0 : 1)'
+    REGEX="$1" perl -0777 -ne 'exit(($_ =~ /$ENV{REGEX}/i) ? 0 : 1)' 2>/dev/null
 }
-# マスク適用（perl・slurp・大小無視・全置換）。区切り衝突なし・複数行対応。
+# マスク適用（perl・slurp・大小無視・全置換）。区切り衝突なし・複数行対応。keep_prefix は捕捉 1 を残す。
 apply_mask() {
-    REGEX="$1" NAME="$2" perl -0777 -pe 's/$ENV{REGEX}/[MASKED:$ENV{NAME}]/gi'
+    REGEX="$1" NAME="$2" KEEP="$3" perl -0777 -pe 's/$ENV{REGEX}/($ENV{KEEP} eq "1" ? $1 : "") . "[MASKED:$ENV{NAME}]"/gie' 2>/dev/null
+}
+# $1 の本文に $2 の正規表現が当たるか。正規表現の誤りは「当たらない」にせず終了 3（パイプの中では exit できないので、ここで見る）
+matches() {
+    local rc=0
+    printf '%s' "$1" | detect_match "$2" || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        1) return 1 ;;
+        *) definition_error "正規表現を扱えません" ;;
+    esac
 }
 
 # 各パターンでチェック・マスキング
-for pattern_def in "${PATTERNS[@]}"; do
-    PATTERN_NAME="${pattern_def%%:*}"
-    PATTERN_REGEX="${pattern_def#*:}"
-
-    if printf '%s' "$INPUT_TEXT" | detect_match "$PATTERN_REGEX"; then
-        DETECTED+=("$PATTERN_NAME")
+i=0
+while [ "$i" -lt "${#NAMES[@]}" ]; do
+    if matches "$INPUT_TEXT" "${REGEXES[$i]}"; then
+        DETECTED+=("${NAMES[$i]}")
         IS_SENSITIVE="true"
-        FILTERED_TEXT=$(printf '%s' "$FILTERED_TEXT" | apply_mask "$PATTERN_REGEX" "$PATTERN_NAME")
+        FILTERED_TEXT=$(printf '%s' "$FILTERED_TEXT" | apply_mask "${REGEXES[$i]}" "${NAMES[$i]}" "${KEEPS[$i]}") \
+            || definition_error "置き換えに失敗しました"
     fi
+    i=$((i + 1))
 done
 
 # fail-closed 検証: 検出したパターンがマスク後もまだ残っていれば「マスク失敗」。
 # 旧実装は失敗時に原文を出していた（fail-open）。ここでは絶対に平文を出さず、
 # 残存箇所を強制的に潰し、マスク不能なら全体を安全側で伏せる。
-for pattern_def in "${PATTERNS[@]}"; do
-    PATTERN_NAME="${pattern_def%%:*}"
-    PATTERN_REGEX="${pattern_def#*:}"
-    if printf '%s' "$FILTERED_TEXT" | detect_match "$PATTERN_REGEX"; then
+i=0
+while [ "$i" -lt "${#NAMES[@]}" ]; do
+    if matches "$FILTERED_TEXT" "${REGEXES[$i]}"; then
         MASK_ERROR="true"
-        RETRY=$(printf '%s' "$FILTERED_TEXT" | apply_mask "$PATTERN_REGEX" "$PATTERN_NAME")
-        if printf '%s' "$RETRY" | detect_match "$PATTERN_REGEX"; then
+        RETRY=$(printf '%s' "$FILTERED_TEXT" | apply_mask "${REGEXES[$i]}" "${NAMES[$i]}" "${KEEPS[$i]}") \
+            || definition_error "置き換えに失敗しました"
+        if matches "$RETRY" "${REGEXES[$i]}"; then
             # それでも残る＝安全に潰せない。機密を絶対に漏らさないため全体を伏せる。
             FILTERED_TEXT="[MASKED:masking-failed]"
             break
         fi
         FILTERED_TEXT="$RETRY"
     fi
+    i=$((i + 1))
 done
 
 # JSON出力用に配列を整形（重複除去。database_url 等は複数パターンが同名のため）

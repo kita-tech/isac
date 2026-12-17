@@ -1,12 +1,14 @@
 // Hook の試験用の入口（test/fixtures/hook-test-main.ts）を本物の別プロセスで繰り返し起動して時間を測る（Phase 3C Task 13 の Step 5）。
 // npm test には入れない。使い方（packages/ から。Node 24 以上）:
-//   node test/measure-hook.mjs [回数（既定 20）]
+//   ISAC_MEASURE_MASK=test|real node test/measure-hook.mjs [回数（既定 20）] [経路の絞り込み]
+// マスクの種類は ISAC_MEASURE_MASK（既定 real）。real は .claude/hooks/sensitive-patterns.json を読む本物のマスク、
+// test は試験用（SYNTH-SECRET-[0-9a-f]{8} → [MASKED:test]）。期待値を持つ経路は、1 回でも違えば表の後に終了 1。
 // 経路ごとに 1 回の予備の後に N 回流し、起動から子の終了まで（親の時計。Hook の子＝判定の保持者・git・状態表示は Hook が
 // 終了までに回収する）の中央値・最大値、子の中の「プロセスの開始から run の入口まで」、経路別の HTTP の数、子の数、終了値を出す。
 // 初回（新しい一時の世界。本人のキャッシュなし）と継続（同じ世界の続き）を分ける。「子の数」は 1 回あたりに入口が起動した
 // 判定の保持者・git と、状態表示の受け口の先頭の数。閉じたポートへの接続（拒否）はスタブに届かないので HTTP の数に入らない。
 // 接続先はループバックのスタブ（test/fixtures/stub-server.ts）、HOME・ISAC_GLOBAL_DIR は一時ディレクトリ。
-// マスクは試験用（SYNTH-SECRET-[0-9a-f]{8} → [MASKED:test]。3E の本物のマスクではない）。実際の発言は使わない（合成の文だけ）。
+// 実際の発言は使わない（合成の文だけ）。
 import { spawn, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +19,12 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIX = join(PKG, "test", "fixtures");
 const N = Number(process.argv[2] ?? 20);
 const ONLY = process.argv[3] ?? null;
+const MASK = process.env.ISAC_MEASURE_MASK || "real";
+if (MASK !== "test" && MASK !== "real") {
+  console.error("ISAC_MEASURE_MASK は test か real");
+  process.exit(2);
+}
+const MASK_DEFINITIONS = resolve(PKG, "..", ".claude", "hooks", "sensitive-patterns.json");
 const KEY = "k-a-SYNTH";
 const TRIAL = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 
@@ -59,6 +67,7 @@ async function world({ mode = "index", lockCache = true, statusFile = null, keyl
     holder: join(FIX, "lock-holder.mjs"), statusFile, trial: TRIAL, stopRegistered: true, entryPresent: true,
     style: "heredoc", entry: { kind: "path" },
     pidFile: join(dir, "child-pids"), timesFile: join(dir, "times"), spawnedFile: null, diagFile: null,
+    maskDefinitions: MASK === "real" ? MASK_DEFINITIONS : null,
   };
   writeFileSync(join(dir, "hook-test.json"), JSON.stringify(config));
   const env = {
@@ -113,6 +122,24 @@ function runOnce(w, event, input) {
 }
 
 const ups = (sid, prompt) => ({ session_id: sid, prompt, permission_mode: "acceptEdits" });
+const edit = (sid, file_path) => ({ session_id: sid, tool_name: "Edit", tool_input: { file_path }, permission_mode: "acceptEdits" });
+
+// 3E の長い入力（合成）。20,000 文字の日本語と、900,000 バイトの 2 種類
+const LONG_JA = "これは性能の計測のための合成の日本語の文です。".repeat(1000).slice(0, 20_000);
+const fill = (unit, bytes) => unit.repeat(Math.ceil(bytes / unit.length)).slice(0, bytes);
+// どのパターンにも残りが出ない入力（a の連続・eyJ の始まり・END の無い BEGIN の行）
+const NO_RESIDUE = fill(`${"a".repeat(200)} eyJ${"a".repeat(60)}\n-----BEGIN PRIVATE KEY-----\n`, 900_000);
+// 本物のマスクでは残りの検査の予算を使い切り、送らない
+const PASSWORDS = fill("password=", 900_000);
+
+/** 長い入力などの経路。継続の世界で、通常の発言を 1 回流して本人のキャッシュを作ってから測る。 */
+const masked = (name, sid, run, expect) => ({
+  name, fresh: false, expect,
+  prepare: async (w) => { await runOnce(w, "UserPromptSubmit", ups(sid, "キャッシュを作る")); },
+  run,
+});
+const SENT = { context: 1, store: 0, guided: true };
+
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
 /**
@@ -158,6 +185,19 @@ const ROUTES = [
   },
   { name: "鍵なし（継続: git config user.email を子で読む）", fresh: false, keyless: true, run: (w) => runOnce(w, "UserPromptSubmit", ups("s-git", "作業")) },
   { name: "判定あり（初回: 判定のキャッシュなし）", fresh: true, lockCache: false, run: (w) => runOnce(w, "UserPromptSubmit", ups("s-probe", "作業")) },
+  masked("長い発言（継続: 20,000 文字の日本語）", "s-ja", (w) => runOnce(w, "UserPromptSubmit", ups("s-ja", LONG_JA)), { test: SENT, real: SENT }),
+  masked(
+    "長い入力（継続: 900,000 バイト・残りなし）", "s-big", (w) => runOnce(w, "UserPromptSubmit", ups("s-big", NO_RESIDUE)),
+    { test: SENT, real: SENT },
+  ),
+  masked(
+    "長い入力（継続: 900,000 バイトの password=）", "s-pw", (w) => runOnce(w, "UserPromptSubmit", ups("s-pw", PASSWORDS)),
+    { test: SENT, real: { context: 0, store: 0, guided: false } },
+  ),
+  masked(
+    "編集の記録（継続: PostToolUse）", "s-edit", (w) => runOnce(w, "PostToolUse", edit("s-edit", "/synthetic/proj/src/app.py")),
+    { test: { context: 0, store: 1, guided: false }, real: { context: 0, store: 1, guided: false } },
+  ),
 ];
 
 async function measure(route) {
@@ -191,19 +231,36 @@ async function measure(route) {
   const httpPer = Object.entries(http).map(([k, v]) => `${k}×${(v / results.length).toFixed(2).replace(/\.00$/, "")}`).join(", ") || "0";
   const kids = [...new Set(results.map((r) => r.kids))].join("/");
   const codes = [...new Set(results.map((r) => r.code))].join("/");
-  const guided = results.filter((r) => /この発言の印: [0-9a-f]{8}|## 関連する記憶|ISAC status/.test(r.out)).length;
+  const isGuided = (r) => /この発言の印: [0-9a-f]{8}|## 関連する記憶|ISAC status/.test(r.out);
+  const guided = results.filter(isGuided).length;
+  const want = route.expect?.[MASK];
+  const unexpected = [];
+  if (want) {
+    results.forEach((r, i) => {
+      const got = { context: r.http["POST /context/demo"] ?? 0, store: r.http["POST /store"] ?? 0, guided: isGuided(r) };
+      if (got.context !== want.context || got.store !== want.store || got.guided !== want.guided) {
+        unexpected.push(`${route.name} ${i + 1} 回目: 期待 ${JSON.stringify(want)} 実際 ${JSON.stringify(got)}`);
+      }
+    });
+  }
   const leftovers = results.filter((r) => r.leftover).length;
   return {
     name: route.name, n: results.length, median: median(ms), max: Math.max(...ms), preMedian: median(pre), preMax: Math.max(...pre),
-    httpPer, kids, codes, guided, leftovers,
+    httpPer, kids, codes, guided, leftovers, unexpected,
   };
 }
 
-console.log(`Node ${process.version}・${N} 回（各経路の前に予備 1 回）・マスクは試験用（[MASKED:test]）`);
+console.log(`Node ${process.version}・${N} 回（各経路の前に予備 1 回）・マスクは ${MASK}（${MASK === "real" ? "本物" : "試験用 [MASKED:test]"}）`);
 console.log("| 経路 | n | 中央値 ms | 最大 ms | 開始→run 入口 中央値/最大 ms | 1 回あたりの HTTP | 子の数 | 終了値 | 案内あり | 残ったグループ |");
 console.log("|---|---|---|---|---|---|---|---|---|---|");
+const unexpected = [];
 for (const route of ROUTES.filter((r) => ONLY === null || r.name.includes(ONLY))) {
   const s = await measure(route);
+  unexpected.push(...s.unexpected);
   console.log(`| ${s.name} | ${s.n} | ${s.median.toFixed(0)} | ${s.max.toFixed(0)} | ${s.preMedian.toFixed(0)}/${s.preMax.toFixed(0)} | ${s.httpPer} | ${s.kids} | ${s.codes} | ${s.guided}/${s.n} | ${s.leftovers} |`);
 }
 rmSync(BUNDLE, { recursive: true, force: true });
+if (unexpected.length > 0) {
+  console.error(unexpected.join("\n"));
+  process.exitCode = 1;
+}

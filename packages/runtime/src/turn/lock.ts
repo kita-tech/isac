@@ -38,8 +38,9 @@ export function remainingWait(b: LockBudget, now: number): number {
 /**
  * 診断。操作名・段階・理由・件数 1 だけを渡す（印・本人・パスは渡さない）。失敗した withLocks ごとに 1 回。
  * ORIGIN_MISMATCH は、経路に固定した起点と今の起点が違う・確かめられないので区切りを見送ったとき（handle.ts。Phase 3C 決めること 1）。
+ * MASK_FAILED は、発言のマスクに失敗して /context を送らなかったとき（handle.ts）。
  */
-export type LockDiag = (d: { op: string; stage: LockStage; reason: "LOCK_TIMEOUT" | "LOCK_ERROR" | "ORIGIN_MISMATCH" | "DENIED"; count: 1 }) => void;
+export type LockDiag = (d: { op: string; stage: LockStage; reason: "LOCK_TIMEOUT" | "LOCK_ERROR" | "ORIGIN_MISMATCH" | "DENIED" | "MASK_FAILED"; count: 1 }) => void;
 
 export type LockOptions = {
   now: () => number;
