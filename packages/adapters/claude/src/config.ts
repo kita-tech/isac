@@ -71,6 +71,18 @@ export function maxTokensOf(v: string | undefined): number {
 const sha256 = (s: string): string => createHash("sha256").update(s, "utf8").digest("hex");
 
 /**
+ * 起点（CLAUDE_PROJECT_DIR の実体パス）とその照合値。設定は読まない。無い・相対・ディレクトリでない・リンク切れは null。
+ * 発言の世代の記録（boundary.ts）は、設定の解決より前にこの値だけで書く。
+ */
+export function hookOrigin(env: NodeJS.ProcessEnv, ofs: OriginFs): { origin: string; originHash: string } | null {
+  const dir = env.CLAUDE_PROJECT_DIR || "";
+  if (dir === "" || !isAbsolute(dir)) return null;
+  const origin = ofs.realpath(dir);
+  if (origin === null || origin === "" || !ofs.isDirectory(origin)) return null;
+  return { origin, originHash: sha256(origin) };
+}
+
+/**
  * Hook の設定を決める。
  * - 起点: CLAUDE_PROJECT_DIR（絶対パス）の実体パスで、ディレクトリであること。無い・相対・ファイル・リンク切れ → no-origin
  *   （この場合は塩も作らない）。originHash は実体パスの SHA-256（小文字 16 進）。
@@ -88,10 +100,9 @@ export function resolveHookConfig(
   salt: (paths: StatePaths) => Buffer,
   ofs: OriginFs,
 ): HookConfig | { skip: "no-origin" | "config" } {
-  const dir = env.CLAUDE_PROJECT_DIR || "";
-  if (dir === "" || !isAbsolute(dir)) return { skip: "no-origin" };
-  const origin = ofs.realpath(dir);
-  if (origin === null || origin === "" || !ofs.isDirectory(origin)) return { skip: "no-origin" };
+  const at = hookOrigin(env, ofs);
+  if (at === null) return { skip: "no-origin" };
+  const { origin, originHash } = at;
 
   let resolved: ReturnType<typeof resolveConfig>;
   let contextMode: "index" | "summary";
@@ -115,7 +126,7 @@ export function resolveHookConfig(
 
   return {
     origin,
-    originHash: sha256(origin),
+    originHash,
     baseUrl: resolved.baseUrl,
     apiKey: resolved.apiKey,
     // 鍵が無ければ塩を作らない（指紋は "none"）

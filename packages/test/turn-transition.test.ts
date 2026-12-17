@@ -8,6 +8,7 @@ import {
   DELAY_MS,
   DISPLAY_BUDGET,
   EXPIRE_MS,
+  applyBoundaryReset,
   applyFind,
   applyFindFailure,
   applyNone,
@@ -44,7 +45,13 @@ function base(): SessionState {
   };
 }
 const hit = (id: string, scenes: Hit["scenes"] = ["build"], headline = `h-${id}`): Hit => ({ id, headline, review_flag: null, scenes });
-const issued = (turn = "aaaaaaaa", skipUsage = false) => issueTurn(base(), turn, "u1", skipUsage, T0);
+// Stop が止めるのは、Claude が見た（案内を出せた shown か検索済みの）今の世代の印だけなので、案内を出せた印として作る
+const unshown = (turn = "aaaaaaaa", skipUsage = false): SessionState =>
+  issueTurn(base(), turn, "u1", skipUsage, T0, { promptGen: "g1" });
+const issued = (turn = "aaaaaaaa", skipUsage = false): SessionState => {
+  const s = unshown(turn, skipUsage);
+  return { ...s, turns: { [turn]: { ...s.turns[turn], shown: true } } };
+};
 function found(ids: string[], turn = "aaaaaaaa", s = issued(turn)) {
   return applyFind(s, turn, { scene: ids.map((i) => hit(i)), extra: [] }, ["build"], T0 + 1);
 }
@@ -222,7 +229,7 @@ test("report-validation", () => {
     assert.ok("error" in x);
   }
   // 確定済み
-  const closed = onStop(ok(applyReport(s, "aaaaaaaa", rep(["m1"]), T0 + 2)).state, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa" }, T0 + 3).state;
+  const closed = onStop(ok(applyReport(s, "aaaaaaaa", rep(["m1"]), T0 + 2)).state, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa", promptGen: "g1" }, T0 + 3).state;
   assert.equal(closed.turns.aaaaaaaa.status, "reported");
   assert.equal(err(applyReport(closed, "aaaaaaaa", rep(["m1"]), T0 + 4)), "CLOSED");
   // 空の find の後（空報告・未確定）は受ける。none だけの印は検索前、失敗による免除は確定扱い
@@ -248,8 +255,9 @@ test("report-validation", () => {
 });
 
 test("report-after-empty-find: 空の find の後でも、過去に提示した ID の報告を受け、Stop で items つきの reported に確定する", () => {
-  const stop = { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa" };
-  const empty = { ...found([]).state, seen: ["old1", "old2"] };
+  const stop = { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa", promptGen: "g1" };
+  // 案内を出せたことを記録する前の印から始める（送らないことと、記録した後に本文になることを確かめる）
+  const empty = { ...found([], "aaaaaaaa", unshown()).state, seen: ["old1", "old2"] };
   assert.equal(err2(applyReport(empty, "aaaaaaaa", rep(["nope"]), T0 + 2)), "UNKNOWN_ID");
   assert.equal(err2(applyReport(empty, "aaaaaaaa", rep([], [], ["old1"]), T0 + 2)), "UNKNOWN_ID");
   const r = ok(applyReport(empty, "aaaaaaaa", rep(["old1"]), T0 + 2)).state;
@@ -305,11 +313,11 @@ test("none-table", () => {
   assert.deepEqual([d.recorded, d.reportRequired], [false, false]);
   // 確定済み・印なし
   assert.deepEqual(applyNone(issued(), "zzzzzzzz", T0), { error: "CLOSED" });
-  const stopped = onStop(withReport, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa" }, T0 + 4).state;
+  const stopped = onStop(withReport, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa", promptGen: "g1" }, T0 + 4).state;
   assert.deepEqual(applyNone(stopped, "aaaaaaaa", T0 + 5), { error: "CLOSED" });
 });
 
-const STOP = { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa" };
+const STOP = { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: "aaaaaaaa", promptGen: "g1" };
 
 test("stop-once", () => {
   const s = found(["m1"]).state;
@@ -706,4 +714,39 @@ test("reconcile-binding: 鍵の指紋だけなら key-rotated、所属が違え�
   for (const k of ["url", "originHash", "agent", "projectId", "principal"] as const) {
     assert.deepEqual(reconcileBinding(withNull, { ...withNull.binding, [k]: "other" }, T0 + 1), { kind: "mismatch" }, k);
   }
+});
+
+// ---- 発言の世代と表示のリセット（Phase 3F Task 1） ----
+
+test("stop-seen-and-current: Stop が止めるのは、shown か検索済みで、発行した発言の世代が今と同じ印だけ", () => {
+  const bare = issueTurn(base(), "aaaaaaaa", "u1", false, T0, { promptGen: "g1" });
+  // shown も find も無い印は止めず、送らないと決めて確定する（送信禁止の印は skip のまま）
+  const unseen = onStop(bare, STOP, T0 + 1);
+  assert.equal(unseen.block, undefined);
+  assert.deepEqual([unseen.state.turns.aaaaaaaa.status, unseen.state.turns.aaaaaaaa.send, unseen.state.latest], ["missing", "none", null]);
+  const skipped = onStop(issueTurn(base(), "aaaaaaaa", "u1", true, T0, { promptGen: "g1" }), STOP, T0 + 1);
+  assert.equal(skipped.state.turns.aaaaaaaa.send, "skip");
+  // 検索した印は shown が無くても止める
+  const searched = applyFind(bare, "aaaaaaaa", { scene: [hit("m1")], extra: [] }, ["build"], T0 + 1).state;
+  assert.equal(onStop(searched, STOP, T0 + 2).block?.reason, "report");
+  // 世代が違う・今の世代を確かめられない・印に世代が無い → 止めずに missing（Claude が見た印なので送る）
+  const noGen: SessionState = { ...base(), latest: "aaaaaaaa", turns: { aaaaaaaa: { ...issued().turns.aaaaaaaa, promptGen: undefined } } };
+  for (const [label, s, gen] of [
+    ["違う世代", issued(), "g2"], ["今の世代が無い", issued(), null], ["印に世代が無い", noGen, "g1"], ["どちらも無い", noGen, null],
+  ] as const) {
+    const r = onStop(s, { ...STOP, promptGen: gen }, T0 + 1);
+    assert.equal(r.block, undefined, label);
+    assert.deepEqual([r.state.turns.aaaaaaaa.status, r.state.turns.aaaaaaaa.send], ["missing", "queued"], label);
+  }
+});
+
+test("boundary-reset-once: 同じ resetGen は 1 回だけ当て、同じ処理で消した後は値だけを記録する", () => {
+  const s: SessionState = { ...issued(), seen: ["m1"], injected: ["x"] };
+  const a = applyBoundaryReset(s, "r1", T0 + 1);
+  assert.deepEqual([a.seen, a.injected, a.displayGen, a.latest, a.boundaryResetApplied], [[], [], s.displayGen + 1, "aaaaaaaa", "r1"]);
+  const later: SessionState = { ...a, seen: ["m2"] };
+  assert.equal(applyBoundaryReset(later, "r1", T0 + 2), later, "当て済みなら同じオブジェクト");
+  assert.equal(applyBoundaryReset(later, "r2", T0 + 3).displayGen, a.displayGen + 1, "新しい値は当てる");
+  const marked = applyBoundaryReset(s, "r3", T0 + 4, true);
+  assert.deepEqual([marked.seen, marked.displayGen, marked.boundaryResetApplied], [["m1"], s.displayGen, "r3"]);
 });

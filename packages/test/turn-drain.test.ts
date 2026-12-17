@@ -11,12 +11,12 @@ import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   drainUsage, pruneAllReservations, sweepSessions, SWEEP_LOCK_WAIT_MS, type DrainContext, type DrainPorts, type HoldSet,
 } from "../runtime/src/turn/drain";
-import { principalKey, sessionRef } from "../runtime/src/turn/ids";
+import { principalKey, routeIndex, sessionRef } from "../runtime/src/turn/ids";
 import {
   listPrincipalKeys, listSessionRefs, lockFile, peekPrincipal, readForDrain, readSession, statePaths, writePrincipal, writeSession,
   type StatePaths,
@@ -546,6 +546,21 @@ test("prune-no-quarantine: 持ち主が読めない形・予約の索引が壊�
   assert.equal(existsSync(p.quarantine), false);
 });
 
+test("sweep-newer-format: 版が 2 のセッションと予約の索引は飛ばして版を残し、skipped に数える", async () => {
+  const p = env();
+  const k = principalKey(BIND);
+  const s = session("s1", [queued("aaaa0001")]);
+  putRaw(sessionFile(p, s.sessionRef), { ...s, v: 2 });
+  putRaw(join(p.principals, `${k}.json`), { v: 2, reserved: { aaaa0001: { sessionRef: s.sessionRef, at: s.updatedAt } } });
+  const files = () => [sessionFile(p, s.sessionRef), join(p.principals, `${k}.json`)].map((f) => readFileSync(f, "utf8"));
+  const before = files();
+  const r = await sweepSessions(context(p));
+  assert.deepEqual([r.skipped, r.sources.length, r.finalized, r.expired], [1, 0, 0, 0]);
+  assert.deepEqual(await pruneAllReservations(context(p)), { removed: 0 });
+  assert.deepEqual(files(), before);
+  assert.equal(existsSync(p.quarantine), false);
+});
+
 test("prune-quarantined-owner: 持ち主の隔離ファイルが残る間は、作り直した後も外さない", async () => {
   const p = env();
   const k = principalKey(BIND);
@@ -640,6 +655,45 @@ test("drain-order: 本人の確認の後に保留印を取り、照らし直し�
   assert.equal(stateOf(p, ref).turns["00000001"].send, "sent");
 });
 
+test("drain-newer-conversation: 経路か本人の予約が版 2 の会話は、v1 の queued を確定も送信もせず、どのファイルも変えない", async () => {
+  for (const kind of ["route", "principal"] as const) {
+    const p = env();
+    const s = session("s1", [shownQueued("00000001"), aged("00000002", DELAY_MS + 1)]);
+    const ref = put(p, s);
+    const file = kind === "route"
+      ? join(p.routes, `${routeIndex(BIND.agent, "s1")}.json`) : join(p.principals, `${principalKey(BIND)}.json`);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    putRaw(file, { v: 2 });
+    const before = [readFileSync(sessionFile(p, ref), "utf8"), readFileSync(file, "utf8")];
+    const log: string[] = [];
+    const r = await drainUsage(context(p), ports(log));
+    assert.deepEqual(log, [], `${kind}: 本人の確認も送信もしない`);
+    assert.deepEqual([r.sent, r.requests, r.finalized, r.expired, r.pruned], [0, 0, 0, 0, 0], kind);
+    assert.deepEqual([readFileSync(sessionFile(p, ref), "utf8"), readFileSync(file, "utf8")], before, kind);
+    assert.equal(existsSync(p.quarantine), false, kind);
+    // 対照: 版 2 のファイルが無ければ送る
+    rmSync(file);
+    assert.equal((await drainUsage(context(p), ports(log))).sent, 1, `${kind}: 戻した後`);
+  }
+});
+
+test("drain-newer-conversation-race: 巡回の後・送る直前に経路が版 2 になった会話は送らない", async () => {
+  const p = env();
+  const ref = put(p, session("s1", [shownQueued("00000001")]));
+  const log: string[] = [];
+  const base = ports(log);
+  const r = await drainUsage(context(p), ports(log, {
+    hold: async (projects) => {
+      mkdirSync(p.routes, { recursive: true, mode: 0o700 });
+      putRaw(join(p.routes, `${routeIndex(BIND.agent, "s1")}.json`), { v: 2 });
+      return base.hold(projects);
+    },
+  }));
+  assert.deepEqual(log, ["identity", "hold demo", "release"]);
+  assert.deepEqual([r.sent, r.requests], [0, 0]);
+  assert.equal(stateOf(p, ref).turns["00000001"].send, "queued");
+});
+
 test("drain-order-null: ports が null・送信禁止・起動元の世代が無いときは本人も確かめず、候補は保留に数える", async () => {
   for (const mode of ["null", "skip", "origin"] as const) {
     const p = env();
@@ -649,5 +703,25 @@ test("drain-order-null: ports が null・送信禁止・起動元の世代が無
       mode === "null" ? null : ports(log, mode === "origin" ? { originGen: () => null } : {}));
     assert.deepEqual(log, [], mode);
     assert.deepEqual([r.sent, r.held, r.requests], [0, 1, 0]);
+  }
+});
+
+test("drain-newer-apply: 送信中に経路・予約が版 2 になれば結果を書き戻さない", async () => {
+  for (const kind of ["route", "principal"]) {
+    const p = env();
+    const ref = put(p, session("s1", [shownQueued("00000001")]));
+    const before = readFileSync(sessionFile(p, ref), "utf8");
+    const file = kind === "route" ? join(p.routes, `${routeIndex(BIND.agent, "s1")}.json`)
+      : join(p.principals, `${principalKey(BIND)}.json`);
+    const base = ports([]);
+    const r = await drainUsage(context(p), ports([], {
+      send: (body, holds) => {
+        mkdirSync(dirname(file), { recursive: true });
+        putRaw(file, { v: 2 });
+        return base.send(body, holds);
+      },
+    }));
+    assert.deepEqual([r.requests, r.sent, r.rejected], [1, 0, 0]);
+    assert.equal(readFileSync(sessionFile(p, ref), "utf8"), before);
   }
 });

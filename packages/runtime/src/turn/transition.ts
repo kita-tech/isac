@@ -104,6 +104,16 @@ export function applyPendingReset(s: SessionState, id: string, now: number): Ses
   return { ...startSession(s, "clear", now), resetApplied: id };
 }
 
+/**
+ * 発言の世代の記録にある表示のリセット（resetGen）を、まだ当てていなければ当てる（compact と同じ: 印はそのままで、
+ * seen・injected を空にして表示用の世代を 1 つ進める）。同じ処理で先に表示の履歴を消していれば（cleared）、値だけを記録する。
+ * 当て済みなら同じオブジェクトを返す。
+ */
+export function applyBoundaryReset(s: SessionState, resetGen: string, now: number, cleared = false): SessionState {
+  if (s.boundaryResetApplied === resetGen) return s;
+  return { ...(cleared ? s : startSession(s, "compact", now)), boundaryResetApplied: resetGen };
+}
+
 /** 人の発言が届いたとき、直前の印を確定または切り離す。 */
 export function beginHumanUtterance(s: SessionState, now: number): SessionState {
   if (s.latest === null) return s;
@@ -113,9 +123,11 @@ export function beginHumanUtterance(s: SessionState, now: number): SessionState 
 /**
  * 新しい印を発行し、latest にする。同じ印が既にあれば何もしない。o.combo・o.team は発行時の組と所属（決めること 2・8）で、
  * 省いた（undefined の）項目は書かない（3B の形の「欠落」と、所属なし・組なしの null を区別する。Ruling P1）。
+ * o.promptGen は発行した発言の世代（Phase 3F。記録できなかった発言では省き、その印では Stop を止めない）。
  */
 export function issueTurn(
-  s: SessionState, turn: string, utterance: string, skipUsage: boolean, now: number, o?: { combo?: string | null; team?: string | null },
+  s: SessionState, turn: string, utterance: string, skipUsage: boolean, now: number,
+  o?: { combo?: string | null; team?: string | null; promptGen?: string },
 ): SessionState {
   if (s.turns[turn]) return s;
   const t: TurnRecord = {
@@ -138,6 +150,7 @@ export function issueTurn(
     skipUsage,
     ...(o?.combo !== undefined ? { combo: o.combo } : {}),
     ...(o?.team !== undefined ? { team: o.team } : {}),
+    ...(o?.promptGen !== undefined ? { promptGen: o.promptGen } : {}),
   };
   return withTurn(s, t, { latest: turn, updatedAt: iso(now) });
 }
@@ -334,10 +347,14 @@ export function commitShown(s: SessionState, turn: string, ids: string[], gen: n
   return { ...s, seen: [...s.seen, ...add] };
 }
 
-/** Stop。経路の最終の印と latest が一致するときだけ、確定または一度だけの block を行う。失敗による免除の印は latest から外すだけ。 */
+/**
+ * Stop。経路の最終の印と latest が一致するときだけ、確定または一度だけの block を行う。失敗による免除の印は latest から外すだけ。
+ * block するのは、Claude が見た印（案内を出せた shown か、検索した searched）で、発行した発言の世代が今の世代（a.promptGen）と
+ * 同じときだけ。どちらかを確かめられなければ block せず missing で確定する。どちらでもない印は利用報告も送らない（send:"none"）。
+ */
 export function onStop(
   s: SessionState,
-  a: { canBlock: boolean; turnCommands: boolean; utteranceOk: boolean; routeStopTurn: string | null },
+  a: { canBlock: boolean; turnCommands: boolean; utteranceOk: boolean; routeStopTurn: string | null; promptGen: string | null },
   now: number,
 ): { state: SessionState; block?: { turn: string; reason: "find" | "report" } } {
   if (!a.utteranceOk || s.latest === null || a.routeStopTurn !== s.latest) return { state: s };
@@ -349,11 +366,15 @@ export function onStop(
   // 終わった発言の印を次の Stop の対象に戻さない（Astra 指摘 7・判断 1）
   if (t.status === "exempt") return { state: { ...s, latest: null } };
   if (t.status !== "open") return { state: s };
-  if (a.canBlock && a.turnCommands && !t.blocked) {
+  const seen = t.shown === true || t.searched;
+  const current = t.promptGen !== undefined && t.promptGen === a.promptGen;
+  if (a.canBlock && a.turnCommands && seen && current && !t.blocked) {
     const blocked: TurnRecord = { ...t, blocked: true };
     return { state: withTurn(s, blocked, {}), block: { turn: t.turn, reason: t.searched ? "report" : "find" } };
   }
-  return { state: { ...finalize(s, t, now, "missing"), latest: null } };
+  const closed = finalize(s, t, now, "missing");
+  const state = seen || t.skipUsage ? closed : withTurn(closed, { ...closed.turns[t.turn], send: "none" }, {});
+  return { state: { ...state, latest: null } };
 }
 
 /** 巡回。8 日以上の印を消し、24 時間を超えて未確定の印を確定する。更新日時は延ばさない。 */

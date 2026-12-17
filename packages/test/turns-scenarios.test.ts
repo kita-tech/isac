@@ -14,11 +14,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { handleDetailed, pruneReservations, type IssueFaults } from "../runtime/src/turn/handle";
+import { handleDetailed, pruneReservations, type IssueFaults, recordGuidanceShown } from "../runtime/src/turn/handle";
 import type { SessionState } from "../runtime/src/turn/model";
 import { lockFile, readPrincipal, readRoute, readSession, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import {
-  EXPECT_KEYS, T0, World, canTake, event, handleContext, humanBody, idsOf, reapChildren, simplePorts, startChild, stepKind, stopBody,
+  EXPECT_KEYS, T0, World, canTake, event, handleContext, humanBody, idsOf, reapChildren, simplePorts, startChild, stepKind, stopBody, withBoundary,
   type Child, type Scenario, type SessionIds, type Step,
 } from "./fixtures/scenario-world";
 import { turnOperationCases } from "./schema-check";
@@ -46,7 +46,9 @@ async function childMain(cfg: ChildConfig): Promise<void> {
     syncBuiltinESMExports();
   }
   const ids = idsOf(cfg.sessionId);
-  const r = await handleDetailed(handleContext(paths, ids, { issueWrite: cfg.issueWrite }), simplePorts(cfg.random), event(cfg.sessionId, humanBody()));
+  const ctx = withBoundary(handleContext(paths, ids, { issueWrite: cfg.issueWrite }), humanBody());
+  const r = await handleDetailed(ctx, simplePorts(cfg.random), event(cfg.sessionId, humanBody()));
+  if (r.issued) await recordGuidanceShown(ctx, r.issued);
   fs.writeSync(1, `done ${JSON.stringify(r.effect)}\n`);
   process.exit(0);
 }

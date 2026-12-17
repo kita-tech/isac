@@ -842,3 +842,20 @@ test("compact-end-noop: PreCompact・SessionEnd は、要約の有効・無効�
     assert.equal(existsSync(w.paths.secret), false, "塩も作らない");
   }
 });
+
+test("edit-newer-format: 経路が指すセッションが版 2 の会話は、編集を記録しない（Phase 3F D4）", async () => {
+  const w = world();
+  const ref = "d".repeat(64);
+  writeRoute(w.paths, RIDX, {
+    v: 1, utterance: "u", sessionRef: ref, stopTurn: null, updatedAt: new Date(T0).toISOString(), originHash: sha(w.origin),
+  });
+  mkdirSync(w.paths.sessions, { recursive: true, mode: 0o700 });
+  const file = join(w.paths.sessions, `${ref}.json`);
+  writeFileSync(file, '{"v":2}');
+  assert.equal(await edit(w), 0);
+  assert.equal(readFileSync(file, "utf8"), '{"v":2}');
+  assert.deepEqual(w.diags.map((d) => [d.op, d.reason]), [["edit", "UNKNOWN_FORMAT"]]);
+  // 対照: そのファイルが無ければ記録する
+  unlinkSync(file);
+  assert.equal(await edit(w), 1);
+});

@@ -12,6 +12,7 @@ import { drainUsage, type DrainContext, type DrainPorts, type HoldSet } from "..
 import {
   handleDetailed, recordGuidanceShown, type ContextResult, type HandleContext, type HandlePorts, type IssueFaults,
 } from "../../runtime/src/turn/handle";
+import { recordBoundary, type BoundaryKind } from "../../runtime/src/turn/boundary";
 import { installSqliteWarningFilter, type LockDiag } from "../../runtime/src/turn/lock";
 import type {
   Capabilities, EnqueuedTurn, EventBody, EventV1, Guidance, SessionBinding, SessionState, TurnRecord,
@@ -187,6 +188,7 @@ export function idsOf(sessionId: string): SessionIds {
 
 export type CtxOpts = {
   caps?: Partial<Capabilities>; now?: () => number; skipUsage?: boolean; maxWaitMs?: number; diag?: LockDiag; issueWrite?: IssueFaults;
+  promptGen?: string | null;
 };
 /** 試験の起点の実体パス（合成した値）。 */
 const ORIGIN = "/synthetic/origin";
@@ -201,10 +203,24 @@ export function handleContext(paths: StatePaths, ids: SessionIds, o: CtxOpts = {
     session: { ref: ids.ref, principalKey: ids.pk, httpSessionId: ids.sessionId, projectId: "demo" }, origin: ORIGIN,
     // 起点・無効化の世代は固定の合成値。組はターン付きの案内を出す手順（turnCommands が true）だけ値を持つ（決めること 8）
     originHash: BIND.originHash, gen: { start: GEN, now: () => GEN }, stillValid: () => true, combo: capabilities.turnCommands ? COMBO : null,
-    skipUsage: o.skipUsage ?? false, now: o.now ?? (() => T0), deadline: Date.now() + 60_000,
+    skipUsage: o.skipUsage ?? false, promptGen: o.promptGen ?? null, now: o.now ?? (() => T0), deadline: Date.now() + 60_000,
     lock: { now: Date.now, sleep, pollMs: 2 }, maxWaitMs: o.maxWaitMs ?? 2000, diag: o.diag ?? (() => {}),
     ...(o.issueWrite ? { issueWrite: o.issueWrite } : {}),
   };
+}
+
+/**
+ * Claude の入口（runHook）の役: 人の発言と startup・clear・compact で発言の世代を記録し、その値を持つ文脈を返す。
+ * ほかのイベントでは文脈を変えない。Stop で止まる条件（今の世代の印）を満たすには、発言の前にこれを通す。
+ */
+export function withBoundary(ctx: HandleContext, body: EventBody, now = T0): HandleContext {
+  const kind: BoundaryKind | null = body.kind === "user_message" ? (body.origin === "human" ? "user_message" : null)
+    // 知らない理由（"restart" など）は handle が何もしないので、ここでも世代を進めない
+    : body.kind === "session_started" && (body.reason === "startup" || body.reason === "clear" || body.reason === "compact")
+      ? body.reason : null;
+  if (kind === null) return ctx;
+  const rec = recordBoundary(ctx.paths, ctx.routeIndex, ctx.originHash, kind, now);
+  return { ...ctx, promptGen: rec?.promptGen ?? null, recordedResetGen: rec?.resetGen ?? null };
 }
 
 /** 固定の ports（本人は BIND、/context は空の成功、マスクはそのまま）。乱数は列の先頭から順に、最後の値を繰り返す。 */
@@ -358,7 +374,7 @@ export class World {
   }
 
   private async send(body: EventBody, o: CtxOpts = {}) {
-    const ctx = this.ctx(o);
+    const ctx = withBoundary(this.ctx(o), body, this.clock);
     const r = await handleDetailed(ctx, this.handlePorts ?? simplePorts([UNDECLARED]), event(this.ids.sessionId, body, this.clock));
     // IF-02 の Effect: 送信待ちに入った印があれば "usage" だけ
     const want = r.queued.length > 0 ? ["usage"] : [];

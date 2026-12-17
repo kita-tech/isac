@@ -132,6 +132,8 @@ function world(): World {
       };
       const r = await runHook(name, io);
       assert.equal(r.exitCode, 0);
+      // 本物の入口と同じく、標準出力に書けた後に afterWrite を呼ぶ
+      if (r.stdout !== "") await r.afterWrite?.();
       return r.stdout;
     },
     async cli(req, o = {}) {
@@ -367,25 +369,73 @@ test("turn-cli-resolve-errors: 無い参照・起点の無いセッション・�
   assert.deepEqual(noOrigin.http, []);
 });
 
-test("turn-cli-resolve-errors: 壊れたセッション・未知の版 → INTERNAL（排他の中の readSession が隔離）。peekSession の段階ではファイルを動かさない", async () => {
-  for (const body of ["{", JSON.stringify({ v: 2 })]) {
+test("turn-cli-resolve-errors: 読めない新しい形式のセッションは CONFIG で、鍵の判定の有無を問わず動かさない（HTTP 0 回）", async () => {
+  const w = world();
+  await issue(w);
+  const body = JSON.stringify({ v: 2 });
+  writeFileSync(sessionFile(w), body);
+  const check = async (label: string) => {
+    const r = await w.cli(FIND());
+    assert.equal(errOf(r).code, "CONFIG", label);
+    assert.match(errOf(r).message, /新しい版の形式/, label);
+    assert.equal(r.exitCode, 2, label);
+    assert.deepEqual(r.http, [], label);
+    assert.equal(readFileSync(sessionFile(w), "utf8"), body, label);
+    assert.equal(existsSync(w.paths.quarantine), false, label);
+  };
+  await check("鍵の判定のキャッシュあり");
+  unlinkSync(lockSupportFile(w.paths));
+  await check("鍵の判定のキャッシュなし");
+});
+
+test("turn-cli-resolve-errors: 読めるセッションでも経路か予約が新しい形式なら、セッションの鍵が混んでいても CONFIG（CONFLICT にしない）で何も動かさない（HTTP 0 回）", async () => {
+  for (const kind of ["route", "principal"] as const) {
     const w = world();
     await issue(w);
-    writeFileSync(sessionFile(w), body);
-    // 判定のキャッシュが無いと排他に入らないので、壊れたファイルはそのまま
-    const lsf = lockSupportFile(w.paths);
-    const cache = readFileSync(lsf, "utf8");
-    unlinkSync(lsf);
-    assert.equal(errOf(await w.cli(FIND())).code, "CONFIG");
-    assert.equal(readFileSync(sessionFile(w), "utf8"), body, "peek の段階では動かさない");
-    writeFileSync(lsf, cache);
-    const r = await w.cli(FIND());
-    assert.deepEqual(errOf(r), { code: "INTERNAL", message: "印の状態を読めませんでした", retryable: false });
-    assert.equal(r.exitCode, 5);
-    assert.deepEqual(r.http, []);
-    assert.equal(existsSync(sessionFile(w)), false, "排他の中で隔離した");
-    assert.equal(readdirSync(w.paths.quarantine).length, 1);
+    const dir = kind === "route" ? w.paths.routes : w.paths.principals;
+    const [name, ...rest] = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    assert.ok(name !== undefined && rest.length === 0, `${kind}: 試験の前提（状態が 1 つ）`);
+    const file = join(dir, name);
+    const body = JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), v: 2 });
+    writeFileSync(file, body);
+    const session = readFileSync(sessionFile(w), "utf8");
+    const held = hold(lockFile(w.paths, "session", w.ref));
+    try {
+      for (const req of [FIND(), READ(), REPORT(), NONE]) {
+        const label = `${kind}/${req.op}`;
+        const r = await w.cli(req);
+        assert.equal(errOf(r).code, "CONFIG", label);
+        assert.match(errOf(r).message, /新しい版の形式/, label);
+        assert.equal(r.exitCode, 2, label);
+        assert.deepEqual(r.http, [], label);
+      }
+    } finally {
+      held.release();
+    }
+    assert.equal(readFileSync(file, "utf8"), body, kind);
+    assert.equal(readFileSync(sessionFile(w), "utf8"), session, kind);
+    assert.equal(existsSync(w.paths.quarantine), false, kind);
   }
+});
+
+test("turn-cli-resolve-errors: 壊れたセッション → INTERNAL（排他の中の readSession が隔離）。peekSession の段階ではファイルを動かさない", async () => {
+  const body = "{";
+  const w = world();
+  await issue(w);
+  writeFileSync(sessionFile(w), body);
+  // 判定のキャッシュが無いと排他に入らないので、壊れたファイルはそのまま
+  const lsf = lockSupportFile(w.paths);
+  const cache = readFileSync(lsf, "utf8");
+  unlinkSync(lsf);
+  assert.equal(errOf(await w.cli(FIND())).code, "CONFIG");
+  assert.equal(readFileSync(sessionFile(w), "utf8"), body, "peek の段階では動かさない");
+  writeFileSync(lsf, cache);
+  const r = await w.cli(FIND());
+  assert.deepEqual(errOf(r), { code: "INTERNAL", message: "印の状態を読めませんでした", retryable: false });
+  assert.equal(r.exitCode, 5);
+  assert.deepEqual(r.http, []);
+  assert.equal(existsSync(sessionFile(w)), false, "排他の中で隔離した");
+  assert.equal(readdirSync(w.paths.quarantine).length, 1);
 });
 
 // ---- 起点 ----
@@ -557,7 +607,7 @@ test("key-rotated-stop: 発言の途中で同じ本人・所属の鍵に替え�
   assert.deepEqual(dataOf(await w.cli(REPORT())), { turn: TURN, recorded: true });
 });
 
-test("route-unreadable-boundary: 経路のファイルを読めない（EACCES）間の人の発言は、起点を確かめられないので経路もセッションも変えない（HTTP 0 回）。前の印は開いたまま残り、読めるように戻った後の発言で切り離す。既知の限界: 戻った直後の Stop は前の印で 1 回止まる", { skip: ROOT_SKIP }, async () => {
+test("route-unreadable-boundary: 経路のファイルを読めない（EACCES）間の人の発言は、起点を確かめられないので経路もセッションも変えない（HTTP 0 回）。前の印は開いたまま残り、読めるように戻った直後の Stop も前の印で止めずに確定する（発言の世代が進むため）", { skip: ROOT_SKIP }, async () => {
   const w = world();
   await reach(w, "shownM1");
   const [routeName] = readdirSync(w.paths.routes);
@@ -574,15 +624,14 @@ test("route-unreadable-boundary: 経路のファイルを読めない（EACCES�
   assert.equal(w.stub.requests.length, http, "HTTP 0 回");
   assert.equal(readFileSync(sessionFile(w), "utf8"), sessionBefore, "セッションを変えない（前の印は latest・open のまま）");
   assert.equal(sessionOf(w).latest, TURN);
-  // 既知の限界（events.md「既知の限界」の 1 段目で区切れない場合と同じ）: 区切れなかった発言の Stop が、経路が読めるように
-  // 戻った後に来ると、前の印（同じ会話・同じ起点の、まだ報告できる印）で 1 回止まる
-  assert.match(await w.hook("Stop", stopIn()), new RegExp(`"decision":"block".*印 ${TURN}`));
-  assert.equal(sessionOf(w).turns[TURN].blocked, true);
-  // 読めるように戻った後の人の発言は、通常どおり前の印を切り離して新しい印を出す
+  // 経路で区切れなかった発言でも、発言の世代は経路の外に記録する（Phase 3F）。戻った後の Stop は前の印で止めず、missing で確定する
+  assert.equal(await w.hook("Stop", stopIn()), "");
+  assert.deepEqual([sessionOf(w).turns[TURN].blocked, sessionOf(w).turns[TURN].status, sessionOf(w).latest], [false, "missing", null]);
+  // 読めるように戻った後の人の発言は、通常どおり新しい印を出す
   w.ids.push("bbbb0002");
   assert.equal(TURN_RE.exec(await w.hook("UserPromptSubmit", ups("その次の作業")))?.[1], "bbbb0002");
   const s = sessionOf(w);
-  assert.deepEqual([s.latest, s.turns[TURN].status], ["bbbb0002", "open"]);
+  assert.deepEqual([s.latest, s.turns[TURN].status], ["bbbb0002", "missing"]);
 });
 
 // ---- 401 / 403 ----

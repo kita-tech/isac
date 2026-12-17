@@ -10,13 +10,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "../client/src/client";
-import { handle } from "../runtime/src/turn/handle";
+import { handle, handleDetailed, recordGuidanceShown } from "../runtime/src/turn/handle";
 import type { EventBody, SessionState } from "../runtime/src/turn/model";
 import { readSession, statePaths, writeSession } from "../runtime/src/turn/store";
 import { EXPIRE_MS, issueTurn } from "../runtime/src/turn/transition";
 import { commitShown, executeTurn, type TurnContext, type TurnResult } from "../runtime/src/turn/turnops";
 import type { V1Response } from "../runtime/src/types";
-import { BIND, T0, URL_, event, handleContext, humanBody, idsOf, simplePorts, stopBody } from "./fixtures/scenario-world";
+import { BIND, T0, URL_, event, handleContext, humanBody, idsOf, simplePorts, stopBody, withBoundary } from "./fixtures/scenario-world";
 
 const TURN = "aaaa0001";
 const NEXT = "bbbb0002";
@@ -79,7 +79,13 @@ async function world(onCall?: (query: string) => Promise<Response>): Promise<Wor
     tctx, calls, valid,
     answer(query, res) { const f = pending.get(query); assert.ok(f, `止めている検索 ${query}`); pending.delete(query); f(res); },
     async waitCalls(n) { while (calls.length < n) await tick(); },
-    send: (body) => handle(hctx, ports, event("s1", body)),
+    // Claude の入口の役: 発言の世代を記録し、index の案内は出力できたとみなして shown を記録する
+    send: async (body) => {
+      const c = withBoundary(hctx, body);
+      const sent = await handleDetailed(c, ports, event("s1", body));
+      if (sent.issued) await recordGuidanceShown(c, sent.issued);
+      return sent.effect;
+    },
     sendAt: (body, now) => handle({ ...hctx, now: () => now }, ports, event("s1", body)),
     find: (query, turn = TURN) => executeTurn(tctx, { v: 1, op: "find", input: { turn, query, scenes: ["design"] } }),
     state: () => { const r = readSession(paths, ids.ref); assert.equal(r.kind, "ok"); return (r as { value: SessionState }).value; },

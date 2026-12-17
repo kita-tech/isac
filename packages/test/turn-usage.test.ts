@@ -33,7 +33,7 @@ function show(s: SessionState, turn: string): SessionState {
 // turns.json の usage-batch を Task 1 の遷移だけで再現する（時計は T0 のまま、最後に 25 時間進める）。
 function batchState(): SessionState {
   let s = empty();
-  const user = (turn: string) => { s = show(issueTurn(beginHumanUtterance(s, T0), turn, `u-${turn}`, false, T0), turn); };
+  const user = (turn: string) => { s = show(issueTurn(beginHumanUtterance(s, T0), turn, `u-${turn}`, false, T0, { promptGen: "g1" }), turn); };
   const find = (turn: string, id: string) => { s = applyFind(s, turn, { scene: [hit(id)], extra: [] }, ["design"], T0).state; };
   const report = (turn: string, use: string[], skip: string[]) => {
     const r = applyReport(s, turn, { use, skip, unread: "rest" }, T0);
@@ -41,7 +41,7 @@ function batchState(): SessionState {
     s = r.state;
   };
   const stop = (expectBlock: boolean) => {
-    const r = onStop(s, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: s.latest }, T0);
+    const r = onStop(s, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: s.latest, promptGen: "g1" }, T0);
     assert.equal(!!r.block, expectBlock);
     s = r.state;
   };
@@ -133,7 +133,7 @@ test("usage-missing-keeps-matched", () => {
   // 検索後の missing
   let s = show(issueTurn(empty(), "11111111", "u", false, T0), "11111111");
   s = applyFind(s, "11111111", { scene: [hit("m9")], extra: [] }, ["design"], T0).state;
-  s = onStop(s, { canBlock: false, turnCommands: true, utteranceOk: true, routeStopTurn: "11111111" }, T0).state;
+  s = onStop(s, { canBlock: false, turnCommands: true, utteranceOk: true, routeStopTurn: "11111111", promptGen: null }, T0).state;
   const m = buildUsageRequests(src(s))[0].body.turns[0];
   assert.equal(m.status, "missing");
   assert.deepEqual(m.matched, [{ memory_id: "m9", scenes: ["design"] }]);

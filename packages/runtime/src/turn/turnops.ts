@@ -11,7 +11,9 @@ import { LIMITS } from "../limits";
 import type { Hit, TurnRequest, V1Response } from "../types";
 import { LockTimeout, newLockBudget, withLocks, type LockBudget, type LockDiag, type LockOptions, type LockStage } from "./lock";
 import type { SessionBinding, SessionState, TurnRecord } from "./model";
-import { StoreCrash, lockFile, readSession, writeSession, type StatePaths } from "./store";
+import {
+  StoreCrash, lockFile, readSession, sessionHasUnknownFormat, writeSession, NEWER_STATE_MESSAGE, type StatePaths,
+} from "./store";
 import { applyFind, applyFindFailure, applyNone, applyReport, commitShown as commitShownState, turnExpired } from "./transition";
 import { validateTurnRequest } from "./validate-turn";
 
@@ -74,14 +76,17 @@ function underLock<T>(ctx: TurnContext, budget: LockBudget, op: string, stage: L
 const LOCAL_KEYS = ["url", "keyFingerprint", "originHash", "agent", "projectId"] as const;
 
 /**
- * 鍵の中で、セッションの状態を読み、照合値と照らす。壊れていれば INTERNAL。
+ * 鍵の中で、セッションの状態を読み、照合値と照らす。壊れていれば INTERNAL。会話に読めない新しい形式があれば、何も書かずに CONFIG。
  * 無ければ参照からセッションを解決できないので CONFIG（食い違い 5。照合済みのセッションの中の印の誤りだけが CONFLICT）。
  */
 function loadVerified(ctx: TurnContext): SessionState {
   const r = readSession(ctx.paths, ctx.sessionRef);
   if (r.kind === "quarantined") throw new IsacError("INTERNAL", "印の状態を読めませんでした");
+  if (r.kind === "unknown-format") throw new IsacError("CONFIG", NEWER_STATE_MESSAGE);
   if (r.kind === "absent") throw new IsacError("CONFIG", "参照のセッションが見つかりません");
   const s = r.value;
+  // セッションが読めても、この会話の経路・本人の予約が読めない新しい形式なら、何も書かず・通信もしない（D4）
+  if (sessionHasUnknownFormat(ctx.paths, s)) throw new IsacError("CONFIG", NEWER_STATE_MESSAGE);
   const local = ctx.binding();
   if (s.sessionRef !== ctx.sessionRef || s.httpSessionId !== ctx.httpSessionId) throw deniedBinding();
   if (LOCAL_KEYS.some((k) => local[k] !== s.binding[k])) throw deniedBinding();

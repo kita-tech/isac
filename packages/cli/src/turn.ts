@@ -3,7 +3,7 @@
 // 標準入力の要求 1 件を、Hook が発行したセッションの状態に照らして 3B の executeTurn に渡し、応答 1 件と改行を返す。
 //
 // 解決の順（食い違い 5・決めること 3・9・15）:
-//   引数 → 標準入力 → peekSession（無い・起点が無い → CONFIG。壊れている・未知の版 → 排他の中の readSession が隔離して INTERNAL）
+//   引数 → 標準入力 → peekSession（無い・起点が無い・読めない新しい形式 → CONFIG。壊れている → 排他の中の readSession が隔離して INTERNAL）
 //   → 排他の判定のキャッシュ（readLockSupport。ok 以外は判定をせず CONFIG）→ 今の作業場所の実体パスが起点の下か（違えば DENIED）
 //   → 保存した起点で設定を解決（claudeProject:true。起点の下の別の .isac.yaml で解決し直さない）→ --agent の照合 → executeTurn
 // 本人: localIdentity は本人のキャッシュの fresh・expired だけ（HTTP 0 回）。identity は resolveIdentity（通信失敗の記録を読まず、
@@ -20,7 +20,10 @@ import { LIMITS } from "../../runtime/src/limits";
 import { CACHE_LOCK_MAX_WAIT_MS, LockTimeout, newLockBudget, withLocks } from "../../runtime/src/turn/lock";
 import type { SessionBinding, SessionState } from "../../runtime/src/turn/model";
 import { keyFingerprint } from "../../runtime/src/turn/ids";
-import { fingerprintSalt, lockFile, peekSession, readSession, statePaths, type StatePaths } from "../../runtime/src/turn/store";
+import {
+  fingerprintSalt, lockFile, peekSession, readSession, sessionHasUnknownFormat, statePaths, NEWER_STATE_MESSAGE,
+  type StatePaths,
+} from "../../runtime/src/turn/store";
 import { commitShown, executeTurn, type Identity, type TurnContext } from "../../runtime/src/turn/turnops";
 import type { V1Response } from "../../runtime/src/types";
 import { cacheStillValid, identityStore, resolveIdentity } from "../../adapters/claude/src/identity";
@@ -93,11 +96,15 @@ function resolveAt(env: TurnCliIo["env"], origin: string, paths: StatePaths): Re
 
 /**
  * 参照のセッションを、排他の外で副作用なしに読む（決めること 9）。無い → CONFIG。判定のキャッシュが合わない → CONFIG（判定しない）。
- * 壊れている・未知の版（peekSession はどちらも corrupt）→ 排他の中の readSession に任せる（隔離して INTERNAL。2 つは区別しない）。
+ * 読めない新しい形式（セッション。読めるセッションでは、その会話の経路・本人の予約も）→ CONFIG（鍵を取らず、何も動かさない。
+ * 鍵が混んでいても CONFLICT にしない。鍵の中でも loadVerified が判定し直す）。壊れている → 排他の中の readSession に任せる（隔離して INTERNAL）。
  */
 async function peekVerified(paths: StatePaths, ref: string, deadline: number, clock: () => number): Promise<SessionState> {
   const p = peekSession(paths, ref);
   if (p.kind === "absent") throw sessionMissing();
+  if (p.kind === "unknown-format" || (p.kind === "ok" && sessionHasUnknownFormat(paths, p.value))) {
+    throw new IsacError("CONFIG", NEWER_STATE_MESSAGE);
+  }
   if (readLockSupport(paths) !== "ok") throw new IsacError("CONFIG", "排他を確かめられていません");
   if (p.kind === "ok") return p.value;
   const r = await withLocks(
@@ -106,6 +113,7 @@ async function peekVerified(paths: StatePaths, ref: string, deadline: number, cl
     () => readSession(paths, ref),
   );
   if (r.kind === "quarantined") throw new IsacError("INTERNAL", "印の状態を読めませんでした");
+  if (r.kind === "unknown-format") throw new IsacError("CONFIG", NEWER_STATE_MESSAGE);
   if (r.kind === "absent") throw sessionMissing();
   return r.value;
 }

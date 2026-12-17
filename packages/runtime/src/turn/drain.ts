@@ -6,7 +6,8 @@ import { pruneReservations, type HandleContext } from "./handle";
 import { principalKey } from "./ids";
 import { newLockBudget, withLocks, type LockDiag } from "./lock";
 import {
-  StoreCrash, listPrincipalKeys, listSessionRefs, lockFile, readForDrain, writeSession, type StatePaths, type StoreFaults,
+  StoreCrash, listPrincipalKeys, listSessionRefs, lockFile, readForDrain, sessionHasUnknownFormat, writeSession,
+  type StatePaths, type StoreFaults,
 } from "./store";
 import { isUnsentLoss, sameIssue, sweep, turnExpired } from "./transition";
 import type { Identity } from "./turnops";
@@ -80,8 +81,15 @@ export async function sweepSessions(ctx: DrainContext): Promise<SweepResult> {
 function sweepOne(ctx: DrainContext, ref: string, out: SweepResult): void {
   const now = ctx.now();
   const r = readForDrain(ctx.paths, ref, now);
-  if (r.kind === "unusable") out.skipped++;
-  if (r.kind !== "ok") return;
+  if (r.kind !== "ok") {
+    if (r.kind === "unusable") out.skipped++;
+    return;
+  }
+  // 経路か本人の予約が読めない新しい形式の会話は、確定も破棄も送信もしない（D4）
+  if (sessionHasUnknownFormat(ctx.paths, r.value)) {
+    out.skipped++;
+    return;
+  }
   const before = r.value;
   const next = sweep(before, now).state;
   if (next !== before) writeSession(ctx.paths, ref, next, ctx.faults);
@@ -230,7 +238,7 @@ function targetUsable(run: Run, projectId: string, own?: HoldSet): boolean {
 function stillSendable(ctx: DrainContext, ref: UsageRequest["refs"][number]): boolean {
   const now = ctx.now();
   const r = readForDrain(ctx.paths, ref.sessionRef, now);
-  if (r.kind !== "ok") return false;
+  if (r.kind !== "ok" || sessionHasUnknownFormat(ctx.paths, r.value)) return false;
   const t = sameIssue(r.value, ref);
   return t !== null && t.send === "queued" && t.shown === true && !turnExpired(t, now);
 }
@@ -296,7 +304,7 @@ async function applyOutcomes(ctx: DrainContext, outcomes: Outcome[], out: DrainR
         { session: lockFile(ctx.paths, "session", ref) }, budget, { ...ctx.lock, op: "apply", stage: "write", diag: ctx.diag },
         () => {
           const r = readForDrain(ctx.paths, ref, ctx.now());
-          if (r.kind !== "ok") return;
+          if (r.kind !== "ok" || sessionHasUnknownFormat(ctx.paths, r.value)) return;
           let state = r.value;
           let sent = 0;
           let rejected = 0;

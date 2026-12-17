@@ -184,6 +184,8 @@ function world(o: WorldOptions = {}): World {
     async run(name, input, over = {}) {
       const r = await runHook(name, { ...w.io(over), stdin: typeof input === "string" ? input : JSON.stringify(input) });
       assert.equal(r.exitCode, 0);
+      // 本物の入口と同じく、標準出力に書けた後に afterWrite を呼ぶ（呼ばない場面は rawRun）
+      if (r.stdout !== "") await r.afterWrite?.();
       return r.stdout;
     },
   };
@@ -1125,10 +1127,15 @@ test("shown-not-called: afterWrite を呼ばなければ付かない。summary�
   const r = await rawRun(w, "UserPromptSubmit", ups("作業"));
   const t = turnOf(r.stdout)!;
   assert.equal(shownOf(w, t), undefined);
-  const stop = await rawRun(w, "Stop", stopIn());
+  // 案内を出せたと記録していない印では、Stop は止めない
+  const unseen = await rawRun(w, "Stop", stopIn());
+  assert.deepEqual([unseen.stdout, unseen.afterWrite], ["", undefined], "shown の無い印の Stop");
+  assert.equal(shownOf(w, t), undefined);
+  const bw = world();
+  await (await rawRun(bw, "UserPromptSubmit", ups("作業"))).afterWrite!();
+  const stop = await rawRun(bw, "Stop", stopIn());
   assert.equal(JSON.parse(stop.stdout).decision, "block");
   assert.equal(stop.afterWrite, undefined, "Stop の block");
-  assert.equal(shownOf(w, t), undefined);
   const note = await rawRun(w, "UserPromptSubmit", ups("<task-notification>終わりました"));
   assert.deepEqual([note.stdout, note.afterWrite], ["", undefined], "出力なし");
 

@@ -27,7 +27,7 @@ import type { UsageTurnBody } from "../runtime/src/turn/usage";
 import { drainTestMain } from "./fixtures/drain-test-main";
 import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
 import { eachCase, settles } from "./fixtures/cases";
-import { T0, URL_, World, event, handleContext, humanBody, idsOf, simplePorts, startChild } from "./fixtures/scenario-world";
+import { T0, URL_, World, event, handleContext, humanBody, idsOf, simplePorts, startChild, withBoundary } from "./fixtures/scenario-world";
 
 const KEY = "k-drain-SYNTH";
 const NOW = Date.parse("2026-12-20T00:00:00.000Z");
@@ -1234,16 +1234,21 @@ test("drain-skip-matrix: 作成時の禁止と送信時の禁止の 4 通り。�
   }
 });
 
-test("drain-unshown-stop-none: 見せていない印は Stop → none → Stop で forced・queued になっても送らない", async () => {
+test("drain-unshown-stop-none: 案内の表示を記録していない印は、検索して Stop → 報告 → Stop で forced・queued になっても送らない", async () => {
   const w = world();
   const sim = new World(w.global);
   const ids = idsOf("s1");
   // 発行だけする（World は案内の表示を記録するので使わない）。recordGuidanceShown は呼ばない
-  const issued = await handleDetailed(handleContext(w.paths, ids), simplePorts(["abcd1234"]), event(ids.sessionId, humanBody(), T0));
+  const hctx = withBoundary(handleContext(w.paths, ids), humanBody());
+  const issued = await handleDetailed(hctx, simplePorts(["abcd1234"]), event(ids.sessionId, humanBody(), T0));
   assert.equal(issued.issued?.turn, "abcd1234", "試験の前提: 案内は出る");
   assert.equal(sim.state()!.turns.abcd1234.shown, undefined, "発行の時点では shown を付けない");
-  await sim.run([{ event: "turn_ended" }, { op: "none", turn: "abcd1234" }, { event: "turn_ended" }]);
-  assert.equal(sim.obs.blocks.length, 1, "試験の前提: 最初の Stop は find を促す");
+  // 検索した印は shown が無くても止める。報告の後の Stop で確定する
+  await sim.run([
+    { op: "find", turn: "abcd1234", scene: ["m1"], extra: [] }, { event: "turn_ended" },
+    { op: "report", turn: "abcd1234", use: ["m1"], skip: [], unread: "rest" }, { event: "turn_ended" },
+  ]);
+  assert.equal(sim.obs.blocks.length, 1, "試験の前提: 最初の Stop は報告を促す");
   const t = sim.state()!.turns.abcd1234;
   assert.deepEqual([t.status, t.send, t.shown], ["forced", "queued", undefined]);
   w.t = T0 + 60_000;

@@ -1,6 +1,8 @@
 // Claude Code の Hook の本体（Phase 3C Task 10）。入力を IF-02 のイベントにし、区切りの前半（本人より先）・本人の確認・
 // handle・出力の組み立てを 1 回の呼び出しで行う。どの失敗でも終了 0 で、標準出力は Claude に見せる文か Stop の JSON だけ。
 //
+// 読めない新しい形式の状態がある会話では、経路に触れる前・どの通信の前にも終える（出力・編集の記録なし。Phase 3F D4）。
+//
 // PostToolUse（Edit / Write）は handle を通さず、元のファイル名で除外してから設定を解決し、編集の記録を保存する（edit.ts）。出力はしない。
 // PreCompact・SessionEnd は設定の解決より前に終える（Phase 3D。要約は別の登録の担当で、v1 は何もしない）。
 // index の案内を出すときだけ afterWrite を返す。入口は標準出力に書けた後にだけ呼び、印に shown を残す（Phase 3D）。
@@ -22,19 +24,20 @@
 //   確定して送信待ちに入った印があれば "usage"。
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { boundaryHasUnknownFormat, recordBoundary, type BoundaryRecord, type BoundaryKind } from "../../../runtime/src/turn/boundary";
 import { fsReader } from "../../../cli/src/io";
-import type { ConfigFs } from "../../../runtime/src/config";
+import { resolveConfig, type ConfigFs } from "../../../runtime/src/config";
 import { isExcludedFile } from "../../../runtime/src/edit";
 import {
   beginBoundary, handleDetailed, recordGuidanceShown, type Boundary, type HandleContext, type HandlePorts, type HandleResult,
   type RouteContext,
 } from "../../../runtime/src/turn/handle";
-import { principalKey, routeIndex, sessionRef } from "../../../runtime/src/turn/ids";
+import { keyFingerprint, principalKey, routeIndex, sessionRef } from "../../../runtime/src/turn/ids";
 import { CACHE_LOCK_MAX_WAIT_MS, type LockDiag, type ProbeResult } from "../../../runtime/src/turn/lock";
 import type { Effect, EventV1, IssuedRef } from "../../../runtime/src/turn/model";
-import { fingerprintSalt, statePaths, type StatePaths } from "../../../runtime/src/turn/store";
+import { conversationHasUnknownFormat, fingerprintSalt, statePaths, type StatePaths } from "../../../runtime/src/turn/store";
 import type { Identity } from "../../../runtime/src/turn/turnops";
-import { resolveHookConfig, type HookConfig, type OriginFs } from "./config";
+import { hookOrigin, resolveHookConfig, type HookConfig, type OriginFs } from "./config";
 import { createCommPorts } from "./context";
 import { recordEdit } from "./edit";
 import { cacheStillValid, identityStore, toBinding, type IdentityStore } from "./identity";
@@ -120,6 +123,49 @@ function launch(io: HookIo, kind: BackgroundKind): void {
   try { io.spawnBackground(kind); } catch { /* 起動の失敗は結果を変えない */ }
 }
 
+/** 発言の世代を記録するイベントの種類（人の発言・startup・clear・compact）。ほかは null。 */
+function boundaryKindOf(body: EventV1["body"]): BoundaryKind | null {
+  if (body.kind === "user_message") return "user_message";
+  if (body.kind !== "session_started") return null;
+  return body.reason === "startup" || body.reason === "clear" || body.reason === "compact" ? body.reason : null;
+}
+
+/** 経路がない場合も、既存の本人キャッシュから分かる参照と予約を確かめる。 */
+function newerIdentity(paths: StatePaths, sessionId: string, cfg: Pick<HookConfig, "baseUrl" | "projectId">, store: IdentityStore, now: number): boolean {
+  const c = cachedIdentity(store, now);
+  const q = { routeIndex: routeIndex(CLAUDE_AGENT, sessionId) };
+  if (!c) return conversationHasUnknownFormat(paths, q);
+  const who = { url: cfg.baseUrl, principal: c.identity.principal };
+  return conversationHasUnknownFormat(paths, {
+    ...q, principalKey: principalKey(who),
+    sessionRef: sessionRef({ ...who, projectId: cfg.projectId, agent: CLAUDE_AGENT, sessionId }),
+  });
+}
+
+/** Hook の設定を確定する前に記録する。D4 のための読み取りに失敗しても世代を進める。 */
+function recordPrompt(io: HookIo, event: EventV1): BoundaryRecord | "unknown-format" | null {
+  const kind = boundaryKindOf(event.body);
+  const globalDir = io.env.ISAC_GLOBAL_DIR || (io.env.HOME ? join(io.env.HOME, ".isac") : "");
+  const at = hookOrigin(io.env, io.originFs);
+  if (kind === null || globalDir === "" || at === null) return null;
+  const paths = statePaths(globalDir);
+  const index = routeIndex(CLAUDE_AGENT, event.sessionId);
+  if (conversationHasUnknownFormat(paths, { routeIndex: index }) || boundaryHasUnknownFormat(paths, index, at.originHash)) return "unknown-format";
+  try {
+    // キャッシュの索引に必要な値だけを読む。塩を新しく作らず、通信もしない。
+    const cfg = resolveConfig(io.env, at.origin, io.fs, { claudeProject: true });
+    const fp = cfg.apiKey === null ? "none" : keyFingerprint(readFileSync(join(paths.secret, "fingerprint-salt")), cfg.apiKey);
+    const store = identityStore(paths, { ...cfg, keyFingerprint: fp });
+    if (newerIdentity(paths, event.sessionId, cfg, store, io.now())) return "unknown-format";
+  } catch { /* 設定が壊れている・塩がまだない */ }
+  const rec = recordBoundary(paths, index, at.originHash, kind, io.now());
+  if (rec === null) {
+    if (boundaryHasUnknownFormat(paths, index, at.originHash)) return "unknown-format";
+    try { io.diag({ op: "boundary", reason: "BOUNDARY_WRITE_FAILED", count: 1 }); } catch { /* 診断の失敗は結果を変えない */ }
+  }
+  return rec;
+}
+
 /** 経路のファイルの発言の値を、隔離などの副作用なしに読む（読めなければ undefined）。 */
 function peekRouteUtterance(paths: StatePaths, index: string): string | null | undefined {
   try {
@@ -151,16 +197,35 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   if (body.kind === "context_compacting" || body.kind === "session_ended") return "";
   // 除外するファイル名は、マスクより先に元の名前で決める
   if (body.kind === "file_changed" && isExcludedFile(basename(body.path))) return "";
+  const recorded = recordPrompt(io, parsed.event);
+  if (recorded === "unknown-format") {
+    try { io.diag({ op: body.kind, reason: "UNKNOWN_FORMAT", count: 1 }); } catch { /* 診断だけ */ }
+    if (body.kind !== "session_started") return "";
+  }
   let salt: Buffer | null = null;
   const resolved = resolveHookConfig(io.env, io.fs, (p) => (salt = (io.salt ?? fingerprintSalt)(p)), io.originFs);
   if ("skip" in resolved) return "";
   const cfg: HookConfig = resolved;
   const event: EventV1 = { ...parsed.event, projectId: cfg.projectId };
+  const paths = statePaths(cfg.globalDir);
+  const diag = (d: { op: string; reason: string; count: 1 }): void => {
+    try { io.diag({ op: d.op, reason: d.reason, count: 1 }); } catch { /* 診断の失敗は結果を変えない */ }
+  };
+  const store = identityStore(paths, cfg, {
+    clock: io.clock, deadline: () => Math.min(io.clock() + CACHE_LOCK_MAX_WAIT_MS, deadline), diag,
+  });
+  // 読めない新しい形式の状態がある会話では、v1 の処理をしない（D4）。/me・/health より前に見るので、本人はキャッシュ
+  // （期限切れを含む）から求める。キャッシュが無くても、経路が指すセッションとその本人の予約は確かめられる
+  const newerState = (op: string): boolean => {
+    const found = newerIdentity(paths, event.sessionId, cfg, store, io.now())
+      || boundaryHasUnknownFormat(paths, routeIndex(CLAUDE_AGENT, event.sessionId), cfg.originHash);
+    if (found) diag({ op, reason: "UNKNOWN_FORMAT", count: 1 });
+    return found;
+  };
   if (body.kind === "file_changed") {
-    await recordEdit(io, cfg, event, deadline);
+    if (!newerState("edit")) await recordEdit(io, cfg, event, deadline);
     return "";
   }
-  const paths = statePaths(cfg.globalDir);
   // バックアップは状態を使わないので、排他の確認の前に独立して起こす。24 時間の判定は道具の側が行う
   if (body.kind === "session_started" && cfg.backupEnabled && io.fs.isFile(join(cfg.globalDir, "hooks", "memory-backup.py"))) {
     launch(io, "backup");
@@ -171,6 +236,8 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   if (!(await lockSupportFor(name, source, paths, io, deadline))) return "";
   // SessionStart の送信役は、後半の成否や Effect.enqueue に関わらず、処理（確定の保存）が終わった後に 1 回だけ起こす
   if (body.kind === "session_started") after.done = () => launch(io, "usage");
+  // 経路に触れる前に終える（送信役は起こしてよい: ほかの会話の分を送り、この会話は送信役の側でも飛ばす）
+  if (recorded === "unknown-format" || newerState(body.kind)) return "";
 
   // 試行条件（permission_mode はこのイベントの入力のもの。SessionStart の値を使い回さない）
   const caps = capabilitiesFor({
@@ -178,17 +245,11 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
     entryPresent: io.entryPresent(), stopRegistered: io.stopRegistered(), lockSupported: true, contextMode: cfg.contextMode,
   });
 
-  const diag = (d: { op: string; reason: string; count: 1 }): void => {
-    try { io.diag({ op: d.op, reason: d.reason, count: 1 }); } catch { /* 診断の失敗は結果を変えない */ }
-  };
   const lockDiag: LockDiag = (d) => diag({ op: d.op, reason: d.reason, count: 1 });
   const lock = { now: io.clock, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
   const rc: RouteContext = {
     paths, routeIndex: routeIndex(CLAUDE_AGENT, event.sessionId), lock, diag: lockDiag, deadline, now: io.now, originHash: cfg.originHash,
   };
-  const store = identityStore(paths, cfg, {
-    clock: io.clock, deadline: () => Math.min(io.clock() + CACHE_LOCK_MAX_WAIT_MS, deadline), diag,
-  });
   const handleFn = io.handle ?? handleDetailed;
 
   // 開始時の起点で設定を解決し直し、キャッシュの世代・本人・所属とあわせて開始時の値と比べる（HTTP 0 回・読むだけ）。
@@ -220,7 +281,7 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
     origin: cfg.origin, originHash: cfg.originHash,
     gen: { start: startGen, now: () => store.genNow() },
     stillValid: () => validSince({ gen: startGen, identity }),
-    combo: caps.combo, skipUsage: cfg.skipUsage, now: io.now, deadline, lock, diag: lockDiag,
+    combo: caps.combo, skipUsage: cfg.skipUsage, promptGen: recorded?.promptGen ?? null, recordedResetGen: recorded?.resetGen, now: io.now, deadline, lock, diag: lockDiag,
   });
 
   const spawnIfQueued = (e: Effect, kind: "usage" | "usage-sweep" = "usage"): void => {
@@ -228,10 +289,10 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   };
 
   if (body.kind === "user_message") {
-    const onShown = (issued: IssuedRef): void => {
+    const onShown = (issued: IssuedRef, ctx: HandleContext): void => {
       after.write = async () => {
         try {
-          await recordGuidanceShown({ paths, lock, maxWaitMs: SHOWN_LOCK_WAIT_MS, diag: lockDiag, deadline }, issued);
+          await recordGuidanceShown({ ...ctx, maxWaitMs: SHOWN_LOCK_WAIT_MS }, issued);
         } catch { /* 記録できなくても結果を変えない（この印は送らないだけ） */ }
       };
     };
@@ -278,7 +339,7 @@ async function userMessage(
   mask: (text: string) => Promise<string>, mode: "index" | "summary", deadline: number,
   ctxFor: (identity: Identity, startGen: string) => HandleContext, handleFn: typeof handleDetailed,
   spawnIfQueued: (e: Effect, kind?: "usage" | "usage-sweep") => void, validSince: (start: { gen: string; identity: Identity }) => boolean, diag: (d: { op: string; reason: string; count: 1 }) => void,
-  onShown: (issued: IssuedRef) => void,
+  onShown: (issued: IssuedRef, ctx: HandleContext) => void,
 ): Promise<string> {
   // 3. 区切りの前半（本人より先。鍵を持ったまま /me を呼ばない）
   const b0 = await beginBoundary(rc, "user_message");
@@ -359,6 +420,6 @@ async function userMessage(
       : g.mode === "todos" ? renderTodos(g)
         : renderSummary(g);
   const output = composeOutput(statusOutput, text);
-  if (g?.mode === "index" && r.issued !== undefined) onShown(r.issued);
+  if (g?.mode === "index" && r.issued !== undefined) onShown(r.issued, ctx);
   return output;
 }
