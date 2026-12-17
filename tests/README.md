@@ -154,6 +154,7 @@ python3 -m pytest tests/test_replay_harness.py -q              # 道具自体の
 ### 配布用ビルドのテスト (`test_runtime_dist.sh`)
 
 通常の実行と `--cli-only` で、ビルド後に一時 HOME へ複写し、旧 Node での読み込み抑止、本体の読み込み失敗時に通常の Hook が無出力で終了 0 になること、通信・状態保存なしの自己検査、試験用の値の混入を確かめる。
+一時 HOME で install / update を実行し、初回判定、停止の維持、版の検証と再利用、各段階の失敗と復元、同時更新も確かめる。root では権限の試験を省略し、`--strict` では失敗にする。
 単独で流すときはリポジトリのルートで次を実行する。
 
 ```bash
@@ -162,10 +163,10 @@ node packages/dist/check.mjs "$PWD"
 bash tests/test_runtime_dist.sh
 ```
 
-`check.mjs` は現在のソースと生成物が一致すれば 0（`current`）、古い場合は 3（`stale`）、読めない場合や引数の過不足は 2（`unreadable`）を返す。標準出力は括弧内の語と改行だけ。
+`check.mjs` は現在のソースと生成物が一致すれば 0（`current`）、古い場合は 3（`stale`）、読めない場合や空のパス、引数の過不足は 2（`unreadable`）を返す。標準出力は括弧内の語と改行だけ。
 `dist/runtime/manifest.json` の改行込みの SHA-256 が版の名前になる。
 配置前には Node 24 以上を確認してから、複写先で `node hook.mjs --self-test` を流す。古い Node では検査せずに 0 を返すため、終了値だけで版の条件を判断できない。
-Task 3 の時点で install・update からの配置、通常の Hook、ターン付き CLI の転送は未接続。
+install・update からの配置と公開、並行更新と中断時の復元を検査する。通常の Hook とターン付き CLI の転送はまだ接続していない。
 再ビルドの再現性、入力漏れ、一覧の改変・欠落・余分なファイル、再ビルドでの復旧とリンク先の保護は `packages/test/manifest.test.ts` が確かめる。
 
 ### CLIテスト (`test_cli.sh`)

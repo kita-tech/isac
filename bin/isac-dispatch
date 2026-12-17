@@ -1,0 +1,10 @@
+#!/bin/bash
+set -e
+global="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
+if [ -f "$global/.source_dir" ] && IFS= read -r source_dir 2>/dev/null < "$global/.source_dir" &&
+    [[ "$source_dir" = /* ]] && [ -f "$source_dir/bin/isac" ] && [ -x "$source_dir/bin/isac" ] &&
+    [ ! "$source_dir/bin/isac" -ef "$0" ]; then
+    exec "$source_dir/bin/isac" "$@"
+fi
+echo 'ISAC のソースが見つかりません。ソースのルートで bash bin/isac install を実行してください。' >&2
+exit 2

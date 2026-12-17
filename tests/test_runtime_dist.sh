@@ -1,5 +1,5 @@
 #!/bin/bash
-set -euo pipefail
+set -Eeuo pipefail
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 work="$(CDPATH= cd -- "$work" && pwd)"
@@ -46,4 +46,335 @@ node runtime/hook.mjs --self-test || status=$?
 echo 'console.log("loaded")' > runtime/hook-body.mjs
 echo 'Object.defineProperty(process.versions, "node", {value:"23.99.0"})' > "$work/old.cjs"
 silent --require "$work/old.cjs" runtime/hook.mjs --self-test
+
+# ソースも複写し、配布元だけを A から B に変える。
+src="$HOME/source"
+mkdir -p "$src/packages" "$src/memory-service/src" "$src/docs/superpowers/specs"
+cp -R "$ROOT/bin" "$ROOT/.claude" "$ROOT/templates" "$src/"
+cp -R "$ROOT/memory-service/src/core" "$src/memory-service/src/"
+cp -R "$ROOT/docs/superpowers/specs/2026-12-14-agent-runtime" "$src/docs/superpowers/specs/"
+cp -R "$ROOT/packages/"{client,runtime,cli,init,adapters,scripts,dist,*.json} "$src/packages/"
+dist="$src/packages/dist/runtime"
+unset fault old_link interrupt signal
+export real_node="$(command -v node)" real_path="$PATH" work
+mkdir "$work/tools" "$work/no-node"
+for tool in bash dirname readlink mkdir rmdir cp rm chmod ls ln mv sed grep cat jq basename mktemp uname tr head cut awk date sort find; do
+    ln -s "$(command -v "$tool")" "$work/no-node/$tool"
+done
+for tool in curl claude git npm; do
+    printf '#!/bin/bash\nexit 1\n' > "$work/tools/$tool"
+done
+cat > "$work/tools/node" <<'EOF'
+#!/bin/bash
+echo "$1" >> "$work/node.log"
+if [ "$1" = --version ] && [ -n "${old_link:-}" ]; then
+    ln -sfn "$old_link" "$ISAC_LOCAL_BIN_DIR/isac" || exit 1
+fi
+if [ "$1" = --version ]; then echo "v${major:-24}.0.0"; exit 0; fi
+if [ "${2:-}" = --self-test ]; then
+    case "${fault:-}" in
+        self) touch "$work/hit"; exit 1 ;;
+        stop) echo off > "$ISAC_GLOBAL_DIR/state/runtime/v1-control" ;;
+    esac
+fi
+exec "$real_node" "$@"
+EOF
+cat > "$work/tools/inject" <<'EOF'
+#!/bin/bash
+tool=${0##*/}
+dest=${!#}
+g=$ISAC_GLOBAL_DIR
+case "$tool:$dest" in
+    cp:"$g/bin/.tmp."*) step=copy ;;
+    mv:"$g/bin/isac") step=entry ;;
+    ln:"$ISAC_LOCAL_BIN_DIR/"*/old) step=backup ;;
+    ln:"$ISAC_LOCAL_BIN_DIR/"*) [ "${1:-}" = -s ] || step=legacy; step=${step:-link} ;;
+    mv:"$ISAC_LOCAL_BIN_DIR/isac") step=switch ;;
+    mv:"$g/runtime/current") step=current ;;
+    mv:"$g/runtime/"*) step=version ;;
+    *) step=other ;;
+esac
+# 実際の改名が済み、呼び出し元の Bash にまだ制御が戻っていない時点。
+if [ "$step" = "${interrupt:-}" ] && [ ! -f "$work/hit" ]; then
+    [ "$PPID" -gt 1 ] && [ "$PPID" = "$(cat "$g/runtime/.lock/pid")" ] || exit 1
+    PATH=$real_path "$tool" "$@" || exit 1
+    kill -s "$signal" "$PPID" || exit 1
+    touch "$work/hit"
+    exit
+fi
+if [ "$dest" = "$ISAC_LOCAL_BIN_DIR/isac" ] && [ "$step" = legacy ] && [ "${fault:-}" = race ]; then
+    touch "$work/hit"
+    fault= major=24 "$cli" update > "$work/nested" 2>&1 || exit 1
+fi
+if [ "$step" = "${fault:-}" ] && [ ! -f "$work/hit" ]; then
+    touch "$work/hit"
+    exit 1
+fi
+PATH=$real_path exec "$tool" "$@"
+EOF
+chmod +x "$work/tools/"*
+for tool in cp mv ln; do ln -s inject "$work/tools/$tool"; done
+export PATH="$work/tools:$PATH"
+g=$ISAC_GLOBAL_DIR
+r=$g/runtime
+c=$g/state/runtime/v1-control
+entry=$g/bin/isac
+link=$ISAC_LOCAL_BIN_DIR/isac
+export cli=$src/bin/isac
+trap 'echo "runtime dist failed at $LINENO (${fault:-normal})" >&2; tail "$work/log" >&2' ERR
+run() {
+    "$cli" "$@" > "$work/log" 2>&1
+}
+fresh() {
+    rm -rf "$g" "$ISAC_LOCAL_BIN_DIR" "$work/hit"
+    mkdir -p "$g/hooks" "$g/skills" "$g/state/runtime" "$ISAC_LOCAL_BIN_DIR"
+}
+clean() {
+    local path
+    for path in "$r" "$g/bin" "$ISAC_LOCAL_BIN_DIR"; do
+        [ -d "$path" ] || continue
+        [ -z "$(find "$path" -name '.tmp.*' -o -name '.old.*' -o -name .lock)" ] || return 1
+    done
+    [ ! -e "$g/.commands.lock" ]
+}
+published() {
+    [ "$(cat "$r/current")" = "$1" ]
+    diff -r "$dist" "$r/$1"
+    cmp "$entry" "$src/bin/isac-dispatch"
+    [ "$(readlink "$link")" = "$entry" ]
+    clean
+}
+hash_manifest() {
+    "$real_node" -e 'console.log(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$dist/manifest.json"
+}
+a=$(hash_manifest)
+fresh
+PATH="$work/no-node" run install
+[ ! -e "$r" ] && [ "$(readlink "$link")" = "$cli" ] || exit 1
+major=23 run update
+[ ! -e "$r" ]
+[ "$(cat "$work/node.log")" = --version ]
+mkdir "$HOME/project"
+cd "$HOME/project"
+run init sample --agent codex --dry-run
+: > "$work/node.log"
+run init sample --yes
+[ ! -s "$work/node.log" ]
+[ ! -e "$r" ]
+cd "$HOME"
+
+# 旧 Node の更新がリンクを決めた直後に別の更新を最後まで走らせる。
+fresh
+fault=race major=23 run update
+[ -f "$work/hit" ]
+if [ -f "$r/current" ]; then published "$a"; else
+    [ "$(readlink "$link")" = "$cli" ]
+    clean
+    run update
+    published "$a"
+fi
+
+# 退避前に相対リンクを置く。リンク切れでも文字列はそのまま戻す。
+for old_link in ../../target ../../missing; do
+    fresh
+    echo protected > "$HOME/target"
+    old_link="$old_link" fault=current run update
+    [ -f "$work/hit" ]
+    [ "$(readlink "$link")" = "$old_link" ]
+    [ "$(cat "$HOME/target")" = protected ]
+    [ ! -e "$HOME/missing" ]
+    clean
+done
+unset old_link
+
+# リダイレクトが作った空ファイルを残して printf だけ失敗させる。
+fresh
+cat > "$work/env" <<'EOF'
+printf() {
+    if [ /dev/fd/1 -ef "$ISAC_GLOBAL_DIR/runtime/.lock/pid" ]; then
+        touch "$work/hit"
+        return 1
+    fi
+    builtin printf "$@"
+}
+EOF
+BASH_ENV="$work/env" run update
+[ -f "$work/hit" ]
+clean
+run update
+published "$a"
+
+for source in absent directory self; do
+    case $source in
+        absent) rm "$g/.source_dir" ;;
+        directory) mkdir -p "$work/bad/bin/isac"; echo "$work/bad" > "$g/.source_dir" ;;
+        self) echo "$g" > "$g/.source_dir" ;;
+    esac
+    status=0
+    "$link" status > "$work/out" 2> "$work/err" || status=$?
+    [ "$status" = 2 ]
+    [ ! -s "$work/out" ]
+    [ "$(wc -l < "$work/err")" -eq 1 ]
+    grep -q 'bash bin/isac install' "$work/err"
+done
+
+for signal in INT TERM HUP; do
+    for interrupt in entry switch current; do
+        fresh
+        mkdir -p "$g/bin"
+        echo previous > "$entry"
+        signal="$signal" interrupt="$interrupt" run update
+        [ -f "$work/hit" ]
+        clean
+        if [ "$interrupt" = current ]; then
+            published "$a"
+        else
+            [ ! -e "$r/current" ]
+            [ "$(cat "$entry")" = previous ]
+            [ "$(readlink "$link")" = "$cli" ]
+        fi
+    done
+done
+unset signal interrupt
+
+initial_faults="self version copy entry link switch current"
+if [ "$(id -u)" != 0 ]; then
+    initial_faults="$initial_faults control"
+else
+    echo 'SKIP root では control 作成失敗・readonly 配置失敗・state/runtime 検索不可を検査できません'
+    [ "${STRICT:-false}" != true ]
+fi
+for fault in $initial_faults; do
+    fresh
+    if [ "$fault" = control ]; then chmod 500 "$g/state/runtime"; fi
+    export fault
+    run update
+    chmod 700 "$g/state/runtime"
+    clean
+    [ -x "$g/hooks/on-prompt.sh" ]
+    [ -f "$g/skills/isac-save-memory/SKILL.md" ]
+    [ "$fault" = control ] || [ -f "$work/hit" ]
+    [ ! -e "$r/current" ]
+    [ ! -e "$entry" ]
+    [ "$(readlink "$link")" = "$cli" ]
+    case "$fault" in
+        self|control) [ ! -e "$c" ]; [ ! -e "$r/$a" ] ;;
+        *) [ "$(cat "$c")" = 'on initial' ]; touch -t 200101010101 "$c"; touch -r "$c" "$work/time" ;;
+    esac
+    fault= run update
+    published "$a"
+    [ "$(cat "$c")" = 'on initial' ]
+    case "$fault" in self|control) ;; *) [ ! "$c" -nt "$work/time" ] ;; esac
+done
+unset fault
+# 別の版だけが残った場合は、新しい版の配置でも初回に戻さない。
+other=$(printf '%064d' 1)
+for mark in "runtime/$other" "runtime/$a" runtime/current bin/isac state/runtime/{routes,refs,pending,jobs,v1,v1-control.old}; do
+    for action in install update; do
+        fresh
+        mkdir -p "$r" "$g/bin"
+        case "$mark" in runtime/current|bin/isac) touch "$g/$mark" ;; *) mkdir "$g/$mark" ;; esac
+        # 既存版だけを残すケースも検査に通る版にする。
+        if [ "$mark" = "runtime/$a" ]; then cp -R "$dist/." "$r/$a/"; fi
+        run "$action"
+        [ ! -e "$c" ]
+        grep -q '停止.*README' "$work/log"
+        published "$a"
+    done
+done
+fresh
+if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$g/state/runtime"
+    run install
+    chmod 700 "$g/state/runtime"
+    [ ! -e "$c" ]
+fi
+fresh
+fault=stop run install
+[ "$(cat "$c")" = off ]
+published "$a"
+rm "$c"
+ln -s "$work/absent" "$c"
+run update
+[ -L "$c" ]
+[ ! -e "$work/absent" ]
+rm "$c"
+run update
+[ ! -e "$c" ]
+PATH="$work/no-node" run update
+[ "$(readlink "$link")" = "$entry" ]
+chmod 751 "$entry"
+cp -R "$r/$a" "$work/A"
+cp "$entry" "$work/old"
+printf '\n# version B\n' >> "$src/bin/isac-dispatch"
+printf '\n' >> "$dist/turn.mjs"
+"$real_node" - "$dist" <<'JS'
+const fs = require("fs"), dir = process.argv[2], path = dir + "/manifest.json";
+const m = JSON.parse(fs.readFileSync(path));
+m.files.find(f => f.path === "turn.mjs").sha256 =
+  require("crypto").createHash("sha256").update(fs.readFileSync(dir + "/turn.mjs")).digest("hex");
+fs.writeFileSync(path, JSON.stringify(m) + "\n");
+JS
+b=$(hash_manifest)
+[ "$a" != "$b" ]
+echo ' ' >> "$src/packages/package.json"
+run update
+grep -Fq 'cd packages && npm ci && npm run build' "$work/log"
+[ "$(cat "$r/current")" = "$a" ]
+cp "$ROOT/packages/package.json" "$src/packages/"
+for fault in self readonly copy entry link switch current; do
+    if [ "$fault" = readonly ] && [ "$(id -u)" = 0 ]; then continue; fi
+    export fault
+    rm -f "$work/hit"
+    if [ "$fault" = readonly ]; then chmod 500 "$r"; fi
+    run update
+    chmod 700 "$r"
+    [ "$fault" = readonly ] || [ -f "$work/hit" ]
+    [ "$(cat "$r/current")" = "$a" ]
+    clean
+    cmp "$entry" "$work/old"
+    [ "$(find "$entry" -perm 0751)" = "$entry" ]
+    [ "$(readlink "$link")" = "$entry" ]
+    "$link" status > /dev/null
+done
+unset fault
+echo broken >> "$r/$b/turn.mjs"
+run update
+[ "$(cat "$r/current")" = "$a" ]
+grep -q broken "$r/$b/turn.mjs"
+rm -rf "$r/$b"
+mkdir "$r/.lock"
+echo $$ > "$r/.lock/pid"
+run update
+[ "$(cat "$r/current")" = "$a" ]
+echo 99999999 > "$r/.lock/pid"
+run update
+published "$b"
+diff -r "$work/A" "$r/$a"
+rm "$link"
+echo mine > "$link"
+run update
+[ "$(cat "$link")" = mine ]
+fresh
+echo protected > "$work/target"
+ln -s "$work/target" "$r-link"
+mkdir -p "$r" "$g/bin"
+mv "$r-link" "$r/current"
+run update
+[ -L "$r/current" ]
+[ "$(cat "$work/target")" = protected ]
+rm "$r/current"
+ln -s "$work/target" "$entry"
+run update
+[ -L "$entry" ]
+[ "$(cat "$work/target")" = protected ]
+[ ! -e "$r/current" ]
+fresh
+"$cli" update > "$work/one" 2>&1 & first=$!
+"$cli" update > "$work/two" 2>&1 & second=$!
+failed=0
+wait "$first" || failed=1
+wait "$second" || failed=1
+if [ "$failed" = 1 ]; then cat "$work/one" "$work/two" >&2; exit 1; fi
+published "$b"
 echo "runtime dist PASS"

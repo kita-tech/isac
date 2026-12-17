@@ -151,6 +151,14 @@ claude
 
 > **チーム開発での注意**: `hooks/` と `skills/` はシンボリックリンクなので、Gitにはコミットされません。チームメンバーは各自 `isac init` を実行して自分の環境にリンクを作成してください（`--force` は不要）。
 
+### v1 の配置と制御ファイルの復帰
+
+`isac install` と `isac update` は Node 24 以上と新しいビルドがあると、自己検査した版を `~/.isac/runtime/` に追加し、最後に `current` を切り替えます。`~/.local/bin/isac` がリンクなら `~/.isac/bin/isac` に向けます。実ファイルは残します。現在、この入口は `.source_dir` に記録したソースの CLI に渡し、Hook は従来どおり動きます。ソースを移したら新しいソースのルートで `bash bin/isac install` を実行してください。
+
+Node や生成物がないときも従来の配布は続きます。古いビルドならソースのルートで `(cd packages && npm ci && npm run build)` を実行してから `isac update` をやり直します。配置の途中で強制終了すると入口と版がそろわない場合があります。再度更新してください。
+
+初回の配置だけで `~/.isac/state/runtime/v1-control` に `on initial` を書きます。導入後に失われた場合、更新しても v1 は停止したままです。`ISAC_GLOBAL_DIR` を指定した場合はその下を確認してください。欠落・破損の原因を調べ、[停止と復帰の手順](docs/superpowers/specs/2026-12-14-agent-runtime/03-hook-typescript.md#固定済みの-v1-を非常停止する提案)でまず `off` にし、版を点検した後、新しい世代 ID で復帰させます。
+
 ### isac memory（Claude 以外から記憶を使う）
 
 Claude Code の設定・セッション・フックが無くても、プロジェクトの記憶を引いて読み、知見を保存できる単発のコマンド。

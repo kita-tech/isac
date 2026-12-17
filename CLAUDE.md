@@ -108,6 +108,7 @@ claude doctor
 isac/
 ├── bin/
 │   ├── isac               # メインCLI
+│   ├── isac-dispatch      # 配布先の bin/isac。記録したソースの CLI に渡す
 │   ├── isac-curl          # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける）
 │   ├── isac-memory-url    # Memory Service の URL を出す（環境変数 MEMORY_SERVICE_URL → ~/.isac/config.yaml の memory_service_url → http://localhost:8100）
 │   └── isac-memory-report # 記憶を場面で引く（find --turn <印> --scene <場面,…> '<作業>'。見出しと ID を出す）・どれを使った（use）・読んで使わなかった（skip）・見出しだけで外した（unread）かを Claude が報告するコマンド（--turn <印> を検査して手元に残す。確定した後にフックが Memory Service に送る）
@@ -170,11 +171,13 @@ isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh
 isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
 ```
 
-`isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` とほかのコマンドは Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
+`isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` は Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
 
 ```bash
 cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・init.mjs・check.mjs・runtime/ を作る（npm test で再ビルド・型検査・テスト）
 ```
+
+`isac install` と `isac update` は Node 24 以上と新しい生成物があれば、自己検査に通った版を `$ISAC_GLOBAL_DIR/runtime/<manifest の SHA-256>/` に置く。配布先の `bin/isac` と `~/.local/bin/isac` のリンクを用意してから `runtime/current` を切り替える。配置を見送っても従来の配布は続ける。初回だけ `state/runtime/v1-control` を作る（欠落時の復帰は README.md）。通常の Hook は引き続き従来の経路を使う。
 
 ビルドのたびに配布専用の `packages/dist/runtime/` は中身ごと作り直す。`packages/dist` がシンボリックリンクの場合はビルドを中止する。
 

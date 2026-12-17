@@ -123,6 +123,10 @@ test("再ビルドで余分なファイルを除き、リンク先と無関係�
 test("再ビルドの再現性・入力ごとの版変更・check の終了値・未登録の import", t => {
   const { root, cwd, run, build, check } = buildFixture(t);
   const base = build();
+  const empty = spawnSync(process.execPath, ["packages/dist/check.mjs", ""], { cwd: root, encoding: "utf8" });
+  assert.equal(empty.status, 2);
+  assert.equal(empty.stdout, "unreadable\n");
+  assert.equal(empty.stderr, "");
   check(2, []);
   check(2, [root, root]);
   const checker = join(cwd, "dist/check.mjs");

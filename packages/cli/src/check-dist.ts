@@ -6,7 +6,7 @@ import { verifyManifest } from "./manifest";
 declare const __ISAC_BUILD_HASH__: string;
 
 function check(): number {
-  const hash = process.argv.length === 3 && computeBuildHash(process.argv[2]);
+  const hash = process.argv.length === 3 && process.argv[2] && computeBuildHash(process.argv[2]);
   if (!hash) return 2;
   const dir = join(import.meta.dirname, "runtime");
   const result = verifyManifest(dir, hash);
