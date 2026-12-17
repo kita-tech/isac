@@ -26,7 +26,10 @@ if (MASK !== "test" && MASK !== "real") {
 }
 const MASK_DEFINITIONS = resolve(PKG, "..", ".claude", "hooks", "sensitive-patterns.json");
 const KEY = "k-a-SYNTH";
-const TRIAL = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
+const combo = { permissionMode: "acceptEdits", entry: "path", runtimeHash: "a".repeat(64),
+  permissionDigest: "b".repeat(64), executableSha256: "c".repeat(64),
+  styles: { find: "heredoc", read: "heredoc", report: "heredoc", none: "heredoc" } };
+const TRIAL = { ...combo, record: { v: 1, combos: [combo] } };
 
 // 入口とスタブを esbuild で束ねる（build.mjs の生成物は増やさない）
 const BUNDLE = mkdtempSync(join(tmpdir(), "isac-measure-bundle-"));
@@ -65,7 +68,7 @@ async function world({ mode = "index", lockCache = true, statusFile = null, keyl
   });
   const config = {
     holder: join(FIX, "lock-holder.mjs"), statusFile, trial: TRIAL, stopRegistered: true, entryPresent: true,
-    style: "heredoc", entry: { kind: "path" },
+    entry: { kind: "path" },
     pidFile: join(dir, "child-pids"), timesFile: join(dir, "times"), spawnedFile: null, diagFile: null,
     maskDefinitions: MASK === "real" ? MASK_DEFINITIONS : null,
   };

@@ -23,7 +23,7 @@ import {
   PROBE_STAGE_MS, PROBE_TOTAL_MS, lockSupportFile, lockSupportFor, nodeProbe, readLockSupport,
 } from "../adapters/claude/src/probe";
 import type { StatusResult } from "../adapters/claude/src/status";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION, TEST_COMBO, uniform } from "./fixtures/trial-fixture";
 import { handleDetailed, type HandleOptions } from "../runtime/src/turn/handle";
 import { keyFingerprint, routeIndex, sessionRef } from "../runtime/src/turn/ids";
 import type { ProbeResult } from "../runtime/src/turn/lock";
@@ -46,12 +46,7 @@ const SID = "sess-1";
 const AGENT = "claude-code";
 const RIDX = routeIndex(AGENT, SID);
 const SECRET = "SYNTH-SECRET-0123abcd";
-const TRIAL: TrialRecord = {
-  v: 1, combos: [
-    { permissionMode: "acceptEdits", style: "heredoc", entry: "path" },
-    { permissionMode: "auto", style: "heredoc", entry: "path" },
-  ],
-};
+const TRIAL = { ...TEST_TRIAL_SELECTION, record: { v: 1 as const, combos: [TEST_COMBO, { ...TEST_COMBO, permissionMode: "auto" }] } };
 const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
 const REVIEW_1 = "関連する記憶に要確認が 1 件あります";
 
@@ -167,7 +162,7 @@ function world(o: WorldOptions = {}): World {
         mask: async (s: string) => s.replace(/SYNTH-SECRET-[0-9a-f]{8}/g, "[MASKED:test]"),
         random8: () => (0xa0000000 + ++n).toString(16),
         trial: () => TRIAL, stopRegistered: () => true, entryPresent: () => true,
-        style: "heredoc", entry: { kind: "path" },
+        entry: { kind: "path" },
         statusFile: null,
         gitEmail: async () => null,
         probe: async (locksDir: string): Promise<ProbeResult> => {
@@ -820,7 +815,7 @@ test("no-turn-conditions: index が使えない条件・summary の明示 → �
     ["Stop 未登録", () => ({ stopRegistered: () => false })],
     ["Stop 不明", () => ({ stopRegistered: () => null })],
     ["確認記録なし", () => ({ trial: () => null })],
-    ["記録に無い書き方", () => ({ style: "pipe" })],
+    ["記録に無い書き方", () => ({ trial: () => ({ ...TRIAL, styles: uniform("pipe") }) })],
     ["summary の明示", (w) => { w.env.ISAC_CONTEXT_MODE = "summary"; return {}; }],
   ];
   for (const [name, setup] of cases) {

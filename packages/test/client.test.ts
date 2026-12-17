@@ -347,3 +347,15 @@ test("usage-response-shapes: POST /usage/report の 200 は形を確かめ、422
   // 422 を unprocessable にするのは利用報告だけ
   assert.equal(await code(mk(() => json({}, 422)).client.store(storeBody)), "INVALID_INPUT");
 });
+
+test("TransportError INVALID_RESPONSE は読み取りと書き込みで区別する", async () => {
+  const { client } = mk(() => {
+    throw Object.assign(new Error(), { name: "TransportError", phase: "response", reason: "INVALID_RESPONSE" });
+  });
+  assert.equal(await code(client.me()), "INVALID_RESPONSE");
+  assert.equal(await code(client.find("p", { scenes: [], query: "q", extra: 0 })), "INVALID_RESPONSE");
+  assert.equal(await code(client.read("m")), "INVALID_RESPONSE");
+  assert.equal(await code(client.store(storeBody)), "WRITE_UNKNOWN");
+  assert.equal(await code(client.storeEdit(editBody)), "WRITE_UNKNOWN");
+  assert.equal(await code(client.reportUsage(usageBody)), "WRITE_UNKNOWN");
+});

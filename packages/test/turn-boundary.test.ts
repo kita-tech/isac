@@ -17,7 +17,7 @@ import { nodeOriginFs } from "../adapters/claude/src/config";
 import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook";
 import type { ClaudeHookName } from "../adapters/claude/src/input";
 import { lockSupportFile } from "../adapters/claude/src/probe";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION as TRIAL } from "./fixtures/trial-fixture";
 import { readBoundary, recordBoundary } from "../runtime/src/turn/boundary";
 import { handleDetailed } from "../runtime/src/turn/handle";
 import { routeIndex, sessionRef } from "../runtime/src/turn/ids";
@@ -37,7 +37,6 @@ const AGENT = "claude-code";
 const RIDX = routeIndex(AGENT, SID);
 const REF = sessionRef({ url: URL_, principal: "user:u1", projectId: "demo", agent: AGENT, sessionId: SID });
 const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
-const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 
 const dirs: string[] = [];
 test.after(() => {
@@ -148,7 +147,7 @@ function world(): World {
       now: () => T0, clock: Date.now, fetch: stub.fetch, mask: async (s) => s,
       random8: () => (0xa0000000 + ++n).toString(16),
       trial: () => TRIAL, stopRegistered: () => true, entryPresent: () => true,
-      style: "heredoc", entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
+      entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
       probe: async () => ({ ok: true }), spawnBackground: () => {}, diag: (d) => { diags.push(d.reason); },
       ...over,
     });

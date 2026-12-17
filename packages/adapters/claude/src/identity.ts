@@ -402,7 +402,7 @@ async function healthDetailed(transport: typeof fetch, baseUrl: string, deadline
     text = await res.text();
   } catch (e) {
     if (isTransportError(e)) {
-      if (e.reason === "redirect") return { result: { kind: "invalid" }, failure: e };
+      if (e.reason === "redirect" || e.reason === "INVALID_RESPONSE") return { result: { kind: "invalid" }, failure: e };
       return { result: e.phase === "connect" ? { kind: "unreachable" } : { kind: "slow" }, failure: e };
     }
     return { result: { kind: "unreachable" }, failure: null };
@@ -516,7 +516,7 @@ export async function resolveIdentity(
           return { kind: "unknown", reason: "unreachable" };
         }
         if (f.phase === "connect") return { kind: "unknown", reason: "unreachable" };
-        if (f.reason === "redirect") return { kind: "unknown", reason: "invalid" };
+        if (f.reason === "redirect" || f.reason === "INVALID_RESPONSE") return { kind: "unknown", reason: "invalid" };
         return { kind: "unknown", reason: "slow" };
       }
       // HTTP の応答は得た（失敗の記録は消す）

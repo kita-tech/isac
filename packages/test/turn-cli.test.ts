@@ -20,7 +20,7 @@ import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook"
 import { cacheFiles, identityStore, resolveIdentity, type IdentityStore } from "../adapters/claude/src/identity";
 import type { ClaudeHookName } from "../adapters/claude/src/input";
 import { lockSupportFile } from "../adapters/claude/src/probe";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION as TRIAL } from "./fixtures/trial-fixture";
 import { parseTurnArgs, runTurnCli, type TurnCliResult } from "../cli/src/turn";
 import { keyFingerprint, sessionRef } from "../runtime/src/turn/ids";
 import type { SessionState } from "../runtime/src/turn/model";
@@ -40,7 +40,6 @@ const KEY_A = "k-a-SYNTH";
 const SID = "sess-1";
 const AGENT = "claude-code";
 const TURN = "abcd1234";
-const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
 const M1 = { id: "m1", headline: "接続先は端末の設定から決める", review_flag: null, scenes: ["design"] };
 const M2 = { id: "m2", headline: "鍵は端末の設定から読む", review_flag: null, scenes: ["design"] };
@@ -127,7 +126,7 @@ function world(): World {
         now: () => w.t, clock: Date.now, fetch: w.stub.fetch, mask: async (s) => s,
         random8: () => w.ids.shift() ?? (0xa0000000 + ++n).toString(16),
         trial: () => TRIAL, stopRegistered: () => true, entryPresent: () => true,
-        style: "heredoc", entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
+        entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
         probe: async () => ({ ok: true }), spawnBackground: () => {}, diag: () => {},
       };
       const r = await runHook(name, io);

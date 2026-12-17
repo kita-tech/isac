@@ -23,7 +23,8 @@ export type AdaptKind =
 export type AdaptRow = { scenario: string; step: string; kind: AdaptKind; reason: string };
 
 /** 試験用の確認済みの組（3C の組は 3 項目の合成データ）。 */
-export const COMBO = { permissionMode: "acceptEdits", style: "heredoc", entry: "path" } as const;
+import { TEST_COMBO as COMBO } from "./trial-fixture";
+export { COMBO };
 
 const OMIT = "3A の台本の省略";
 const R_COMBO = `${OMIT}。3A の台本は UserPromptSubmit・Stop のすべてで permission_mode が無い（baseline.log）。確認済みの組で index を再現する手順にだけ、合成のモードと試行記録・Stop の登録・入口を補う`;

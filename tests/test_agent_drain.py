@@ -320,13 +320,17 @@ def test_drain_dockerfile_not_pinnable(tmp_path, dockerfile):
 # ---- 本物のサービスを使う試験（送信役と編集の記録） ----
 
 PROMPT = "設定の優先順を見直したい"
+TEST_COMBO = {
+    "permissionMode": "acceptEdits", "entry": "path", "runtimeHash": "a" * 64,
+    "permissionDigest": "b" * 64, "executableSha256": "c" * 64,
+    "styles": dict.fromkeys(("find", "read", "report", "none"), "heredoc"),
+}
 HOOK_TEST_CONFIG = {
     "holder": str(FIXTURES / "lock-holder.mjs"),
     "statusFile": None,
-    "trial": {"v": 1, "combos": [{"permissionMode": "acceptEdits", "style": "heredoc", "entry": "path"}]},
+    "trial": {**TEST_COMBO, "record": {"v": 1, "combos": [TEST_COMBO]}},
     "stopRegistered": True,
     "entryPresent": True,
-    "style": "heredoc",
     "entry": {"kind": "path"},
     "pidFile": None,
     "timesFile": None,

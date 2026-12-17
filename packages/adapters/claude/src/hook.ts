@@ -1,3 +1,4 @@
+import { addRouteRef, pinned } from "../../../runtime/src/turn/marker";
 // Claude Code の Hook の本体（Phase 3C Task 10）。入力を IF-02 のイベントにし、区切りの前半（本人より先）・本人の確認・
 // handle・出力の組み立てを 1 回の呼び出しで行う。どの失敗でも終了 0 で、標準出力は Claude に見せる文か Stop の JSON だけ。
 //
@@ -33,9 +34,9 @@ import {
   type RouteContext,
 } from "../../../runtime/src/turn/handle";
 import { keyFingerprint, principalKey, routeIndex, sessionRef } from "../../../runtime/src/turn/ids";
-import { CACHE_LOCK_MAX_WAIT_MS, type LockDiag, type ProbeResult } from "../../../runtime/src/turn/lock";
+import { CACHE_LOCK_MAX_WAIT_MS, withLocks, newLockBudget, type LockDiag, type ProbeResult } from "../../../runtime/src/turn/lock";
 import type { Effect, EventV1, IssuedRef } from "../../../runtime/src/turn/model";
-import { conversationHasUnknownFormat, fingerprintSalt, statePaths, type StatePaths } from "../../../runtime/src/turn/store";
+import { conversationHasUnknownFormat, fingerprintSalt, lockFile, statePaths, type StatePaths } from "../../../runtime/src/turn/store";
 import type { Identity } from "../../../runtime/src/turn/turnops";
 import { hookOrigin, resolveHookConfig, type HookConfig, type OriginFs } from "./config";
 import { createCommPorts } from "./context";
@@ -46,7 +47,7 @@ import { lockSupportFor } from "./probe";
 import { composeOutput, renderBlock, renderIndex, renderSummary, renderTodos, type EntryText } from "./render";
 import type { BackgroundKind } from "./spawn";
 import { runStatusChild } from "./status";
-import { capabilitiesFor, optInFromEnv, type CommandStyle, type TrialRecord } from "./trial";
+import { capabilitiesFor, optInFromEnv, type CommandStyles, type TrialSelection } from "./trial";
 
 /** 呼び出しの期限（起動から。出力と終了に 500 ms を残す。決めること 10）。 */
 export const HOOK_DEADLINE_MS = 4_500;
@@ -78,10 +79,11 @@ export type HookIo = {
   /** マスク（Ruling S10。無ければ v1 を始めない。Adapter は既定のマスクを持たない） */
   mask?: (text: string) => Promise<string>;
   random8(): string;
-  trial(): TrialRecord | null;
+  trial(c: { originHash: string; permissionMode: string | null }): TrialSelection | null;
   stopRegistered(): boolean | null;
   entryPresent(): boolean;
-  style: CommandStyle;
+  versionHash?: string;
+  startNotice?(project: string | null): string;
   entry: EntryText;
   /** 状態表示の起動先（無ければ状態表示を省く） */
   statusFile: string | null;
@@ -197,6 +199,12 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   if (body.kind === "context_compacting" || body.kind === "session_ended") return "";
   // 除外するファイル名は、マスクより先に元の名前で決める
   if (body.kind === "file_changed" && isExcludedFile(basename(body.path))) return "";
+  if (io.versionHash) {
+    const at = hookOrigin(io.env, io.originFs);
+    const global = io.env.ISAC_GLOBAL_DIR || (io.env.HOME && join(io.env.HOME, ".isac"));
+    if (!global) return "";
+    if (!at || !pinned(global, routeIndex(CLAUDE_AGENT, parsed.event.sessionId), io.versionHash, at.originHash)) return "";
+  }
   const recorded = recordPrompt(io, parsed.event);
   if (recorded === "unknown-format") {
     try { io.diag({ op: body.kind, reason: "UNKNOWN_FORMAT", count: 1 }); } catch { /* 診断だけ */ }
@@ -208,6 +216,7 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   const cfg: HookConfig = resolved;
   const event: EventV1 = { ...parsed.event, projectId: cfg.projectId };
   const paths = statePaths(cfg.globalDir);
+  paths.versionHash = io.versionHash;
   const diag = (d: { op: string; reason: string; count: 1 }): void => {
     try { io.diag({ op: d.op, reason: d.reason, count: 1 }); } catch { /* 診断の失敗は結果を変えない */ }
   };
@@ -240,8 +249,11 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   if (recorded === "unknown-format" || newerState(body.kind)) return "";
 
   // 試行条件（permission_mode はこのイベントの入力のもの。SessionStart の値を使い回さない）
+  const trial = io.trial({ originHash: cfg.originHash, permissionMode: parsed.permissionMode });
   const caps = capabilitiesFor({
-    optIn: optInFromEnv(io.env), trial: io.trial(), permissionMode: parsed.permissionMode, style: io.style, entry: io.entry.kind,
+    optIn: optInFromEnv(io.env), trial: trial?.record ?? null, permissionMode: parsed.permissionMode,
+    styles: trial?.styles ?? null, runtimeHash: trial?.runtimeHash ?? null,
+    permissionDigest: trial?.permissionDigest ?? null, executableSha256: trial?.executableSha256 ?? null, entry: io.entry.kind,
     entryPresent: io.entryPresent(), stopRegistered: io.stopRegistered(), lockSupported: true, contextMode: cfg.contextMode,
   });
 
@@ -296,7 +308,7 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
         } catch { /* 記録できなくても結果を変えない（この印は送らないだけ） */ }
       };
     };
-    return userMessage(io, cfg, paths, rc, store, event, mask, caps.mode, deadline, ctxFor, handleFn, spawnIfQueued, validSince, diag, onShown);
+    return userMessage(io, cfg, paths, rc, store, event, mask, caps.mode, trial?.styles ?? null, deadline, ctxFor, handleFn, spawnIfQueued, validSince, diag, onShown);
   }
 
   // ---- SessionStart・Stop（HTTP 0 回） ----
@@ -309,20 +321,21 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   }
   if (body.kind !== "session_started" && body.kind !== "turn_ended") return "";
   const c = cachedIdentity(store, io.now());
-  if (c === null) return "";
+  if (c === null) return body.kind === "session_started" ? io.startNotice?.(null) ?? "" : "";
   const ctx = ctxFor(c.identity, c.gen);
+  if (!await linkSession(cfg, ctx)) return "";
   const ports: HandlePorts = {
     binding: async () => toBinding(cfg, c.identity),
     context: async () => ({ kind: "unreachable" }),
     mask, random8: io.random8,
   };
   const r: HandleResult = await handleFn(ctx, ports, event, boundary ? { boundary } : undefined);
-  if (body.kind !== "turn_ended") return "";
+  if (body.kind !== "turn_ended") return io.startNotice?.(cfg.projectId) ?? "";
   spawnIfQueued(r.effect);
   if (!r.effect.block) return "";
   // 出力の前に、設定・無効化の世代・本人・所属が使い始めたときのままかを照らす（決めること 4）
   if (!ctx.stillValid()) return "";
-  return renderBlock(r.effect.block, ctx.session.ref, io.style, io.entry);
+  return trial ? renderBlock(r.effect.block, ctx.session.ref, trial.styles, io.entry) : "";
 }
 
 /** HTTP を使わない処理（Stop・SessionStart の後半）が使えるキャッシュの本人（fresh・expired だけ。決めること 5）。 */
@@ -336,14 +349,14 @@ function cachedIdentity(store: IdentityStore, now: number): { identity: Identity
 
 async function userMessage(
   io: HookIo, cfg: HookConfig, paths: StatePaths, rc: RouteContext, store: IdentityStore, event: EventV1,
-  mask: (text: string) => Promise<string>, mode: "index" | "summary", deadline: number,
+  mask: (text: string) => Promise<string>, mode: "index" | "summary", styles: CommandStyles | null, deadline: number,
   ctxFor: (identity: Identity, startGen: string) => HandleContext, handleFn: typeof handleDetailed,
   spawnIfQueued: (e: Effect, kind?: "usage" | "usage-sweep") => void, validSince: (start: { gen: string; identity: Identity }) => boolean, diag: (d: { op: string; reason: string; count: 1 }) => void,
   onShown: (issued: IssuedRef, ctx: HandleContext) => void,
 ): Promise<string> {
   // 3. 区切りの前半（本人より先。鍵を持ったまま /me を呼ばない）
   const b0 = await beginBoundary(rc, "user_message");
-  if (b0 === null || b0.kind === "origin-mismatch") return "";
+  if (b0 === null || b0.kind === "origin-mismatch" || (io.versionHash && b0.utterance === null)) return "";
   const boundary: Boundary = b0;
 
   // 4. 本人。無効にした本体が残っていれば、/me の前に掃除する（キャッシュの鍵は単独で取る。ほかの鍵は持っていない）
@@ -357,6 +370,7 @@ async function userMessage(
   if (typeof first !== "object" || r0 === null || r0.kind !== "ok") return "";
   const startGen = r0.gen;
   const ctx = ctxFor(r0.identity, startGen);
+  if (!await linkSession(cfg, ctx)) return "";
 
   // 5. ports。binding は 1 回目に手順 4 の結果を返し、2 回目以降はキャッシュを読む（HTTP 0 回。設定・世代・本人・所属が違えば unknown）
   let firstBinding = true;
@@ -416,10 +430,18 @@ async function userMessage(
   if (peekRouteUtterance(paths, rc.routeIndex) !== boundary.utterance) return "";
   const g = r.effect.guidance;
   const text = g === undefined ? null
-    : g.mode === "index" ? renderIndex(g, io.style, io.entry)
+    : g.mode === "index" ? (styles ? renderIndex(g, styles, io.entry) : null)
       : g.mode === "todos" ? renderTodos(g)
         : renderSummary(g);
   const output = composeOutput(statusOutput, text);
   if (g?.mode === "index" && r.issued !== undefined) onShown(r.issued, ctx);
   return output;
+}
+
+async function linkSession(cfg: HookConfig, ctx: HandleContext): Promise<boolean> {
+  const version = ctx.paths.versionHash;
+  if (!version) return true;
+  return withLocks({ route: lockFile(ctx.paths, "route", ctx.routeIndex) }, newLockBudget({ deadline: ctx.deadline }),
+    { ...ctx.lock, op: "route", stage: "write", diag: ctx.diag },
+    () => addRouteRef(cfg.globalDir, ctx.routeIndex, ctx.session.ref, { version, origin: cfg.originHash }));
 }

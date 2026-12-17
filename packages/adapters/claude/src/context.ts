@@ -146,7 +146,7 @@ async function sendContext(
       if (e.phase === "connect") {
         return { result: { kind: "unreachable" }, connected: false, responded: false, connectFailed: e.reason !== "aborted" || full };
       }
-      if (e.reason === "redirect") return { result: { kind: "invalid" }, connected: true, responded: true, connectFailed: false };
+      if (e.reason === "redirect" || e.reason === "INVALID_RESPONSE") return { result: { kind: "invalid" }, connected: true, responded: true, connectFailed: false };
       // 接続した後の時間切れ・切断。到達したかは呼び出し元が決める
       return { result: { kind: "timeout", reachable: false }, connected: true, responded: false, connectFailed: false };
     }

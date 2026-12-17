@@ -17,7 +17,7 @@ import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook"
 import { EDIT_STORE_MS } from "../adapters/claude/src/edit";
 import { cacheFiles, identityStore, type IdentityStore } from "../adapters/claude/src/identity";
 import { MAX_INPUT_BYTES, type ClaudeHookName } from "../adapters/claude/src/input";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION as TRIAL } from "./fixtures/trial-fixture";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import type { ProbeResult } from "../runtime/src/turn/lock";
 import { keyFingerprint, routeIndex, sessionRef } from "../runtime/src/turn/ids";
@@ -42,7 +42,6 @@ const AGENT = "claude-code";
 const RIDX = routeIndex(AGENT, SID);
 const SECRET = "SYNTH-SECRET-0123abcd";
 const GIT_EMAIL = "someone@example.invalid";
-const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
@@ -120,7 +119,7 @@ function world(o: WorldOptions = {}): World {
         mask: async (s: string) => { w.maskCalls++; return s.replace(/SYNTH-SECRET-[0-9a-f]{8}/g, "[MASKED:test]"); },
         random8: () => (0xa0000000 + ++n).toString(16),
         trial: () => null, stopRegistered: () => true, entryPresent: () => true,
-        style: "heredoc", entry: { kind: "path" },
+        entry: { kind: "path" },
         statusFile: null,
         gitEmail: async () => { w.gitCalls++; return GIT_EMAIL; },
         probe: async (locksDir: string): Promise<ProbeResult> => {

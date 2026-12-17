@@ -3,7 +3,7 @@
 // コマンドの書き方は、確認記録にある style（heredoc・pipe）だけを出す。absolute は固定の入口の絶対パスを引用して入れる。
 import { GUIDANCE_TEXT } from "../../../runtime/src/turn/handle";
 import type { Guidance, Todo } from "../../../runtime/src/turn/model";
-import type { CommandStyle } from "./trial";
+import type { CommandStyle, CommandStyles } from "./trial";
 
 /** コマンドの入口。path は PATH 上の isac、absolute は実際の固定の入口の絶対パス。 */
 export type EntryText = { kind: "path" } | { kind: "absolute"; file: string };
@@ -67,8 +67,8 @@ function todoLines(todos: Todo[]): string[] {
 }
 
 /** index の案内。記憶の見出し・本文は含めない（印・呼び方・要確認の件数・todo だけ）。 */
-export function renderIndex(g: Extract<Guidance, { mode: "index" }>, style: CommandStyle, entry: EntryText): string {
-  const ex = (op: Op): string => example(op, g.turn, g.sessionRef, style, entry);
+export function renderIndex(g: Extract<Guidance, { mode: "index" }>, styles: CommandStyles, entry: EntryText): string {
+  const ex = (op: Op): string => example(op, g.turn, g.sessionRef, styles[op], entry);
   const parts = [
     RENDER.indexLead(g.turn),
     RENDER.findLabel, ex("find"),
@@ -102,20 +102,26 @@ export function renderSummary(g: Extract<Guidance, { mode: "summary" }>): string
 
 /** Stop の block の出力。改行を含まない 1 行の JSON。 */
 export function renderBlock(
-  b: { turn: string; reason: "find" | "report" }, sessionRef: string, style: CommandStyle, entry: EntryText,
+  b: { turn: string; reason: "find" | "report" }, sessionRef: string, styles: CommandStyles, entry: EntryText,
 ): string {
   const lead = b.reason === "find" ? RENDER.blockFind(b.turn) : RENDER.blockReport(b.turn);
   const reason = `${lead}\n${command(
     b.reason === "find"
       ? { v: 1, op: "find", input: { turn: b.turn, scenes: ["design"], query: "<作業を 1〜2 行で>" } }
       : { v: 1, op: "report", input: { turn: b.turn, use: ["<ID>"], skip: [], unread: "rest" } },
-    sessionRef, style, entry,
+    sessionRef, styles[b.reason], entry,
   )}`;
-  const none = b.reason === "find" ? `\n${RENDER.noneLabel}\n${command({ v: 1, op: "none", input: { turn: b.turn } }, sessionRef, style, entry)}` : "";
+  const none = b.reason === "find" ? `\n${RENDER.noneLabel}\n${command({ v: 1, op: "none", input: { turn: b.turn } }, sessionRef, styles.none, entry)}` : "";
   return JSON.stringify({ decision: "block", reason: reason + none });
 }
 
 /** 状態表示を先、案内を後にして 1 つの出力にする。null・空の側は省く。 */
 export function composeOutput(statusOutput: string | null, guidance: string | null): string {
   return [statusOutput, guidance].filter((s): s is string => s !== null && s !== "").map((s) => s.trimEnd()).join("\n\n");
+}
+
+/** SessionStart で手元の情報だけから出す行。 */
+export function renderStart(project: string | null, update: boolean): string {
+  return (project ? "ISAC: Memory connected | project: " + project + "\n" : "")
+    + (update ? "ISAC: Update available (run 'isac status' for details)\n" : "");
 }

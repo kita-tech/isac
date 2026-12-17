@@ -1,3 +1,5 @@
+import { TEST_TRIAL_SELECTION } from "./trial-fixture";
+import { createHookIo } from "../../adapters/claude/src/io";
 // legacy の基準データとの再生比較の世界（Phase 3C Task 14）。tests/replay/scenarios/*.json を対応表（replay-v1-adapt.ts）で補い、
 // Hook のイベントは runHook（要約の登録は、コピーした on-auto-summary.sh と偽のワーカーを同じ順で起こす）、legacy の
 // isac-memory-report・isac-curl の read はターン付きの操作（runTurnCli）、送信の手順（send）は送信役（runDrain）で流す。
@@ -85,7 +87,7 @@ export function classOf(rows: ExpRow[], scenario: string, step: string, field: F
 export type ScopeEntry = { scenario: string; step: string; fields: Field[] | "*"; reason: string };
 const R_3F_STATUS = "3F（本物の bin/isac status の受け口。計画の「範囲と範囲外」の表）。legacy は実際の CLI の出力と通信をそのまま出す。v1 は試験用の受け口で流し、状態・終了値・起動だけを比べる";
 const STATUS_OUT: Field[] = ["http", "stdout"];
-const R_3F_START = "3F（決めること 12: SessionStart の接続表示・更新通知・/projects/suggest）。送信役・バックアップの起動と状態は比べる";
+const R_3F_START = "3F（決めること 12・D9: SessionStart は手元のキャッシュだけで表示し、/projects/suggest を含め HTTP 0 回）。送信役・バックアップの起動と状態は比べる";
 const START_OUT: Field[] = ["exit", "http", "stdout"];
 /** ワーカーの中（ISAC_AUTO_SUMMARY_WORKER=1）の手順か。SessionStart でも接続表示・通信は無いので全部の項目を比べる。 */
 const inWorker = (st: Json): boolean => isRec(st.env) && st.env.ISAC_AUTO_SUMMARY_WORKER === "1";
@@ -520,7 +522,11 @@ export type ReplayRun = {
 };
 
 const T0 = Date.parse("2026-12-15T00:00:00Z");
-const TEST_MASK_RE = /SYNTH-SECRET-[0-9a-f]{8}/g;
+// 3A の台本と偽の通信・時計はそのままにし、マスクだけは配布版の入口から受け取る。
+function distributedMask(env: NodeJS.ProcessEnv) {
+  const versionDir = join(import.meta.dirname, "../dist/runtime");
+  return createHookIo({ versionDir, env, stdin: Buffer.alloc(0), argv: [] }).mask!;
+}
 const SESSION_REF_RE = /--session ([0-9a-f]{64})/;
 const V1_MARK_RE = /この発言の印: ([0-9a-f]{8})/;
 /** 台本の $FIXED_PROJECT（tests/replay/run_replay.py の FIXED_PROJECT と同じ。ファイルは作らない）。 */
@@ -767,12 +773,12 @@ export async function replayV1(
         const io: HookIo = {
           stdin: JSON.stringify(input), env, fs: nodeConfigFs, originFs: nodeOriginFs,
           now: () => t, clock: Date.now, fetch: stub.fetch,
-          mask: async (s: string) => s.replace(TEST_MASK_RE, "[MASKED:test]"),
+          mask: distributedMask(env),
           random8: () => (0xa0000000 + ++n).toString(16),
-          trial: () => (combo ? { v: 1, combos: [{ ...COMBO }] } : null),
+          trial: () => (combo ? TEST_TRIAL_SELECTION : null),
           stopRegistered: () => (combo ? true : null),
           entryPresent: () => combo,
-          style: COMBO.style, entry: { kind: "path" },
+          entry: { kind: "path" },
           statusFile,
           runStatus: async (file, req, o) => {
             const r = await runStatusChild(file, req, o);
@@ -806,8 +812,8 @@ export async function replayV1(
           },
         };
         const capsMode = capabilitiesFor({
-          optIn: optInFromEnv(env), trial: io.trial(), permissionMode: typeof input.permission_mode === "string" ? input.permission_mode : null,
-          style: io.style, entry: io.entry.kind, entryPresent: io.entryPresent(), stopRegistered: io.stopRegistered(), lockSupported: true,
+          optIn: optInFromEnv(env), ...COMBO, trial: combo ? TEST_TRIAL_SELECTION.record : null, permissionMode: typeof input.permission_mode === "string" ? input.permission_mode : null,
+          entry: io.entry.kind, entryPresent: io.entryPresent(), stopRegistered: io.stopRegistered(), lockSupported: true,
           contextMode: env.ISAC_CONTEXT_MODE === "summary" ? "summary" : "index",
         }).mode;
         const r = await runHook(ev, io);
@@ -886,7 +892,7 @@ export async function replayV1(
         const env2: NodeJS.ProcessEnv = { ...env };
         const r = await runTurnCli(["--json", "--session", ref, "--agent", "claude-code"], {
           stdin: Readable.from([Buffer.from(JSON.stringify(req), "utf8")]), env: env2, cwd: origin,
-          mask: async (s: string) => s.replace(TEST_MASK_RE, "[MASKED:test]"), fetch: stub.fetch, now: () => t,
+          mask: distributedMask(env), fetch: stub.fetch, now: () => t,
         });
         if (r.afterWrite) await r.afterWrite();
         exit = r.exitCode;

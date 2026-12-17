@@ -134,6 +134,7 @@ export function createClient(opts: ClientOptions): Client {
       res = await opts.fetch(opts.baseUrl + path, init);
       text = res.status >= 200 && res.status < 300 ? await res.text() : "";
     } catch (err) {
+      if ((err as { reason?: string } | null)?.reason === "INVALID_RESPONSE") throw badBody();
       if (notSent(err)) throw new IsacError("UNAVAILABLE", "memory service unreachable");
       // redirect:"error" の fetch は 3xx を返さず TypeError（cause.message が "unexpected redirect"）を投げる。
       if ((err as { cause?: { message?: unknown } } | null)?.cause?.message === "unexpected redirect") throw badBody();

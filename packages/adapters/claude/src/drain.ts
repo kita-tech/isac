@@ -1,6 +1,6 @@
 // Claude Code の送信役（Phase 3D）。設定・本人・無効化の世代・保留印・通信を受け持ち、順序は Runtime の drainUsage に任せる。
 // Hook とは別のプロセスで 1 回だけ動き、どの失敗でも例外を投げない。診断とログに残すのは操作名・理由・件数・日時だけ。
-import { appendFileSync, chmodSync, mkdirSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { createClient } from "../../../client/src/client";
 import { IsacError } from "../../../client/src/errors";
@@ -38,7 +38,7 @@ export type DrainFaults = {
   store?: StoreFaults;
 };
 
-export type DrainIo = Pick<HookIo, "env" | "fs" | "originFs" | "salt" | "now" | "clock" | "fetch" | "diag"> & {
+export type DrainIo = Pick<HookIo, "env" | "fs" | "originFs" | "salt" | "now" | "clock" | "fetch" | "diag" | "versionHash"> & {
   /** 巡回と予約の掃除だけをする（HTTP 0 回）。401・403 を受けた Hook が頼む */
   sweepOnly: boolean;
   /** $ISAC_GLOBAL_DIR/logs/runtime-usage.log に 1 行足す（appendUsageLog） */
@@ -46,13 +46,51 @@ export type DrainIo = Pick<HookIo, "env" | "fs" | "originFs" | "salt" | "now" | 
   faults?: DrainFaults;
 };
 
-/** logs/runtime-usage.log（0600）に 1 行足す。 */
-export function appendUsageLog(globalDir: string, line: string): void {
+/** ディレクトリもファイルもリンクを開かず、検査した記述子にだけ書く。 */
+function appendPrivate(globalDir: string, name: string, data: object): void {
   const dir = join(globalDir, "logs");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, "runtime-usage.log");
-  appendFileSync(file, `${line}\n`, { mode: 0o600 });
-  chmodSync(file, 0o600);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const parent = openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
+    try {
+      fchmodSync(parent, 0o700);
+      const fd = openSync(join(dir, name), constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND
+        | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+      try {
+        const st = fstatSync(fd);
+        if (!st.isFile() || st.nlink !== 1) return;
+        fchmodSync(fd, 0o600);
+        writeSync(fd, JSON.stringify(data) + "\n");
+      } finally { closeSync(fd); }
+    } finally { closeSync(parent); }
+  } catch { /* 記録の失敗で処理を変えない */ }
+}
+
+const operations = new Set([
+  "boundary", "route", "session_started", "user_message", "turn_ended", "guidance_shown", "file_changed",
+  "edit", "identity", "identity-cache", "context", "status", "drain", "prune", "sweep", "apply",
+]);
+const reasons = new Set([
+  "BOUNDARY_WRITE_FAILED", "INPUT_TOO_LARGE", "UNKNOWN_FORMAT", "LOCK_TIMEOUT", "LOCK_ERROR", "ORIGIN_MISMATCH",
+  "MASK_FAILED", "METADATA_LIMIT", "INVALID_PATH", "REVOKE_FAILED", "OFFLINE", "IDENTITY_UNKNOWN", "HELD", "ERROR",
+  "INVALID_INPUT", "CONFIG", "UNSUPPORTED", "AUTH", "DENIED", "NOT_FOUND", "UNAVAILABLE", "RATE_LIMITED",
+  "CONFLICT", "FILTER_FAILED", "INVALID_RESPONSE", "WRITE_UNKNOWN", "INTERNAL",
+]);
+
+/** 外部入力や例外文を記録しない。 */
+export function appendDiagnostic(globalDir: string, { op, reason }: Parameters<HookIo["diag"]>[0]): void {
+  if (operations.has(op) && reasons.has(reason)) {
+    appendPrivate(globalDir, "runtime-hook.log", { at: new Date().toISOString(), op, reason, count: 1 });
+  }
+}
+
+/** 期限切れの件数だけを既存の形式で残す。 */
+export function appendUsageLog(globalDir: string, line: string): void {
+  try {
+    const { at, reason, count } = JSON.parse(line);
+    if (reason !== "expired" || !Number.isSafeInteger(count) || count < 1 || new Date(at).toISOString() !== at) return;
+    appendPrivate(globalDir, "runtime-usage.log", { at, reason, count });
+  } catch { /* 不正な行は捨てる */ }
 }
 
 /** 送信役を 1 回動かす。例外を投げない。 */
@@ -70,6 +108,7 @@ async function drain(io: DrainIo): Promise<void> {
   const cfg = resolve();
   if ("skip" in cfg) return;
   const paths = statePaths(cfg.globalDir);
+  paths.versionHash = io.versionHash;
   // 排他の判定は Hook がする。ok と記録されていなければ何もしない
   if (readLockSupport(paths) !== "ok") return;
   const deadline = io.clock() + DRAIN_DEADLINE_MS;

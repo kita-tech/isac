@@ -1,3 +1,4 @@
+import { belongsToVersion, writePendingMarker } from "./marker";
 // 状態（セッション・経路・本人ごとの印の予約）の永続化。JSON を同じディレクトリの一時ファイルから置換する。
 // 壊れた状態は上書きも削除もせず quarantine/ に移す。鍵（lock）のファイルはここでは作らない（パスだけ決める）。
 import {
@@ -11,6 +12,7 @@ import { principalKey as principalKeyOf, routeIndex as routeIndexOf, sessionRef 
 import type { OriginRecord, PrincipalTurns, RouteState, SessionState, TurnRecord } from "./model";
 
 export type StatePaths = {
+  versionHash?: string;
   root: string; sessions: string; routes: string; principals: string; locks: string; quarantine: string; secret: string;
   /** 会話ごとの起点の記録（OriginRecord） */
   origins: string;
@@ -399,7 +401,8 @@ export function readForDrain(
   if (r.kind !== "ok") return r;
   try {
     const parsed: unknown = JSON.parse(r.text);
-    if (checkSession(parsed) === "ok" && consistent(parsed as SessionState, ref, now)) return { kind: "ok", value: parsed as SessionState };
+    if (checkSession(parsed) === "ok" && consistent(parsed as SessionState, ref, now)
+      && (!p.versionHash || belongsToVersion(p, parsed as SessionState, p.versionHash))) return { kind: "ok", value: parsed as SessionState };
   } catch { /* 途中で切れた JSON など */ }
   return { kind: "unusable" };
 }
@@ -484,7 +487,18 @@ export function findOtherOriginSession(
 /** セッション状態を書く。失敗は IsacError("INTERNAL")。 */
 export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults): void {
   checkId(ref);
+  let done: (() => void) | undefined;
+  if (p.versionHash) {
+    if (ref !== s.sessionRef || !belongsToVersion(p, s, p.versionHash)) throw internal("経路確認", null);
+    try {
+      done = writePendingMarker(p, ref, s, p.versionHash);
+    } catch (e) {
+      if (e instanceof StoreCrash || e instanceof IsacError) throw e;
+      throw internal("目印の書き込み", e);
+    }
+  }
   writeJson(p.sessions, `${ref}.json`, s, f);
+  done?.();
 }
 /** 経路状態を読む。 */
 export function readRoute(p: StatePaths, index: string): ReadResult<RouteState> {
