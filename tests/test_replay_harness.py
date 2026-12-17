@@ -391,6 +391,29 @@ def _rr():
     return m
 
 
+@pytest.mark.parametrize("layout", ["direct", "linked"])
+@pytest.mark.parametrize("change", ["remove", "crlf", "extra"])
+def test_runtime_no_match_checks_state(tmp_path, layout, change):
+    """Read で Hook が呼ばれなくても制御の消失・改変・想定外の状態を検出する。"""
+    m = _rr()
+    step = {"id": "read", "event": "PostToolUse", "input": {"tool_name": "Read", "session_id": "s"}}
+    op = {"op": "write", "path": "global:state/runtime/v1-control", "content": "on initial\r\n"}
+    if change == "remove":
+        op["op"] = "remove"
+    elif change == "extra":
+        op["path"] = "global:state/runtime/unexpected"
+    step["files"] = [op]
+    path = tmp_path / "read.json"
+    path.write_text(json.dumps({"name": "read", "steps": [step]}))
+    if change == "extra":
+        result = m.run_scenario(path, layout, tmp_path / "sb", runtime_present=True)
+        assert result[0]["name"] == "(no-match)"
+        assert set(result[0]["state"]) == {"runtime/unexpected"}
+    else:
+        with pytest.raises(ValueError, match="read: runtime/v1-control"):
+            m.run_scenario(path, layout, tmp_path / "sb", runtime_present=True)
+
+
 def test_run_replay_refuses_root(monkeypatch, capsys):
     """root で流すと書けないはずの所に書けて failures が DIFF になるので、理由を出して 2 で止める（再生しない）。"""
     m = _rr()

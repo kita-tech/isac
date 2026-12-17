@@ -34,8 +34,50 @@
 
 set -e
 
-# 環境変数
+# 入力（SessionStart の JSON）を読む。端末でなければ読むが、閉じない入力でも 1 秒で諦める（フックを止めない）
+INPUT=""
+[ -t 0 ] || IFS= read -r -d '' -t 1 INPUT || true
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
+_isac_event=SessionStart
+# >>> isac-route
+ISAC_ENTRY_ROUTE_FORMAT=1
+# 末尾の / があると -L がリンク先を調べる。読み込み前に起点自身を確かめる。
+while [ "$ISAC_GLOBAL_DIR" != / ] && [[ "$ISAC_GLOBAL_DIR" = */ ]]; do
+    ISAC_GLOBAL_DIR=${ISAC_GLOBAL_DIR%/}
+done
+[ ! -L "$ISAC_GLOBAL_DIR" ] && [ ! -L "$ISAC_GLOBAL_DIR/hooks" ] || exit 0
+_isac_lib="$ISAC_GLOBAL_DIR/hooks/_runtime_route.sh"
+if [ -f "$_isac_lib" ] && [ ! -L "$_isac_lib" ] && [ -r "$_isac_lib" ] &&
+    source "$_isac_lib" >/dev/null 2>&1 && declare -F isac_route_dispatch >/dev/null; then
+    if isac_route_dispatch "$_isac_event" "$INPUT" 2>/dev/null; then exit 0; fi
+else
+    # 未導入を確かめられる旧経路だけ続行する。検索不能やリンク切れを欠落と見なさない。
+    _isac_absent() {
+        local path=$1
+        [ ! -e "$path" ] && [ ! -L "$path" ] || return 1
+        while [ "$path" != / ]; do
+            path=${path%/*}
+            path=${path:-/}
+            # 信頼起点より上は HOME などの有効なリンクを許す。
+            if [ "$path" = "$ISAC_GLOBAL_DIR" ] || [[ "$path" = "$ISAC_GLOBAL_DIR/"* ]]; then
+                [ ! -L "$path" ] || return 1
+            elif [ -L "$path" ] && [ ! -d "$path" ]; then
+                return 1
+            fi
+            if [ -e "$path" ]; then [ -d "$path" ] && [ -x "$path" ] || return 1; fi
+        done
+    }
+    if [ "${ISAC_RUNTIME:-legacy}" != legacy ] || [[ "$ISAC_GLOBAL_DIR" != /* ]] ||
+        ! _isac_absent "$ISAC_GLOBAL_DIR/runtime" ||
+        ! _isac_absent "$ISAC_GLOBAL_DIR/state/runtime/v1-control" ||
+        ! _isac_absent "$ISAC_GLOBAL_DIR/state/runtime/routes"; then
+        (source "$ISAC_GLOBAL_DIR/hooks/_log.sh" && isac_log route ROUTE_LIB_UNAVAILABLE) >/dev/null 2>&1 || :
+        exit 0
+    fi
+fi
+# <<< isac-route
+
+# 環境変数
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Memory Service を呼ぶ共通関数（API キーを付ける isac_curl）。プロジェクトに _memory.sh のリンクがまだ無い
@@ -67,9 +109,6 @@ else
 fi
 source "${SCRIPT_DIR}/_log.sh"
 
-# 入力（SessionStart の JSON）を読む。端末でなければ読むが、閉じない入力でも 1 秒で諦める（フックを止めない）
-INPUT=""
-[ -t 0 ] || IFS= read -r -d '' -t 1 INPUT || true
 SESSION_ID=$(printf '%s\n' "${INPUT}" | jq -r '.session_id // ""' 2>/dev/null || true)
 SESSION_SOURCE=$(printf '%s\n' "${INPUT}" | jq -r '.source // ""' 2>/dev/null || true)
 case "${SESSION_SOURCE}" in

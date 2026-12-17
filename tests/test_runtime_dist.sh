@@ -10,6 +10,8 @@ source "$ROOT/tests/_isolate.sh"
 isac_test_isolate "$HOME"
 export MEMORY_SERVICE_URL=http://127.0.0.1:1
 cd "$HOME"
+if [ "${1:-}" = --strict ]; then export STRICT=true; fi
+python3 "$ROOT/tests/runtime_route.py"
 cp -R "$ROOT/packages/dist/runtime" runtime
 cmp runtime/sensitive-patterns.json "$ROOT/.claude/hooks/sensitive-patterns.json"
 if grep -E 'SYNTH-SECRET|ISAC_HOOK_TEST_CONFIG|fixtures/' runtime/* "$ROOT/packages/dist/check.mjs" >/dev/null; then
@@ -58,7 +60,7 @@ dist="$src/packages/dist/runtime"
 unset fault old_link interrupt signal
 export real_node="$(command -v node)" real_path="$PATH" work
 mkdir "$work/tools" "$work/no-node"
-for tool in bash dirname readlink mkdir rmdir cp rm chmod ls ln mv sed grep cat jq basename mktemp uname tr head cut awk date sort find; do
+for tool in bash sleep cmp dirname readlink mkdir rmdir cp rm chmod ls ln mv sed grep cat jq basename mktemp uname tr head cut awk date sort find; do
     ln -s "$(command -v "$tool")" "$work/no-node/$tool"
 done
 for tool in curl claude git npm; do
@@ -85,6 +87,16 @@ tool=${0##*/}
 dest=${!#}
 g=$ISAC_GLOBAL_DIR
 case "$tool:$dest" in
+    ln:"$g/.commands.lock/recover"*)
+        step=recovery
+        if [ "${fault:-}" = recover ]; then
+            PATH=$real_path ln "$@" || exit 1
+            touch "$work/hit"
+            exit 1
+        fi ;;
+    ln:"$g/.commands.lock/pid") step=claim ;;
+    mv:"$g/hooks/sensitive-patterns.json") step=json ;;
+    mv:"$g/hooks/"*) step=hooks; echo "${dest##*/}" >> "$work/order" ;;
     cp:"$g/bin/.tmp."*) step=copy ;;
     mv:"$g/bin/isac") step=entry ;;
     ln:"$ISAC_LOCAL_BIN_DIR/"*/old) step=backup ;;
@@ -96,7 +108,9 @@ case "$tool:$dest" in
 esac
 # 実際の改名が済み、呼び出し元の Bash にまだ制御が戻っていない時点。
 if [ "$step" = "${interrupt:-}" ] && [ ! -f "$work/hit" ]; then
-    [ "$PPID" -gt 1 ] && [ "$PPID" = "$(cat "$g/runtime/.lock/pid")" ] || exit 1
+    if [ "$step" != claim ]; then
+        [ "$PPID" -gt 1 ] && [ "$PPID" = "$(cat "$g/runtime/.lock/pid")" ] || exit 1
+    fi
     PATH=$real_path "$tool" "$@" || exit 1
     kill -s "$signal" "$PPID" || exit 1
     touch "$work/hit"
@@ -147,9 +161,109 @@ published() {
 hash_manifest() {
     "$real_node" -e 'console.log(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$dist/manifest.json"
 }
-a=$(hash_manifest)
+# 新しい共通関数だけを表示件数から外す。ほかの共通関数も従来どおり数える。
 fresh
+touch "$g/hooks/_runtime_route.sh"
+run status
+grep -qx '  Hooks: 0' "$work/log"
+touch "$g/hooks/_log.sh" "$g/hooks/extra.sh"
+run status
+grep -qx '  Hooks: 2' "$work/log"
+
+# 旧コマンドの配布失敗は install/update 自体の失敗。権限は呼び出し元に従う。
+for action in install update; do
+    fresh
+    echo old > "$g/hooks/sensitive-patterns.json"
+    if fault=json run "$action"; then exit 1; fi
+    [ -f "$work/hit" ]
+    [ "$(cat "$g/hooks/sensitive-patterns.json")" = old ]
+    [ -z "$(find "$g/hooks" -name '.tmp.*')" ]
+    fresh
+    if fault=hooks run "$action"; then exit 1; fi
+    [ -f "$work/hit" ] && [ ! -e "$r" ] && [ ! -e "$g/hooks/on-prompt.sh" ] || exit 1
+    fresh
+    if fault=legacy run "$action"; then exit 1; fi
+    [ -f "$work/hit" ]
+    fresh
+    mkdir "$g/.source_dir"
+    if run "$action"; then exit 1; fi
+    fresh
+    : > "$work/order"
+    (umask 022; run "$action")
+    [ "$(head -1 "$work/order")" = _runtime_route.sh ]
+    grep -qx on-prompt.sh "$work/order"
+    [ "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 511))' "$g/.source_dir")" = 0o644 ]
+done
+mkdir -p "$HOME/managed/.claude/hooks"
+(
+    cd "$HOME/managed"
+    PATH="$real_path" git init -q
+    cp "$ROOT/.claude/hooks/"*.sh .claude/hooks/
+    PATH="$real_path" git add .claude/hooks
+    run init managed --yes --force
+    PATH="$real_path" git diff --exit-code -- .claude/hooks
+)
+a=$(hash_manifest)
+# 所有者の点検中に別の配布が正常に解放する。実行時刻や sleep に依存させない。
+cat > "$work/release" <<'EOF'
+unset BASH_ENV
+set -T
+release_lock() {
+    [ "${FUNCNAME[1]:-}" = isac_runtime_check_owners ] || return 0
+    case "$point:$BASH_COMMAND" in
+        start:*) ;;
+        file:*'-f "$path"'*|read:*'read -r owner'*) [ "${path:-}" = "$held/pid" ] || return 0 ;;
+        *) return 0 ;;
+    esac
+    trap - DEBUG
+    rm "$held/pid" && rmdir "$held" && touch "$work/hit"
+}
+trap release_lock DEBUG
+EOF
+for point in start file read; do
+    fresh
+    held="$g/.commands.lock"
+    mkdir "$held"
+    echo $$ > "$held/pid"
+    BASH_ENV="$work/release" point="$point" held="$held" "$cli" update > "$work/log" 2>"$work/err"
+    [ -f "$work/hit" ]
+    [ ! -s "$work/err" ] || { cat "$work/err" >&2; exit 1; }
+    published "$a"
+done
+for invalid in link unreadable; do
+    fresh
+    mkdir "$held"
+    if [ "$invalid" = link ]; then
+        ln -s "$work/missing" "$held/pid"
+    else
+        echo $$ > "$held/pid"
+        chmod 000 "$held/pid"
+        if [ -r "$held/pid" ]; then continue; fi
+    fi
+    if run update; then exit 1; fi
+    grep -q '配布の鍵' "$work/log"
+done
+fresh
+mkdir "$g/.commands.lock"
+echo malformed > "$g/.commands.lock/pid"
+if run update; then exit 1; fi
+grep -q '配布の鍵' "$work/log"
+[ "$(cat "$g/.commands.lock/pid")" = malformed ]
+fresh
+mkdir "$g/.commands.lock"
+run update
+[ -f "$g/hooks/sensitive-patterns.json" ]
+clean
+fresh
+if interrupt=claim signal=TERM run update; then exit 1; fi
+[ -f "$work/hit" ]
+grep -q 配布 "$work/log"
+clean
+fresh
+: > "$work/node.log"
 PATH="$work/no-node" run install
+[ -f "$g/hooks/on-prompt.sh" ]
+PATH="$work/no-node" run update
 [ ! -e "$r" ] && [ "$(readlink "$link")" = "$cli" ] || exit 1
 major=23 run update
 [ ! -e "$r" ]
@@ -191,10 +305,13 @@ unset old_link
 fresh
 cat > "$work/env" <<'EOF'
 printf() {
-    if [ /dev/fd/1 -ef "$ISAC_GLOBAL_DIR/runtime/.lock/pid" ]; then
-        touch "$work/hit"
-        return 1
-    fi
+    local candidate
+    for candidate in "$ISAC_GLOBAL_DIR/runtime/".lock.tmp.*; do
+        if [ /dev/fd/1 -ef "$candidate" ]; then
+            touch "$work/hit"
+            return 1
+        fi
+    done
     builtin printf "$@"
 }
 EOF
@@ -369,12 +486,73 @@ run update
 [ -L "$entry" ]
 [ "$(cat "$work/target")" = protected ]
 [ ! -e "$r/current" ]
+# mkdir が既存のロックにも成功を返す環境を再現する。
+cat > "$work/tools/mkdir" <<'EOF'
+#!/bin/bash
+case "${1:-}" in
+    */.commands.lock|*/.lock|*/recover) PATH=$real_path exec mkdir -p "$@" ;;
+esac
+PATH=$real_path exec mkdir "$@"
+EOF
+chmod +x "$work/tools/mkdir"
+for held in "$g/.commands.lock" "$r/.lock"; do
+    fresh
+    mkdir -p "$held"
+    echo $$ > "$held/pid"
+    run update
+    [ "$(cat "$held/pid")" = "$$" ]
+    [ ! -e "$r/current" ]
+done
+# 回収の公開後に ln が失敗しても、次の配布が進める。
 fresh
-"$cli" update > "$work/one" 2>&1 & first=$!
-"$cli" update > "$work/two" 2>&1 & second=$!
-failed=0
-wait "$first" || failed=1
-wait "$second" || failed=1
-if [ "$failed" = 1 ]; then cat "$work/one" "$work/two" >&2; exit 1; fi
+held="$g/.commands.lock"
+mkdir "$held"
+echo 99999999 > "$held/pid"
+if fault=recover run update; then exit 1; fi
+[ -f "$work/hit" ]
+[ -z "$(find "$held" -name 'recover*')" ]
+run update
 published "$b"
+for recovery in recover recover.abandoned; do
+    fresh
+    mkdir "$held"
+    echo 99999999 > "$held/pid"
+    echo $$ > "$held/$recovery"
+    run update
+    [ "$(cat "$held/pid")" = 99999999 ]
+    [ "$(cat "$held/$recovery")" = "$$" ]
+    [ ! -e "$r/current" ]
+    echo 99999998 > "$held/$recovery"
+    run update
+    published "$b"
+done
+for initial in empty stale stopped; do
+    fresh
+    if [ "$initial" != empty ]; then
+        mkdir -p "$g/.commands.lock" "$r/.lock"
+        echo 99999999 > "$g/.commands.lock/pid"
+        echo 99999999 > "$r/.lock/pid"
+        echo 99999998 > "$g/.commands.lock/recover"
+        echo 99999998 > "$r/.lock/recover.abandoned"
+    fi
+    if [ "$initial" = stopped ]; then
+        echo off > "$c"
+        touch -t 200101010101 "$c"
+        touch -r "$c" "$work/time"
+    fi
+    pids=()
+    for i in 1 2 3 4 5 6 7 8; do
+        "$cli" update > "$work/update.$i" 2>&1 &
+        pids+=("$!")
+    done
+    failed=0
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    if [ "$failed" = 1 ]; then cat "$work"/update.* >&2; exit 1; fi
+    diff -r "$src/.claude/skills/isac-pr-review" "$g/skills/isac-pr-review"
+    published "$b"
+    if [ "$initial" = stopped ]; then
+        [ "$(cat "$c")" = off ]
+        [ ! "$c" -nt "$work/time" ]
+    fi
+done
 echo "runtime dist PASS"

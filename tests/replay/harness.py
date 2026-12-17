@@ -292,8 +292,15 @@ def _snapshot_state(sb: Sandbox) -> dict[str, str]:
     out: dict[str, str] = {}
     if base.is_dir():
         for p in sorted(base.rglob("*")):
-            if p.is_file():
-                out[p.relative_to(base).as_posix()] = p.read_text(encoding="utf-8", errors="replace")
+            key = p.relative_to(base).as_posix()
+            if key == "runtime" or key.startswith("runtime/"):
+                # 経路と制御は改行も含めて検査する。リンクや特殊ファイルも見逃さない。
+                if p.is_symlink() or not (p.is_dir() or p.is_file()):
+                    raise ValueError(f"不正な状態ファイル: {key}")
+                if p.is_file():
+                    out[key] = p.read_bytes().decode("utf-8")
+            elif p.is_file():
+                out[key] = p.read_text(encoding="utf-8", errors="replace")
     return out
 
 

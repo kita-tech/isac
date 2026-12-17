@@ -114,6 +114,7 @@ isac/
 │   └── isac-memory-report # 記憶を場面で引く（find --turn <印> --scene <場面,…> '<作業>'。見出しと ID を出す）・どれを使った（use）・読んで使わなかった（skip）・見出しだけで外した（unread）かを Claude が報告するコマンド（--turn <印> を検査して手元に残す。確定した後にフックが Memory Service に送る）
 ├── .claude/               # Claude Code CLI 設定
 │   ├── hooks/
+│   │   ├── _runtime_route.sh        # 会話の経路と版を固定し、非常停止とプロジェクトの起点を確認する（配布先から読み込む）
 │   │   ├── _log.sh                  # 共有ログ関数
 │   │   ├── _memory.sh               # Memory Service を呼ぶ共通関数（isac_curl。API キーを付ける）
 │   │   ├── _injected.sh             # 注入した記憶の ID をセッションごとに手元のファイルへ覚える関数（on-prompt.sh が同じ記憶を繰り返さないため。~/.isac/state/context-injected/）
@@ -177,7 +178,7 @@ isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 
 cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・init.mjs・check.mjs・runtime/ を作る（npm test で再ビルド・型検査・テスト）
 ```
 
-`isac install` と `isac update` は Node 24 以上と新しい生成物があれば、自己検査に通った版を `$ISAC_GLOBAL_DIR/runtime/<manifest の SHA-256>/` に置く。配布先の `bin/isac` と `~/.local/bin/isac` のリンクを用意してから `runtime/current` を切り替える。配置を見送っても従来の配布は続ける。初回だけ `state/runtime/v1-control` を作る（欠落時の復帰は README.md）。通常の Hook は引き続き従来の経路を使う。
+`isac install` と `isac update` は Node 24 以上と新しい生成物があれば、自己検査に通った版を `$ISAC_GLOBAL_DIR/runtime/<manifest の SHA-256>/` に置く。配布先の `bin/isac` と `~/.local/bin/isac` のリンクを用意してから `runtime/current` を切り替える。Node・生成物の不足で配置を見送っても従来の配布は続ける。配布と経路の固定は Python に依存しない。別の配布が実行中なら見送り、配布の鍵の取得障害・Hook の複写失敗は非 0 で終了する。初回だけ `state/runtime/v1-control` を作る（欠落時の復帰は README.md）。Hook は既定で legacy。制御が有効な startup で経路を固定し、試験用の ISAC_RUNTIME=v1 は配布版の入口に渡す。通常の記憶処理は未接続（README.md）。
 
 ビルドのたびに配布専用の `packages/dist/runtime/` は中身ごと作り直す。`packages/dist` がシンボリックリンクの場合はビルドを中止する。
 

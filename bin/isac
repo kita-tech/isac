@@ -156,7 +156,7 @@ get_remote_version() {
 # Bash ツールの PATH に入っている。既にある実ファイル（リンクではないもの）は上書きしない
 link_commands_to_local_bin() {
     local dir="${ISAC_LOCAL_BIN_DIR:-$HOME/.local/bin}" name target
-    mkdir -p "${dir}"
+    mkdir -p "${dir}" || return 1
     for name in isac isac-curl isac-memory-url isac-memory-report; do
         target="${ISAC_SOURCE_DIR}/bin/${name}"
         [ -f "${target}" ] || continue
@@ -201,26 +201,108 @@ isac_runtime_first() {
     done
 }
 
-# mkdir と pid 記録の間は奪わない。死んだ持ち主の回収も一人だけで行う。
-isac_runtime_lock() {
-    local lock=$1 owner
-    if ! mkdir "$lock" 2>/dev/null; then
-        [ -d "$lock" ] && [ ! -L "$lock" ] && [ -f "$lock/pid" ] || return 1
-        IFS= read -r owner < "$lock/pid" || return 1
-        [[ "$owner" =~ ^[1-9][0-9]{0,8}$ ]] && ! kill -0 "$owner" 2>/dev/null || return 1
-        mkdir "$lock/recover" 2>/dev/null || return 1
-        if [ "$(cat "$lock/pid")" != "$owner" ]; then
-            rmdir "$lock/recover"
-            return 1
+# 回収者はそれぞれ固有の名前で名乗ってから他の印を見る。
+# 先に点検を終えた人がまだ作業中なら、後から来た人には必ずその印が見える。
+# 同時に名乗った両者が譲った場合は、時間をずらしてやり直す。
+isac_runtime_check_owners() {
+    local lock=$1 mine=$2 path owner
+    # 名乗る前は、点検の途中でも所有者が鍵を解放できる。
+    [ ! -L "$lock" ] || return 1
+    if [ ! -r "$lock" ] || [ ! -x "$lock" ]; then
+        [ -z "$mine" ] && [ ! -L "$lock" ] || return 1
+        # 再確認までに別の配布が作り直した場合も取り直す。
+        if [ -e "$lock" ]; then
+            [ -d "$lock" ] && [ -r "$lock" ] && [ -x "$lock" ] || return 1
         fi
-        rm "$lock/pid" && rmdir "$lock/recover" && rmdir "$lock" || return 1
-        mkdir "$lock" || return 1
+        return 3
     fi
-    if ! printf '%s\n' "$holder" > "$lock/pid"; then
-        rm -f "$lock/pid"
-        rmdir "$lock"
-        return 1
+    # 固定名 recover は旧版の残り。新しい印は同名で置き換えない。
+    for path in "$lock/recover" "$lock"/recover.* "$lock/pid"; do
+        [ "$path" != "$mine" ] || continue
+        [ ! -L "$path" ] || return 1
+        [ -e "$path" ] || continue
+        if [ ! -f "$path" ] || [ ! -r "$path" ] ||
+            ! IFS= read -r owner 2>/dev/null < "$path"; then
+            [ ! -L "$path" ] || return 1
+            if [ -e "$path" ]; then
+                [ -f "$path" ] && [ -r "$path" ] || return 1
+            fi
+            return 3
+        fi
+        [[ "$owner" =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+        printf '%s\n' "$owner" | cmp -s - "$path" || return 3
+        if kill -0 "$owner" 2>/dev/null; then
+            [ -n "$mine" ] && [ "$path" != "$lock/pid" ] || return 2
+            return 3
+        fi
+        # pid は全回収者を点検した後、最後に消す。
+        if [ -n "$mine" ]; then rm -f "$path" || return 1; fi
+    done
+    return 0
+}
+
+# mkdir の成否では所有権を決めない。完成した PID のハードリンクを先に置いた側だけが進む。
+# 2 は生存する所有者との競合、1 は取得障害。
+isac_runtime_claim() {
+    local lock=$1 candidate=$2 count=0 mine status
+    mine="$lock/recover.$holder.${candidate##*.}"
+    while [ "$count" -lt 12 ]; do
+        count=$((count + 1))
+        [ ! -L "$lock" ] && mkdir -p -m 700 "$lock" || return 1
+        [ ! -L "$lock/pid" ] && [ ! -d "$lock/pid" ] || return 1
+        set -- "$lock"/recover.*
+        if [ ! -e "$lock/recover" ] && [ ! -L "$lock/recover" ] &&
+            [ ! -e "$1" ] && [ ! -L "$1" ]; then
+            if ln "$candidate" "$lock/pid" 2>/dev/null; then return 0; fi
+            if [ "$candidate" -ef "$lock/pid" ]; then
+                interrupted=yes
+                return 0
+            fi
+            [ -f "$lock/pid" ] || continue
+        fi
+        # 名乗る前は点検だけ。生存中の回収者にも配布を譲る。
+        status=0
+        isac_runtime_check_owners "$lock" "" || status=$?
+        [ "$status" != 3 ] || continue
+        [ "$status" = 0 ] || return "$status"
+        if ! ln "$candidate" "$mine" 2>/dev/null; then
+            if [ "$candidate" -ef "$mine" ]; then
+                rm -f "$mine"
+                return 1
+            fi
+            [ ! -d "$lock" ] || return 1
+            continue
+        fi
+        status=0
+        isac_runtime_check_owners "$lock" "$mine" || status=$?
+        [ "$candidate" -ef "$mine" ] && rm -f "$mine" || return 1
+        case "$status" in
+            0) ;;
+            3) sleep "0.0$((RANDOM % 8 + 1))" ;;
+            *) return "$status" ;;
+        esac
+    done
+    return 1
+}
+
+isac_runtime_lock() {
+    local lock=$1 candidate status=0
+    candidate=$(mktemp "$lock.tmp.XXXXXXXX") || return 1
+    if printf '%s\n' "$holder" > "$candidate"; then
+        isac_runtime_claim "$lock" "$candidate" || status=$?
+    else
+        status=1
     fi
+    rm -f "$candidate"
+    if [ "$status" = 1 ]; then rmdir "$lock" 2>/dev/null || :; fi
+    return "$status"
+}
+
+# 作業中に鍵が置き換わっていたら別の所有者の pid を消さない。
+isac_runtime_owned() {
+    local owner
+    [ ! -L "$1" ] && [ -f "$1/pid" ] && [ ! -L "$1/pid" ] &&
+        IFS= read -r owner < "$1/pid" && [ "$owner" = "$holder" ]
 }
 
 isac_runtime_hash() {
@@ -263,13 +345,9 @@ isac_runtime_cleanup() {
     [ -z "$candidate" ] || rm -f "$candidate"
     [ -z "$backup" ] || rm -f "$backup"
     [ -z "$pointer" ] || rm -f "$pointer"
-    if [ "$locked" = yes ]; then
+    if [ "$locked" = yes ] && isac_runtime_owned "$lock"; then
         rm -f "$lock/pid"
-        rmdir "$lock"
-    fi
-    if [ "$commands_locked" = yes ]; then
-        rm -f "$commands_lock/pid"
-        rmdir "$commands_lock"
+        rmdir "$lock" 2>/dev/null || :
     fi
 }
 
@@ -333,25 +411,52 @@ isac_runtime_publish() {
     mv -f "$pointer" "$runtime/current" || return 1
 }
 
+isac_install_commands() {
+    local status=0
+    isac_runtime_place || status=$?
+    case "$status" in
+        0) ;;
+        2) echo "コマンドのリンクまたはソースの場所を記録できません。" >&2; return 1 ;;
+        *) echo "v1 の配置に失敗しました。前の版を維持します。" >&2 ;;
+    esac
+}
+
+# 共通スクリプトを先に公開し、並行更新中も読みかけの入口を見せない。
+isac_install_hooks() {
+    local src="$ISAC_SOURCE_DIR/.claude/hooks" dst="$ISAC_GLOBAL_DIR/hooks" file tmp name
+    mkdir -p "$dst"
+    [ -f "$src/_runtime_route.sh" ] || return 1
+    local mode
+    [ -f "$src/sensitive-patterns.json" ] || return 1
+    for file in "$src/./_runtime_route.sh" "$src/"*.json "$src/"*.sh "$src/"*.py; do
+        name=${file##*/}
+        [ "$file" != "$src/_runtime_route.sh" ] || continue
+        [ -f "$file" ] || continue
+        case "$name" in *.json) mode=644 ;; *) mode=755 ;; esac
+        [ ! -d "$dst/$name" ] || return 1
+        tmp=$(mktemp "$dst/.tmp.XXXXXXXX")
+        if ! cp "$file" "$tmp" || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$dst/$name"; then
+            rm -f "$tmp"
+            return 1
+        fi
+    done
+}
+
 isac_runtime_place() (
-    umask 077
     local dist="$ISAC_SOURCE_DIR/packages/dist" runtime="$ISAC_GLOBAL_DIR/runtime"
     local state="$ISAC_GLOBAL_DIR/state/runtime" bin="$ISAC_GLOBAL_DIR/bin"
     local local_bin="${ISAC_LOCAL_BIN_DIR:-$HOME/.local/bin}"
     local lock="$runtime/.lock" control="$state/v1-control" entry="$bin/isac" link="$local_bin/isac"
     local stage= candidate= pointer= backup= links= installing=no switching=no
-    local commands_lock="$ISAC_GLOBAL_DIR/.commands.lock" commands_locked=no locked=no holder interrupted=no
+    local locked=no holder interrupted=no
     # Node がなくても、旧リンクの判定から公開まで同じ排他に参加する。
     # Bash 3.2 の $$ はサブシェルの親を指すので、子から実際の PID を取る。
     holder=$(bash -c 'echo "$PPID"') || return 1
     trap isac_runtime_cleanup EXIT
-    trap 'interrupted=yes' INT TERM HUP
-    isac_runtime_lock "$commands_lock" || return 1
-    commands_locked=yes
     trap 'exit 1' INT TERM HUP
-    [ "$interrupted" = no ] || return 1
-    link_commands_to_local_bin || return 1
-    record_source_dir || return 1
+    link_commands_to_local_bin || return 2
+    record_source_dir || return 2
+    umask 077
     local version node_version status=0
     if ! node_version=$(node --version 2>/dev/null) ||
         ! [[ "$node_version" =~ ^v([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 24 ]; then
@@ -381,6 +486,31 @@ isac_runtime_place() (
     isac_runtime_publish
 )
 
+# スキルの削除と複写も同じ配布同士で競合する。入口の更新まで一人で行う。
+isac_distribute() (
+    local commands_lock="$ISAC_GLOBAL_DIR/.commands.lock" holder interrupted=no
+    if [ "$1" = cmd_install ]; then mkdir -p "$ISAC_GLOBAL_DIR"; fi
+    holder=$(bash -c 'echo "$PPID"')
+    trap 'interrupted=yes' INT TERM HUP
+    local status=0
+    isac_runtime_lock "$commands_lock" || status=$?
+    if [ "$status" != 0 ]; then
+        if [ "$status" = 2 ] && [ "$interrupted" = no ]; then
+            echo "別の配布が実行中のため、更新を見送ります。" >&2
+            return 0
+        fi
+        echo "配布の鍵を取得できません。" >&2
+        return 1
+    fi
+    trap 'if isac_runtime_owned "$commands_lock"; then rm -f "$commands_lock/pid"; rmdir "$commands_lock" 2>/dev/null || :; fi' EXIT
+    trap 'echo "配布を中断しました。" >&2; exit 1' INT TERM HUP
+    if [ "$interrupted" != no ]; then
+        echo "配布の鍵の取得中に中断しました。" >&2
+        return 1
+    fi
+    "$1"
+)
+
 cmd_install() {
     echo -e "${BLUE}=== ISAC Global Install ===${NC}"
     echo ""
@@ -396,9 +526,7 @@ cmd_install() {
     mkdir -p "${ISAC_GLOBAL_DIR}/hooks"
     if [ -d "${ISAC_SOURCE_DIR}/.claude/hooks" ]; then
         # 検出の定義は sensitive-filter.sh より先に置く（定義の無い sh は保存を中止する）
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.json "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_SOURCE_DIR}/.claude/hooks/"*.py "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/"*.py 2>/dev/null || true
+        isac_install_hooks
         # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた。
         # save-memory.sh: on-stop.sh の後に流す前提で、ほかに呼ぶ所が無かった）
         rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh" "${ISAC_GLOBAL_DIR}/hooks/save-memory.sh"
@@ -470,7 +598,7 @@ CLAUDEMD_EOF
     # Statusline セットアップ
     echo -e "${GREEN}[6/7] Setting up statusline...${NC}"
     setup_statusline
-    isac_runtime_place || echo "v1 の配置に失敗しました。前の版を維持します。" >&2
+    isac_install_commands
 
     # 設定ファイル作成
     echo -e "${GREEN}[7/7] Creating config.yaml...${NC}"
@@ -513,18 +641,11 @@ cmd_update() {
     echo -e "${BLUE}=== ISAC Update ===${NC}"
     echo ""
 
-    if [ ! -d "${ISAC_GLOBAL_DIR}" ]; then
-        echo -e "${RED}Error: ISAC not installed. Run 'isac install' first.${NC}"
-        exit 1
-    fi
-
     # Hooks 更新
     echo -e "${GREEN}[1/5] Updating hooks...${NC}"
     if [ -d "${ISAC_SOURCE_DIR}/.claude/hooks" ]; then
         # 検出の定義は sensitive-filter.sh より先に置く（定義の無い sh は保存を中止する）
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.json "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_SOURCE_DIR}/.claude/hooks/"*.py "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/"*.py 2>/dev/null || true
+        isac_install_hooks
         # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた。
         # save-memory.sh: on-stop.sh の後に流す前提で、ほかに呼ぶ所が無かった）
         rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh" "${ISAC_GLOBAL_DIR}/hooks/save-memory.sh"
@@ -575,7 +696,7 @@ cmd_update() {
     # Statusline 更新
     echo -e "${GREEN}[5/5] Updating statusline...${NC}"
     setup_statusline
-    isac_runtime_place || echo "v1 の配置に失敗しました。前の版を維持します。" >&2
+    isac_install_commands
 
     echo ""
     echo -e "${GREEN}Update complete!${NC}"
@@ -2070,7 +2191,7 @@ except:
     if [ -d "${ISAC_GLOBAL_DIR}" ]; then
         echo -e "  ~/.isac/: ${GREEN}Installed${NC}"
         local hook_count skill_count
-        hook_count=$(ls -1 "${ISAC_GLOBAL_DIR}/hooks/"*.sh 2>/dev/null | wc -l | tr -d ' ')
+        hook_count=$(ls -1 "${ISAC_GLOBAL_DIR}/hooks/"*.sh 2>/dev/null | grep -v '/_runtime_route[.]sh$' | wc -l | tr -d ' ')
         skill_count=$(ls -1d "${ISAC_GLOBAL_DIR}/skills/"*/ 2>/dev/null | wc -l | tr -d ' ')
         echo "  Hooks: ${hook_count}"
         echo "  Skills: ${skill_count}"
@@ -2234,10 +2355,14 @@ cmd_memory() {
 # メイン
 case "${1:-}" in
     install)
-        cmd_install
+        isac_distribute cmd_install
         ;;
     update)
-        cmd_update
+        if [ ! -d "$ISAC_GLOBAL_DIR" ]; then
+            echo -e "${RED}Error: ISAC not installed. Run 'isac install' first.${NC}"
+            exit 1
+        fi
+        isac_distribute cmd_update
         ;;
     init)
         shift

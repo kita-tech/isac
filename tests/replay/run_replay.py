@@ -20,6 +20,7 @@ root（実効 UID 0）では再生せずに 2（書き込み不能の場面が�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import difflib
 import json
 import os
@@ -145,7 +146,16 @@ def _result_dict(step_id: str, r: StepResult) -> dict:
     }
 
 
-def _run_raw(path: Path, layout: str, root: Path) -> tuple[list[dict], list[tuple[str, float]], dict[str, str], list[str]]:
+def _legacy_state(step_id: str, state: dict[str, str], expected: dict[str, str]) -> dict[str, str]:
+    """新設したファイルだけを内容まで検査して除き、残りは全件比較に渡す。"""
+    remaining = state.copy()
+    for key, value in expected.items():
+        if remaining.pop(key, None) != value:
+            raise ValueError(f"{step_id}: {key} が期待値と違う")
+    return remaining
+
+
+def _run_raw(path: Path, layout: str, root: Path, runtime_present: bool = False, legacy: bool = False) -> tuple[list[dict], list[tuple[str, float]], dict[str, str], list[str]]:
     """台本を再生し、記号化する前の結果・(Hook の名前, 時間) の列・場所の対応（記号 → パス）・出てきた順の印を返す。"""
     scenario = json.loads(Path(path).read_text(encoding="utf-8"))
     if layout not in scenario_layouts(scenario):
@@ -159,6 +169,17 @@ def _run_raw(path: Path, layout: str, root: Path) -> tuple[list[dict], list[tupl
     timing: list[tuple[str, float]] = []
     with StubServer(scenario.get("stub") or []) as stub:
         sb = make_sandbox(root, REPO, layout, stub.url, **opts)  # type: ignore[arg-type]
+        library = sb.global_dir / "hooks/_runtime_route.sh"
+        expected = {}
+        if runtime_present:
+            shutil.copy2(REPO / ".claude/hooks/_runtime_route.sh", library)
+            (sb.global_dir / "runtime").mkdir()
+            (sb.global_dir / "runtime/current").write_text("a" * 64 + "\n")
+            (sb.global_dir / "state/runtime").mkdir(parents=True)
+            expected["runtime/v1-control"] = "on initial\n"
+            (sb.global_dir / "state/runtime/v1-control").write_text("on initial\n")
+        else:
+            library.unlink(missing_ok=True)
         if real_isac_bin:
             if layout != "direct":
                 raise ValueError("real_isac_bin は direct のときだけ使える")
@@ -176,19 +197,33 @@ def _run_raw(path: Path, layout: str, root: Path) -> tuple[list[dict], list[tupl
                     stub.set_routes(_expand(st["stub"], turns, sb))
                 _apply_files(sb, _expand(st.get("files") or [], turns, sb))
                 env = _step_env(scenario.get("env") or {}, st.get("env") or {})
+                if legacy:
+                    env["ISAC_RUNTIME"] = "legacy"
                 if kind == "event":
-                    results = run_event(sb, st["event"], _expand(st.get("input") or {}, turns, sb), env)
+                    data = _expand(st.get("input") or {}, turns, sb)
+                    if (runtime_present and st["event"] == "SessionStart"
+                            and data.get("source") == "startup"
+                            and env.get("ISAC_AUTO_SUMMARY_WORKER") != "1"):
+                        index = hashlib.sha256(("claude-code\n" + data["session_id"]).encode()).hexdigest()
+                        origin = hashlib.sha256(os.fsencode(sb.project.resolve())).hexdigest()
+                        expected["runtime/routes/" + index] = (
+                            f"format=1\nroute=legacy\norigin={origin}\nversion=-\ngeneration=-\n"
+                        )
+                    results = run_event(sb, st["event"], data, env)
                 elif kind == "cli":
                     results = [run_cli(sb, _expand(st["cli"], turns, sb), _expand(st.get("stdin", ""), turns, sb), env)]
                 else:
                     results = [run_send(sb, env)]
                 if not results:  # matcher に当たる登録が無い（Read など）
                     out.append({"step_id": step_id, "kind": "hook", "name": "(no-match)", "exit": None, "stdout": "",
-                                "stderr": "", "http": [], "spawns": [], "state": _snapshot_state(sb),
+                                "stderr": "", "http": [], "spawns": [],
+                                "state": _legacy_state(step_id, _snapshot_state(sb), expected),
                                 "spawn_timeout": False})
                 for r in results:
                     raw.append(r)
-                    out.append(_result_dict(step_id, r))
+                    result = _result_dict(step_id, r)
+                    result["state"] = _legacy_state(step_id, r.state, expected)
+                    out.append(result)
                     timing.append((r.name, r.elapsed_ms))
         finally:
             # 書けなくした場所を戻す（砂場を消せるように）
@@ -204,9 +239,9 @@ def _run_raw(path: Path, layout: str, root: Path) -> tuple[list[dict], list[tupl
     return out, timing, roots, collect_turns(raw)
 
 
-def run_scenario(path: Path, layout: str, root: Path) -> list[dict]:
+def run_scenario(path: Path, layout: str, root: Path, runtime_present: bool = False, legacy: bool = False) -> list[dict]:
     """台本を 1 回再生し、記号化した結果（手順ごとの step_id 付き。elapsed_ms は除く）を返す。"""
-    out, _, roots, marks = _run_raw(path, layout, root)
+    out, _, roots, marks = _run_raw(path, layout, root, runtime_present, legacy)
     n = Normalizer()
     for t in marks:
         n.add_turn(t)
@@ -242,9 +277,9 @@ def _targets(args: argparse.Namespace) -> list[tuple[Path, str]] | None:
     return out
 
 
-def _check(path: Path, layout: str, work: Path) -> bool:
+def _check(path: Path, layout: str, work: Path, runtime_present: bool = False, legacy: bool = False) -> bool:
     name = f"{path.stem}.{layout}.json"
-    res = run_scenario(path, layout, work / "a")
+    res = run_scenario(path, layout, work / "a", runtime_present, legacy)
     if bad := _timed_out(res):
         print(f"NG   {name}: 裏の起動の待ちが期限切れ（{', '.join(bad)}）")
         return False
@@ -307,7 +342,11 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--timing", action="store_const", const="timing", dest="mode")
     ap.add_argument("--layout", choices=["direct", "linked", "both"], default="both")
     ap.add_argument("--scenario", default=None, help="台本の名前（scenarios/<名前>.json）。無ければ全部")
+    ap.add_argument("--runtime-present", action="store_true", help="配布済みの入口で旧経路を検査")
+    ap.add_argument("--legacy", action="store_true", help="ISAC_RUNTIME=legacy を明示")
     args = ap.parse_args(argv)
+    if (args.runtime_present or args.legacy) and args.mode in ("timing", "update"):
+        ap.error("経路の指定は --check 専用")
     if os.geteuid() == 0:
         # root は chmod で書けなくした場所にも書けるので、failures の「書き込み不能」の手順が基準データと違ってしまう
         print("run_replay.py: root では流さない（書き込み不能の場面が再現できない）。一般の利用者で流す", file=sys.stderr)
@@ -321,8 +360,10 @@ def main(argv: list[str] | None = None) -> int:
             return _timing(targets, work)
         ok = True
         for i, (path, layout) in enumerate(targets):
-            fn = _update if args.mode == "update" else _check
-            ok = fn(path, layout, work / str(i)) and ok
+            if args.mode == "update":
+                ok = _update(path, layout, work / str(i)) and ok
+            else:
+                ok = _check(path, layout, work / str(i), args.runtime_present, args.legacy) and ok
         return 0 if ok else 1
 
 
