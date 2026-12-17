@@ -169,11 +169,11 @@ test("配布版の保持者で鍵の競合と終了後の再取得を確認で�
   assert.deepEqual(await probe(locks, Date.now() + 4500), { ok: true });
 });
 
-test("未接続の turn は要求を処理せず UNSUPPORTED を返す", () => {
+test("版ディレクトリ名が manifest のハッシュと違う turn は CONFIG を返す", () => {
   const r = spawnSync(process.execPath, ["dist/runtime/turn.mjs"], { encoding: "utf8" });
   assert.equal(r.status, 2);
-  assert.equal(r.stderr, "");
+  assert.equal(r.stderr, "isac memory - CONFIG 0ms\n");
   const result = JSON.parse(r.stdout);
-  assert.equal(result.error.code, "UNSUPPORTED");
+  assert.equal(result.error.code, "CONFIG");
   assert.equal(result.error.retryable, false);
 });

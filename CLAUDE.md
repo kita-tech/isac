@@ -108,7 +108,7 @@ claude doctor
 isac/
 ├── bin/
 │   ├── isac               # メインCLI
-│   ├── isac-dispatch      # 配布先の bin/isac。記録したソースの CLI に渡す
+│   ├── isac-dispatch      # 配布先の bin/isac。ターン付きは固定版、それ以外は記録したソースの CLI に渡す
 │   ├── isac-curl          # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける）
 │   ├── isac-memory-url    # Memory Service の URL を出す（環境変数 MEMORY_SERVICE_URL → ~/.isac/config.yaml の memory_service_url → http://localhost:8100）
 │   └── isac-memory-report # 記憶を場面で引く（find --turn <印> --scene <場面,…> '<作業>'。見出しと ID を出す）・どれを使った（use）・読んで使わなかった（skip）・見出しだけで外した（unread）かを Claude が報告するコマンド（--turn <印> を検査して手元に残す。確定した後にフックが Memory Service に送る）
@@ -172,13 +172,13 @@ isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh
 isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
 ```
 
-`isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` は Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
+単発の `isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` は Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
 
 ```bash
 cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・init.mjs・check.mjs・runtime/ を作る（npm test で再ビルド・型検査・テスト）
 ```
 
-`isac install` と `isac update` は Node 24 以上と新しい生成物があれば、自己検査に通った版を `$ISAC_GLOBAL_DIR/runtime/<manifest の SHA-256>/` に置く。配布先の `bin/isac` と `~/.local/bin/isac` のリンクを用意してから `runtime/current` を切り替える。Node・生成物の不足で配置を見送っても従来の配布は続ける。配布と経路の固定は Python に依存しない。別の配布が実行中なら見送り、配布の鍵の取得障害・Hook の複写失敗は非 0 で終了する。初回だけ `state/runtime/v1-control` を作る（欠落時の復帰は README.md）。Hook は既定で legacy。制御が有効な startup で経路を固定し、試験用の ISAC_RUNTIME=v1 は配布版の入口に渡す。配布版の Hook と送信役は接続済み。ターン付き CLI の転送は未接続（README.md）。
+`isac install` と `isac update` は Node 24 以上と新しい生成物があれば、自己検査に通った版を `$ISAC_GLOBAL_DIR/runtime/<manifest の SHA-256>/` に置く。配布先の `bin/isac` と `~/.local/bin/isac` のリンクを用意してから `runtime/current` を切り替える。Node・生成物の不足で配置を見送っても従来の配布は続ける。配布と経路の固定は Python に依存しない。別の配布が実行中なら見送り、配布の鍵の取得障害・Hook の複写失敗は非 0 で終了する。初回だけ `state/runtime/v1-control` を作る（欠落時の復帰は README.md）。Hook は既定で legacy。制御が有効な startup で経路を固定し、試験用の ISAC_RUNTIME=v1 は配布版の入口に渡す。配布版の Hook と送信役は接続済み。試行用の `isac memory --json --session <参照>` は Node 24 以上で、会話に固定した配布版の turn.mjs を使う（find・read・report・none。save は単発のみ）。ソース側の入口もビルド確認前に転送する（README.md）。
 
 配布版の Hook と送信役は `ISAC_GLOBAL_DIR` または `HOME` から絶対パスを決められないと何もしない。`hook.mjs --self-test` はこの設定が無くても manifest・マスク定義・メモリ上の SQLite を検査する。SessionStart の更新通知は `.source_dir` の Git 履歴と `.version_cache` を使い、未取得の版も知らせる。通信はしない。診断は `logs/runtime-hook.log` に時刻・操作名・理由・件数だけ、送れず期限切れになった利用報告は `logs/runtime-usage.log` に時刻・理由・件数だけを残す（ディレクトリ 0700、ファイル 0600）。ログを書けなくても処理は続ける。
 

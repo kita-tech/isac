@@ -439,6 +439,126 @@ run update
 grep -Fq 'cd packages && npm ci && npm run build' "$work/log"
 [ "$(cat "$r/current")" = "$a" ]
 cp "$ROOT/packages/package.json" "$src/packages/"
+# セッション本体がない場合も、どの版が標準入力を処理したかを起動記録で区別する。
+state="$g/state/runtime"
+ref=$(printf 'a%.0s' {1..64})
+index=$(printf 'b%.0s' {1..64})
+record="$state/routes/$index"
+reverse="$state/refs/$ref"
+mkdir -p "$state/routes" "$state/refs"
+echo "index=$index" > "$reverse"
+printf 'format=1\nroute=v1\norigin=%s\nversion=%s\ngeneration=initial\nref=%s\n' "$index" "$a" "$ref" > "$record"
+echo 'on initial' > "$c"
+memory_error() {
+    local code=$1 status=0
+    shift
+    : > "$work/node.log"
+    NODE_OPTIONS="--require=$work/offline.cjs" "$@" > "$work/out" 2> "$work/err" <<< '{"v":1,"op":"none"}' || status=$?
+    [ "$status" = 2 ]
+    [ "$(wc -l < "$work/out")" -eq 1 ]
+    [ "$(wc -l < "$work/err")" -eq 1 ]
+    printf '%s\n' "$(cat "$work/err")" | cmp -s - "$work/err"
+    grep -Exq "isac memory (-|none) $code [0-9]+ms" "$work/err"
+    jq -es --arg code "$code" 'length == 1 and .[0].error.code == $code and .[0].ok == false' "$work/out" >/dev/null
+}
+pinned_a() {
+    memory_error CONFIG "$@"
+    grep -Fxq "$r/$a/turn.mjs" "$work/node.log"
+    if grep -q '/cli.mjs' "$work/node.log"; then exit 1; fi
+}
+blocked() {
+    memory_error "$1" "$link" memory --json "${@:2}"
+    if grep -q '\.mjs' "$work/node.log"; then exit 1; fi
+}
+for first in "$ISAC_LOCAL_BIN_DIR:$src/bin" "$src/bin:$ISAC_LOCAL_BIN_DIR"; do
+    PATH="$first:$PATH" pinned_a isac memory --session="$ref" --agent claude-code --json
+    PATH="$first:$PATH" pinned_a isac memory --json --agent=claude-code --session="$ref"
+    PATH="$first:$PATH" pinned_a isac memory --session "$ref" --json
+done
+for bad in "" "${ref:1}" "${ref}a" "A${ref:1}" "../$ref"; do
+    blocked INVALID_INPUT --session="$bad"
+done
+blocked INVALID_INPUT --session
+blocked INVALID_INPUT --session --agent claude-code
+blocked INVALID_INPUT --session "$ref" --agent
+blocked INVALID_INPUT --session "$ref" --json
+blocked INVALID_INPUT --session "$ref" --agent cli --agent=cli
+blocked INVALID_INPUT --session "$ref" --session="$ref"
+blocked CONFIG --session "$index"
+echo "index=$index" > "$state/refs/$index"
+blocked CONFIG --session "$index"
+mv "$reverse" "$work/reverse"
+blocked CONFIG --session "$ref"
+mv "$work/reverse" "$reverse"
+for value in off "on ${ref:0:32}"; do
+    echo "$value" > "$c"
+    blocked CONFIG --session "$ref"
+done
+echo 'on initial' > "$c"
+major=23 blocked CONFIG --session "$ref"
+memory_error CONFIG env PATH="$work/no-node" "$link" memory --json --session "$ref"
+memory_error INVALID_INPUT "$link" memory --session "$ref"
+HOME= ISAC_GLOBAL_DIR= memory_error CONFIG "$cli" memory --json --session "$ref"
+common="$g/hooks/_runtime_route.sh"
+mv "$common" "$work/common"
+blocked CONFIG --session "$ref"
+for body in 'echo noisy; echo noisy >&2; exit 0' '() {' 'true'; do
+    echo "$body" > "$common"
+    blocked CONFIG --session "$ref"
+done
+rm "$common"
+mv "$work/common" "$common"
+if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$common"
+    blocked CONFIG --session "$ref"
+    chmod 700 "$common"
+fi
+mkdir "$work/noisy"
+for tool in sed jq; do
+    printf '#!/bin/bash\necho noisy >&2\nexit 1\n' > "$work/noisy/$tool"
+    chmod +x "$work/noisy/$tool"
+    memory_error CONFIG env PATH="$work/noisy:$PATH" "$link" memory --json --session "$ref"
+    rm "$work/noisy/$tool"
+done
+cp "$common" "$work/original"
+echo 'touch "$work/sourced"' >> "$common"
+for path in "$g" "$g/bin" "$entry" "$g/hooks" "$common" "$r" "$g/state" "$state" "$state/refs" "$state/routes"; do
+    mv "$path" "$work/real"
+    ln -s "$work/real" "$path"
+    ISAC_GLOBAL_DIR="$g///" memory_error CONFIG "$cli" memory --json --session "$ref"
+    if grep -q '\.mjs' "$work/node.log"; then exit 1; fi
+    [ ! -e "$work/sourced" ]
+    rm "$path"
+    mv "$work/real" "$path"
+done
+mv "$work/original" "$common"
+ln -s "$HOME" "$work/parent"
+ISAC_GLOBAL_DIR="$work/parent/isac-global///" r="$work/parent/isac-global/runtime" pinned_a "$link" memory --json --session "$ref"
+mv "$r/$a" "$work/away"
+blocked CONFIG --session "$ref"
+mv "$work/away" "$r/$a"
+mv "$src/packages/dist" "$work/build"
+pinned_a "$cli" memory --json --session "$ref"
+mv "$work/build" "$src/packages/dist"
+mv "$entry" "$work/entry"
+printf '#!/bin/bash\nexit 91\n' > "$work/foreign"
+chmod +x "$work/foreign"
+ln -s "$work/foreign" "$entry"
+memory_error CONFIG "$cli" memory --json --session "$ref"
+rm "$entry"
+ln -s "$cli" "$entry"
+memory_error CONFIG python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], timeout=10))' "$cli" memory --json --session "$ref"
+grep -q "ターン付きの配布入口を確認できません" "$work/out"
+rm "$entry"
+ln "$cli" "$entry"
+memory_error CONFIG "$cli" memory --json --session "$ref"
+grep -q "ターン付きの配布入口を確認できません" "$work/out"
+rm "$entry"
+cp "$cli" "$entry"
+memory_error CONFIG python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], timeout=10))' "$cli" memory --json --session "$ref"
+grep -q "循環" "$work/out"
+rm "$entry"
+mv "$work/entry" "$entry"
 for fault in self readonly copy entry link switch current; do
     if [ "$fault" = readonly ] && [ "$(id -u)" = 0 ]; then continue; fi
     export fault
@@ -453,6 +573,7 @@ for fault in self readonly copy entry link switch current; do
     [ "$(find "$entry" -perm 0751)" = "$entry" ]
     [ "$(readlink "$link")" = "$entry" ]
     "$link" status > /dev/null
+    pinned_a "$link" memory --json --session "$ref"
 done
 unset fault
 echo broken >> "$r/$b/turn.mjs"
@@ -467,6 +588,17 @@ run update
 echo 99999999 > "$r/.lock/pid"
 run update
 published "$b"
+pinned_a "$link" memory --json --session "$ref"
+memory_error UNSUPPORTED "$link" memory --json
+grep -Fxq "$src/packages/dist/cli.mjs" "$work/node.log"
+mv "$src" "$work/gone"
+pinned_a "$link" memory --json --session "$ref"
+memory_error CONFIG "$link" memory --json
+status=0
+"$link" update > "$work/out" 2> "$work/err" || status=$?
+[ "$status" = 2 ]
+grep -q 'bash bin/isac install' "$work/err"
+mv "$work/gone" "$src"
 diff -r "$work/A" "$r/$a"
 rm "$link"
 echo mine > "$link"

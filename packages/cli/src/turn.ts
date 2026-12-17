@@ -1,5 +1,5 @@
-// ターン付き CLI（isac memory --json --session <参照>）の試験用の入口（Phase 3C Task 11）。
-// build.mjs には足さない（dist/cli.mjs は今までどおり --session を INVALID_INPUT で断る。決めること 7）。
+// ターン付き CLI（isac memory --json --session <参照>）の入口。
+// 配布版は versionHash で経路と版を照合し、単発の dist/cli.mjs とは分ける。
 // 標準入力の要求 1 件を、Hook が発行したセッションの状態に照らして 3B の executeTurn に渡し、応答 1 件と改行を返す。
 //
 // 解決の順（食い違い 5・決めること 3・9・15）:
@@ -10,6 +10,7 @@
 // 401 / 403 では無効にしない: turnops が ctx.revoke を 1 回呼ぶ）。stillValid は設定を起点で解決し直し、開始時の世代・本人と照らす。
 // 設定: binding（鍵の中の照合）と stillValid は、呼ばれるたびに起点で解決し直して開始時の値と比べる（読むだけ。HTTP 0 回・塩に触れない）。
 // 期限は単発と同じ 10 秒。標準エラーは `isac memory <op|-> <ok|CODE> <ms>ms` の 1 行だけ。
+import { requireTurnVersion } from "../../runtime/src/turn/marker";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -32,7 +33,7 @@ import { readLockSupport } from "../../adapters/claude/src/probe";
 import { fsReader, readStdin, type CliIo, type CliResult } from "./io";
 
 /** clock は期限の時計（省略時 Date.now。試験だけが差し替える）。now は状態に残す時刻。 */
-export type TurnCliIo = CliIo & { mask(text: string): Promise<string>; fetch?: typeof fetch; now?(): number; clock?(): number };
+export type TurnCliIo = CliIo & { versionHash?: string; mask(text: string): Promise<string>; fetch?: typeof fetch; now?(): number; clock?(): number };
 export type TurnCliResult = CliResult & { afterWrite?: () => Promise<void> };
 
 type Agent = "cli" | "claude-code" | "codex";
@@ -100,7 +101,9 @@ function resolveAt(env: TurnCliIo["env"], origin: string, paths: StatePaths): Re
  * 鍵が混んでいても CONFLICT にしない。鍵の中でも loadVerified が判定し直す）。壊れている → 排他の中の readSession に任せる（隔離して INTERNAL）。
  */
 async function peekVerified(paths: StatePaths, ref: string, deadline: number, clock: () => number): Promise<SessionState> {
+  requireTurnVersion(paths, ref);
   const p = peekSession(paths, ref);
+  if (p.kind === "ok") requireTurnVersion(paths, ref, p.value);
   if (p.kind === "absent") throw sessionMissing();
   if (p.kind === "unknown-format" || (p.kind === "ok" && sessionHasUnknownFormat(paths, p.value))) {
     throw new IsacError("CONFIG", NEWER_STATE_MESSAGE);
@@ -110,11 +113,15 @@ async function peekVerified(paths: StatePaths, ref: string, deadline: number, cl
   const r = await withLocks(
     { session: lockFile(paths, "session", ref) }, newLockBudget({ deadline }),
     { now: clock, sleep, op: "resolve", stage: "before-request" },
-    () => readSession(paths, ref),
+    () => {
+      requireTurnVersion(paths, ref);
+      return readSession(paths, ref);
+    },
   );
   if (r.kind === "quarantined") throw new IsacError("INTERNAL", "印の状態を読めませんでした");
   if (r.kind === "unknown-format") throw new IsacError("CONFIG", NEWER_STATE_MESSAGE);
   if (r.kind === "absent") throw sessionMissing();
+  requireTurnVersion(paths, ref, r.value);
   return r.value;
 }
 
@@ -137,6 +144,7 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
   if (!globalDir) throw new IsacError("CONFIG", "HOME か ISAC_GLOBAL_DIR が必要です");
   const paths = statePaths(globalDir);
 
+  paths.versionHash = io.versionHash;
   const s = await peekVerified(paths, args.session, deadline, clock);
   const origin = s.origin;
   if (origin === undefined || origin === "") throw new IsacError("CONFIG", "参照のセッションの起点が分かりません");

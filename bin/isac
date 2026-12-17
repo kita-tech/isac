@@ -1,10 +1,12 @@
 #!/bin/bash
+# isac-session-forward: 1
 # ISAC CLI - Intelligent System with Augmented Context
 # メインエントリーポイント
 
 set -e
 
 VERSION="1.0.0"
+session_global="${ISAC_GLOBAL_DIR:-${HOME:+$HOME/.isac}}"
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
 ISAC_SOURCE_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd)"
 ISAC_CACHE_FILE="${ISAC_GLOBAL_DIR}/.version_cache"
@@ -2348,6 +2350,21 @@ require_node_runtime() {
 }
 
 cmd_memory() {
+    local arg global="$session_global" entry
+    for arg in "$@"; do
+        case "$arg" in
+            --session|--session=*)
+                [ -z "${ISAC_SESSION_FORWARDED:-}" ] || memory_config_error "配布入口が循環しています"
+                while [[ "$global" = */ && "$global" != / ]]; do global=${global%/}; done
+                entry="$global/bin/isac"
+                if [[ "$global" != /* ]] || [ -L "$global" ] || [ -L "$global/bin" ] ||
+                    [ -L "$entry" ] || [ ! -f "$entry" ] || [ ! -x "$entry" ] || [ "$entry" -ef "$0" ]; then
+                    memory_config_error "ターン付きの配布入口を確認できません"
+                fi
+                export ISAC_SESSION_FORWARDED=1
+                exec "$entry" memory "$@" ;;
+        esac
+    done
     require_node_runtime memory "${ISAC_SOURCE_DIR}/packages/dist/cli.mjs"
     exec node "${ISAC_SOURCE_DIR}/packages/dist/cli.mjs" "$@"
 }

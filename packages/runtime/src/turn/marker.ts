@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, unlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
+import { IsacError } from "../../../client/src/errors";
 import { controlAllows } from "./control";
 import { writeFileAtomic, type StatePaths } from "./store";
 import type { SessionState } from "./model";
@@ -13,13 +14,44 @@ function regular(path: string): string {
   return readFileSync(path, "utf8");
 }
 
+/** 信頼起点の親はリンクでもよい。起点から下は既存の実ディレクトリだけを通す。 */
+export function runtimeRootSafe(global: string): boolean {
+  try {
+    return isAbsolute(global) && ["", "state", "state/runtime"].every(part =>
+      lstatSync(join(global, part).replace(/\/+$/, "") || "/").isDirectory());
+  } catch { return false; }
+}
+
+/** セッションを隔離し得る読み取りの前は逆引きから、読めた後は中身からも版を確認する。 */
+export function requireTurnVersion(p: StatePaths, ref: string, session?: SessionState): void {
+  const version = p.versionHash;
+  if (version === undefined) return;
+  const global = join(p.root, "../../..");
+  try {
+    if (hex.test(ref) && runtimeRootSafe(global)) {
+      if (session) {
+        if (session.sessionRef === ref && belongsToVersion(p, session, version)) return;
+      } else {
+        const reverse = regular(join(global, "state/runtime/refs", ref));
+        const index = /^index=([a-f0-9]{64})\n$/.exec(reverse)?.[1];
+        if (index && readPinned(global, index, version)?.includes("ref=" + ref + "\n")) return;
+      }
+    }
+  } catch { /* 欠落・読取不能も同じ CONFIG */ }
+  throw new IsacError("CONFIG", "固定した経路か配布版を確認できません");
+}
+
 /** 固定版・起点・世代が一致した経路だけを返す。 */
 export function pinned(global: string, index: string, version: string, origin: string): string | null {
+  return readPinned(global, index, version, origin);
+}
+
+function readPinned(global: string, index: string, version: string, origin?: string): string | null {
   if (!hex.test(index)) return null;
   try {
     const text = regular(join(global, "state/runtime/routes", index));
     const m = route.exec(text);
-    return m && m[1] === origin && m[2] === version && controlAllows(global, m[3]) ? text : null;
+    return m && (origin === undefined || m[1] === origin) && m[2] === version && controlAllows(global, m[3]) ? text : null;
   } catch { return null; }
 }
 
