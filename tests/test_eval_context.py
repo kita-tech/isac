@@ -540,6 +540,36 @@ class TestRequestBody:
         assert "exclude_ids" not in body and not any(k in body for k in ("min_score", "min_ratio", "min_weight"))
         assert body["record_access"] is False
 
+    @pytest.mark.parametrize("failing", ["project", "global"])
+    def test_search_failure_is_error(self, E, monkeypatch, failing):
+        """/context が通っても /search が 200 でなければ（2 本目の全体共有だけでも）、ケースの失敗にする"""
+        def fake(method, url, body=None):
+            if "/context/" in url:
+                return 200, {"project_recent": [{"id": "m1", "content": "c", "matched_terms": ["a"]}]}
+            is_global = "scope=global" in url
+            return (500, {"error_body": "boom"}) if is_global == (failing == "global") else (200, {"memories": []})
+        monkeypatch.setattr(E, "http_json", fake)
+        r = E.evaluate_case("http://x", {"name": "a", "project_id": "p", "prompt": "P"})
+        assert r["error"].startswith("/search が 500")
+        assert "injected_ids" not in r and r["name"] == "a" and r["prompt_key"] == E.prompt_key("P")
+
+    def test_matched_terms_saved(self, E, monkeypatch, tmp_path, capsys):
+        """注入した記憶ごとの一致した語（/context の debug の値）を、ID ごとに保存する"""
+        def fake(method, url, body=None):
+            if "/context/" in url:
+                return 200, {"project_decisions": [{"id": "d1", "score": 2.0, "content": "c", "matched_terms": ["auth", "認証"]}],
+                             "project_recent": [{"id": "w1", "score": 1.0, "content": "c", "matched_terms": ["token"]}]}
+            return 200, {"memories": []}
+        monkeypatch.setattr(E, "http_json", fake)
+        cases = tmp_path / "cases.json"
+        cases.write_text(json.dumps({"cases": [{"name": "c", "project_id": "p", "prompt": "認証の token"}]}))
+        assert E.main(["--cases", str(cases), "--save", "--label", "raw"]) == 0
+        saved = list((tmp_path / "isac" / "eval" / "results").glob("*-raw.json"))
+        assert len(saved) == 1
+        got = json.loads(saved[0].read_text())["results"][0]
+        assert got["injected_ids"] == ["d1", "w1"]
+        assert got["matched_terms"] == {"d1": ["auth", "認証"], "w1": ["token"]}
+
 
 # ---------------------------------------------------------------- 集計
 

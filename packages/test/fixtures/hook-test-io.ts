@@ -1,6 +1,6 @@
 // 試験用の入口（hook-test-main.ts）が runHook に渡す HookIo を本物の部品で組み立てる（Phase 3C Task 13）。
 // 製品のコードには試験用の分岐を入れず、試験用の値（確認記録・入口の有無・状態表示の受け口・判定の保持者のパス・記録先）は
-// 環境変数 ISAC_HOOK_TEST_CONFIG が指すファイル（HookTestConfig）から受け取る。マスクは試験用（3E まで既定のマスクは無い）。
+// 環境変数 ISAC_HOOK_TEST_CONFIG が指すファイル（HookTestConfig）から受け取る。マスクは maskDefinitions があれば本物（runtime/src/mask.ts）、無ければ試験用。
 // 時計: 期限の時計 clock と、判定（nodeProbe）が期限と比べる時計は同じものを渡す（Task 10 のレビューからの引き継ぎ。
 // 判定のキャッシュの時刻にも使うので、壁時計 Date.now を既定にする）。
 import { execFile } from "node:child_process";
@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { nodeOriginFs } from "../../adapters/claude/src/config";
+import { createMask } from "../../runtime/src/mask";
 import { nodeConfigFs, type HookIo } from "../../adapters/claude/src/hook";
 import { CONNECT_TIMEOUT_MS } from "../../adapters/claude/src/identity";
 import { nodeProbe } from "../../adapters/claude/src/probe";
@@ -39,6 +40,8 @@ export type HookTestConfig = {
   diagFile: string | null;
   /** 入口が afterWrite を呼ぶたびに 1 行追記する（無ければ記録しない） */
   afterWriteFile?: string | null;
+  /** 検出の定義（sensitive-patterns.json）。あれば本物のマスク、無ければ試験用のマスク */
+  maskDefinitions?: string | null;
 };
 
 /** 試験用のマスク（Global Constraints「実際の発言を送らない」）。 */
@@ -83,7 +86,7 @@ export function createTestHookIo(o: {
     now: Date.now,
     clock,
     fetch: createTransport({ connectTimeoutMs: CONNECT_TIMEOUT_MS }),
-    mask: async (s: string) => s.replace(TEST_MASK_RE, "[MASKED:test]"),
+    mask: c.maskDefinitions ? createMask(c.maskDefinitions) : async (s: string) => s.replace(TEST_MASK_RE, "[MASKED:test]"),
     random8: () => randomBytes(4).toString("hex"),
     trial: () => c.trial,
     stopRegistered: () => c.stopRegistered,

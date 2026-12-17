@@ -239,6 +239,7 @@ network_proxy = true           # これが無いと、下の domains の制限�
 "<ISAC のソース>/templates/agents" = "read"
 "<ISAC のソース>/memory-service/src/core" = "read"
 "<ISAC のソース>/.claude/hooks/sensitive-filter.sh" = "read"
+"<ISAC のソース>/.claude/hooks/sensitive-patterns.json" = "read"
 "<ISAC のソース>/docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json" = "read"
 
 [permissions.isac.network]
@@ -248,6 +249,7 @@ enabled = true
 "<Memory Service のホスト名>" = "allow"    # 許可するのはこの 1 件だけ
 ```
 
+- 機密情報の検出の定義は `sensitive-patterns.json`（`sensitive-filter.sh` が読む）。前から使っている人は、上の `sensitive-patterns.json` の行を足す。足すまで、単発の `save`・`find` は `FILTER_FAILED` になる（定義を読めないと、マスクせずに送らない）。
 - Codex のシェルの `PATH` に、`<ISAC のソース>/bin` と Node の `bin` を入れる。`NODE_USE_ENV_PROXY=1`（Node がプロキシを通って接続する）も要る（`codex sandbox` では Codex が自分で付けていた）。
 - 注意: このプロファイルでも、許可した `~/.isac/config.yaml`（API キーを含む）は Codex から読める。鍵を Codex から隠す設定ではない。
 - 確かめたのは Codex CLI 0.177.4・Linux だけ。`codex sandbox` では、許可したホストの `/health` が 200、許可していないホストは届かない（プロキシが 403 を返すか、接続できない）こと、`features.network_proxy` を外すと許可していないホストにも届くこと、許可していないファイルが読めないこと、`~` が展開されることを確かめた。
@@ -490,7 +492,8 @@ isac/
 │   │   ├── memory-backup.py    # 記憶のデータベースのバックアップ（isac backup・自動バックアップ）
 │   │   ├── post-edit.sh        # 編集の記録を保存（自動要約が無効のときだけ。注入には使わない）
 │   │   ├── resolve-project.sh  # プロジェクトID解決
-│   │   └── sensitive-filter.sh # 機密情報フィルター
+│   │   ├── sensitive-filter.sh # 機密情報フィルター
+│   │   └── sensitive-patterns.json # 機密情報の検出の定義
 │   ├── skills/                 # Skill定義（isac-pr-review / isac-memory / isac-decide / isac-suggest /
 │   │   │                       #   isac-save-memory / isac-todo / isac-later）
 │   │   └── <skill-name>/SKILL.md

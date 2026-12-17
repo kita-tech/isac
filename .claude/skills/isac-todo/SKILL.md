@@ -60,7 +60,12 @@ fi
 ```bash
 # .claude/hooks/sensitive-filter.sh を使用（プロジェクトルートからの相対パス）
 FILTER_RESULT=$(echo "タスク内容" | bash .claude/hooks/sensitive-filter.sh 2>/dev/null)
-IS_SENSITIVE=$(printf '%s\n' "$FILTER_RESULT" | jq -r '.is_sensitive')
+IS_SENSITIVE=$(printf '%s\n' "$FILTER_RESULT" | jq -r '.is_sensitive' 2>/dev/null)
+# フィルターが失敗した・結果を読めないときは保存しない（原文を残さない）
+if [ "$IS_SENSITIVE" != "true" ] && [ "$IS_SENSITIVE" != "false" ]; then
+    echo "フィルターを通せないので保存を中止しました。"
+    exit 1
+fi
 DETECTED=$(printf '%s\n' "$FILTER_RESULT" | jq -r '.detected | join(", ")')
 FILTERED_TEXT=$(printf '%s\n' "$FILTER_RESULT" | jq -r '.filtered')
 
@@ -122,7 +127,12 @@ TAGS='["<主題を表す語>"]'          # JSON の配列で 1〜5 つ。例: '[
 
 # sensitive-filter でチェック
 FILTER_RESULT=$(echo "$TASK_CONTENT" | bash .claude/hooks/sensitive-filter.sh 2>/dev/null)
-IS_SENSITIVE=$(printf '%s\n' "$FILTER_RESULT" | jq -r '.is_sensitive')
+IS_SENSITIVE=$(printf '%s\n' "$FILTER_RESULT" | jq -r '.is_sensitive' 2>/dev/null)
+# フィルターが失敗した・結果を読めないときは保存しない（原文を残さない）
+if [ "$IS_SENSITIVE" != "true" ] && [ "$IS_SENSITIVE" != "false" ]; then
+    echo "フィルターを通せないので保存を中止しました。"
+    exit 1
+fi
 
 if [ "$IS_SENSITIVE" = "true" ]; then
     DETECTED=$(printf '%s\n' "$FILTER_RESULT" | jq -r '.detected | join(", ")')

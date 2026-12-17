@@ -29,6 +29,7 @@ kind は任意。real（実際に打ったプロンプト）と paraphrase（起
 --session-id を付けると、そのセッションの目で測る（そのセッションの暫定の記憶も対象になる）。
 
 保存する結果（--save）の各ケースには、prompt_key（プロンプトの sha1 の先頭 12 文字）・injected_ids（注入した記憶の ID。score の順）・
+matched_terms（ID → /context が返した一致した語）・
 search_ids（GET /search の上位）・total_tokens（注入した記憶のトークンの合計。todo を除く）・memories（ID → 本文。AI の判定に使う）が入る。
 
 使い方:
@@ -136,6 +137,12 @@ def injected_ranking(context: dict) -> list[dict]:
     return items
 
 
+def failed_case(case: dict, path: str, code: int, response: dict) -> dict:
+    """呼び出しに失敗したケースの結果（率の計算から外し、エラーの件数に数える）"""
+    return {"name": case["name"], "prompt_key": prompt_key(case["prompt"]), "session": case.get("session", ""),
+            "order": case.get("order", 0), "error": f"{path} が {code} {response.get('error_body', '')}".rstrip()}
+
+
 def evaluate_case(base: str, case: dict, max_tokens: int = 2000, session_id: str | None = None,
                   exclude_ids: list[str] | None = None, thresholds: dict | None = None) -> dict:
     """1 ケースを評価する。
@@ -144,6 +151,7 @@ def evaluate_case(base: str, case: dict, max_tokens: int = 2000, session_id: str
     なら provisional に入れ、どちらも率の計算から外す。session_id を渡すと、そのセッションの目で測る（そのセッションの
     暫定の記憶も注入される）。exclude_ids は /context に渡す除く ID（新しい方から上限まで）、thresholds は min_score・
     min_ratio・min_weight（None の項目は送らない）。使われた回数は数えない（record_access=false）。
+    /context か /search が 200 でなければ、error だけを持つ結果を返す（検索できなかったことを「0 件」にしない）。
     """
     expected = list(dict.fromkeys(case.get("expected") or []))
     stale, provisional = [], []
@@ -164,29 +172,31 @@ def evaluate_case(base: str, case: dict, max_tokens: int = 2000, session_id: str
             body[k] = thresholds[k]
     code, ctx = http_json("POST", f"{base}/context/{project}", body)
     if code != 200:
-        return {"name": case["name"], "prompt_key": prompt_key(case["prompt"]), "session": case.get("session", ""),
-                "order": case.get("order", 0), "error": f"/context が {code} {ctx.get('error_body', '')}".rstrip()}
+        return failed_case(case, "/context", code, ctx)
     ranking = injected_ranking(ctx)
     injected_ids = [x["id"] for x in ranking]
     top_ids = injected_ids[:TOP_K]
     memories: dict[str, str] = {}
+    matched_terms: dict[str, list[str]] = {}
     total_tokens = 0
     for tier in TIERS:
         for m in ctx.get(tier) or []:
             memories[m["id"]] = m.get("content") or ""
+            matched_terms[m["id"]] = m.get("matched_terms") or []
             total_tokens += m.get("tokens") or 0
     # 検索はプロジェクトの記憶と全体共有の記憶を別々に引き、それぞれの上位 5 件を見る（注入も層ごとに選ぶため）
     search_ids: list[str] = []
     for scope_params in ({"scope_id": case["project_id"]}, {"scope": "global"}):
         q = urllib.parse.urlencode({"query": case["prompt"][:2000], "fallback": "false", "limit": TOP_K, **scope_params})
         code, found = http_json("GET", f"{base}/search?{q}")
-        if code == 200:
-            for m in found.get("memories", []):
-                if m["id"] not in search_ids:
-                    search_ids.append(m["id"])
-                # 注入では要約・切り詰めた本文になることがある。判定には長い方（検索の本文）を使う
-                if len(m.get("content") or "") > len(memories.get(m["id"], "")):
-                    memories[m["id"]] = m.get("content") or ""
+        if code != 200:
+            return failed_case(case, "/search", code, found)
+        for m in found.get("memories", []):
+            if m["id"] not in search_ids:
+                search_ids.append(m["id"])
+            # 注入では要約・切り詰めた本文になることがある。判定には長い方（検索の本文）を使う
+            if len(m.get("content") or "") > len(memories.get(m["id"], "")):
+                memories[m["id"]] = m.get("content") or ""
     live = [m for m in expected if m not in stale and m not in provisional]
     hits = [m for m in live if m in injected_ids]
     return {
@@ -206,6 +216,7 @@ def evaluate_case(base: str, case: dict, max_tokens: int = 2000, session_id: str
         "tiers": {x["id"]: x["tier"] for x in ranking if x["id"] in hits},
         "injected_count": len(injected_ids),
         "injected_ids": injected_ids,
+        "matched_terms": matched_terms,
         "search_ids": search_ids,
         "total_tokens": total_tokens,
         "memories": memories,

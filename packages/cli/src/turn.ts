@@ -28,7 +28,8 @@ import { CLAUDE_AGENT } from "../../adapters/claude/src/input";
 import { readLockSupport } from "../../adapters/claude/src/probe";
 import { fsReader, readStdin, type CliIo, type CliResult } from "./io";
 
-export type TurnCliIo = CliIo & { mask(text: string): Promise<string>; fetch?: typeof fetch; now?(): number };
+/** clock は期限の時計（省略時 Date.now。試験だけが差し替える）。now は状態に残す時刻。 */
+export type TurnCliIo = CliIo & { mask(text: string): Promise<string>; fetch?: typeof fetch; now?(): number; clock?(): number };
 export type TurnCliResult = CliResult & { afterWrite?: () => Promise<void> };
 
 type Agent = "cli" | "claude-code" | "codex";
@@ -94,14 +95,14 @@ function resolveAt(env: TurnCliIo["env"], origin: string, paths: StatePaths): Re
  * 参照のセッションを、排他の外で副作用なしに読む（決めること 9）。無い → CONFIG。判定のキャッシュが合わない → CONFIG（判定しない）。
  * 壊れている・未知の版（peekSession はどちらも corrupt）→ 排他の中の readSession に任せる（隔離して INTERNAL。2 つは区別しない）。
  */
-async function peekVerified(paths: StatePaths, ref: string, deadline: number): Promise<SessionState> {
+async function peekVerified(paths: StatePaths, ref: string, deadline: number, clock: () => number): Promise<SessionState> {
   const p = peekSession(paths, ref);
   if (p.kind === "absent") throw sessionMissing();
   if (readLockSupport(paths) !== "ok") throw new IsacError("CONFIG", "排他を確かめられていません");
   if (p.kind === "ok") return p.value;
   const r = await withLocks(
     { session: lockFile(paths, "session", ref) }, newLockBudget({ deadline }),
-    { now: Date.now, sleep, op: "resolve", stage: "before-request" },
+    { now: clock, sleep, op: "resolve", stage: "before-request" },
     () => readSession(paths, ref),
   );
   if (r.kind === "quarantined") throw new IsacError("INTERNAL", "印の状態を読めませんでした");
@@ -122,13 +123,13 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
   if (typeof rawOp === "string" && OPS.includes(rawOp)) setOp(rawOp);
 
   const now = io.now ?? Date.now;
-  const clock = Date.now;
+  const clock = io.clock ?? Date.now;
   const deadline = clock() + LIMITS.timeoutMs;
   const globalDir = io.env.ISAC_GLOBAL_DIR || (io.env.HOME ? join(io.env.HOME, ".isac") : "");
   if (!globalDir) throw new IsacError("CONFIG", "HOME か ISAC_GLOBAL_DIR が必要です");
   const paths = statePaths(globalDir);
 
-  const s = await peekVerified(paths, args.session, deadline);
+  const s = await peekVerified(paths, args.session, deadline, clock);
   const origin = s.origin;
   if (origin === undefined || origin === "") throw new IsacError("CONFIG", "参照のセッションの起点が分かりません");
   // 起点の照合は保存した起点を正とし、今の作業場所の実体パスがその下にあることだけを見る

@@ -99,6 +99,23 @@ python3 scripts/eval-context.py --save --compare  # 結果を ~/.isac/eval/resul
 
 `--report` の再現率・注入率は、出てほしい記憶（`relevant`）が 1 件以上あるケースだけで出す。ほかの指標はエラーでないケース全部で出す。
 
+### マスクの前後の検索の差（2026-12-17）
+
+v1 は、発言をマスクしてから `/context`・`find` に送る（Phase 3E）。置き換えで一致が変わるかは、`packages/test/compare-mask-search.mjs` で比べる（`npm test` には入れない。`npm ci` が済んでいること）。
+合成の記憶を使い捨てのプロジェクトに入れ、合成の発言を原文とマスク後の 2 版にして、`eval-context.py`（`/context`・`/search`）と `find`（`scenes` は `build`、`extra` 10）を流す。実データは使わない。接続先はループバックだけで、使い捨ての Memory Service に向ける（合成の記憶が残るため）。
+
+```bash
+docker compose -p isac-memory-test -f memory-service/docker-compose.test.yml up -d --build --wait memory-test
+(cd packages && node test/compare-mask-search.mjs --url http://127.0.0.1:8200)
+docker compose -p isac-memory-test -f memory-service/docker-compose.test.yml down -v
+```
+
+- 出力は、ケースごとの前後の ID・順位と、差の区分（消えた語・タグの語・枠の入れ替わり・説明できない）の Markdown の表。
+- 終了値: 0 は比べられて、秘密の無い対照に差が無い。1 は対照に差がある。2 は比べられなかった（呼び出しの失敗、件数の不足など。表は出さない）。
+- 差の大きさをどこまで許すかは、表を見た人が決める。
+
+`eval-context.py` は、`/context` か `/search` が 200 でないケースをエラーにする（検索できなかったことを「0 件」にしないため）。保存する結果には、記憶ごとの一致した語（`matched_terms`）も入る。
+
 ## 場面で引く注入のあとも使える（2026-12-09、2026-12-11 に更新）
 
 フックは既定で、発言の印と `isac-memory-report find` の呼び方だけを出し、Claude が場面を選んで記憶の見出しを引く（`context_mode: index`。用意をしたプロジェクトだけで、ほかは `/context` の要約。

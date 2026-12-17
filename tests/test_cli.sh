@@ -4015,6 +4015,94 @@ rm -rf "$INIT_TMP"
 echo ""
 
 # ========================================
+# テスト25: 機密情報の検出の定義（sensitive-patterns.json）を配る・欠けたら保存しない
+# ========================================
+echo -e "${BLUE}テスト25: 検出の定義を配る${NC}"
+echo "----------------------------------------"
+
+DEF_DEPLOYED="$HOME/.isac/hooks/sensitive-patterns.json"
+for _cmd in install update; do
+    rm -f "$DEF_DEPLOYED"
+    "$ISAC_CMD" "$_cmd" >/dev/null 2>&1
+    if [ -f "$DEF_DEPLOYED" ] && cmp -s "$DEF_DEPLOYED" "$SCRIPT_DIR/.claude/hooks/sensitive-patterns.json"; then
+        test_pass "25.1 isac $_cmd が検出の定義を ~/.isac/hooks にコピーする"
+    else
+        test_fail "25.1 isac $_cmd（検出の定義）" "$DEF_DEPLOYED が無いか違う"
+    fi
+done
+
+DEF_PROJ=$(mktemp -d)
+git -C "$DEF_PROJ" init -q
+(cd "$DEF_PROJ" && "$ISAC_CMD" init p25 --yes >/dev/null 2>&1)
+DEF_OUT=$(printf '%s' "pass""word=Zq7Kv3Nt9Rw2" | bash "$DEF_PROJ/.claude/hooks/sensitive-filter.sh" 2>/dev/null)
+if [ -L "$DEF_PROJ/.claude/hooks/sensitive-filter.sh" ] \
+    && [ "$(printf '%s\n' "$DEF_OUT" | jq -r '.filtered' 2>/dev/null)" = "[MASKED:password]" ]; then
+    test_pass "25.2 isac init したプロジェクトのリンクのフィルターがマスクする"
+else
+    test_fail "25.2 init したプロジェクトのフィルター" "$DEF_OUT"
+fi
+rm -f "$DEF_DEPLOYED"
+DEF_OUT=$(printf '%s' "pass""word=Zq7Kv3Nt9Rw2" | bash "$DEF_PROJ/.claude/hooks/sensitive-filter.sh" 2>/dev/null)
+DEF_CODE=$?
+if [ "$DEF_CODE" -eq 3 ] && [ -z "$DEF_OUT" ]; then
+    test_pass "25.3 定義を消すと、終了 3 で何も出さない"
+else
+    test_fail "25.3 定義の欠落" "終了 $DEF_CODE、出力: $DEF_OUT"
+fi
+"$ISAC_CMD" install >/dev/null 2>&1
+rm -rf "$DEF_PROJ"
+
+# 25.4 isac-todo・isac-later の手順は、フィルターの結果が true でも false でもなければ保存を中止する
+# （SKILL.md のコードのうち、フィルターを呼ぶ行から「true のとき」の分岐の前までを、偽のフィルターで実行する）
+SKILL_DIR_T=$(mktemp -d)
+mkdir -p "$SKILL_DIR_T/.claude/hooks"
+# $1: SKILL.md。フィルターを呼ぶ手順ごとに 1 ファイル（snippet-N.sh）にする
+extract_filter_snippets() {
+    awk -v out="$SKILL_DIR_T" '
+        /^FILTER_RESULT=\$\(/ { n++; on = 1 }
+        /^if \[ "\$IS_SENSITIVE" = "true" \]/ { on = 0 }
+        on { print >> (out "/snippet-" n ".sh") }
+        END { print n + 0 }
+    ' "$1"
+}
+for _skill in isac-todo isac-later; do
+    rm -f "$SKILL_DIR_T"/snippet-*.sh
+    _n=$(extract_filter_snippets "$SCRIPT_DIR/.claude/skills/$_skill/SKILL.md")
+    _bad=""
+    [ "$_n" -ge 1 ] || _bad="フィルターを呼ぶ手順が無い"
+    for _snip in "$SKILL_DIR_T"/snippet-*.sh; do
+        [ -f "$_snip" ] || continue
+        printf 'echo REACHED\n' >> "$_snip"
+        # 失敗（終了 3・出力なし、JSON でない、is_sensitive が無い）は中止、true と false は先へ進む
+        for _fake in 'exit 3' 'echo not-json' "echo '{\"filtered\":\"x\"}'"; do
+            printf '#!/bin/bash\ncat >/dev/null\n%s\n' "$_fake" > "$SKILL_DIR_T/.claude/hooks/sensitive-filter.sh"
+            _out=$(cd "$SKILL_DIR_T" && TASK_CONTENT="x" bash "$_snip" 2>/dev/null)
+            case "$_out" in
+                *REACHED*) _bad="$_bad [$_fake で続いた]" ;;
+                *"フィルターを通せないので保存を中止しました。"*) ;;
+                *) _bad="$_bad [$_fake の中止の案内が無い]" ;;
+            esac
+        done
+        for _flag in true false; do
+            printf '#!/bin/bash\ncat >/dev/null\necho %s\n' "'{\"is_sensitive\":$_flag,\"filtered\":\"x\",\"detected\":[]}'" > "$SKILL_DIR_T/.claude/hooks/sensitive-filter.sh"
+            _out=$(cd "$SKILL_DIR_T" && TASK_CONTENT="x" bash "$_snip" 2>/dev/null)
+            case "$_out" in
+                *REACHED*) ;;
+                *) _bad="$_bad [is_sensitive=$_flag で止まった]" ;;
+            esac
+        done
+    done
+    if [ -z "$_bad" ]; then
+        test_pass "25.4 $_skill の手順は、フィルターを通せなければ保存を中止する（$_n か所）"
+    else
+        test_fail "25.4 $_skill の中止" "$_bad"
+    fi
+done
+rm -rf "$SKILL_DIR_T"
+
+echo ""
+
+# ========================================
 # テスト21: 実 HOME の隔離確認
 # ========================================
 echo -e "${BLUE}テスト21: 実 HOME の隔離確認${NC}"

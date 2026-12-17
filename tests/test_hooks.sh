@@ -502,6 +502,61 @@ RESULT=$(echo "hello world" | bash "$HOOKS_DIR/sensitive-filter.sh" 2>/dev/null)
 MASK_ERR=$(echo "$RESULT" | jq -r '.masking_error')
 assert_equals "false" "$MASK_ERR" "非機密テキストで masking_error は false"
 
+# テスト18g: 検出の定義（sensitive-patterns.json）。定義が無い・壊れているときは何も出さずに終了 3（呼び出し元は保存しない）
+DEF_DIR="$TEST_DIR/def-test"
+mkdir -p "$DEF_DIR"
+cp "$HOOKS_DIR/sensitive-filter.sh" "$DEF_DIR/"
+DEF_JSON="$HOOKS_DIR/sensitive-patterns.json"
+DEF_VALUE="Zq7Kv3Nt9Rw2"
+DEF_INPUT="pass""word=$DEF_VALUE"
+# $1: 説明、$2: 定義ファイルの中身（"-" なら定義を置かない）
+check_bad_definition() {
+    local label="$1" body="$2" out err code
+    rm -f "$DEF_DIR/sensitive-patterns.json"
+    [ "$body" != "-" ] && printf '%s\n' "$body" > "$DEF_DIR/sensitive-patterns.json"
+    out=$(printf '%s' "$DEF_INPUT" | bash "$DEF_DIR/sensitive-filter.sh" 2>"$TEST_DIR/def.err")
+    code=$?
+    err=$(cat "$TEST_DIR/def.err")
+    if [ "$code" -eq 3 ] && [ -z "$out" ] && [ "${err#*"$DEF_VALUE"}" = "$err" ]; then
+        echo -e "${GREEN}✓ PASS${NC}: 定義が${label}なら出力せずに終了 3"
+        PASSED=$((PASSED + 1))
+    else
+        echo -e "${RED}✗ FAIL${NC}: 定義が${label}のときの扱い（終了 $code、出力 ${#out} 文字）"
+        FAILED=$((FAILED + 1))
+    fi
+}
+# $1: 説明、$2: 呼ぶ sh
+check_masks_with() {
+    local r
+    r=$(printf '%s' "$DEF_INPUT" | bash "$2" 2>/dev/null)
+    if [ "$(printf '%s\n' "$r" | jq -r '.filtered' 2>/dev/null)" = "[MASKED:password]" ]; then
+        echo -e "${GREEN}✓ PASS${NC}: $1"
+        PASSED=$((PASSED + 1))
+    else
+        echo -e "${RED}✗ FAIL${NC}: $1（$r）"
+        FAILED=$((FAILED + 1))
+    fi
+}
+cp "$DEF_JSON" "$DEF_DIR/" 2>/dev/null || true
+check_masks_with "定義があればマスクする" "$DEF_DIR/sensitive-filter.sh"
+check_bad_definition "無い" "-"
+check_bad_definition "壊れた JSON" '{"v":1,"patterns":['
+check_bad_definition "0 件" '{"v":1,"patterns":[]}'
+check_bad_definition "v:2" '{"v":2,"patterns":[{"name":"x","regex":"abcd"}]}'
+check_bad_definition "不正な正規表現" '{"v":1,"patterns":[{"name":"x","regex":"("}]}'
+check_bad_definition "regex と block の両方" '{"v":1,"patterns":[{"name":"x","regex":"a","block":{"begin":"b","end":"c"}}]}'
+check_bad_definition "名前が不正" '{"v":1,"patterns":[{"name":"X Y","regex":"abcd"}]}'
+# 絶対リンク → 相対リンクの 2 段。定義は実体の隣だけに置く
+cp "$DEF_JSON" "$DEF_DIR/" 2>/dev/null || true
+mkdir -p "$TEST_DIR/def-link/a" "$TEST_DIR/def-link/b"
+ln -s "../../def-test/sensitive-filter.sh" "$TEST_DIR/def-link/a/sensitive-filter.sh"
+ln -s "$TEST_DIR/def-link/a/sensitive-filter.sh" "$TEST_DIR/def-link/b/sensitive-filter.sh"
+check_masks_with "2 段のリンク経由でも実体の隣の定義を読む" "$TEST_DIR/def-link/b/sensitive-filter.sh"
+# CDPATH が設定された環境で相対パスで呼ぶ（CDPATH で見つけた先への cd は移動先を出力するので、定義のパスが壊れる）
+RESULT=$(cd "$TEST_DIR" && printf '%s' "$DEF_INPUT" | CDPATH=. bash def-test/sensitive-filter.sh 2>/dev/null)
+assert_equals "[MASKED:password]" "$(printf '%s\n' "$RESULT" | jq -r '.filtered' 2>/dev/null)" \
+    "CDPATH があっても、相対パスで呼んで定義を読む"
+
 # テスト19: 引数での入力（パイプではなく）
 RESULT=$(bash "$HOOKS_DIR/sensitive-filter.sh" "api_key=sk-test1234567890abcdef" 2>/dev/null)
 IS_SENSITIVE=$(echo "$RESULT" | jq -r '.is_sensitive')
@@ -984,6 +1039,57 @@ else
 fi
 
 echo ""
+
+# テスト15: フィルターが失敗したら保存しない（元のパスを保存しない）。hooks を一時ディレクトリに写して差し替える
+PE_DIR="$TEST_DIR/pe-hooks"
+PE_CWD="$TEST_DIR/pe-cwd"
+PE_SECRET="Zq7Kv3Nt9Rw2"
+PE_PATH="/synthetic/pass""word=$PE_SECRET/app.py"
+PE_RUN="pe-$$-$(date +%s)"
+# $1: プロジェクト ID の枝番、$2: 差し替え（"" = 定義ごと写す、nodef = 定義なし、broken = 壊れた定義、ほかは偽のフィルターの本文）
+run_post_edit_with() {
+    local tag="$1" mode="$2"
+    rm -rf "$PE_DIR" "$PE_CWD"
+    mkdir -p "$PE_DIR" "$PE_CWD"
+    cp "$HOOKS_DIR"/*.sh "$PE_DIR/"
+    cp "$HOOKS_DIR"/sensitive-patterns.json "$PE_DIR/" 2>/dev/null || true
+    case "$mode" in
+        "") ;;
+        nodef) rm -f "$PE_DIR/sensitive-patterns.json" ;;
+        broken) printf '{"v":1,"patterns":[\n' > "$PE_DIR/sensitive-patterns.json" ;;
+        *) printf '#!/bin/bash\ncat >/dev/null\n%s\n' "$mode" > "$PE_DIR/sensitive-filter.sh" ;;
+    esac
+    printf 'project_id: %s-%s\n' "$PE_RUN" "$tag" > "$PE_CWD/.isac.yaml"
+    (cd "$PE_CWD" && printf '{"tool_input":{"file_path":"%s"}}' "$PE_PATH" | bash "$PE_DIR/post-edit.sh" 2>/dev/null)
+    PE_CODE=$?
+    PE_RESULT=$(curl -s "$MEMORY_SERVICE_URL/search?fallback=false&scope_id=$PE_RUN-$tag&query=app.py" 2>/dev/null)
+}
+run_post_edit_with ok ""
+if [ "$PE_CODE" -eq 0 ] \
+   && [ "$(printf '%s\n' "$PE_RESULT" | jq -r '.memories | length')" = "1" ] \
+   && [ "$(printf '%s\n' "$PE_RESULT" | jq -r '.memories[0].metadata.file')" = "/synthetic/[MASKED:password]" ]; then
+    echo -e "${GREEN}✓ PASS${NC}: post-edit はマスクしたパスで保存する（対照）"
+    PASSED=$((PASSED + 1))
+else
+    echo -e "${RED}✗ FAIL${NC}: post-edit の対照（終了 $PE_CODE）: $PE_RESULT"
+    FAILED=$((FAILED + 1))
+fi
+# $1: 枝番、$2: 差し替え、$3: 説明
+check_no_save() {
+    run_post_edit_with "$1" "$2"
+    if [ "$PE_CODE" -eq 0 ] && [ "$(printf '%s\n' "$PE_RESULT" | jq -r '.memories | length')" = "0" ]; then
+        echo -e "${GREEN}✓ PASS${NC}: post-edit は$3なら保存せず終了 0"
+        PASSED=$((PASSED + 1))
+    else
+        echo -e "${RED}✗ FAIL${NC}: post-edit は$3でも保存した（終了 $PE_CODE、$(printf '%s\n' "$PE_RESULT" | jq -r '.memories | length') 件）"
+        FAILED=$((FAILED + 1))
+    fi
+}
+check_no_save nodef nodef "定義が無い"
+check_no_save broken broken "定義が壊れている"
+check_no_save exit3 'exit 3' "フィルターが終了 3・出力なし"
+check_no_save notjson 'echo not-json' "フィルターの出力が JSON でない"
+check_no_save noflag "echo '{\"filtered\":\"x\"}'" "is_sensitive が無い"
 
 # ========================================
 # on-auto-summary.sh のテスト（自動要約のきっかけ）

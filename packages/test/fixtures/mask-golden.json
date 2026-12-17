@@ -1,0 +1,889 @@
+{
+ "hooks-api-key": {
+  "filtered": "[MASKED:api_key]",
+  "detected": [
+   "api_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-password": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "hooks-akia": {
+  "filtered": "[MASKED:aws_access_key]",
+  "detected": [
+   "aws_access_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-postgres": {
+  "filtered": "[MASKED:database_url]",
+  "detected": [
+   "database_url",
+   "url_credentials"
+  ],
+  "masking_error": false
+ },
+ "hooks-normal": {
+  "filtered": "This is a normal text",
+  "detected": [],
+  "masking_error": false
+ },
+ "hooks-ghp": {
+  "filtered": "token=[MASKED:github_token]",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "hooks-gho": {
+  "filtered": "GITHUB_TOKEN=[MASKED:github_token]",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "hooks-xoxb": {
+  "filtered": "SLACK_BOT_TOKEN=[MASKED:slack_token]",
+  "detected": [
+   "slack_token"
+  ],
+  "masking_error": false
+ },
+ "hooks-isac": {
+  "filtered": "key: [MASKED:isac_api_key] です",
+  "detected": [
+   "isac_api_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-anthropic": {
+  "filtered": "ANTHROPIC=[MASKED:anthropic_api_key]",
+  "detected": [
+   "anthropic_api_key",
+   "openai_api_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-openai": {
+  "filtered": "OPENAI [MASKED:openai_api_key]",
+  "detected": [
+   "openai_api_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-stripe": {
+  "filtered": "stripe [MASKED:stripe_key]",
+  "detected": [
+   "stripe_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-google": {
+  "filtered": "maps [MASKED:google_api_key]",
+  "detected": [
+   "google_api_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-webhook": {
+  "filtered": "通知先 [MASKED:slack_webhook]",
+  "detected": [
+   "slack_webhook"
+  ],
+  "masking_error": false
+ },
+ "hooks-redis": {
+  "filtered": "REDIS_URL=[MASKED:url_credentials]cache.internal:6379/0",
+  "detected": [
+   "url_credentials"
+  ],
+  "masking_error": false
+ },
+ "hooks-pat": {
+  "filtered": "PAT [MASKED:github_token]",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "hooks-clean-task": {
+  "filtered": "task-management-system-for-the-team の設計",
+  "detected": [],
+  "masking_error": false
+ },
+ "hooks-clean-url": {
+  "filtered": "https://github.com/kita-tech/isac/pull/120 を参照",
+  "detected": [],
+  "masking_error": false
+ },
+ "hooks-clean-isac": {
+  "filtered": "isac_curl を使う / isac_memory_api_key()",
+  "detected": [],
+  "masking_error": false
+ },
+ "hooks-clean-ssh": {
+  "filtered": "ssh git@github.com:org/repo を clone",
+  "detected": [],
+  "masking_error": false
+ },
+ "hooks-clean-disk": {
+  "filtered": "disk-usage-alert-threshold を変更",
+  "detected": [],
+  "masking_error": false
+ },
+ "hooks-xoxp": {
+  "filtered": "[MASKED:slack_token]",
+  "detected": [
+   "slack_token"
+  ],
+  "masking_error": false
+ },
+ "hooks-ntn": {
+  "filtered": "NOTION_TOKEN=[MASKED:notion_token]",
+  "detected": [
+   "notion_token"
+  ],
+  "masking_error": false
+ },
+ "hooks-notion-secret": {
+  "filtered": "[MASKED:notion_token]",
+  "detected": [
+   "notion_token"
+  ],
+  "masking_error": false
+ },
+ "hooks-ctx7": {
+  "filtered": "CONTEXT7_[MASKED:api_key]",
+  "detected": [
+   "api_key",
+   "context7_api_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-multi": {
+  "filtered": "[MASKED:api_key] [MASKED:password]",
+  "detected": [
+   "api_key",
+   "password"
+  ],
+  "masking_error": false
+ },
+ "hooks-jwt": {
+  "filtered": "[MASKED:jwt]",
+  "detected": [
+   "jwt"
+  ],
+  "masking_error": false
+ },
+ "hooks-mongo-srv": {
+  "filtered": "[MASKED:database_url]",
+  "detected": [
+   "database_url",
+   "url_credentials"
+  ],
+  "masking_error": false
+ },
+ "hooks-pem-header": {
+  "filtered": "[MASKED:private_key]",
+  "detected": [
+   "private_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-bearer-jwt": {
+  "filtered": "Authorization: [MASKED:bearer_token].eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc",
+  "detected": [
+   "bearer_token",
+   "jwt"
+  ],
+  "masking_error": false
+ },
+ "hooks-password-long": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "hooks-database-url": {
+  "filtered": "DATABASE_URL=[MASKED:database_url]",
+  "detected": [
+   "database_url",
+   "url_credentials"
+  ],
+  "masking_error": false
+ },
+ "hooks-mysql": {
+  "filtered": "conn=[MASKED:database_url]",
+  "detected": [
+   "database_url",
+   "url_credentials"
+  ],
+  "masking_error": false
+ },
+ "hooks-mongo-db": {
+  "filtered": "[MASKED:database_url]",
+  "detected": [
+   "database_url",
+   "url_credentials"
+  ],
+  "masking_error": false
+ },
+ "hooks-hello": {
+  "filtered": "hello world",
+  "detected": [],
+  "masking_error": false
+ },
+ "hooks-argument": {
+  "filtered": "[MASKED:api_key]",
+  "detected": [
+   "api_key",
+   "openai_api_key"
+  ],
+  "masking_error": false
+ },
+ "hooks-env": {
+  "filtered": "[MASKED:api_key]",
+  "detected": [
+   "api_key",
+   "openai_api_key"
+  ],
+  "masking_error": false
+ },
+ "sample-api_key": {
+  "filtered": "前の文 [MASKED:api_key] 後の文",
+  "detected": [
+   "api_key"
+  ],
+  "masking_error": false
+ },
+ "sample-api_token": {
+  "filtered": "前の文 [MASKED:api_token] 後の文",
+  "detected": [
+   "api_token"
+  ],
+  "masking_error": false
+ },
+ "sample-access_token": {
+  "filtered": "前の文 [MASKED:access_token] 後の文",
+  "detected": [
+   "access_token"
+  ],
+  "masking_error": false
+ },
+ "sample-secret_key": {
+  "filtered": "前の文 [MASKED:[MASKED:notion_token]] 後の文",
+  "detected": [
+   "notion_token",
+   "secret_key"
+  ],
+  "masking_error": false
+ },
+ "sample-auth_token": {
+  "filtered": "前の文 [MASKED:auth_token] 後の文",
+  "detected": [
+   "auth_token"
+  ],
+  "masking_error": false
+ },
+ "sample-bearer_token": {
+  "filtered": "前の文 [MASKED:bearer_token] 後の文",
+  "detected": [
+   "bearer_token"
+  ],
+  "masking_error": false
+ },
+ "sample-password": {
+  "filtered": "前の文 [MASKED:password] 後の文",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "sample-passwd": {
+  "filtered": "前の文 [MASKED:passwd] 後の文",
+  "detected": [
+   "passwd"
+  ],
+  "masking_error": false
+ },
+ "sample-aws_access_key": {
+  "filtered": "前の文 [MASKED:aws_access_key] 後の文",
+  "detected": [
+   "aws_access_key"
+  ],
+  "masking_error": false
+ },
+ "sample-aws_secret": {
+  "filtered": "前の文 [MASKED:aws_secret] 後の文",
+  "detected": [
+   "aws_secret",
+   "notion_token"
+  ],
+  "masking_error": false
+ },
+ "sample-database_url-postgres": {
+  "filtered": "前の文 [MASKED:database_url] 後の文",
+  "detected": [
+   "database_url"
+  ],
+  "masking_error": false
+ },
+ "sample-database_url-mysql": {
+  "filtered": "前の文 [MASKED:database_url] 後の文",
+  "detected": [
+   "database_url"
+  ],
+  "masking_error": false
+ },
+ "sample-database_url-mongodb": {
+  "filtered": "前の文 [MASKED:database_url] 後の文",
+  "detected": [
+   "database_url"
+  ],
+  "masking_error": false
+ },
+ "sample-private_key-block": {
+  "filtered": "前の文 [MASKED:private_key] 後の文",
+  "detected": [
+   "private_key"
+  ],
+  "masking_error": false
+ },
+ "sample-private_key-header": {
+  "filtered": "前の文 [MASKED:private_key] 後の文",
+  "detected": [
+   "private_key"
+  ],
+  "masking_error": false
+ },
+ "sample-jwt": {
+  "filtered": "前の文 [MASKED:jwt] 後の文",
+  "detected": [
+   "jwt"
+  ],
+  "masking_error": false
+ },
+ "sample-isac_api_key": {
+  "filtered": "前の文 [MASKED:isac_api_key] 後の文",
+  "detected": [
+   "isac_api_key"
+  ],
+  "masking_error": false
+ },
+ "sample-anthropic_api_key": {
+  "filtered": "前の文 [MASKED:anthropic_api_key] 後の文",
+  "detected": [
+   "anthropic_api_key",
+   "openai_api_key"
+  ],
+  "masking_error": false
+ },
+ "sample-openai_api_key": {
+  "filtered": "前の文 [MASKED:openai_api_key] 後の文",
+  "detected": [
+   "openai_api_key"
+  ],
+  "masking_error": false
+ },
+ "sample-stripe_key": {
+  "filtered": "前の文 [MASKED:stripe_key] 後の文",
+  "detected": [
+   "stripe_key"
+  ],
+  "masking_error": false
+ },
+ "sample-google_api_key": {
+  "filtered": "前の文 [MASKED:google_api_key] 後の文",
+  "detected": [
+   "google_api_key"
+  ],
+  "masking_error": false
+ },
+ "sample-slack_webhook": {
+  "filtered": "前の文 [MASKED:slack_webhook] 後の文",
+  "detected": [
+   "slack_webhook"
+  ],
+  "masking_error": false
+ },
+ "sample-url_credentials": {
+  "filtered": "前の文 [MASKED:url_credentials]cache.internal 後の文",
+  "detected": [
+   "url_credentials"
+  ],
+  "masking_error": false
+ },
+ "sample-context7_api_key": {
+  "filtered": "前の文 [MASKED:context7_api_key] 後の文",
+  "detected": [
+   "context7_api_key"
+  ],
+  "masking_error": false
+ },
+ "sample-github_token-ghp": {
+  "filtered": "前の文 [MASKED:github_token] 後の文",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "sample-github_token-gho": {
+  "filtered": "前の文 [MASKED:github_token] 後の文",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "sample-github_token-ghu": {
+  "filtered": "前の文 [MASKED:github_token] 後の文",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "sample-github_token-ghs": {
+  "filtered": "前の文 [MASKED:github_token] 後の文",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "sample-github_token-ghr": {
+  "filtered": "前の文 [MASKED:github_token] 後の文",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "sample-github_token-pat": {
+  "filtered": "前の文 [MASKED:github_token] 後の文",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "sample-slack_token-xoxb": {
+  "filtered": "前の文 [MASKED:slack_token] 後の文",
+  "detected": [
+   "slack_token"
+  ],
+  "masking_error": false
+ },
+ "sample-slack_token-xoxp": {
+  "filtered": "前の文 [MASKED:slack_token] 後の文",
+  "detected": [
+   "slack_token"
+  ],
+  "masking_error": false
+ },
+ "sample-slack_token-xoxa": {
+  "filtered": "前の文 [MASKED:slack_token] 後の文",
+  "detected": [
+   "slack_token"
+  ],
+  "masking_error": false
+ },
+ "sample-slack_token-xoxr": {
+  "filtered": "前の文 [MASKED:slack_token] 後の文",
+  "detected": [
+   "slack_token"
+  ],
+  "masking_error": false
+ },
+ "sample-notion_token-ntn": {
+  "filtered": "前の文 [MASKED:notion_token] 後の文",
+  "detected": [
+   "notion_token"
+  ],
+  "masking_error": false
+ },
+ "sample-notion_token-secret": {
+  "filtered": "前の文 [MASKED:notion_token] 後の文",
+  "detected": [
+   "notion_token"
+  ],
+  "masking_error": false
+ },
+ "sample-secret": {
+  "filtered": "前の文 [MASKED:secret] 後の文",
+  "detected": [
+   "secret"
+  ],
+  "masking_error": false
+ },
+ "sample-credential": {
+  "filtered": "前の文 [MASKED:credential] 後の文",
+  "detected": [
+   "credential"
+  ],
+  "masking_error": false
+ },
+ "pem-lf": {
+  "filtered": "前\n[MASKED:private_key]\n後",
+  "detected": [
+   "private_key"
+  ],
+  "masking_error": false
+ },
+ "pem-crlf": {
+  "filtered": "前\r\n[MASKED:private_key]\r\n後",
+  "detected": [
+   "private_key"
+  ],
+  "masking_error": false
+ },
+ "pem-no-end": {
+  "filtered": "[MASKED:private_key]\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\nAgEAAoIBAQC7VJTUt9Us8cKj",
+  "detected": [
+   "private_key"
+  ],
+  "masking_error": false
+ },
+ "pem-nested-begin": {
+  "filtered": "[MASKED:private_key]\n後",
+  "detected": [
+   "private_key"
+  ],
+  "masking_error": false
+ },
+ "pem-two-blocks": {
+  "filtered": "[MASKED:private_key]\n中\n[MASKED:private_key]",
+  "detected": [
+   "private_key"
+  ],
+  "masking_error": false
+ },
+ "pem-mismatched-kind": {
+  "filtered": "[MASKED:private_key]",
+  "detected": [
+   "private_key"
+  ],
+  "masking_error": false
+ },
+ "newline-lf": {
+  "filtered": "[MASKED:password]\nnext line",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "newline-cr": {
+  "filtered": "[MASKED:password]\rnext line\r",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "newline-crlf": {
+  "filtered": "[MASKED:password]\r\nnext line\r",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "newline-trailing-many": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "newline-only": {
+  "filtered": "",
+  "detected": [],
+  "masking_error": false
+ },
+ "empty": {
+  "filtered": "",
+  "detected": [],
+  "masking_error": false
+ },
+ "blank": {
+  "filtered": "   \t  ",
+  "detected": [],
+  "masking_error": false
+ },
+ "newline-in-gap": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "fullwidth-value": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "fullwidth-equals": {
+  "filtered": "password＝abcd1234",
+  "detected": [],
+  "masking_error": false
+ },
+ "nbsp-gap": {
+  "filtered": "password = abcd1234",
+  "detected": [],
+  "masking_error": false
+ },
+ "ideographic-space-gap": {
+  "filtered": "password　=　abcd1234",
+  "detected": [],
+  "masking_error": false
+ },
+ "vertical-tab-gap": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "formfeed-gap": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "nel-gap": {
+  "filtered": "password=abcd1234",
+  "detected": [],
+  "masking_error": false
+ },
+ "japanese-value": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "japanese-value-short": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "emoji-value": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "emoji-around": {
+  "filtered": "😀 [MASKED:password] 🎉",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "nul-inside": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "nul-and-newline": {
+  "filtered": "abc\n[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "long-s": {
+  "filtered": "ſecret=abcdefgh12345",
+  "detected": [],
+  "masking_error": false
+ },
+ "kelvin": {
+  "filtered": "api_Key=abcdefgh12345678",
+  "detected": [],
+  "masking_error": false
+ },
+ "sk-after-japanese": {
+  "filtered": "あ[MASKED:openai_api_key]",
+  "detected": [
+   "openai_api_key"
+  ],
+  "masking_error": false
+ },
+ "sk-after-letter": {
+  "filtered": "asksk-proj-FAKEfakeFAKEfake0123456789abcdefABCDEF",
+  "detected": [],
+  "masking_error": false
+ },
+ "ntn-mask-error": {
+  "filtered": "[MASKED:secret]",
+  "detected": [
+   "notion_token"
+  ],
+  "masking_error": true
+ },
+ "replacement-symbols": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "replacement-symbols-2": {
+  "filtered": "[MASKED:password] ok",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "url-after-alnum": {
+  "filtered": "[MASKED:url_credentials]host.example/x",
+  "detected": [
+   "url_credentials"
+  ],
+  "masking_error": false
+ },
+ "url-after-digits": {
+  "filtered": "123[MASKED:url_credentials]host.example",
+  "detected": [
+   "url_credentials"
+  ],
+  "masking_error": false
+ },
+ "jwt-after-alnum": {
+  "filtered": "abc[MASKED:jwt]",
+  "detected": [
+   "jwt"
+  ],
+  "masking_error": false
+ },
+ "jwt-after-eyj": {
+  "filtered": "[MASKED:jwt]",
+  "detected": [
+   "jwt"
+  ],
+  "masking_error": false
+ },
+ "long-90k": {
+  "filtered": "sha256:6841a7a0c69033d5b94419fc4f55e1aee870c4ba7e7b20e81b168a1b37debc24",
+  "detected": [
+   "passwd",
+   "password"
+  ],
+  "masking_error": false
+ },
+ "overlap-bearer-jwt": {
+  "filtered": "Authorization: [MASKED:bearer_token].eyJzdWIiOiJxN3phUjl4In0.Sg7Qx2Lm9Kp4Rt6Wv8Yz1Ab3",
+  "detected": [
+   "bearer_token",
+   "jwt"
+  ],
+  "masking_error": false
+ },
+ "overlap-aws-secret-github": {
+  "filtered": "[MASKED:aws_secret]_Wd3Kp9Xm5Qr2Ln7Vc4Zb8Ht1Jf6Gs0YaUeIo",
+  "detected": [
+   "aws_secret",
+   "github_token",
+   "notion_token"
+  ],
+  "masking_error": false
+ },
+ "overlap-secret-secret": {
+  "filtered": "[MASKED:notion_token]_Tk8Wm2Xr6Lp9Qd4Vz1Nc5Hb",
+  "detected": [
+   "notion_token"
+  ],
+  "masking_error": false
+ },
+ "overlap-akia-akia": {
+  "filtered": "[MASKED:aws_access_key]W9CV2BN7MQ4T",
+  "detected": [
+   "aws_access_key"
+  ],
+  "masking_error": false
+ },
+ "overlap-jwt-four-segments": {
+  "filtered": "[MASKED:jwt].Sg7Qx2Lm9Kp4Rt6Wv8Yz1Ab3",
+  "detected": [
+   "jwt"
+  ],
+  "masking_error": false
+ },
+ "overlap-password-repeat-budget": {
+  "filtered": "[MASKED:password]",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "boundary-password-mid-value": {
+  "filtered": "sha256:937ca04a78ee4d65c051d2e8fc11a5c85ef07d1b786f6a03d8492c01f766772a",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "boundary-password-key-value-gap": {
+  "filtered": "sha256:8bfa5d46043d8e8508b5da5d116339dc89d1fe83e3c694374bc09985674334cf",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "boundary-password-after-value": {
+  "filtered": "sha256:0dc2f1ff96b5253af6d7b773824de8e999ea10c078a39335b19cb02da13228ae",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "boundary-github-mid-value": {
+  "filtered": "sha256:08e0193644c17a465dafa61847f1afaf9e1b9430fc886dc604751e019c3fe234",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "boundary-github-key-value-gap": {
+  "filtered": "sha256:1d1bd8663ba736f586792b0a7040d272292c1b17776fedb34d58893323aea60d",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "boundary-github-after-value": {
+  "filtered": "sha256:6f641d13bb48e1c3255d12c6959014ea26df0aa29f95c66de628ab9590713af3",
+  "detected": [
+   "github_token"
+  ],
+  "masking_error": false
+ },
+ "boundary-emoji-mid-value": {
+  "filtered": "sha256:563043b792fc00050c0984f7eacd767d1d6928ad374948ac700c8538fd8bdf8d",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "boundary-emoji-key-value-gap": {
+  "filtered": "sha256:8bfa5d46043d8e8508b5da5d116339dc89d1fe83e3c694374bc09985674334cf",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ },
+ "boundary-emoji-after-value": {
+  "filtered": "sha256:13e7b8b0c43dd7d521f137dac4e9577f5dbc05ad7008a6ed69e493027d428540",
+  "detected": [
+   "password"
+  ],
+  "masking_error": false
+ }
+}

@@ -145,7 +145,7 @@ async function guarded<T>(fn: () => Promise<T>, onFail: T): Promise<T> {
 }
 
 /** 診断を 1 件残す（ログが書けなくても結果を変えない）。 */
-function note(ctx: Pick<HandleContext, "diag">, op: string, stage: LockStage, reason: "ORIGIN_MISMATCH" | "DENIED"): void {
+function note(ctx: Pick<HandleContext, "diag">, op: string, stage: LockStage, reason: "ORIGIN_MISMATCH" | "DENIED" | "MASK_FAILED"): void {
   try { ctx.diag({ op, stage, reason, count: 1 }); } catch { /* ログが書けなくても結果を変えない */ }
 }
 
@@ -775,7 +775,11 @@ async function userMessage(
   const b = await currentBinding(ctx, ports, event);
   if (!b) return none(enqueue);
   let query: string;
-  try { query = await ports.mask(text); } catch { return none(enqueue); }
+  try { query = await ports.mask(text); } catch {
+    // マスクできない本文は送らない（本文は診断にも残さない）
+    note(ctx, "user_message", "before-request", "MASK_FAILED");
+    return none(enqueue);
+  }
   // 保存した照合値の所属が今の本人の所属と違えば、旧い所属の injected を送らない（決めること 2。鍵だけの交換では送る）
   const exclude = d.stored !== null && d.stored.teamId === b.teamId ? d.stored.injected : [];
   let res = await callContext(() => ports.context(index ? "index" : "summary", query, exclude));

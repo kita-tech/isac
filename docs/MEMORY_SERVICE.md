@@ -2031,13 +2031,19 @@ spec:
 
 ### 機密情報の保護
 
-**sensitive-filter.sh** が以下のパターンを検出してマスキング:
+**sensitive-filter.sh** が、本文の中の次のような形を検出してマスキング（主なもの）:
 
-- APIキー（`api_key=...`）
+- APIキー・トークン（`api_key=...`、`Bearer ...`、各サービスのキーの形）
 - パスワード（`password=...`）
 - AWSアクセスキー（`AKIA...`）
-- データベースURL（`postgres://...`）
-- 機密ファイル（`.env`, `*.pem`, `credentials.*`）
+- データベースURL（`postgres://...`）・資格情報入りの URL
+- 秘密鍵の PEM ブロック・JWT
+
+このほかに `post-edit.sh` は、機密ファイル（`.env`, `*.pem`, `credentials.*` など）の編集を記録しない。
+
+- **検出パターンの定義**は `.claude/hooks/sensitive-patterns.json` の 1 か所（全部の一覧もここ）。`sensitive-filter.sh` は、自分のリンクをたどった先のディレクトリの定義を読む。定義が読めない・形が不正なときは、何も出力せず終了 3 で、呼び出し元は保存しない。
+- **残る限界**: 先の置き換えが次の一致の頭を食う形（`Authorization: Bearer <JWT>` など）は、sh では検出対象の一部が残る。END の無い秘密鍵は見出しの行だけが置き換わる。TypeScript のマスク（`packages/runtime/src/mask.ts`。試験だけで使い、配布は 3F）は、一部が残る入力を送らない。
+- Memory Service は、受け取った内容をマスクしない（呼び出す側で通す）。
 
 **小林（インフラエンジニア）のコメント**:
 > 「機密情報が誤ってMemory Serviceに保存されないよう、Hookレベルでフィルタリングしている。

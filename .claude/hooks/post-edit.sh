@@ -146,13 +146,13 @@ esac
 
 # 機密情報フィルター（ファイルパスに機密情報が含まれていないかチェック）
 if [ -f "$SCRIPT_DIR/sensitive-filter.sh" ]; then
-    FILTER_RESULT=$(echo "$FILE_PATH" | bash "$SCRIPT_DIR/sensitive-filter.sh" 2>/dev/null || echo '{"is_sensitive":false}')
-    IS_SENSITIVE=$(echo "$FILTER_RESULT" | jq -r '.is_sensitive // false' 2>/dev/null || echo "false")
-
-    if [ "$IS_SENSITIVE" = "true" ]; then
-        # 機密情報が含まれる場合はマスキング
-        FILE_PATH=$(echo "$FILTER_RESULT" | jq -r '.filtered // ""' 2>/dev/null || echo "$FILE_PATH")
-    fi
+    # フィルターが失敗した・結果を読めないときは保存しない（原文のパスを残さない。終了 0 で作業は止めない）
+    FILTER_RESULT=$(printf '%s\n' "$FILE_PATH" | bash "$SCRIPT_DIR/sensitive-filter.sh" 2>/dev/null) || exit 0
+    case "$(printf '%s\n' "$FILTER_RESULT" | jq -r '.is_sensitive' 2>/dev/null)" in
+        true) FILE_PATH=$(printf '%s\n' "$FILTER_RESULT" | jq -er '.filtered' 2>/dev/null) || exit 0 ;;
+        false) ;;
+        *) exit 0 ;;
+    esac
 fi
 
 # ユーザー情報取得（git configから）
