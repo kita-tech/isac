@@ -7,6 +7,8 @@ import { computeBuildHash, buildHashFiles } from "../cli/src/buildhash";
 
 const OPS = "docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json";
 const FILES = [
+  ".claude/hooks/sensitive-patterns.json",
+  "packages/adapters/claude/entry/hook.mjs",
   "packages/package-lock.json",
   "packages/package.json",
   "packages/scripts/build.mjs",
@@ -37,7 +39,7 @@ test("対象のファイルを 1 バイト変えるとハッシュが変わる",
   try {
     const base = computeBuildHash(d);
     assert.ok(base);
-    for (const f of ["templates/agents/memory-common.md", "packages/init/src/x.ts", OPS]) {
+    for (const f of FILES) {
       appendFileSync(join(d, f), "y");
       const h = computeBuildHash(d);
       assert.ok(h && h !== base, f);

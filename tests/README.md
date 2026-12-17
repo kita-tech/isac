@@ -151,6 +151,23 @@ python3 -m pytest tests/test_replay_harness.py -q              # 道具自体の
 - root で流すと、理由を出して終了 2（再生しない）。root は `chmod` で書けなくした場所にも書けるので、`failures` の書き込み不能の手順が基準データと違ってしまうため。一般の利用者で流す
 - `NG … 基準データが無い`: 台本を足した後に `--update` を流していない
 
+### 配布用ビルドのテスト (`test_runtime_dist.sh`)
+
+通常の実行と `--cli-only` で、ビルド後に一時 HOME へ複写し、旧 Node での読み込み抑止、本体の読み込み失敗時に通常の Hook が無出力で終了 0 になること、通信・状態保存なしの自己検査、試験用の値の混入を確かめる。
+単独で流すときはリポジトリのルートで次を実行する。
+
+```bash
+(cd packages && npm ci && npm run build)
+node packages/dist/check.mjs "$PWD"
+bash tests/test_runtime_dist.sh
+```
+
+`check.mjs` は現在のソースと生成物が一致すれば 0（`current`）、古い場合は 3（`stale`）、読めない場合や引数の過不足は 2（`unreadable`）を返す。標準出力は括弧内の語と改行だけ。
+`dist/runtime/manifest.json` の改行込みの SHA-256 が版の名前になる。
+配置前には Node 24 以上を確認してから、複写先で `node hook.mjs --self-test` を流す。古い Node では検査せずに 0 を返すため、終了値だけで版の条件を判断できない。
+Task 3 の時点で install・update からの配置、通常の Hook、ターン付き CLI の転送は未接続。
+再ビルドの再現性、入力漏れ、一覧の改変・欠落・余分なファイル、再ビルドでの復旧とリンク先の保護は `packages/test/manifest.test.ts` が確かめる。
+
 ### CLIテスト (`test_cli.sh`)
 
 `isac install` / `update` / `init` は `~/.isac` や `~/.claude`（CLAUDE.md・settings.json・statusline）、`~/.claude.json`（MCP 登録）に書き込む。
@@ -509,7 +526,7 @@ bash tests/run_all_tests.sh --help
 --worker-only  # Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要）
 --web-only     # 管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要）
 --workflows-only  # Workflowスタブ実走テストのみ（node必要。無ければ SKIPPED と表示。Docker は起動しない）
---cli-only     # CLIテストのみ（isac memory の packages の npm ci・build・test を含む。Node 24 以上が要る）
+--cli-only     # test_cli.sh と test_runtime_dist.sh（packages/ の npm ci・build・test を含む。Node 24 以上が要る）
 --strict       # SKIPPED（道具が無くて流せなかったテスト）が 1 つでもあれば失敗にする（CI で使う。ほかのオプションと一緒に付ける）
 --coverage     # Memory Service のカバレッジを出す（HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ）
 ```

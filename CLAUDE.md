@@ -133,7 +133,7 @@ isac/
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-pr-review-issues.js）
 ├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
 ├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）・dev.sh（手元での起動。isac web から呼ばれる）・envs/（local のつなぐ先の値。git の管理外）・scripts/（練習用の Memory Service に見本を入れる seed-dev.ts）。起動・デプロイは web/README.md
-├── packages/              # Claude 以外からも記憶を使う共通の部品（TypeScript。isac memory --json の中身）。client/（HTTP と失敗の変換）・runtime/（要求の検証・接続設定・マスク（単発の CLI は filter.ts が sensitive-filter.sh を呼ぶ。v1 の経路は子プロセスを起こさない mask.ts で、試験だけで使い配布は 3F）・execute。turn/ は印付きの操作と状態: 状態遷移・保存（$ISAC_GLOBAL_DIR/state/runtime/v1/）・node:sqlite の鍵・find/read/report/none・利用報告の本文・イベントの処理 handle・送信役の巡回と送信の順序。編集の記録の本文の組み立ては turn/ の外の edit.ts）・cli/（標準入出力と終了値。turn.ts は印付きの操作の CLI の入口 runTurnCli）・adapters/claude/（Claude の Hook の入口 runHook。入力の読み取り・設定・/me と /context の通信・本人のキャッシュ・試行条件・状態表示の子の起動・案内の文・編集の記録の保存・利用報告の送信役・送信役とバックアップの裏の起動。Phase 3D の時点でも試験だけで使い、配布物に入れない）・init/（isac init --agent codex の中身。AGENTS.md の管理区画の生成・判定・書き込み・取り除き）・test/（node:test）。依存とロックファイルは packages/ の中で閉じ、esbuild で dist/cli.mjs と dist/init.mjs にまとめる（dist/ は git の管理外。Node 24 以上。設計は docs/superpowers/specs/2026-12-14-agent-runtime/）
+├── packages/              # Claude 以外からも記憶を使う共通の部品（TypeScript。isac memory --json の中身）。client/（HTTP と失敗の変換）・runtime/（要求の検証・接続設定・マスク（単発の CLI は filter.ts が sensitive-filter.sh を呼ぶ。v1 の経路は子プロセスを起こさない mask.ts で、3F の配布用ビルドにも含める）・execute。turn/ は印付きの操作と状態: 状態遷移・保存（$ISAC_GLOBAL_DIR/state/runtime/v1/）・node:sqlite の鍵・find/read/report/none・利用報告の本文・イベントの処理 handle・送信役の巡回と送信の順序。編集の記録の本文の組み立ては turn/ の外の edit.ts）・cli/（標準入出力と終了値。turn.ts は印付きの操作の CLI の入口 runTurnCli）・adapters/claude/（Claude の Hook の入口 runHook。入力の読み取り・設定・/me と /context の通信・本人のキャッシュ・試行条件・状態表示の子の起動・案内の文・編集の記録の保存・利用報告の送信役・送信役とバックアップの裏の起動。3F Task 3 では配布用の自己検査と鍵の保持者をビルドし、通常の Hook はまだ接続しない）・init/（isac init --agent codex の中身。AGENTS.md の管理区画の生成・判定・書き込み・取り除き）・test/（node:test）。依存とロックファイルは packages/ の中で閉じ、esbuild で dist/cli.mjs・dist/init.mjs・dist/check.mjs・dist/runtime/ にまとめる（dist/ は git の管理外。Node 24 以上。設計は docs/superpowers/specs/2026-12-14-agent-runtime/）
 ├── .github/workflows/     # GitHub Actions（test.yml: PR と main への push でテストを流す。deploy.yml: v* のタグで Cloudflare に本番をデプロイ。docs/TEAM_SHARING.md 6.8）
 ├── templates/             # プロジェクトテンプレート。agents/（AGENTS.md の管理区画に入れる指示の雛形。memory-common.md・codex.md。場面・分類の一覧と保存の例はビルド時に差し込む）
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
@@ -173,8 +173,10 @@ isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 
 `isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` とほかのコマンドは Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
 
 ```bash
-cd packages && npm ci && npm run build   # packages/dist/cli.mjs と init.mjs を作る（npm test で型検査とテスト）
+cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・init.mjs・check.mjs・runtime/ を作る（npm test で再ビルド・型検査・テスト）
 ```
+
+ビルドのたびに配布専用の `packages/dist/runtime/` は中身ごと作り直す。`packages/dist` がシンボリックリンクの場合はビルドを中止する。
 
 `isac init --agent codex` は、プロジェクトの `AGENTS.md` の行頭の `<!-- isac:memory:start v1 -->` から `<!-- isac:memory:end -->` までだけを管理する（区画の外は 1 バイトも変えない）。手で編集された区画・片側だけの印・区画が複数・シンボリックリンク・ハードリンクでは、書かずに理由を出して終了 1。取り除くときは `node <ISAC のソース>/packages/dist/init.mjs agents-md --root <プロジェクト> --remove`（後ろに何も足されていなければ元のバイト列に戻る）。`~/.codex/config.toml` は書き換えず、接続の設定を案内するだけ（使い方は README.md の「Codex で使う」）。
 
@@ -229,7 +231,7 @@ export ISAC_NO_CACHE=1
 
 ### TypeScript（`packages/`）
 
-- `strict` で型検査を通す。`cd packages && npm ci && npm run build && npm test` で、ビルド（`dist/cli.mjs`）・型検査（`tsc --noEmit`）・テスト（`node --test`）をまとめて流す（Node 24 以上）
+- `strict` で型検査を通す。`cd packages && npm ci && npm run build && npm test` で、ビルド（`dist/cli.mjs`・`dist/init.mjs`・`dist/check.mjs`・`dist/runtime/`）・型検査（`tsc --noEmit`）・テスト（`node --test`）をまとめて流す（Node 24 以上）
 - 依存とロックファイルは `packages/` の中で閉じる（`memory-service/` のファイルは import して取り込むだけ）
 
 ### Bash
@@ -604,7 +606,7 @@ bash tests/run_all_tests.sh --unit-only
 # Cloudflare 版（Cloudflare のローカル実行環境 workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要。アカウントは不要）
 bash tests/run_all_tests.sh --worker-only
 
-# CLI のテストのみ（tests/test_cli.sh。packages/ の npm ci・build・test と isac memory の確認を含むので Node 24 以上が要る。無い・古いときは SKIP ではなく失敗）
+# CLI のテストのみ（tests/test_cli.sh と tests/test_runtime_dist.sh。packages/ の npm ci・build・test と isac memory の確認を含むので Node 24 以上が要る。無い・古いときは SKIP ではなく失敗）
 bash tests/run_all_tests.sh --cli-only
 
 # Workflow スクリプトのスタブ実走テストのみ（node 必要・LLM も Docker も不要）
