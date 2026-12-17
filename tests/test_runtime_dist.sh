@@ -520,18 +520,81 @@ for tool in sed jq; do
     memory_error CONFIG env PATH="$work/noisy:$PATH" "$link" memory --json --session "$ref"
     rm "$work/noisy/$tool"
 done
+cp "$entry" "$work/dispatch"
+sed '2i\
+touch "$work/dispatched"
+' "$work/dispatch" > "$entry"
 cp "$common" "$work/original"
 echo 'touch "$work/sourced"' >> "$common"
 for path in "$g" "$g/bin" "$entry" "$g/hooks" "$common" "$r" "$g/state" "$state" "$state/refs" "$state/routes"; do
     mv "$path" "$work/real"
     ln -s "$work/real" "$path"
-    ISAC_GLOBAL_DIR="$g///" memory_error CONFIG "$cli" memory --json --session "$ref"
-    if grep -q '\.mjs' "$work/node.log"; then exit 1; fi
-    [ ! -e "$work/sourced" ]
+    for via in "$cli" "$link"; do
+        for suffix in /// //././//.; do
+            rm -f "$work/dispatched"
+            ISAC_GLOBAL_DIR="$g$suffix" memory_error CONFIG "$via" memory --json --session "$ref"
+            [ ! -s "$work/node.log" ]
+            [ ! -e "$work/sourced" ]
+            case "$path" in
+                "$g"|"$g/bin"|"$entry")
+                    if [ "$via" = "$cli" ]; then [ ! -e "$work/dispatched" ]; else [ -e "$work/dispatched" ]; fi ;;
+            esac
+        done
+    done
     rm "$path"
     mv "$work/real" "$path"
 done
+# コピーした入口から呼んでも配布先の入口が無ければ共通スクリプトを読まない。
+rm "$entry"
+memory_error CONFIG "$work/dispatch" memory --json --session "$ref"
+[ ! -e "$work/sourced" ] && [ ! -s "$work/node.log" ] || exit 1
 mv "$work/original" "$common"
+mv "$work/dispatch" "$entry"
+# 復旧は実際の配布入口とソースの両方から、使い捨ての状態だけで試す。
+echo off > "$c"
+cp "$common" "$work/common-full"
+echo 'unset -f isac_route_ready' >> "$common"
+printf '#!/bin/bash\ntouch "$work/fallback"\n' > "$work/isac_route_ready"
+chmod +x "$work/isac_route_ready"
+status=0
+work="$work" PATH="$work:$PATH" "$link" runtime status > "$work/out" 2> "$work/err" || status=$?
+[ "$status" = 2 ] && [ ! -e "$work/fallback" ] || exit 1
+mv "$work/common-full" "$common"
+v1="$state/v1"
+mkdir -p "$v1/origins" "$v1/secret" "$v1/principals"
+printf 'private-principal' > "$v1/principals/$ref.json"
+printf 'private-origin' > "$v1/origins/$index.json"
+printf 'private-salt' > "$v1/secret/fingerprint-salt"
+for via in "$cli" "$link"; do
+    NODE_OPTIONS="--require=$work/offline.cjs" "$via" runtime status > "$work/out" 2> "$work/err"
+    [ ! -s "$work/err" ]
+    grep -Fxq "origin-unusable bbbbbbbbbbbb isac runtime recover --session bbbbbbbbbbbb" "$work/out"
+    grep -Fxq "principal-corrupt aaaaaaaaaaaa isac runtime recover --principal aaaaaaaaaaaa" "$work/out"
+    grep -Eq '^salt-invalid [0-9a-f]{12} isac runtime recover --salt' "$work/out"
+    if grep -E 'private|/|[a-f0-9]{13}' "$work/out"; then exit 1; fi
+done
+other_id="${index%?}a"
+touch "$v1/origins/$other_id.json"
+for args in 'recover --session bbbbbbbbbbbb' 'recover --salt more' 'recover --session ../' 'status more'; do
+    status=0
+    "$link" runtime $args > "$work/out" 2> "$work/err" || status=$?
+    [ "$status" = 2 ] && [ ! -s "$work/out" ] && [ -s "$work/err" ] || exit 1
+    if grep -E 'private|/' "$work/err"; then exit 1; fi
+done
+rm "$v1/origins/$other_id.json"
+"$link" runtime recover --session bbbbbbbbbbbb
+[ ! -e "$v1/origins/$index.json" ]
+"$cli" runtime recover --salt > "$work/out" 2>&1
+grep -q DENIED "$work/out"
+[ "$(wc -c < "$v1/secret/fingerprint-salt")" -eq 32 ]
+"$link" runtime recover --identity
+"$cli" runtime recover --principal aaaaaaaaaaaa
+jq -e '.v == 1 and .reserved == {}' "$v1/principals/$ref.json" >/dev/null
+"$link" runtime status > "$work/out"
+[ ! -s "$work/out" ]
+[ "$(cat "$c")" = off ]
+echo 'on initial' > "$c"
+rm -rf "$v1"
 ln -s "$HOME" "$work/parent"
 ISAC_GLOBAL_DIR="$work/parent/isac-global///" r="$work/parent/isac-global/runtime" pinned_a "$link" memory --json --session "$ref"
 mv "$r/$a" "$work/away"

@@ -64,7 +64,7 @@ const SQLITE_BUSY = 5;
  * 今の非同期の流れで持っている鍵（withLocks の組か、withCacheLock のキャッシュの鍵）。入れ子の検査用。
  * 鍵を持っている間に別の鍵（withLocks・withCacheLock のどちらでも）を取ろうとしたら断る。
  */
-const holding = new AsyncLocalStorage<"locks" | "cache">();
+const holding = new AsyncLocalStorage<"locks" | "route" | "cache">();
 
 let sqliteMod: Promise<typeof import("node:sqlite")> | undefined;
 function loadSqlite(): Promise<typeof import("node:sqlite")> {
@@ -134,6 +134,14 @@ function tryAcquire(sqlite: typeof import("node:sqlite"), file: string): Attempt
   }
 }
 
+/** 復旧中だけ、経路の鍵を持ったまま 1 件を待たずに移す。競合したら直ちに中止する。 */
+export function withRecoverySession(file: string, move: () => void): void {
+  if (holding.getStore() !== "route") throw new Error("経路の鍵が必要です");
+  const a = tryAcquire(process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite"), file);
+  if (a.kind === "busy") throw new LockTimeout();
+  try { holding.run("locks", move); } finally { release(a.db); }
+}
+
 function emit(o: LockOptions, reason: "LOCK_TIMEOUT" | "LOCK_ERROR"): void {
   try { o.diag?.({ op: o.op, stage: o.stage, reason, count: 1 }); } catch { /* ログが書けなくても結果を変えない */ }
 }
@@ -192,7 +200,7 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
       emit(o, "LOCK_ERROR");
       throw new IsacError("INTERNAL", "鍵を取れませんでした");
     }
-    return names.length > 0 ? await holding.run("locks", fn) : await fn();
+    return names.length > 0 ? await holding.run(names.length === 1 && names[0] === "route" ? "route" : "locks", fn) : await fn();
   } finally {
     releaseAll();
   }

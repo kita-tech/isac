@@ -9,15 +9,47 @@ import { createHookIo, hookGlobalDir } from "./io";
 import { MAX_INPUT_BYTES, type ClaudeHookName } from "./input";
 import { writeStdout } from "./stdout";
 
+import { diagnose, recoverIdentity, recoverPrincipalIndex, recoverSalt, recoverSession, recoveryId } from "../../../runtime/src/turn/diagnose";
+import { statePaths } from "../../../runtime/src/turn/store";
+
 installSqliteWarningFilter();
+
+async function maintenance(global: string, args: string[]) {
+  const paths = statePaths(global);
+  const [command, option, id] = args;
+  if (command === "diagnose" && args.length === 1) {
+    for (const finding of diagnose(paths, Date.now())) {
+      const short = finding.id.slice(0, 12);
+      let next = "新しい会話を始める";
+      switch (finding.code) {
+        case "both-origins": case "origin-unusable": case "route-lost":
+          next = "isac runtime recover --session " + short; break;
+        case "principal-corrupt": next = "isac runtime recover --principal " + short; break;
+        case "salt-invalid": next = "isac runtime recover --salt（既存の会話は DENIED）"; break;
+      }
+      console.log(finding.code, short, next);
+    }
+    return;
+  }
+  if (command !== "recover") throw new Error();
+  if (option === "--session" && args.length === 3) return recoverSession(paths, recoveryId(paths, "session", id));
+  if (option === "--principal" && args.length === 3) return recoverPrincipalIndex(paths, recoveryId(paths, "principal", id));
+  if (option === "--identity" && args.length === 2) return recoverIdentity(paths);
+  if (option === "--salt" && args.length === 2) {
+    console.error("塩を作り直すと既存の会話は DENIED になります");
+    return recoverSalt(paths);
+  }
+  throw new Error();
+}
 
 async function main(argv: string[]) {
   const versionDir = import.meta.dirname;
   const manifest = verifyManifest(versionDir);
   const env = process.env;
+  const admin = argv[0] === "diagnose" || argv[0] === "recover";
   const self = argv[0] === "--self-test";
   if (!manifest.ok || (!self && manifest.hash !== basename(versionDir))) {
-    process.exitCode = self ? 1 : 0;
+    process.exitCode = self ? 1 : admin ? 2 : 0;
     return;
   }
   if (self) {
@@ -28,6 +60,16 @@ async function main(argv: string[]) {
     return;
   }
   const global = hookGlobalDir(env);
+  if (admin) {
+    try {
+      if (!global) throw new Error();
+      await maintenance(global, argv);
+    } catch {
+      console.error("診断または復旧に失敗しました。引数・対象の状態・競合を確認してください");
+      process.exitCode = 2;
+    }
+    return;
+  }
   if (!global || readControl(global).kind !== "on") return;
   const chunks: Buffer[] = [];
   if (argv[0] === "claude" && argv.length === 2) {

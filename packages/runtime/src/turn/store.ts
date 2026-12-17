@@ -147,7 +147,7 @@ function writeJson(dir: string, name: string, value: unknown, f?: StoreFaults): 
  * 失敗したら自分の一時ファイルだけを消して IsacError(INTERNAL) を投げる。他の書き手の一時ファイルは消さない（sweepTemp を呼ばない。
  * Phase 3C 決めること 4。異常終了で残った一時ファイルの掃除は 3F）。
  */
-export function writeFileAtomic(path: string, text: string): void {
+export function writeFileAtomic(path: string, text: string | Uint8Array): void {
   const dir = dirname(path);
   let tmp: string | undefined;
   try {

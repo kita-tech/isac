@@ -1,7 +1,12 @@
 #!/bin/bash
 set -e
 global="${ISAC_GLOBAL_DIR:-${HOME:+$HOME/.isac}}"
-while [[ "$global" = */ && "$global" != / ]]; do global=${global%/}; done
+while [[ "$global" = */ || "$global" = */. ]]; do
+    [ "$global" != / ] || break
+    global=${global%.}
+    global=${global%/}
+    global=${global:-/}
+done
 
 memory_error() {
     printf '{"v":1,"ok":false,"error":{"code":"%s","message":"%s","retryable":false}}\n' "$1" "$2"
@@ -42,7 +47,7 @@ resolve_turn() {
     for path in "$global" "$global/bin" "$global/hooks" "$runtime" "$global/state" "$state" "$state/refs" "$state/routes"; do
         [ ! -L "$path" ] && [ -d "$path" ] || return 1
     done
-    [ ! -L "$global/bin/isac" ] && [ ! -L "$common" ] && [ -f "$common" ] && [ -r "$common" ] || return 1
+    [ ! -L "$global/bin/isac" ] && [ -f "$global/bin/isac" ] && [ -x "$global/bin/isac" ] && [ ! -L "$common" ] && [ -f "$common" ] && [ -r "$common" ] || return 1
     source "$common" >/dev/null || return 1
     for fn in isac_route_line isac_route_read isac_v1_control isac_route_ready isac_route_hash; do
         declare -F "$fn" >/dev/null || return 1
@@ -67,6 +72,37 @@ dispatch_turn() {
     [[ "$version" =~ ^[0-9a-f]{64}$ ]] || unavailable
     exec node "$runtime/$version/turn.mjs" "$@"
 }
+
+# 診断と復旧は current の検証済みの版で行う。制御を切ったままでも利用できる。
+resolve_runtime() {
+    local runtime="$global/runtime" common="$global/hooks/_runtime_route.sh" version reason path fn
+    [[ "$global" = /* ]] || return 1
+    for path in "$global" "$global/bin" "$global/hooks" "$runtime"; do
+        [ ! -L "$path" ] && [ -d "$path" ] || return 1
+    done
+    [ ! -L "$global/bin/isac" ] && [ -f "$global/bin/isac" ] && [ -x "$global/bin/isac" ] || return 1
+    [ ! -L "$common" ] && [ -f "$common" ] && [ -r "$common" ] || return 1
+    source "$common" >/dev/null || return 1
+    for fn in isac_route_line isac_route_ready isac_route_hash; do
+        declare -F "$fn" >/dev/null || return 1
+    done
+    version=$(isac_route_line "$runtime/current") && [[ "$version" =~ ^[0-9a-f]{64}$ ]] &&
+        isac_route_ready startup && printf '%s' "$version"
+}
+
+if [ "${1:-}" = runtime ]; then
+    if ! version=$(resolve_runtime </dev/null 2>/dev/null) || [[ ! "$version" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "配布版を確認できません" >&2
+        exit 2
+    fi
+    shift
+    case "${1:-}" in
+        status) shift; set -- diagnose "$@" ;;
+        recover) ;;
+        *) echo "runtime status または runtime recover を指定してください" >&2; exit 2 ;;
+    esac
+    exec node "$global/runtime/$version/hook.mjs" "$@"
+fi
 
 if [ "${1:-}" = memory ]; then
     for arg in "${@:2}"; do

@@ -164,6 +164,11 @@ isac install            # グローバルインストール
 isac update             # グローバル設定を更新（~/.local/bin に isac・isac-curl・isac-memory-url・isac-memory-report へのリンクも置く。Claude Code の Bash ツールから見えるように。プロジェクトの settings は変えないので、記憶を場面で引く形を使うには各プロジェクトで isac init を流し直すよう知らせる）
 isac init               # プロジェクト初期化（既存プロジェクトで再実行すると、増えたスキル等のリンク追加と許可設定のマージだけを非破壊で行う）
 isac init [project_id] --agent claude|codex|claude,codex [--dry-run] [--yes]  # 対象を選んで初期化（既存の .isac.yaml は書き直さない。codex は AGENTS.md の管理区画だけを入れ、Claude の設定・~/.codex には触れない。--dry-run は何も書かず外部と通信せず、パスと差分だけを出す。--agent の値によらず（claude だけでも、--dry-run でも）Node 24 以上とビルド済みの packages/dist/init.mjs が要り（無い・古いときは何も書かずに終了 2）、新しい ID は isac memory と同じ検査に通す。書く前に、作るディレクトリ・書くファイルの種類と書けるかを確かめ、通らなければ何も書かない。--force とは一緒に使えない）
+isac runtime status     # 配布版で手元の v1 の状態を読むだけ。問題ごとにコード・識別子の先頭 12 桁・次の手順を出す
+isac runtime recover --session ID  # 同じ会話の全セッション・経路・起点をまとめて退避。ID は一意な先頭 12 桁か全 64 桁
+isac runtime recover --principal ID  # 本人ごとの印の予約をセッションから再構築
+isac runtime recover --identity  # 本人と通信失敗のキャッシュを退避。次の発言で本人を再確認
+isac runtime recover --salt  # 塩を退避して再生成。既存の会話は DENIED になる
 isac status             # 状態表示（バージョン情報含む）
 isac status --no-cache  # キャッシュを使わず最新情報を取得
 isac projects           # プロジェクト一覧
@@ -171,6 +176,8 @@ isac backup             # Memory Service のデータベースを ~/.isac/backup
 isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh。local＝手元の Docker 版、dev＝練習用の Memory Service（Miniflare・見本入り・使い捨て）、dev --from-prod＝練習用の Memory Service を本番の D1 の写しで起動（本番には書かない）。web/README.md）
 isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
 ```
+
+`isac runtime` には Node 24 以上と配布済みの版が必要。非常停止中も通信せずに使える。復旧前に対象の会話の操作を止める。元の記録は `state/runtime/v1/quarantine/recovered-<時刻>/` に残す。鍵と本人の無効化の世代、送信の保留印は消さない。会話やキャッシュの退避が途中で失敗したら、移した順の逆に戻す。本人の世代が変わったものや、鍵の競合・元ファイルの再作成などで安全に戻せないものは退避先に残す。
 
 単発の `isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` は Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
 

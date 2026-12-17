@@ -36,6 +36,7 @@ show_help() {
     echo "  backup        Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧）"
     echo "  web           管理画面を手元で起動（web/dev.sh。local・dev・dev --from-prod からつなぐ先を選ぶ）"
     echo "  memory        記憶の検索・全文取得・保存を JSON で 1 件行う（memory --json [--agent cli|claude-code|codex]。Node 24 以上と packages のビルドが要る）"
+    echo "  runtime       status で診断、recover で復旧（--session ID、--identity、--principal ID、--salt）"
     echo "  help          このヘルプを表示"
     echo "  version       バージョン表示"
     echo ""
@@ -2349,18 +2350,39 @@ require_node_runtime() {
     exit 2
 }
 
+# 末尾の / と /. を取り除いてから起点そのものを調べる。親のリンクは許す。
+distribution_entry() {
+    local global="$session_global"
+    while [[ "$global" = */ || "$global" = */. ]]; do
+        [ "$global" != / ] || break
+        global=${global%.}
+        global=${global%/}
+        global=${global:-/}
+    done
+    entry="$global/bin/isac"
+    if [[ "$global" != /* ]] || [ -L "$global" ] || [ -L "$global/bin" ] ||
+        [ -L "$entry" ] || [ ! -f "$entry" ] || [ ! -x "$entry" ] || [ "$entry" -ef "$0" ]; then
+        return 1
+    fi
+}
+
+cmd_runtime() {
+    local entry
+    if [ -n "${ISAC_SESSION_FORWARDED:-}" ] || ! distribution_entry; then
+        echo "配布入口を確認できません" >&2
+        exit 2
+    fi
+    export ISAC_SESSION_FORWARDED=1
+    exec "$entry" runtime "$@"
+}
+
 cmd_memory() {
-    local arg global="$session_global" entry
+    local arg entry
     for arg in "$@"; do
         case "$arg" in
             --session|--session=*)
                 [ -z "${ISAC_SESSION_FORWARDED:-}" ] || memory_config_error "配布入口が循環しています"
-                while [[ "$global" = */ && "$global" != / ]]; do global=${global%/}; done
-                entry="$global/bin/isac"
-                if [[ "$global" != /* ]] || [ -L "$global" ] || [ -L "$global/bin" ] ||
-                    [ -L "$entry" ] || [ ! -f "$entry" ] || [ ! -x "$entry" ] || [ "$entry" -ef "$0" ]; then
-                    memory_config_error "ターン付きの配布入口を確認できません"
-                fi
+                distribution_entry || memory_config_error "ターン付きの配布入口を確認できません"
                 export ISAC_SESSION_FORWARDED=1
                 exec "$entry" memory "$@" ;;
         esac
@@ -2371,6 +2393,7 @@ cmd_memory() {
 
 # メイン
 case "${1:-}" in
+    runtime) shift; cmd_runtime "$@" ;;
     install)
         isac_distribute cmd_install
         ;;
