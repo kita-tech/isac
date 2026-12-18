@@ -870,3 +870,24 @@ test("非常停止後の編集の認証エラーで本人を無効にしない",
     assert.equal(storeOf(w).genNow(), gen);
   }
 });
+
+test("編集の鍵を取る直前の停止では鍵を作らず、LOCK_ERROR も出さない", async () => {
+  const w = world();
+  let armed = false, active = true;
+  assert.equal(await edit(w, "/work/src/a.ts", {}, {
+    gitEmail: async () => { armed = true; return GIT_EMAIL; },
+    allowed: () => {
+      if (!active) return false;
+      if (armed) active = false;
+      return true;
+    },
+  }), 0);
+  assert.equal(active,false);
+  assert.equal(existsSync(lockFile(w.paths,"route",RIDX)),false);
+  assert.deepEqual(w.diags,[]);
+  w.paths.allowed = () => false;
+  const store = identityStore(w.paths,{baseUrl:URL_,keyFingerprint:"none",projectId:"demo"},
+    {diag: d => w.diags.push(d)});
+  assert.equal(await store.hold(Date.now()+5000),null);
+  assert.deepEqual(w.diags,[]);
+});

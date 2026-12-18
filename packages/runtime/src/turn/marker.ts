@@ -41,6 +41,29 @@ export function requireTurnVersion(p: StatePaths, ref: string, session?: Session
   throw new IsacError("CONFIG", "固定した経路か配布版を確認できません");
 }
 
+/** 巡回時は旧世代も対象。逆引き・全参照・存在する目印が同じ版を指す場合だけ返す。 */
+export function drainVersion(global: string, ref: string): string | null {
+  if (!runtimeRootSafe(global) || !hex.test(ref)) return null;
+  const root = join(global, "state/runtime");
+  try {
+    const index = /^index=([a-f0-9]{64})\n$/.exec(regular(join(root, "refs", ref)))?.[1];
+    if (!index) return null;
+    const text = regular(join(root, "routes", index));
+    const version = route.exec(text)?.[2];
+    if (!version || !text.includes("ref=" + ref + "\n")) return null;
+    const marker = join(root, "pending/v1", ref);
+    for (const dir of [dirname(dirname(marker)), dirname(marker)]) {
+      const st = lstatSync(dir, { throwIfNoEntry: false });
+      if (st && !st.isDirectory()) return null;
+    }
+    if (lstatSync(marker, { throwIfNoEntry: false })) {
+      const match = /^version=([a-f0-9]{64})\nupdated=\d+\nunsent=\d+\nopen=\d+\n$/.exec(regular(marker));
+      if (match?.[1] !== version) return null;
+    }
+    return version;
+  } catch { return null; }
+}
+
 /** 固定版・起点・世代が一致した経路だけを返す。 */
 export function pinned(global: string, index: string, version: string, origin: string): string | null {
   return readPinned(global, index, version, origin);

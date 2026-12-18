@@ -181,5 +181,40 @@ isac_route_dispatch() (
     [ "$event" != AutoSummary ] || return 1
     touch -c "$record" || return 0
     printf '%s' "$input" | node "$runtime/$version/hook.mjs" claude "$event" || :
+    if [ "$event" = SessionStart ] && [ "$(isac_v1_control)" = "$control" ]; then
+        isac_drain_pending </dev/null >/dev/null 2>&1 &
+        if [ -d "$ISAC_GLOBAL_DIR/state/memory-report/turns" ] && [ "${ISAC_SKIP_USAGE_SEND:-}" != 1 ] &&
+            [ ! -L "$ISAC_GLOBAL_DIR/hooks/memory-report-send.sh" ] && [ -f "$ISAC_GLOBAL_DIR/hooks/memory-report-send.sh" ]; then
+            nohup bash "$ISAC_GLOBAL_DIR/hooks/memory-report-send.sh" </dev/null >/dev/null 2>&1 &
+        fi
+    fi
     return 0
+)
+
+# SessionStart の後で目印をまとめる。Node の探索・版の検査は目印がある場合だけ。
+isac_drain_pending() (
+    trap '' HUP
+    local state="$ISAC_GLOBAL_DIR/state/runtime" runtime="$ISAC_GLOBAL_DIR/runtime"
+    local file line version event=SessionStart reason control seen=" " fallback=no
+    [[ "$ISAC_GLOBAL_DIR" = /* ]] && [ ! -L "$ISAC_GLOBAL_DIR" ] && [ ! -L "$runtime" ] &&
+        [ ! -L "$state/pending" ] && [ ! -L "$state/pending/v1" ] || return 0
+    control=$(isac_v1_control)
+    [ "$control" != stopped ] || return 0
+    for file in "$state/pending/v1/"*; do
+        [[ "${file##*/}" =~ ^[0-9a-f]{64}$ ]] && [ -f "$file" ] && [ ! -L "$file" ] || continue
+        IFS= read -r line < "$file" && [[ "$line" =~ ^version=[0-9a-f]{64}$ ]] || continue
+        version=${line#version=}
+        case "$seen" in *" $version "*) continue ;; esac
+        seen="$seen$version "
+        [ "$(isac_v1_control)" = "$control" ] || return 0
+        if ! isac_route_ready startup; then fallback=yes; continue; fi
+        [ "$(isac_v1_control)" = "$control" ] || return 0
+        nohup node "$runtime/$version/hook.mjs" drain </dev/null >/dev/null 2>&1 &
+    done
+    [ "$fallback" = yes ] && version=$(isac_route_line "$runtime/current") &&
+        [[ "$version" =~ ^[0-9a-f]{64}$ ]] || return 0
+    case "$seen" in *" $version "*) return 0 ;; esac
+    [ "$(isac_v1_control)" = "$control" ] && isac_route_ready startup &&
+        [ "$(isac_v1_control)" = "$control" ] || return 0
+    nohup node "$runtime/$version/hook.mjs" drain </dev/null >/dev/null 2>&1 &
 )

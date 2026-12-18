@@ -378,7 +378,7 @@ export function onStop(
 }
 
 /** 巡回。8 日以上の印を消し、24 時間を超えて未確定の印を確定する。更新日時は延ばさない。 */
-export function sweep(s: SessionState, now: number): { state: SessionState; interrupted: number; expired: number } {
+export function sweep(s: SessionState, now: number, expireOnly = false): { state: SessionState; interrupted: number; expired: number } {
   let st = s;
   let interrupted = 0;
   let expired = 0;
@@ -388,7 +388,7 @@ export function sweep(s: SessionState, now: number): { state: SessionState; inte
       const { [t.turn]: _drop, ...rest } = st.turns;
       st = { ...st, turns: rest, latest: st.latest === t.turn ? null : st.latest };
       expired++;
-    } else if ((t.status === "open" || emptyReported(t)) && age > DELAY_MS) {
+    } else if (!expireOnly && (t.status === "open" || emptyReported(t)) && age > DELAY_MS) {
       const reported = hasReport(t);
       st = finalize(st, t, now, reported ? "report" : "interrupted");
       if (st.latest === t.turn) st = { ...st, latest: null };

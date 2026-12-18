@@ -1,12 +1,14 @@
 import { controlCheck, controlledFetch } from "../../../runtime/src/turn/control";
 // Claude Code の送信役（Phase 3D）。設定・本人・無効化の世代・保留印・通信を受け持ち、順序は Runtime の drainUsage に任せる。
 // Hook とは別のプロセスで 1 回だけ動き、どの失敗でも例外を投げない。診断とログに残すのは操作名・理由・件数・日時だけ。
-import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { verifyManifest } from "../../../cli/src/manifest";
+import { drainVersion } from "../../../runtime/src/turn/marker";
+import { lstatSync, readFileSync, unlinkSync, closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { createClient } from "../../../client/src/client";
 import { IsacError } from "../../../client/src/errors";
 import { drainUsage, type DrainContext, type DrainPorts, type HoldSet } from "../../../runtime/src/turn/drain";
-import { statePaths, fingerprintSalt, type StatePaths, type StoreFaults } from "../../../runtime/src/turn/store";
+import { statePaths, fingerprintSalt, writeFileAtomic, type StatePaths, type StoreFaults } from "../../../runtime/src/turn/store";
 import type { Identity } from "../../../runtime/src/turn/turnops";
 import { resolveHookConfig, type HookConfig } from "./config";
 import type { HookIo } from "./hook";
@@ -124,14 +126,49 @@ async function drain(io: DrainIo): Promise<void> {
   if (readLockSupport(paths) !== "ok") return;
   const deadline = io.clock() + DRAIN_DEADLINE_MS;
   const ctx: DrainContext = {
+    owns(ref) {
+      if (!io.versionHash) return "own";
+      const version = drainVersion(cfg.globalDir, ref);
+      if (!version) return "skip";
+      if (version === io.versionHash) return "own";
+      // current を確認できない場合は他版に触れず、後続の送信を続ける。
+      try {
+        const runtime = join(cfg.globalDir, "runtime");
+        const current = join(runtime, "current");
+        if (!lstatSync(runtime).isDirectory() || !lstatSync(current).isFile() ||
+            readFileSync(current, "utf8") !== io.versionHash + "\n") return "skip";
+        const dir = join(runtime, version);
+        if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return "expire-only";
+        const manifest = verifyManifest(dir);
+        return manifest.ok && manifest.hash === version ? "skip" : "expire-only";
+      } catch {
+        return "skip";
+      }
+    },
     paths, allowed, now: io.now, deadline, skipUsage: cfg.skipUsage, faults: io.faults?.store,
     lock: { allowed, now: io.clock, sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)) },
     diag: (d) => io.diag({ op: d.op, reason: d.reason, count: d.count }),
     onLost: (count) => io.appendLog(JSON.stringify({ at: new Date(io.now()).toISOString(), reason: "expired", count })),
   };
   if (!allowed()) return;
-  const r = await drainUsage(ctx, io.sweepOnly ? null : createPorts(io, cfg, paths, deadline, resolve, allowed));
-  for (let i = 0; i < r.held; i++) io.diag({ op: "drain", reason: "HELD", count: 1 });
+  const jobs = join(cfg.globalDir, "state/runtime/jobs");
+  const job = join(jobs, String(process.pid));
+  if (io.versionHash) {
+    const st = lstatSync(jobs, { throwIfNoEntry: false });
+    if (st && !st.isDirectory()) return;
+    const existing = lstatSync(job, { throwIfNoEntry: false });
+    if (existing && !existing.isFile()) return;
+    if (!allowed()) return;
+    writeFileAtomic(job, io.versionHash + "\n");
+  }
+  try {
+    const r = await drainUsage(ctx, io.sweepOnly ? null : createPorts(io, cfg, paths, deadline, resolve, allowed));
+    for (let i = 0; i < r.held; i++) io.diag({ op: "drain", reason: "HELD", count: 1 });
+  } finally {
+    if (io.versionHash) {
+      try { unlinkSync(job); } catch { /* 終了済みの PID は掃除の対象 */ }
+    }
+  }
 }
 
 function createPorts(

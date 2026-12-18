@@ -1,5 +1,5 @@
 // イベント列の再生（examples/turns.json）。一時ディレクトリの本物の状態と排他で、handle・executeTurn・commitShown を通して
-// 各シナリオの expect に書かれた項目だけを比べる（verification.md「イベント列の読み方」）。あわせて、3B で再生しないシナリオの一覧、
+// 各シナリオの expect に書かれた項目だけを比べる（verification.md「イベント列の読み方」）。あわせて、切り戻しを含むシナリオの件数、
 // 印の発行と予約の掃除の競合（issue-prune-race）、Stop の同時実行（stop-concurrent）、find-locked 以降の状態の差
 // （replay-find-locked-chain）を確かめる。
 // 子プロセスとして起動されたとき（ISAC_SCENARIO_CHILD）は、渡された設定で発言を 1 つ処理して終わる（試験は登録しない）。
@@ -71,11 +71,6 @@ test.after(async () => {
   }
 });
 
-/** 3B で再生しないシナリオ。rollback・drain は 3F の配布と切り戻しで確かめる。 */
-const NOT_REPLAYED = new Set([
-  "rollback-open-turn-only", "rollback-open-turn-reported", "rollback-open-turn-fresh", "rollback-exact-24h", "rollback-exact-8d", "skip-at-creation",
-]);
-
 // ---- 期待値の比較 ----
 
 const opCase = (name: string) => {
@@ -115,6 +110,7 @@ function observed(sc: Scenario, w: World): Record<string, unknown> {
       case "matched": got[k] = rec ? w.usageOf(rec)?.matched ?? null : null; break;
       case "reportRequired": got[k] = w.obs.reportRequired; break;
       case "send": got[k] = w.receiver.posts.length > 0 || Object.values(s?.turns ?? {}).some((t) => t.send === "queued"); break;
+      case "expired": got[k] = w.expired; break;
       case "received": got[k] = w.receiver.received; break;
       case "lastFind": got[k] = w.obs.lastFind; break;
       case "lastError": {
@@ -192,27 +188,17 @@ function checkScenario(sc: Scenario, w: World): void {
 
 // ---- シナリオの範囲 ----
 
-test("scenario-scope: 3B で再生しないのは rollback・drain を含む 6 件だけで、ほかの 57 件をすべて再生する", () => {
-  const names = scenarios.map((s) => s.name);
-  assert.equal(names.length, 63);
-  assert.equal(new Set(names).size, names.length);
-  for (const n of NOT_REPLAYED) assert.ok(names.includes(n), `一覧の ${n} が turns.json に無い`);
-  // 除外するのは rollback・drain の手順を含むものだけ。drain を含まない lock-owner-crash-drain は再生する
+test("replay-v1-scope: 切り戻しを含む全63件を再生する", () => {
+  assert.equal(scenarios.length, 63);
+  assert.equal(new Set(scenarios.map(s => s.name)).size, 63);
   for (const s of scenarios) {
-    const needs3F = s.steps.some((st) => "rollback" in st || "drain" in st);
-    assert.equal(NOT_REPLAYED.has(s.name), needs3F, `${s.name}: 3F の手順の有無と除外の一覧が合わない`);
-  }
-  assert.ok(!NOT_REPLAYED.has("lock-owner-crash-drain"));
-  assert.equal(scenarios.filter((s) => !NOT_REPLAYED.has(s.name)).length, 57);
-  // 再生するシナリオの手順・期待値のキーは、すべて解釈できる
-  for (const s of scenarios.filter((x) => !NOT_REPLAYED.has(x.name))) {
     for (const st of s.steps) stepKind(st);
     for (const k of Object.keys(s.expect)) assert.ok(EXPECT_KEYS.has(k), `${s.name}: ${k}`);
   }
 });
 
 test("scenario-world: 解釈できない手順・値は黙って読み飛ばさずに落とす", async () => {
-  for (const bad of [{ event: "user_message", foo: 1 }, { op: "find", reason: "startup" }, { event: "bogus" }, { rollback: "legacy" }, { drain: "legacy" }, {}]) {
+  for (const bad of [{ event: "user_message", foo: 1 }, { op: "find", reason: "startup" }, { event: "bogus" }, { rollback: "legacy", bogus: 1 }, { drain: "legacy", bogus: 1 }, {}]) {
     assert.throws(() => stepKind(bad as Step), /解釈できない/, JSON.stringify(bad));
   }
   for (const bad of [[{ event: "user_message", context: "weird" }], [{ advanceHours: -1 }], [{ send: "lost" }], [{ lockOwner: "steal" }]] as Step[][]) {
@@ -225,7 +211,6 @@ test("scenario-world: 解釈できない手順・値は黙って読み飛ばさ�
 // ---- turns.json の各シナリオ ----
 
 for (const sc of scenarios) {
-  if (NOT_REPLAYED.has(sc.name)) continue;
   test(`scenario:${sc.name}`, async () => {
     const w = await replay(sc);
     checkScenario(sc, w);

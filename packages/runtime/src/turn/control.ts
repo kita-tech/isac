@@ -6,6 +6,7 @@ export type ControlState = { kind: "on"; generation: string }
 
 /** Bash と同じく、通常ファイルの改行付きの 1 行だけを認める。 */
 export function readControl(globalDir: string): ControlState {
+  if (!isAbsolute(globalDir)) return { kind: "stopped", reason: "invalid" };
   const file = join(globalDir, "state/runtime/v1-control");
   try {
     for (const dir of ["", "state", "state/runtime"]) {

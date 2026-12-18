@@ -54,7 +54,7 @@ const STEP_KEYS: Record<string, readonly string[]> = {
   "op:none": ["turn"],
   advanceHours: [],
   flush: ["expectReceived"],
-  send: [],
+  rollback: [], drain: [], send: [],
   lockOwner: [],
   skipUsage: [],
 };
@@ -62,7 +62,7 @@ const STEP_KEYS: Record<string, readonly string[]> = {
 export const EXPECT_KEYS = new Set([
   "blocks", "status", "turn", "items", "matched", "reportRequired", "send", "received", "lastFind", "lastError", "findCalls",
   "contextCalls", "statusCalls", "latest", "mode", "todoIds", "reviewCount", "reviewIds", "seen", "injected", "identityCached",
-  "lockTimeouts", "queue", "usageBody", "states",
+  "lockTimeouts", "queue", "expired", "usageBody", "states",
 ]);
 
 /** 手順の種類（event:<kind>・op:<op>・単独のキー）を返す。種類が 1 つに決まらなければ例外。 */
@@ -70,7 +70,7 @@ export function stepKind(step: Step): string {
   const kinds: string[] = [];
   if ("event" in step) kinds.push(`event:${String(step.event)}`);
   if ("op" in step) kinds.push(`op:${String(step.op)}`);
-  for (const k of ["advanceHours", "flush", "send", "lockOwner", "skipUsage"]) if (k in step) kinds.push(k);
+  for (const k of ["advanceHours", "flush", "rollback", "drain", "send", "lockOwner", "skipUsage"]) if (k in step) kinds.push(k);
   if (kinds.length !== 1 || !(kinds[0] in STEP_KEYS)) throw new Error(`解釈できない手順: ${JSON.stringify(step)}`);
   const head = kinds[0].includes(":") ? kinds[0].split(":")[0] : kinds[0];
   const allowed = new Set([head, ...STEP_KEYS[kinds[0]]]);
@@ -307,6 +307,8 @@ export class World {
   private skipUsage = false;
   /** flush と send が通った drainUsage の回数 */
   drains = 0;
+  expired = 0;
+  private legacy = false;
   private holder: Child | null = null;
   private lastTurn: string | null = null;
   private stoppedSinceHuman = false;
@@ -352,6 +354,13 @@ export class World {
         if (typeof step.advanceHours !== "number" || step.advanceHours < 0) fail("advanceHours", step.advanceHours);
         this.clock += (step.advanceHours as number) * 3_600_000;
         return;
+      case "rollback":
+        if (step.rollback !== "legacy") fail("rollback", step.rollback);
+        this.legacy = true;
+        return;
+      case "drain":
+        if (!this.legacy || step.drain !== "legacy") fail("drain", step.drain);
+        return this.drain(true);
       case "flush": return this.flush(step);
       case "send": {
         if (step.send !== "accepted" && step.send !== "timeout-after-accept") fail("send", step.send);
@@ -623,7 +632,8 @@ export class World {
       diag: (d) => { if (d.op === "sweep") this.diag(d); }, skipUsage: this.skipUsage,
     };
     this.drains++;
-    await drainUsage(ctx, this.ports(ack));
+    const result = await drainUsage(ctx, this.ports(ack));
+    this.expired += result.expired;
     const queued: EnqueuedTurn[] = [];
     for (const [ref, next] of this.sessions()) {
       for (const t of Object.values(next.turns)) {

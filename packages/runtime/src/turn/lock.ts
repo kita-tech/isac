@@ -205,8 +205,8 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
         emit(o, "LOCK_TIMEOUT");
         throw e;
       }
-      emit(o, "LOCK_ERROR");
       if (e instanceof IsacError && e.code === "CONFIG") throw e;
+      emit(o, "LOCK_ERROR");
       throw new IsacError("INTERNAL", "鍵を取れませんでした");
     }
     checkActive(o);

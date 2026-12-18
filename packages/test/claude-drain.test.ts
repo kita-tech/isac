@@ -1456,3 +1456,44 @@ test("非常停止が本人の保存の鍵待ちと重なるとキャッシュ�
     assert.deepEqual(readFileSync(files.body), old);
   } finally { db.close(); }
 });
+
+for (const missing of ["runtime", "current", "unreadable"]) test(
+  "送信直前に他版へ替わり " + missing + " を確認できなくても自版の次のバッチを送る", async () => {
+    const w = world();
+    await w.seed(P.a);
+    const root = join(w.global, "state/runtime"), runtime = join(w.global, "runtime");
+    const versionHash = "a".repeat(64), originHash = "c".repeat(64);
+    for (const name of ["refs", "routes"]) mkdirSync(join(root, name));
+    writeFileSync(join(root, "v1-control"), "on initial\n");
+    if (missing !== "runtime") mkdirSync(runtime);
+    if (missing === "unreadable") writeFileSync(join(runtime, "current"), versionHash + "\n", { mode: 0 });
+    function pin(sid: string, turns: TurnRecord[]) {
+      const ref = put(w, P.a, sid, turns, { originHash });
+      const index = routeIndex(AGENT, sid);
+      writeFileSync(join(root, "refs", ref), "index=" + index + "\n");
+      const route = (version: string) => writeFileSync(join(root, "routes", index),
+        `format=1\nroute=v1\norigin=${originHash}\nversion=${version}\ngeneration=initial\nref=${ref}\n`);
+      route(versionHash);
+      return { ref, route };
+    }
+    const first = pin("first", Array.from({ length: 20 }, (_, i) => queued(w, id8(i), 2000)));
+    const next = pin("next", [queued(w, id8(21))]);
+    const before = sessionText(w, first.ref);
+    let changed = false, blocked = false;
+    await w.run(P.a, { versionHash, faults: { afterIdentity() {
+      first.route("b".repeat(64));
+      changed = true;
+    } }, fetch: async (url, init) => {
+      if (String(url).endsWith("/usage/report") &&
+          JSON.parse(String(init?.body)).turns.some((t: UsageTurnBody) => t.session_id !== "next")) {
+        blocked = true;
+        throw Error("他版の送信を遮断");
+      }
+      return w.stub.fetch(url, init);
+    } });
+    assert.ok(changed && !blocked);
+    assert.deepEqual(w.diags.filter(d => d.endsWith(":ERROR")), []);
+    assert.deepEqual(posts(w).map(sids), [["next"]]);
+    assert.equal(sends(w, next.ref)[id8(21)], "sent");
+    assert.equal(sessionText(w, first.ref), before);
+  });

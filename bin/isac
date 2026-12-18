@@ -2131,6 +2131,7 @@ JS
 status_runtime() {
     local base="$ISAC_GLOBAL_DIR"
     while [ "$base" != / ] && [[ "$base" = */ ]]; do base=${base%/}; done
+    if [ -L "$base" ] && [ ! -d "$base/runtime" ] && [ ! -d "$base/state/runtime/pending" ]; then return 0; fi
     if [[ "$base" != /* ]] || [ -L "$base" ]; then
         printf '\nRuntime v1:\n  非常停止: 有効\n'
         return 0
@@ -2352,7 +2353,8 @@ except:
     else
         echo -e "  ~/.isac/: ${YELLOW}Not installed${NC} (run 'isac install')"
     fi
-    if [ -z "$intake" ]; then status_runtime; fi
+    # 旧 Hook が会話に注入する本文も、配布前と同じ形に保つ。
+    if [ -z "$intake" ] && [ "${ISAC_INTERNAL_LEGACY_STATUS:-}" != 1 ]; then status_runtime; fi
 }
 
 # プロジェクト一覧

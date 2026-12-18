@@ -11,6 +11,14 @@ isac_test_isolate "$HOME"
 export MEMORY_SERVICE_URL=http://127.0.0.1:1
 cd "$HOME"
 if [ "${1:-}" = --strict ]; then export STRICT=true; fi
+(
+    cd "$ROOT/packages"
+    node_modules/.bin/esbuild test/turn-drain.test.ts --bundle --platform=node --format=esm \
+        --outdir=dist-test --loader:.md=text --out-extension:.js=.mjs --log-level=warning
+    node --test --test-concurrency=1 --test-name-pattern='rollback-dist' dist-test/turn-drain.test.mjs
+)
+# 配布済みでも旧 Hook が注入する本文と HTTP は index・summary とも従来どおり。
+python3 "$ROOT/tests/replay/run_replay.py" --check --runtime-present --legacy --scenario isac-status-direct
 python3 "$ROOT/tests/runtime_route.py"
 cp -R "$ROOT/packages/dist/runtime" runtime
 cmp runtime/sensitive-patterns.json "$ROOT/.claude/hooks/sensitive-patterns.json"
@@ -172,6 +180,9 @@ PY
     cmp plain empty
     grep -q 'ISAC Status' plain
     if grep -q 'Runtime v1' plain; then exit 1; fi
+    ln -s "$dir" "$work/legacy-link"
+    ISAC_GLOBAL_DIR="$work/legacy-link" bin/isac status </dev/null >linked
+    if grep -q 'Runtime v1' linked; then exit 1; fi
     "$python" - <<'PY'
 import pty, subprocess
 master, slave = pty.openpty()
@@ -185,6 +196,13 @@ PY
     done
     printf '{"reason":"expired","count":9}\n{"reason":"expired","count":3}\n' > logs/runtime-usage.log
     bin/isac status </dev/null >out
+    printf '\n' | bin/isac status >empty
+    cmp out empty
+    "$python" - <<'PYTHON'
+import pty, subprocess
+master, slave = pty.openpty()
+assert subprocess.check_output(["bin/isac", "status"], stdin=slave, timeout=5) == open("out","rb").read()
+PYTHON
     for expected in 'Runtime v1' '000000000000' '非常停止: 有効' '共通スクリプト: 欠落' '未送信: 2' '保留: 4' '直近の破棄: 3'; do
         grep -Fq "$expected" out
     done

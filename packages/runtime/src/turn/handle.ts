@@ -1069,7 +1069,10 @@ export async function recordGuidanceShown(
 
 // ---- 予約の掃除 ----
 
-export type PruneContext = { allowed?(): boolean } & Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | "diag" | "deadline" | "now">;
+export type PruneContext = {
+  allowed?(): boolean;
+  ownerPaths?(ref: string): StatePaths | null;
+} & Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | "diag" | "deadline" | "now">;
 
 /**
  * 本人ごとの印の予約のうち、持ち主のセッションに無い印を外す（巡回の一部）。持ち主ごとに、本人と持ち主のセッションの鍵を
@@ -1079,7 +1082,8 @@ export type PruneContext = { allowed?(): boolean } & Pick<HandleContext, "paths"
  */
 export async function pruneReservations(ctx: PruneContext, key: string): Promise<{ removed: number }> {
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
-  const opts = (stage: LockStage): LockOptions => ({ ...ctx.lock, allowed: ctx.allowed ?? ctx.lock.allowed, op: "prune", stage, diag: ctx.diag });
+  const allowed = ctx.allowed ?? ctx.lock.allowed;
+  const opts = (stage: LockStage): LockOptions => ({ ...ctx.lock, allowed, op: "prune", stage, diag: ctx.diag });
   const principal = lockFile(ctx.paths, "principal", key);
   const owners = await guarded(() => withLocks({ principal }, budget, opts("sweep"), () => {
     const r = peekPrincipal(ctx.paths, key);
@@ -1087,13 +1091,15 @@ export async function pruneReservations(ctx: PruneContext, key: string): Promise
   }), [] as string[]);
   let removed = 0;
   for (const owner of owners) {
-    if (ctx.allowed?.() === false || ctx.lock.now() >= ctx.deadline) break;
+    if (allowed?.() === false || ctx.lock.now() >= ctx.deadline) break;
     removed += await guarded(() => withLocks({ principal, session: lockFile(ctx.paths, "session", owner) }, budget, opts("sweep"), () => {
       const r = peekPrincipal(ctx.paths, key);
       if (r.kind !== "ok") return 0;
       let state: "absent" | "unreadable" | { turns: ReadonlySet<string> };
       try {
-        const s = readForDrain(ctx.paths, owner, ctx.now());
+        const paths = ctx.ownerPaths ? ctx.ownerPaths(owner) : ctx.paths;
+        if (!paths) return 0;
+        const s = readForDrain(paths, owner, ctx.now());
         // 隔離した持ち主のセッションはその印を持っていたかもしれないので、無いと確かめられない（読めないと同じに扱う）。
         // 同じ参照で作り直した正常なファイルがあっても、隔離が残る間は、そこに印が無いことだけでは外さない（掃除を保留する）
         // 読めない新しい形式のある会話の予約も、同じように残す（D4）
@@ -1109,7 +1115,7 @@ export async function pruneReservations(ctx: PruneContext, key: string): Promise
         if (e.sessionRef === owner) p = pruneReservation(p, turn, { ref: owner, state });
       }
       const n = Object.keys(r.value.reserved).length - Object.keys(p.reserved).length;
-      if (ctx.allowed?.() === false) return 0;
+      if (allowed?.() === false) return 0;
       if (n > 0) writePrincipal(ctx.paths, key, p);
       return n;
     }), 0);

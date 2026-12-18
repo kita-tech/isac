@@ -77,6 +77,10 @@ else
 fi
 # <<< isac-route
 
+if declare -F isac_drain_pending >/dev/null; then
+    isac_drain_pending </dev/null >/dev/null 2>&1 &
+fi
+
 # 環境変数
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

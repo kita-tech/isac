@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+  cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -739,4 +739,296 @@ test("非常停止が結果反映の鍵取得と重なると送信待ちを維�
   assert.equal(active, false);
   assert.equal(r.sent, 0);
   assert.equal(stateOf(p, ref).turns["00000001"].send, "queued");
+});
+
+test("rollback-dist: A・B 同時でも版ごとに一度だけ送る。巡回だけなら他版は不変", async () => {
+  const p = env();
+  const a = put(p, session("a", [shownQueued("aaaaaaaa"), aged("cccccccc", DELAY_MS + 1), queued("dddddddd", EXPIRE_MS)]));
+  const b = put(p, session("b", [shownQueued("bbbbbbbb")]));
+  const raw = () => readFileSync(sessionFile(p,b));
+  const initial = raw();
+  const own = (id: string) => context(p, NOW, { owns: ref => ref === id ? "own" : "skip" });
+  const sweep = await drainUsage(own(a), null);
+  assert.deepEqual([sweep.finalized,sweep.expired,sweep.requests],[1,1,0]);
+  assert.deepEqual(raw(), initial);
+  const left: string[] = [], right: string[] = [];
+  await Promise.all([drainUsage(own(a), ports(left)), drainUsage(own(b), ports(right))]);
+  assert.deepEqual(left.filter(x => x.startsWith("send")), ["send aaaaaaaa"]);
+  assert.deepEqual(right.filter(x => x.startsWith("send")), ["send bbbbbbbb"]);
+});
+
+test("rollback-dist: 目印矛盾は不変、壊れた版では期限切れだけを破棄", async () => {
+  const p = env();
+  const ref = put(p,session("a",[queued("aaaaaaaa",EXPIRE_MS),aged("bbbbbbbb",DELAY_MS+1),shownQueued("cccccccc")]));
+  const before = readFileSync(sessionFile(p,ref));
+  const key = principalKey(BIND);
+  reserve(p,key,[["aaaaaaaa",ref],["bbbbbbbb",ref],["dddddddd",ref]]);
+  const log: string[] = [];
+  for (const mode of ["skip","expire-only"] as const) {
+    const r = await drainUsage(context(p,NOW,{owns: () => mode}), ports(log));
+    assert.equal(r.expired, mode === "skip" ? 0 : 1);
+    assert.equal(r.finalized,0);
+    if (mode === "skip") assert.deepEqual(readFileSync(sessionFile(p,ref)),before);
+    assert.deepEqual(reservedTurns(p,key),mode === "skip" ? ["aaaaaaaa","bbbbbbbb","dddddddd"] : ["bbbbbbbb"]);
+  }
+  assert.deepEqual(log,[]);
+  assert.deepEqual(Object.keys(stateOf(p,ref).turns).sort(),["bbbbbbbb","cccccccc"]);
+});
+
+for (const change of ["principal","url"]) test("rollback-dist: 同じ会話 A→B→A "+change, async () => {
+  for (const expire of [true,false]) {
+    const p = env(), log: string[] = [];
+    const ref = put(p, session("same",[shownQueued("aaaaaaaa")]));
+    const binding = {...BIND,[change]: change === "url" ? "http://other.test" : "user:u2"};
+    put(p,session("same",[turn("bbbbbbbb")],binding));
+    const before = readFileSync(sessionFile(p,ref));
+    const b = ports(log,{url:binding.url, identity:async()=>({principal:binding.principal,userId:"u2",teamId:null,sharedAdmin:false})});
+    await drainUsage(context(p),b);
+    assert.deepEqual(readFileSync(sessionFile(p,ref)),before);
+    if (expire) assert.equal((await drainUsage(context(p,NOW+EXPIRE_MS),b)).lost,1);
+    assert.equal(log.length,0);
+    for (let i=0;i<2;i++) await drainUsage(context(p,NOW+(expire?EXPIRE_MS:0)),ports(log));
+    assert.deepEqual(log.filter(x=>x.startsWith("send")),expire?[]:["send aaaaaaaa"]);
+  }
+});
+
+import { sha, world } from "./fixtures/distribution";
+import { buildManifest } from "../cli/src/manifest";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const execute = promisify(execFile);
+type RollbackWorld = Awaited<ReturnType<typeof world>>;
+
+async function pending(w: RollbackWorld, sid = "first") {
+  assert.match(await w.prompt(sid), /この発言の印/);
+  const s = w.session(sid);
+  const turn = s.turns[s.latest!];
+  turn.status = "missing";
+  turn.send = "queued";
+  turn.finalizedAt = turn.updatedAt;
+  s.latest = null;
+  const save = () => writeSession(w.paths,s.sessionRef,s);
+  save();
+  const file = join(w.paths.sessions,s.sessionRef+".json");
+  const raw = () => readFileSync(file);
+  return { s, turn, save, raw, marker:join(w.root,"pending/v1",s.sessionRef) };
+}
+
+function secondVersion(w: RollbackWorld) {
+  const manifest = buildManifest(w.dir,sha("second"));
+  const version = sha(manifest);
+  const dir = join(w.home,"runtime",version);
+  cpSync(w.dir,dir,{recursive:true});
+  writeFileSync(join(dir,"manifest.json"),manifest);
+  writeFileSync(join(w.home,"runtime/current"),w.profile.runtimeHash+"\n");
+  return {dir,version,run: (...args:string[]) => execute(process.execPath,[join(dir,"hook.mjs"),"drain",...args],
+    {cwd:w.home,env:w.env,timeout:5000})};
+}
+
+function pinOther(w: RollbackWorld, b: ReturnType<typeof secondVersion>, other: Awaited<ReturnType<typeof pending>>) {
+  const file = w.record("other");
+  writeFileSync(file,readFileSync(file,"utf8").replace(w.profile.runtimeHash,b.version));
+  writeSession({...w.paths,versionHash:b.version},other.s.sessionRef,other.s);
+}
+
+test("rollback-dist: 実配布の版・目印を鍵内で照合し、破損版の期限だけ current が扱う", async t => {
+  const w = await world(t);
+  const a = await pending(w);
+  const other = await pending(w,"other");
+  const b = secondVersion(w);
+  const past = new Date(Date.now()-9*86400000).toISOString();
+  const old = new Date(Date.now()-2*86400000).toISOString();
+  for (const item of [a,other]) {
+    item.s.turns.aaaaaaaa = {...item.turn,turn:"aaaaaaaa",createdAt:past,updatedAt:past};
+    item.s.turns.bbbbbbbb = {...item.turn,turn:"bbbbbbbb",createdAt:old,updatedAt:old,status:"open",send:"none",finalizedAt:null};
+    item.save();
+  }
+  pinOther(w,b,other);
+  const key = principalKey(other.s.binding);
+  const ref = other.s.sessionRef;
+  reserve(w.paths, key, [["aaaaaaaa", ref], ["bbbbbbbb", ref], ["dddddddd", ref]]);
+  const before = other.raw();
+  const marker = readFileSync(a.marker,"utf8");
+  writeFileSync(a.marker,marker.replace(w.profile.runtimeHash,b.version));
+  const original = a.raw();
+  w.calls.length = 0;
+  await w.run(["drain"]);
+  assert.deepEqual(a.raw(),original);
+  assert.deepEqual(other.raw(),before);
+  writeFileSync(a.marker,marker);
+  await w.run(["drain","--sweep-only"]);
+  assert.deepEqual(w.calls,[]);
+  assert.deepEqual(other.raw(),before);
+  assert.equal(w.session().turns.bbbbbbbb.status,"interrupted");
+  assert.equal(w.session().turns.aaaaaaaa,undefined);
+  // 他版が破損しても current を確認できない間は期限切れを含めて残す。
+  const current = join(w.home, "runtime/current");
+  unlinkSync(current);
+  writeFileSync(join(b.dir,"turn.mjs"),"broken");
+  await w.run(["drain"]);
+  assert.deepEqual(other.raw(),before);
+  assert.deepEqual(w.posts.flat().sort(),[a.turn.turn,"bbbbbbbb"].sort());
+  assert.deepEqual(w.jobs,[[w.profile.runtimeHash+"\n"]]);
+  assert.deepEqual(readdirSync(join(w.root,"jobs")),[]);
+  // current を確認できない間は他版の予約も、持ち主に印が無くても触らない。
+  assert.deepEqual(reservedTurns(w.paths, key), ["aaaaaaaa", "bbbbbbbb", "dddddddd"]);
+  writeFileSync(current, w.profile.runtimeHash + "\n");
+  await w.run(["drain"]);
+  const left = w.session("other").turns;
+  // 破損版の期限処理後は元の版で持ち主を再読し、残った印の予約だけを保つ。
+  assert.deepEqual(reservedTurns(w.paths, key), ["bbbbbbbb"]);
+  assert.equal(left.aaaaaaaa,undefined);
+  assert.equal(left.bbbbbbbb.status,"open");
+  assert.equal(left[other.turn.turn].send,"queued");
+  assert.ok(readFileSync(other.marker,"utf8").startsWith("version="+b.version+"\n"));
+  assert.equal(w.posts.length,1);
+});
+
+test("rollback-dist: 同じ URL・本人で同時に動く 2 版が自版の印だけを各 1 回送る", async t => {
+  const w = await world(t);
+  const a = await pending(w);
+  // 保留印の競合で両方が見送る場合を避けるため、同じ u1 に対応する別の鍵を使う。
+  w.env.ISAC_MEMORY_API_KEY = "c";
+  const other = await pending(w, "other");
+  assert.equal(a.s.binding.principal, other.s.binding.principal);
+  assert.equal(a.s.binding.url, other.s.binding.url);
+  const b = secondVersion(w);
+  pinOther(w, b, other);
+  const guard = join(w.home, "guard.cjs");
+  writeFileSync(guard, `
+    const proto = require("node:http").ClientRequest.prototype;
+    const end = proto.end;
+    proto.end = function(body) {
+      if (this.path === "/usage/report") {
+        const turns = JSON.parse(body).turns;
+        if (turns.length !== 1 || turns[0].turn !== process.env.EXPECTED) process.exit(91);
+        console.log(turns[0].turn);
+      }
+      return end.apply(this, arguments);
+    };
+  `);
+  const run = (dir: string, key: string, turn: string) => execute(process.execPath,
+    ["--require", guard, join(dir, "hook.mjs"), "drain"], {
+      cwd: w.home, env: { ...w.env, ISAC_MEMORY_API_KEY: key, EXPECTED: turn }, timeout: 5000,
+    });
+  const results = await Promise.all([run(w.dir, "a", a.turn.turn), run(b.dir, "c", other.turn.turn)]);
+  assert.deepEqual(results.map(r => r.stdout.trim()), [a.turn.turn, other.turn.turn]);
+  assert.deepEqual(w.posts.flat().sort(), [a.turn.turn, other.turn.turn].sort());
+});
+
+test("rollback-dist: 2 版の実プロセスを同時に動かし、各宛先に元の印だけが 1 回届く",async t => {
+  const w = await world(t), dest = await world(t);
+  const a = await pending(w);
+  const url = w.env.MEMORY_SERVICE_URL;
+  w.env.MEMORY_SERVICE_URL = dest.env.MEMORY_SERVICE_URL;
+  const other = await pending(w,"other");
+  const b = secondVersion(w);
+  pinOther(w,b,other);
+  const runB = b.run();
+  w.env.MEMORY_SERVICE_URL = url;
+  await Promise.all([runB,w.run(["drain"])]);
+  assert.deepEqual(w.posts,[[a.turn.turn]]);
+  assert.deepEqual(dest.posts,[[other.turn.turn]]);
+});
+
+for (const key of ["ISAC_MEMORY_API_KEY","MEMORY_SERVICE_URL"]) test("rollback-dist: CLI と送信役で A→B→A "+key, async t => {
+  for (const expire of [false,true]) {
+    const w = await world(t), dest = await world(t);
+    const a = await pending(w);
+    const first = w.env[key];
+    w.env[key] = key === "MEMORY_SERVICE_URL" ? dest.env[key] : "b";
+    const before = a.raw();
+    assert.match(await w.prompt(),/この発言の印/);
+    assert.equal(readFileSync(w.record("first"),"utf8").match(/^ref=/gm)?.length,2);
+    const cli = spawnSync(process.execPath,[join(w.dir,"turn.mjs"),"--json","--session",a.s.sessionRef],{
+      env:w.env,cwd:w.home,input:JSON.stringify({v:1,op:"none",input:{turn:a.turn.turn}}),encoding:"utf8",timeout:4000,
+    });
+    assert.equal(JSON.parse(cli.stdout).error.code,"DENIED");
+    await w.run(["drain"]);
+    assert.deepEqual(a.raw(),before);
+    if (expire) {
+      a.turn.createdAt = a.turn.updatedAt = new Date(Date.now()-9*86400000).toISOString();
+      a.save();
+      await w.run(["drain"]);
+      assert.equal(w.session().turns[a.turn.turn],undefined);
+      const entry = JSON.parse(readFileSync(join(w.home,"logs/runtime-usage.log"),"utf8"));
+      assert.deepEqual(entry,{at:entry.at,count:1,reason:"expired"});
+    }
+    assert.equal(w.posts.length+dest.posts.length,0);
+    w.env[key] = first;
+    await w.run(["drain"]);
+    await w.run(["drain"]);
+    assert.deepEqual(w.posts,expire?[]:[[a.turn.turn]]);
+    assert.equal(dest.posts.length,0);
+  }
+});
+
+for (const mode of ["legacy","v1"]) test("rollback-dist: SessionStart の形式別の送信と Node 探索 "+mode, async t => {
+  const w = await world(t);
+  const hooks = join(w.home,"hooks");
+  cpSync(join(import.meta.dirname,"../../.claude/hooks"),hooks,{recursive:true});
+  const trace = join(w.home,"trace");
+  writeFileSync(join(w.home,"bin/node"),'#!/bin/bash\necho "$*" >> "$HOME/trace"\nexec "$REAL_NODE" "$@"\n',{mode:0o700});
+  const start = () => execute("bash",[join(hooks,"on-session-start.sh")],{cwd:w.home,timeout:5000,
+    env:{...w.env,ISAC_RUNTIME:mode,ISAC_SKIP_BACKUP:"1",ISAC_SKIP_UPDATE_CHECK:"1",REAL_NODE:process.execPath,
+      PATH:w.env.PATH+":"+process.env.PATH}});
+  const sessionStart = async () => {
+    const result = start();
+    result.child.stdin!.end(JSON.stringify({session_id:"start",source:"startup"}));
+    await result;
+  };
+  writeFileSync(join(w.home,"runtime/current"),w.profile.runtimeHash+"\n");
+  if (mode === "legacy") {
+    await sessionStart();
+    assert.ok(!existsSync(trace));
+  }
+  const a = await pending(w);
+  const other = await pending(w,"other");
+  const legacy = join(w.home,"state/memory-report/turns");
+  mkdirSync(legacy,{recursive:true});
+  w.json(join(legacy,"deadbeef.json"),{matched:{},project_id:"demo",session_id:"old",created_at:new Date().toISOString()});
+  writeFileSync(join(legacy,"deadbeef.done"),"");
+  await sessionStart();
+  for (let i=0;i<150 && (!existsSync(join(legacy,"deadbeef.sent")) || existsSync(a.marker) || existsSync(other.marker));i++)
+    await new Promise(r=>setTimeout(r,20));
+  assert.ok(existsSync(join(legacy,"deadbeef.sent")));
+  assert.ok(!existsSync(a.marker) && !existsSync(other.marker));
+  assert.deepEqual(w.posts.flat().sort(),[a.turn.turn,other.turn.turn,"deadbeef"].sort());
+  assert.equal(w.posts.length,2);
+  assert.equal(readFileSync(trace,"utf8").match(/hook.mjs drain$/gm)?.length,1);
+});
+
+import { drainVersion } from "../runtime/src/turn/marker";
+
+test("rollback-dist: 全参照を照合し、逆引き・経路・目印の不一致は採用しない", () => {
+  const dir = mkdir(), root = join(dir,"state/runtime"), index = "c".repeat(64), version = "d".repeat(64);
+  const refs = ["a".repeat(64),"b".repeat(64)];
+  for (const name of ["refs","routes","pending/v1"]) mkdirSync(join(root,name),{recursive:true});
+  const route = join(root,"routes",index);
+  const head = "format=1\nroute=v1\norigin="+index+"\nversion="+version+"\ngeneration=initial\n";
+  writeFileSync(route,head+refs.map(ref=>"ref="+ref+"\n").join(""));
+  for (const ref of refs) {
+    assert.equal(drainVersion(dir,ref),null);
+    writeFileSync(join(root,"refs",ref),"index="+index+"\n");
+    assert.equal(drainVersion(dir,ref),version);
+  }
+  writeFileSync(route,head+"ref="+refs[1]+"\n");
+  assert.equal(drainVersion(dir,refs[0]),null);
+  const marker = join(root,"pending/v1",refs[1]);
+  for (const bad of ["version="+version+"\n","version="+index+"\nupdated=1\nunsent=1\nopen=0\n"]) {
+    writeFileSync(marker,bad);
+    assert.equal(drainVersion(dir,refs[1]),null);
+  }
+});
+
+test("rollback-dist: legacy の確定分は v1 の送信口に渡さない", async () => {
+  const p = env(), log: string[] = [];
+  put(p,session("new",[shownQueued("abcdef01")]));
+  const legacy = join(p.root,"../../memory-report/turns");
+  mkdirSync(legacy,{recursive:true});
+  putRaw(join(legacy,"deadbeef.json"),{session_id:"old",project_id:"demo",matched:{},created_at:iso(NOW)});
+  writeFileSync(join(legacy,"deadbeef.done"),"");
+  await drainUsage(context(p),ports(log));
+  assert.deepEqual(log.filter(x=>x.startsWith("send")),["send abcdef01"]);
+  assert.deepEqual(readdirSync(legacy).sort(),["deadbeef.done","deadbeef.json"]);
 });

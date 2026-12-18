@@ -169,7 +169,7 @@ if echo "$QUERY" | grep -qiE '^isac[[:space:]]+status'; then
         echo "## ISAC Status (CLI出力)"
         echo "以下は \`isac status\` コマンドの実際の出力です。この内容をそのまま表示してください。"
         echo '```'
-        "$ISAC_BIN" status 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
+        ISAC_INTERNAL_LEGACY_STATUS=1 "$ISAC_BIN" status 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
         echo '```'
         echo ""
     fi

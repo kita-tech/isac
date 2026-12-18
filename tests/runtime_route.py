@@ -115,6 +115,73 @@ console.log('{label}', process.argv[3]);
             blocks.append(script.split("# >>> isac-route")[1].split("# <<< isac-route")[0])
         self.assertEqual(len(set(blocks)), 1)
 
+    def test_pending_hup(self) -> None:
+        """版の検査中に HUP を受けても起動処理が続く。"""
+        pending = self.state / "pending/v1"
+        pending.mkdir(parents=True)
+        (pending / ("a" * 64)).write_text(f"version={self.a}\n")
+        result = subprocess.run(["bash", "-c", """
+            source "$1"
+            isac_route_ready() { python3 -c 'import os, signal; os.kill(os.getppid(), signal.SIGHUP)'; echo continued; }
+            nohup() { :; }
+            isac_drain_pending &
+            wait "$!"
+        """, "pending", self.lib], env=self.env, timeout=5, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (0, "continued\n"))
+
+    def test_legacy_sender_link(self) -> None:
+        """配布先の送信役がリンクなら起動しない。"""
+        (self.g / "state/memory-report/turns").mkdir(parents=True)
+        sender = self.h / "memory-report-send.sh"
+
+        def launches() -> list[str]:
+            result = subprocess.run(["bash", "-c", """
+                source "$1"
+                ISAC_ENTRY_ROUTE_FORMAT=1
+                exec 3>&1
+                nohup() { echo "$*" >&3; }
+                isac_route_dispatch SessionStart "$2"
+            """, "dispatch", self.lib, json.dumps(dict(session_id="s", source="startup"))],
+                env=self.env | {"ISAC_RUNTIME": "v1", "ISAC_SKIP_USAGE_SEND": "0"},
+                timeout=5, check=True, capture_output=True, text=True)
+            return sorted(result.stdout.splitlines())
+
+        self.assertEqual(launches(), ["A SessionStart", f"bash {sender}"])
+        sender.rename(self.root / "sender")
+        sender.symlink_to(self.root / "sender")
+        self.assertEqual(launches(), ["A SessionStart"])
+
+    def test_pending_versions(self) -> None:
+        """起動前で引数を記録し、重複・停止・壊れた版の扱いを調べる。"""
+        pending = self.state / "pending/v1"
+        pending.mkdir(parents=True)
+        log = self.root / "trace.node"
+
+        def launches() -> list[str]:
+            log.write_text("")
+            self.trace.write_text("")
+            subprocess.run(["bash", "-c", """
+                source "$1"
+                nohup() { echo "$*" >> "$TRACE"; }
+                isac_drain_pending
+            """, "pending", self.lib], env=self.env, timeout=5, check=True)
+            return sorted(self.trace.read_text().splitlines())
+
+        def command(version: str) -> str:
+            return f"node {self.current.parent / version}/hook.mjs drain"
+
+        self.assertEqual(launches(), [])
+        self.assertEqual(log.read_text(), "")
+        for n, version in enumerate([self.b, self.b, self.a]):
+            (pending / f"{n:064x}").write_text(f"version={version}\nupdated=1\nunsent=1\nopen=0\n")
+        self.assertEqual(launches(), sorted([command(self.a), command(self.b)]))
+        (pending / f"{2:064x}").unlink()
+        (self.current.parent / self.b / "turn.mjs").write_text("broken")
+        self.assertEqual(launches(), [command(self.a)])
+        self.control.write_text("off\n")
+        self.assertEqual(launches(), [])
+        self.assertEqual(log.read_text(), "")
+
     def test_legacy(self) -> None:
         self.call(source="resume")
         self.assertFalse(self.record().exists())

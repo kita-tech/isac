@@ -71,7 +71,7 @@ export async function recordEdit(io: HookIo, cfg: HookConfig, event: EventV1, de
   if (io.allowed?.() === false) return;
   const origin = await checkEditOrigin({
     paths, routeIndex: routeIndex(CLAUDE_AGENT, event.sessionId), deadline, now: io.now, originHash: cfg.originHash,
-    lock: { now: io.clock, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) },
+    lock: { allowed: io.allowed, now: io.clock, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) },
     diag: (d) => diag(d.op, d.reason),
   });
   if (origin !== "ok") return;

@@ -114,7 +114,7 @@ isac/
 │   └── isac-memory-report # 記憶を場面で引く（find --turn <印> --scene <場面,…> '<作業>'。見出しと ID を出す）・どれを使った（use）・読んで使わなかった（skip）・見出しだけで外した（unread）かを Claude が報告するコマンド（--turn <印> を検査して手元に残す。確定した後にフックが Memory Service に送る）
 ├── .claude/               # Claude Code CLI 設定
 │   ├── hooks/
-│   │   ├── _runtime_route.sh        # 会話の経路と版を固定し、非常停止とプロジェクトの起点を確認する（配布先から読み込む）
+│   │   ├── _runtime_route.sh        # 会話の経路と版を固定し、非常停止とプロジェクトの起点を確認する。SessionStart では未送信・未確定の目印を版ごとにまとめ、送信役を起動する。current を確認できないときも自版の分は送り、他版の分はそのまま残す（配布先から読み込む）
 │   │   ├── _log.sh                  # 共有ログ関数
 │   │   ├── _memory.sh               # Memory Service を呼ぶ共通関数（isac_curl。API キーを付ける）
 │   │   ├── _injected.sh             # 注入した記憶の ID をセッションごとに手元のファイルへ覚える関数（on-prompt.sh が同じ記憶を繰り返さないため。~/.isac/state/context-injected/）
@@ -209,7 +209,7 @@ Recent Changes:
   0d4c93d Add beginner-friendly...
 ```
 
-配布先に `runtime/` または `state/runtime/pending/` があれば、通常の `isac status` は Node なしで v1 の版・非常停止・経路スクリプトの有無・未送信・保留・直近の破棄件数も表示する。配布の入口は配置場所から `ISAC_GLOBAL_DIR` を決める。v1 の Hook は照合済みの接続情報を標準入力の 1 行の JSON で渡す。この場合は Node を使い、Git は手元の履歴だけを読み、v1 の節は表示しない。受け口のない古いソースでは、配布の入口は端末以外からの `status` を終了 2 で断る。
+配布先に `runtime/` または `state/runtime/pending/` があれば、通常の `isac status` は Node なしで v1 の版・非常停止・経路スクリプトの有無・未送信・保留・直近の破棄件数も表示する。旧経路の on-prompt.sh は子の `isac status` にだけ `ISAC_INTERNAL_LEGACY_STATUS=1` を渡し、会話に注入する本文から v1 の節を省く。配布の入口は配置場所から `ISAC_GLOBAL_DIR` を決める。v1 の Hook は照合済みの接続情報を標準入力の 1 行の JSON で渡す。この場合は Node を使い、Git は手元の履歴だけを読み、v1 の節は表示しない。受け口のない古いソースでは、配布の入口は端末以外からの `status` を終了 2 で断る。
 
 **キャッシュ**: リモートチェックは24時間キャッシュされる。開発中は以下で無効化：
 

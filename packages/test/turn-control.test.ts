@@ -15,6 +15,7 @@ test("制御は改行付きの正規の一行、実ディレクトリ、同じ�
   mkdirSync(root, { recursive: true });
   const file = join(root, "v1-control");
   assert.deepEqual(readControl(dir), { kind: "stopped", reason: "missing" });
+  assert.deepEqual(readControl("relative"), { kind: "stopped", reason: "invalid" });
   assert.equal(controlCheck({ ISAC_GLOBAL_DIR: "relative" }, "v")(), false);
   for (const value of ["", "off\n", "on initial", "on initial\n\n", "on initial\0\n",
     ...["a".repeat(31), "a".repeat(33), "A".repeat(32)].map(g => "on " + g + "\n")]) {
@@ -61,7 +62,7 @@ test("非常停止が鍵取得と重なれば経路を隔離せず、予約も�
   writePrincipal(paths, key, { v: 1, reserved: { deadbeef: { sessionRef: routeIndex, at: new Date().toISOString() } } });
   const principal = join(paths.principals, key + ".json");
   const before = readFileSync(principal);
-  assert.equal((await pruneReservations({ ...ctx, allowed: () => active }, key)).removed, 0);
+  assert.equal((await pruneReservations(ctx, key)).removed, 0);
   assert.equal(active, false);
   assert.deepEqual(readFileSync(principal), before);
 });

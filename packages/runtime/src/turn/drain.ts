@@ -3,6 +3,8 @@
 // 1 件の失敗はその 1 件に閉じ込め、次の 1 件を始める前ごとに期限を見る。通信中は鍵を持たない。
 // 通信・本人・保留印は DrainPorts（Adapter）が受け持ち、ここは順序と、送る直前の照合・422 の切り分け・反映だけを行う。
 import { pruneReservations, type HandleContext } from "./handle";
+import { drainVersion } from "./marker";
+import { join } from "node:path";
 import { principalKey } from "./ids";
 import { newLockBudget, withLocks, type LockDiag } from "./lock";
 import {
@@ -22,6 +24,7 @@ export const APPLY_LOCK_WAIT_MS = 200;
 
 export type DrainContext = {
   paths: StatePaths;
+  owns?(ref: string): "own" | "expire-only" | "skip";
   allowed?(): boolean;
   /** 状態に残す時刻（試験の時計） */
   now(): number;
@@ -78,11 +81,28 @@ export async function sweepSessions(ctx: DrainContext): Promise<SweepResult> {
   return out;
 }
 
+/** 巡回と予約の掃除で、持ち主の鍵を取ってから元の版を確かめる。 */
+function drainTarget(ctx: DrainContext, ref: string) {
+  const mode = ctx.owns?.(ref) ?? "own";
+  if (mode === "skip") return null;
+  // 破損版の期限処理でも、状態の起点・会話と元の版の照合、目印の版を保つ。
+  let paths = ctx.paths;
+  if (mode === "expire-only" && paths.versionHash) {
+    const versionHash = drainVersion(join(paths.root, "../../.."), ref);
+    if (!versionHash || ctx.owns?.(ref) !== mode) return null;
+    paths = { ...paths, versionHash };
+  }
+  return { mode, paths };
+}
+
 /** 鍵の中で 1 セッションを読み直して巡回する。 */
 function sweepOne(ctx: DrainContext, ref: string, out: SweepResult): void {
   const now = ctx.now();
   if (ctx.allowed?.() === false) return;
-  const r = readForDrain(ctx.paths, ref, now);
+  const targetState = drainTarget(ctx, ref);
+  if (!targetState) return;
+  const { mode, paths } = targetState;
+  const r = readForDrain(paths, ref, now);
   if (r.kind !== "ok") {
     if (r.kind === "unusable") out.skipped++;
     return;
@@ -93,9 +113,9 @@ function sweepOne(ctx: DrainContext, ref: string, out: SweepResult): void {
     return;
   }
   const before = r.value;
-  const next = sweep(before, now).state;
+  const next = sweep(before, now, mode === "expire-only").state;
   if (ctx.allowed?.() === false) return;
-  if (next !== before) writeSession(ctx.paths, ref, next, ctx.faults);
+  if (next !== before) writeSession(paths, ref, next, ctx.faults);
   for (const t of Object.values(before.turns)) {
     const after = next.turns[t.turn];
     if (!after) {
@@ -103,6 +123,7 @@ function sweepOne(ctx: DrainContext, ref: string, out: SweepResult): void {
       if (isUnsentLoss(t)) out.lost++;
     } else if (t.finalizedAt === null && after.finalizedAt !== null) out.finalized++;
   }
+  if (mode !== "own") return;
   const target = principalKey(next.binding);
   for (const turn of Object.values(next.turns)) {
     if (turn.send === "queued" && turn.shown === true) out.sources.push({ target, state: next, turn });
@@ -115,7 +136,10 @@ export async function pruneAllReservations(ctx: DrainContext): Promise<{ removed
   for (const key of listed(listPrincipalKeys, ctx.paths)) {
     if (ctx.allowed?.() === false || ctx.lock.now() >= ctx.deadline) break;
     try {
-      removed += (await pruneReservations({ ...ctx, maxWaitMs: SWEEP_LOCK_WAIT_MS }, key)).removed;
+      removed += (await pruneReservations({
+        ...ctx, maxWaitMs: SWEEP_LOCK_WAIT_MS,
+        ownerPaths: ref => drainTarget(ctx, ref)?.paths ?? null,
+      }, key)).removed;
     } catch (e) {
       if (e instanceof StoreCrash) throw e;
     }
@@ -240,6 +264,7 @@ function targetUsable(run: Run, projectId: string, own?: HoldSet): boolean {
 /** 読み直して、同一の発行・queued・shown・8 日未満か。 */
 function stillSendable(ctx: DrainContext, ref: UsageRequest["refs"][number]): boolean {
   const now = ctx.now();
+  if (ctx.owns && ctx.owns(ref.sessionRef) !== "own") return false;
   const r = readForDrain(ctx.paths, ref.sessionRef, now);
   if (r.kind !== "ok" || sessionHasUnknownFormat(ctx.paths, r.value)) return false;
   const t = sameIssue(r.value, ref);
@@ -308,6 +333,7 @@ async function applyOutcomes(ctx: DrainContext, outcomes: Outcome[], out: DrainR
         { session: lockFile(ctx.paths, "session", ref) }, budget, { ...ctx.lock, op: "apply", stage: "write", diag: ctx.diag },
         () => {
           if (ctx.allowed?.() === false) return;
+          if (ctx.owns && ctx.owns(ref) !== "own") return;
           const r = readForDrain(ctx.paths, ref, ctx.now());
           if (r.kind !== "ok" || sessionHasUnknownFormat(ctx.paths, r.value)) return;
           let state = r.value;

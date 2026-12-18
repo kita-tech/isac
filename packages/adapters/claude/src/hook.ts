@@ -261,7 +261,8 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   const source = body.kind === "session_started" ? body.reason : null;
   if (!(await lockSupportFor(name, source, paths, io, deadline))) return "";
   // SessionStart の送信役は、後半の成否や Effect.enqueue に関わらず、処理（確定の保存）が終わった後に 1 回だけ起こす
-  if (body.kind === "session_started") after.done = () => launch(io, "usage");
+  // 配布版は Bash が保存後の目印を版ごとにまとめて起動する。
+  if (body.kind === "session_started" && !io.versionHash) after.done = () => launch(io, "usage");
   // 経路に触れる前に終える（送信役は起こしてよい: ほかの会話の分を送り、この会話は送信役の側でも飛ばす）
   if (io.allowed?.() === false || recorded === "unknown-format" || newerState(body.kind)) return "";
 

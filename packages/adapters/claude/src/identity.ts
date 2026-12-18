@@ -181,6 +181,7 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
     try {
       return await withCacheLock(paths, f.lockKey, { deadline, now: clock }, fn);
     } catch (e) {
+      if (e instanceof IsacError && e.code === "CONFIG") return onTimeout;
       try { o.diag?.({ op: "identity-cache", reason: e instanceof LockTimeout ? "LOCK_TIMEOUT" : "LOCK_ERROR", count: 1 }); } catch { /* 診断の失敗は無視 */ }
       return onTimeout;
     }
