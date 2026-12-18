@@ -7,9 +7,15 @@ import { principalKey, routeIndex, sessionRef } from "./ids";
 import { newLockBudget, withCacheLock, withLocks, withRecoverySession } from "./lock";
 import type { PrincipalTurns, SessionState } from "./model";
 import {
-  checkPrincipal, checkRoute, checkSession, lockFile, readOriginRecord, readRegular,
+  checkPrincipal, checkRoute, checkSession, isLockName, lockFile, readOriginRecord, readRegular,
   writeFileAtomic, writePrincipal, type StatePaths,
 } from "./store";
+
+/** 鍵は使用中でも開かず、通常ファイルの数だけを表示する。 */
+export function lockCount(p: StatePaths) {
+  roots(p);
+  return names(p.locks).filter(n => isLockName(n) && lstatSync(join(p.locks, n)).isFile()).length;
+}
 
 export type Finding = {
   code: "both-origins" | "origin-unusable" | "route-lost" | "unknown-format" |

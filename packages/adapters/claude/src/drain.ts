@@ -3,7 +3,7 @@ import { controlCheck, controlledFetch } from "../../../runtime/src/turn/control
 // Hook とは別のプロセスで 1 回だけ動き、どの失敗でも例外を投げない。診断とログに残すのは操作名・理由・件数・日時だけ。
 import { verifyManifest } from "../../../cli/src/manifest";
 import { drainVersion } from "../../../runtime/src/turn/marker";
-import { lstatSync, readFileSync, unlinkSync, closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { renameSync, lstatSync, readFileSync, unlinkSync, closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { createClient } from "../../../client/src/client";
 import { IsacError } from "../../../client/src/errors";
@@ -59,14 +59,30 @@ function appendPrivate(globalDir: string, name: string, data: object): void {
     const parent = openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
     try {
       fchmodSync(parent, 0o700);
-      const fd = openSync(join(dir, name), constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND
-        | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-      try {
-        const st = fstatSync(fd);
-        if (!st.isFile() || st.nlink !== 1) return;
-        fchmodSync(fd, 0o600);
-        writeSync(fd, JSON.stringify(data) + "\n");
-      } finally { closeSync(fd); }
+      const file = join(dir, name);
+      const line = JSON.stringify(data) + "\n";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND
+          | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+        try {
+          const st = fstatSync(fd);
+          if (!st.isFile() || st.nlink !== 1) return;
+          fchmodSync(fd, 0o600);
+          if (name === "runtime-usage.log" && st.size + Buffer.byteLength(line) > 1024 * 1024) {
+            const current = lstatSync(file, { throwIfNoEntry: false });
+            if (!current || current.dev !== st.dev || current.ino !== st.ino) continue;
+            const previous = lstatSync(file+".1", { throwIfNoEntry: false });
+            if (!previous || (previous.isFile() && previous.nlink === 1)) {
+              try { renameSync(file, file+".1"); }
+              catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+              // 自分か別の送信役が切り替えた。古い記述子を閉じて開き直す。
+              continue;
+            }
+          }
+          writeSync(fd, line);
+          return;
+        } finally { closeSync(fd); }
+      }
     } finally { closeSync(parent); }
   } catch { /* 記録の失敗で処理を変えない */ }
 }

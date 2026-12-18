@@ -3,7 +3,7 @@
 // 取った鍵は finally で逆順に放す（ROLLBACK と close）。保持プロセスが異常終了すると OS が鍵を返す。
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
-  chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, realpathSync, renameSync, statSync, unlinkSync,
+  lstatSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, realpathSync, renameSync, statSync, unlinkSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -55,8 +55,8 @@ export type LockOptions = {
   diag?: LockDiag;
 };
 
-/** それぞれ lockFile が返すパス。名前で渡し、順序は経路 → 本人 → セッションに固定。session は 1 つだけ */
-export type LockSet = { route?: string; principal?: string; session?: string };
+/** それぞれ lockFile が返すパス。名前で渡し、順序は経路 → 本人 → セッションに固定。会話全体の掃除では参照順に全セッションを取る */
+export type LockSet = { route?: string; principal?: string; session?: string | string[] };
 
 const ORDER: readonly LockName[] = ["route", "principal", "session"];
 const SQLITE_BUSY = 5;
@@ -86,7 +86,13 @@ function isBusy(e: unknown): boolean {
  */
 function prepareLockFile(file: string): void {
   const dir = dirname(file);
-  if (!existsSync(dir)) {
+  const parent = lstatSync(dir, { throwIfNoEntry: false });
+  if (parent && !parent.isDirectory()) throw Error("invalid lock directory");
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const st = lstatSync(file + suffix, { throwIfNoEntry: false });
+    if (st && (!st.isFile() || st.nlink !== 1)) throw Error("invalid lock");
+  }
+  if (!parent) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
   }
@@ -155,7 +161,11 @@ function emit(o: LockOptions, reason: "LOCK_TIMEOUT" | "LOCK_ERROR"): void {
 
 /** 鍵を経路 → 本人 → セッションの順で取り、fn を実行して、逆順に放す。待ちきれなければ LockTimeout。 */
 export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOptions, fn: () => Promise<T> | T): Promise<T> {
-  const names = ORDER.filter((n) => set[n] !== undefined);
+  const names = ORDER.flatMap(name => {
+    const value = set[name];
+    const files = Array.isArray(value) ? [...new Set(value)].sort() : value ? [value] : [];
+    return files.map(file => ({ name, file }));
+  });
   // 鍵は 1 回の呼び出しで組ごと順に取る。入れ子で鍵を足すと、競合したときに外の鍵を放してやり直せず、
   // 順序の逆や 2 つ目のセッションの鍵も起こりうるので断る
   if (names.length > 0 && holding.getStore()) {
@@ -176,9 +186,9 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
       let waited = false;
       for (;;) {
         let busy = false;
-        for (const name of names) {
+        for (const { name, file } of names) {
           checkActive(o);
-          const a = tryAcquire(sqlite, set[name]!);
+          const a = tryAcquire(sqlite, file);
           if (a.kind === "busy") { busy = true; break; }
           held.push({ name, db: a.db });
           o.trace?.({ kind: "acquire", name });
@@ -210,7 +220,7 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
       throw new IsacError("INTERNAL", "鍵を取れませんでした");
     }
     checkActive(o);
-    return names.length > 0 ? await holding.run(names.length === 1 && names[0] === "route" ? "route" : "locks", fn) : await fn();
+    return names.length > 0 ? await holding.run(names.length === 1 && names[0].name === "route" ? "route" : "locks", fn) : await fn();
   } finally {
     releaseAll();
   }

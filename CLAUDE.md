@@ -164,7 +164,7 @@ isac install            # グローバルインストール
 isac update             # グローバル設定を更新（~/.local/bin に isac・isac-curl・isac-memory-url・isac-memory-report へのリンクも置く。Claude Code の Bash ツールから見えるように。プロジェクトの settings は変えないので、記憶を場面で引く形を使うには各プロジェクトで isac init を流し直すよう知らせる）
 isac init               # プロジェクト初期化（既存プロジェクトで再実行すると、増えたスキル等のリンク追加と許可設定のマージだけを非破壊で行う）
 isac init [project_id] --agent claude|codex|claude,codex [--dry-run] [--yes]  # 対象を選んで初期化（既存の .isac.yaml は書き直さない。codex は AGENTS.md の管理区画だけを入れ、Claude の設定・~/.codex には触れない。--dry-run は何も書かず外部と通信せず、パスと差分だけを出す。--agent の値によらず（claude だけでも、--dry-run でも）Node 24 以上とビルド済みの packages/dist/init.mjs が要り（無い・古いときは何も書かずに終了 2）、新しい ID は isac memory と同じ検査に通す。書く前に、作るディレクトリ・書くファイルの種類と書けるかを確かめ、通らなければ何も書かない。--force とは一緒に使えない）
-isac runtime status     # 配布版で手元の v1 の状態を読むだけ。問題ごとにコード・識別子の先頭 12 桁・次の手順を出す
+isac runtime status     # 配布版で手元の v1 の状態を読むだけ。鍵の件数と、問題ごとにコード・識別子の先頭 12 桁・次の手順を出す
 isac runtime recover --session ID  # 同じ会話の全セッション・経路・起点をまとめて退避。ID は一意な先頭 12 桁か全 64 桁
 isac runtime recover --principal ID  # 本人ごとの印の予約をセッションから再構築
 isac runtime recover --identity  # 本人と通信失敗のキャッシュを退避。次の発言で本人を再確認
@@ -188,6 +188,10 @@ cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・init.mjs
 `isac install` と `isac update` は Node 24 以上と新しい生成物があれば、自己検査に通った版を `$ISAC_GLOBAL_DIR/runtime/<manifest の SHA-256>/` に置く。配布先の `bin/isac` と `~/.local/bin/isac` のリンクを用意してから `runtime/current` を切り替える。Node・生成物の不足で配置を見送っても従来の配布は続ける。配布と経路の固定は Python に依存しない。別の配布が実行中なら見送り、配布の鍵の取得障害・Hook の複写失敗は非 0 で終了する。初回だけ `state/runtime/v1-control` を作る（欠落時の復帰は README.md）。Hook は既定で legacy。制御が有効な startup で経路を固定し、試験用の ISAC_RUNTIME=v1 は配布版の入口に渡す。配布版の Hook と送信役は接続済み。試行用の `isac memory --json --session <参照>` は Node 24 以上で、会話に固定した配布版の turn.mjs を使う（find・read・report・none。save は単発のみ）。ソース側の入口もビルド確認前に転送する（README.md）。
 
 配布版の Hook と送信役は `ISAC_GLOBAL_DIR` または `HOME` から絶対パスを決められないと何もしない。`hook.mjs --self-test` はこの設定が無くても manifest・マスク定義・メモリ上の SQLite を検査する。SessionStart の更新通知は `.source_dir` の Git 履歴と `.version_cache` を使い、未取得の版も知らせる。通信はしない。診断は `logs/runtime-hook.log` に時刻・操作名・理由・件数だけ、送れず期限切れになった利用報告は `logs/runtime-usage.log` に時刻・理由・件数だけを残す（ディレクトリ 0700、ファイル 0600）。ログを書けなくても処理は続ける。
+
+配布先自身がシンボリックリンクなら install と update は書き込まずに終了する。配置に成功すると、配置の鍵を持ったまま古い版を掃除する。current、最後の利用から 30 日以内の経路、未送信・未確定の目印、実行中の送信役やターン付き CLI が使う版は残す。非常停止中、記録を確かめられないとき、Node が無いときは掃除しない。会話の経路の記録と逆引きは版が消えても残り、再開しても legacy に切り替わらない。
+
+送信役は経路と全セッションの鍵の中で状態を読み直し、最後の操作から 8 日以上たった会話の内部状態を起点と一緒に片付ける。経路を失った古いセッションを消しても起点だけは残す。鍵と本人の無効化の世代は消さない。利用報告のログは 1 MiB を超えるときに前の 1 世代を `runtime-usage.log.1` に残す。
 
 ビルドのたびに配布専用の `packages/dist/runtime/` は中身ごと作り直す。`packages/dist` がシンボリックリンクの場合はビルドを中止する。
 

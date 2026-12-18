@@ -9,7 +9,7 @@ import { createHookIo, hookGlobalDir } from "./io";
 import { MAX_INPUT_BYTES, type ClaudeHookName } from "./input";
 import { writeStdout } from "./stdout";
 
-import { diagnose, recoverIdentity, recoverPrincipalIndex, recoverSalt, recoverSession, recoveryId } from "../../../runtime/src/turn/diagnose";
+import { diagnose, lockCount, recoverIdentity, recoverPrincipalIndex, recoverSalt, recoverSession, recoveryId } from "../../../runtime/src/turn/diagnose";
 import { statePaths } from "../../../runtime/src/turn/store";
 
 installSqliteWarningFilter();
@@ -18,6 +18,7 @@ async function maintenance(global: string, args: string[]) {
   const paths = statePaths(global);
   const [command, option, id] = args;
   if (command === "diagnose" && args.length === 1) {
+    console.log("locks", lockCount(paths));
     for (const finding of diagnose(paths, Date.now())) {
       const short = finding.id.slice(0, 12);
       let next = "新しい会話を始める";

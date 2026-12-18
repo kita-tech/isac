@@ -333,7 +333,7 @@ isac_runtime_verify() {
 }
 
 # 変数は isac_runtime_place のサブシェル内だけで共有する。
-isac_runtime_cleanup() {
+isac_runtime_release() {
     trap '' INT TERM HUP
     # mv が成功してから次の代入までにも割り込み得る。改名前の名前で判定する。
     if [ -z "$pointer" ] || [ -e "$pointer" ]; then
@@ -354,6 +354,86 @@ isac_runtime_cleanup() {
         rmdir "$lock" 2>/dev/null || :
     fi
 }
+
+# 版を消す前に全記録を読む。1 件でも判定できなければ掃除全体を見送る。
+isac_runtime_references() {
+    local dir record origin route version generation line updated unsent open pid mtime
+    local now
+    now=$(date +%s) && [[ "$now" =~ ^[0-9]+$ ]] || return 1
+    version=$(isac_route_line "$runtime/current") && [[ "$version" =~ ^[0-9a-f]{64}$ ]] || return 1
+    keep=" $version "
+    for dir in "$ISAC_GLOBAL_DIR" "$runtime" "$ISAC_GLOBAL_DIR/state" "$state" "$state/routes" "$state/pending" "$state/pending/v1" "$state/jobs"; do
+        [ ! -L "$dir" ] || return 1
+        [ -e "$dir" ] || continue
+        [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] && ls -A "$dir" >/dev/null || return 1
+    done
+    for record in "$state/routes/"*; do
+        [[ "${record##*/}" =~ ^[0-9a-f]{64}$ ]] && [ -f "$record" ] && [ ! -L "$record" ] || return 1
+        origin=$(sed -n '3s/^origin=//p' "$record") && [[ "$origin" =~ ^[0-9a-f]{64}$ ]] &&
+            isac_route_read || return 1
+        [ "$route" = v1 ] || continue
+        mtime=$(stat -c %Y "$record" 2>/dev/null || stat -f %m "$record") &&
+            [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+        if (( now - mtime <= 30 * 86400 )); then keep="$keep$version "; fi
+    done
+    for record in "$state/pending/v1/"*; do
+        [[ "${record##*/}" =~ ^[0-9a-f]{64}$ ]] && [ -f "$record" ] && [ ! -L "$record" ] || return 1
+        {
+            IFS= read -r line && IFS= read -r updated && IFS= read -r unsent && IFS= read -r open
+        } < "$record" || return 1
+        [[ "$line" =~ ^version=[0-9a-f]{64}$ && "$updated" =~ ^updated=[0-9]+$ &&
+            "$unsent" =~ ^unsent=[0-9]+$ && "$open" =~ ^open=[0-9]+$ ]] &&
+            printf '%s\n' "$line" "$updated" "$unsent" "$open" | cmp -s - "$record" || return 1
+        keep="$keep${line#version=} "
+    done
+    for record in "$state/jobs/"*; do
+        pid=${record##*/}
+        [[ "$pid" =~ ^[1-9][0-9]{0,8}$ ]] && version=$(isac_route_line "$record") &&
+            [[ "$version" =~ ^[0-9a-f]{64}$ ]] || return 1
+        if kill -0 "$pid" 2>/dev/null; then keep="$keep$version "; fi
+    done
+}
+
+# 親のリンクは許す。末尾の / や /. で配布先自身のリンクをたどらない。
+isac_distribution_root() {
+    while :; do
+        case "$ISAC_GLOBAL_DIR" in
+            /|'') return 1 ;;
+            */) ISAC_GLOBAL_DIR=${ISAC_GLOBAL_DIR%/} ;;
+            */.) ISAC_GLOBAL_DIR=${ISAC_GLOBAL_DIR%/.} ;;
+            *) break ;;
+        esac
+    done
+    [ ! -L "$ISAC_GLOBAL_DIR" ]
+}
+
+isac_cleanup_paths_safe() {
+    isac_distribution_root && [[ "$ISAC_GLOBAL_DIR" = /* ]] &&
+        [ "$runtime" = "$ISAC_GLOBAL_DIR/runtime" ] && [ "$state" = "$ISAC_GLOBAL_DIR/state/runtime" ] &&
+        [ "$lock" = "$runtime/.lock" ] && [ ! -L "$runtime" ] &&
+        [ ! -L "$ISAC_GLOBAL_DIR/state" ] && [ ! -L "$state" ]
+}
+
+# 配置の鍵を持ったまま、公開が済んだ後だけ呼ぶ。state 以下には書かない。
+isac_runtime_cleanup() (
+    local keep path name initial
+    export LC_ALL=C
+    # 親がリンクでも、掃除を開始した runtime と同じ実体か削除直前に照合する。
+    isac_cleanup_paths_safe && cd -P -- "$runtime" || return 0
+    source "$ISAC_SOURCE_DIR/.claude/hooks/_runtime_route.sh" || return 0
+    initial=$(isac_v1_control) && [ "$initial" != stopped ] || return 0
+    shopt -s nullglob dotglob
+    for path in "$runtime/"*; do
+        name=${path##*/}
+        [[ "$name" =~ ^[0-9a-f]{64}$ ]] || continue
+        [ -d "$path" ] && [ ! -L "$path" ] || continue
+        isac_runtime_references || return 0
+        case "$keep" in *" $name "*) continue ;; esac
+        isac_runtime_owned "$lock" && [ "$(isac_v1_control)" = "$initial" ] &&
+            isac_cleanup_paths_safe && [ "$runtime" -ef . ] && [ -d "$path" ] && [ ! -L "$path" ] || return 0
+        rm -rf -- "./$name" || return 0
+    done
+)
 
 isac_runtime_publish() {
     local first=no target="$runtime/$version"
@@ -456,7 +536,7 @@ isac_runtime_place() (
     # Node がなくても、旧リンクの判定から公開まで同じ排他に参加する。
     # Bash 3.2 の $$ はサブシェルの親を指すので、子から実際の PID を取る。
     holder=$(bash -c 'echo "$PPID"') || return 1
-    trap isac_runtime_cleanup EXIT
+    trap isac_runtime_release EXIT
     trap 'exit 1' INT TERM HUP
     link_commands_to_local_bin || return 2
     record_source_dir || return 2
@@ -487,11 +567,13 @@ isac_runtime_place() (
     locked=yes
     trap 'exit 1' INT TERM HUP
     [ "$interrupted" = no ] || return 1
-    isac_runtime_publish
+    isac_runtime_publish || return 1
+    isac_runtime_cleanup 2>/dev/null || :
 )
 
 # スキルの削除と複写も同じ配布同士で競合する。入口の更新まで一人で行う。
 isac_distribute() (
+    isac_distribution_root || { echo "配布先のディレクトリを確認できません。" >&2; return 1; }
     local commands_lock="$ISAC_GLOBAL_DIR/.commands.lock" holder interrupted=no
     if [ "$1" = cmd_install ]; then mkdir -p "$ISAC_GLOBAL_DIR"; fi
     holder=$(bash -c 'echo "$PPID"')

@@ -1032,3 +1032,304 @@ test("rollback-dist: legacy の確定分は v1 の送信口に渡さない", asy
   assert.deepEqual(log.filter(x=>x.startsWith("send")),["send abcdef01"]);
   assert.deepEqual(readdirSync(legacy).sort(),["deadbeef.done","deadbeef.json"]);
 });
+
+test("cleanup: 8 日の境界・古い目印・鍵の中での再読・外側の経路は永続", async t => {
+  const w = await world(t);
+  const a = await pending(w);
+  const ref = a.s.sessionRef;
+  const index = routeIndex("claude-code","first");
+  const route = join(w.paths.routes,index+".json");
+  const origin = join(w.paths.origins,index+".json");
+  const file = sessionFile(w.paths,ref);
+  const before = readFileSync(w.record("first"));
+  const now = Date.now()+EXPIRE_MS+10000;
+  const old = iso(now-EXPIRE_MS);
+  for (const path of [route,origin]) {
+    const obj = JSON.parse(readFileSync(path,"utf8"));
+    w.json(path,{...obj,updatedAt:old,confirmedAt:old});
+  }
+  a.s.updatedAt = a.turn.updatedAt = a.turn.finalizedAt = old;
+  a.save();
+  writeFileSync(a.marker,readFileSync(a.marker,"utf8").replace(/updated=\d+/,"updated=1"));
+  const ctx = context(w.paths,now);
+  const guard = protect([file,route,origin,a.marker],true);
+  try { await drainUsage(context(w.paths,now-1000),null); } finally { guard(); }
+  assert.ok(existsSync(file) && existsSync(a.marker));
+  // 巡回から掃除までの間に操作が入った。古い一覧の値では消せない。
+  let acquired = 0;
+  ctx.lock.trace = e => {
+    if (e.kind === "acquire" && e.name === "session" && ++acquired === 2) {
+      a.s.updatedAt = iso(now-86400000);
+      a.s.turns = {};
+      a.save();
+    }
+  };
+  const restore = protect([file,route,origin]);
+  try { await drainUsage(ctx,null); } finally { restore(); }
+  assert.ok(acquired >= 2);
+  assert.ok(existsSync(file) && existsSync(route) && existsSync(origin));
+  a.s.updatedAt = old;
+  a.save();
+  await drainUsage(context(w.paths,now),null);
+  for (const path of [file,route,origin,a.marker]) assert.equal(existsSync(path),false,path);
+  assert.deepEqual(readFileSync(w.record("first")),before);
+  assert.ok(existsSync(join(w.root,"refs",ref)));
+  assert.ok(existsSync(lockFile(w.paths,"session",ref)));
+});
+
+import fs, { utimesSync, statSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { appendUsageLog } from "../adapters/claude/src/drain";
+
+// 変異試験でも、使用中の合成セッションへの削除要求は実行前に止める。
+function protect(paths: string[], writes = false) {
+  const rename = fs.renameSync;
+  const unlink = fs.unlinkSync;
+  const blocked: string[] = [];
+  if (writes) fs.renameSync = (from,to) => {
+    if (paths.includes(String(to))) { blocked.push(String(to)); throw Error("protected"); }
+    rename(from,to);
+  };
+  fs.unlinkSync = path => {
+    if (paths.includes(String(path))) { blocked.push(String(path)); throw Error("protected"); }
+    unlink(path);
+  };
+  syncBuiltinESMExports();
+  return () => {
+    fs.renameSync = rename;
+    fs.unlinkSync = unlink;
+    syncBuiltinESMExports();
+    assert.deepEqual(blocked, []);
+  };
+}
+
+test("cleanup: 目印が9日前でも本体が1日前なら残す。孤児、鍵の競合、停止、未知形式", async t => {
+  const w = await world(t);
+  const a = await pending(w);
+  const now = Date.now()+9*86400000;
+  const ref = a.s.sessionRef;
+  const file = sessionFile(w.paths,ref);
+  const index = routeIndex("claude-code","first");
+  const origin = join(w.paths.origins,index+".json");
+  const other = join(w.paths.origins,sha("other")+".json");
+  cpSync(origin,other);
+  unlinkSync(join(w.paths.routes,index+".json"));
+  a.s.updatedAt = a.turn.updatedAt = a.turn.finalizedAt = iso(now-86400000);
+  a.save();
+  const saved = a.raw();
+  const marker = readFileSync(a.marker);
+  const restore = protect([file,a.marker,origin,other],true);
+  try {
+    await drainUsage(context(w.paths,now),null);
+    assert.deepEqual(a.raw(),saved);
+    assert.deepEqual(readFileSync(a.marker),marker);
+    for (const value of ["{", {...a.s,v:2}]) {
+      putRaw(file,value);
+      const before = a.raw();
+      await drainUsage(context(w.paths,now+EXPIRE_MS),null);
+      assert.deepEqual(a.raw(),before);
+    }
+    writeFileSync(file,saved);
+    const locked = hold(lockFile(w.paths,"session",ref));
+    try { await drainUsage(context(w.paths,now+EXPIRE_MS),null); } finally { locked.release(); }
+    await drainUsage(context(w.paths,now+EXPIRE_MS,{allowed:()=>false}),null);
+    assert.deepEqual(a.raw(),saved);
+    assert.deepEqual(readFileSync(a.marker),marker);
+  } finally { restore(); }
+  const r = await drainUsage(context(w.paths,now+EXPIRE_MS),null);
+  assert.equal(r.lost,1);
+  assert.ok(!existsSync(file) && !existsSync(a.marker));
+  assert.deepEqual(readFileSync(origin),readFileSync(other));
+});
+
+test("cleanup: 同じ会話の別の本人が新しい間は全体を残す", async t => {
+  const w = await world(t);
+  const a = await pending(w);
+  w.env.ISAC_MEMORY_API_KEY = "b";
+  assert.match(await w.prompt(),/この発言の印/);
+  const refs = Array.from(readFileSync(w.record("first"),"utf8").matchAll(/^ref=(.+)$/gm), m=>m[1]);
+  assert.equal(refs.length,2);
+  const b = stateOf(w.paths,refs[1]);
+  const now = Date.now()+9*86400000;
+  b.updatedAt = iso(now-86400000);
+  put(w.paths,b);
+  const restore = protect(refs.map(ref => sessionFile(w.paths,ref)));
+  try { await drainUsage(context(w.paths,now),null); } finally { restore(); }
+  assert.ok(existsSync(sessionFile(w.paths,a.s.sessionRef)));
+  const locked = hold(lockFile(w.paths,"session",refs[1]));
+  try { await drainUsage(context(w.paths,now+EXPIRE_MS),null); } finally { locked.release(); }
+  for (const ref of refs) assert.ok(existsSync(sessionFile(w.paths,ref)));
+  await drainUsage(context(w.paths,now+EXPIRE_MS),null);
+  for (const ref of refs) assert.ok(!existsSync(sessionFile(w.paths,ref)));
+});
+
+test("cleanup: 8 日を超えた隔離済みの予約と古い一時ファイル・孤立保留印だけを外す", async t => {
+  const w = await world(t);
+  const a = await pending(w);
+  const p = w.paths, ref = a.s.sessionRef, key = principalKey(a.s.binding);
+  mkdirSync(p.quarantine,{recursive:true});
+  writeFileSync(join(p.quarantine,"session-"+ref+".old.json"),"bad");
+  reserve(p,key,[["12345678",ref]]);
+  const holdDir = join(p.root,"drain-hold");
+  mkdirSync(holdDir,{recursive:true});
+  const id = sha("orphan");
+  const stale = join(holdDir,id+"."+"a".repeat(32)+".json");
+  const live = join(holdDir,id+"."+"b".repeat(32)+".json");
+  const gen = join(p.root,"identity-gen-"+id+".json");
+  const tmp = join(p.sessions,"."+ref+".json.99999999.abcdefabcdef.tmp");
+  const running = tmp.replace("99999999",String(process.pid));
+  const failed = join(holdDir,id+"."+"c".repeat(32)+".json");
+  w.json(failed,{v:1,kind:"failed"});
+  utimesSync(failed,NOW/1000,NOW/1000);
+  const link = tmp.replace("abcdefabcdef","aaaaaaaaaaaa");
+  symlinkSync(gen,link);
+  const now = NOW + EXPIRE_MS;
+  for (const file of [stale,live,gen,tmp,running]) {
+    w.json(file,{v:1,kind:"sending",until:file===live ? now+10000 : NOW});
+    utimesSync(file,NOW/1000-1,NOW/1000-1);
+  }
+  // 持ち主を隔離した後の版照合には外側の逆引きを使う。
+  unlinkSync(sessionFile(p,ref));
+  await drainUsage(context(p,now),null);
+  assert.deepEqual(reservedTurns(p,key),["12345678"]);
+  await drainUsage(context(p,now+1),null);
+  assert.deepEqual(reservedTurns(p,key),[]);
+  for (const file of [stale,tmp,failed]) assert.ok(!existsSync(file));
+  for (const file of [live,gen,link,running]) assert.ok(existsSync(file));
+});
+
+test("cleanup: 利用報告ログは1 MiBを超えたときだけ1世代残す", () => {
+  const dir = mkdir();
+  mkdirSync(join(dir,"logs"));
+  const file = join(dir,"logs/runtime-usage.log");
+  const line = JSON.stringify({at:iso(NOW),reason:"expired",count:1});
+  writeFileSync(file," ".repeat(1024*1024-line.length-1));
+  appendUsageLog(dir,line);
+  assert.equal(statSync(file).size,1024*1024);
+  assert.ok(!existsSync(file+".1"));
+  appendUsageLog(dir,line);
+  assert.ok(existsSync(file+".1"));
+  assert.equal(statSync(file+".1").mode & 0o777,0o600);
+  appendUsageLog(dir,line);
+  assert.ok(readFileSync(file,"utf8").endsWith(line+"\n"));
+  assert.deepEqual(readdirSync(join(dir,"logs")).sort(),["runtime-usage.log","runtime-usage.log.1"]);
+});
+
+for (const fault of ["failure","stop","deadline","none"]) {
+  test("cleanup: 本体の削除成功後にだけ目印を消す "+fault, async t => {
+    const w = await world(t);
+    const a = await pending(w);
+    const ref = a.s.sessionRef;
+    const file = sessionFile(w.paths,ref);
+    const index = routeIndex("claude-code","first");
+    const route = join(w.paths.routes,index+".json");
+    const origin = join(w.paths.origins,index+".json");
+    // 本体の保存後、不要になった目印だけが残った状態。
+    if (fault !== "failure") putRaw(file,{...a.s,turns:{}});
+    let stopped = false;
+    const ctx = context(w.paths,Date.now()+9*86400000,{allowed:()=>!stopped});
+    const unlink = fs.unlinkSync;
+    const attempts: string[] = [];
+    fs.unlinkSync = path => {
+      const name = String(path);
+      if ([file,a.marker,route,origin].includes(name)) {
+        attempts.push(name);
+        if (name === a.marker && existsSync(file)) throw Error("marker first");
+        if (name === file && fault === "failure") throw Error("busy");
+      }
+      unlink(path);
+      if (name === file && fault === "stop") stopped = true;
+      if (name === file && fault === "deadline") ctx.deadline = 0;
+    };
+    syncBuiltinESMExports();
+    try { await drainUsage(ctx,null); }
+    finally { fs.unlinkSync = unlink; syncBuiltinESMExports(); }
+    assert.deepEqual(attempts,fault === "none" ? [file,a.marker,route,origin] : [file]);
+    assert.equal(existsSync(file),fault === "failure");
+    if (!existsSync(file)) await drainUsage(context(w.paths,ctx.now()),null);
+    assert.equal(existsSync(a.marker),fault !== "none");
+    assert.ok(existsSync(w.record("first")) && existsSync(join(w.root,"refs",ref)));
+  });
+}
+
+test("cleanup: pin の一時ファイルは8日以上かつ単独の通常ファイルだけ消す", async t => {
+  const w = await world(t);
+  await pending(w);
+  const dir = join(w.root,"routes");
+  const tmp = join(dir,".tmp.abCD1234");
+  const keep = [tmp+"a",tmp.slice(0,-1),join(w.root,"refs",".tmp.abCD1234"),join(dir,".tmp.12345678")];
+  for (const f of [tmp,...keep]) {
+    writeFileSync(f,"");
+    utimesSync(f,NOW/1000,NOW/1000);
+  }
+  fs.linkSync(keep[3],keep[3]+".link");
+  symlinkSync(keep[0],join(dir,".tmp.abcdefgh"));
+  await drainUsage(context(w.paths,NOW+EXPIRE_MS-1),null);
+  assert.ok(existsSync(tmp));
+  await drainUsage(context(w.paths,NOW+EXPIRE_MS),null);
+  assert.ok(!existsSync(tmp));
+  for (const f of [...keep,join(dir,".tmp.abcdefgh")]) assert.ok(existsSync(f));
+});
+
+test("cleanup: ログの改名に先を越されても新しいファイルに1行残す", () => {
+  const dir = mkdir();
+  mkdirSync(join(dir,"logs"));
+  const file = join(dir,"logs/runtime-usage.log");
+  const line = JSON.stringify({at:iso(NOW),reason:"expired",count:1});
+  writeFileSync(file," ".repeat(1024*1024));
+  const rename = fs.renameSync;
+  fs.renameSync = (from,to) => {
+    if (from === file) rename(from,to);
+    rename(from,to);
+  };
+  syncBuiltinESMExports();
+  try { appendUsageLog(dir,line); }
+  finally { fs.renameSync = rename; syncBuiltinESMExports(); }
+  assert.equal(readFileSync(file,"utf8"),line+"\n");
+  assert.equal(statSync(file).mode & 0o777,0o600);
+});
+
+test("cleanup: 鍵の待機中に ctx.allowed だけが停止しても再試行しない", async t => {
+  const w = await world(t);
+  const a = await pending(w);
+  const ref = a.s.sessionRef;
+  putRaw(sessionFile(w.paths,ref),{...a.s,turns:{}});
+  const key = sha("orphan");
+  const dir = join(w.paths.root,"drain-hold");
+  mkdirSync(dir,{recursive:true});
+  const failed = join(dir,key+"."+"a".repeat(32)+".json");
+  w.json(failed,{v:1,kind:"failed"});
+  for (const file of [lockFile(w.paths,"route",routeIndex("claude-code","first")),lockFile(w.paths,"cache","identity-"+key)]) {
+    let waits = 0;
+    const ctx = context(w.paths,Date.now()+9*86400000,{allowed:()=>waits===0});
+    ctx.lock.sleep = async () => { waits++; };
+    const locked = hold(file);
+    try { await drainUsage(ctx,null); } finally { locked.release(); }
+    assert.equal(waits,1);
+    assert.ok(existsSync(failed));
+  }
+});
+
+test("cleanup: 健全な他版の古い会話を残し、破損した版は current が期限処理する", async t => {
+  const w = await world(t);
+  const a = await pending(w,"other");
+  const b = secondVersion(w);
+  const old = iso(Date.now()-9*86400000);
+  const index = routeIndex("claude-code","other");
+  for (const dir of [w.paths.routes,w.paths.origins]) {
+    const path = join(dir,index+".json");
+    w.json(path,{...JSON.parse(readFileSync(path,"utf8")),updatedAt:old,confirmedAt:old});
+  }
+  a.s.updatedAt = a.turn.createdAt = a.turn.updatedAt = a.turn.finalizedAt = old;
+  pinOther(w,b,a);
+  const before = a.raw();
+  const marker = readFileSync(a.marker);
+  await w.run(["drain","--sweep-only"]);
+  assert.deepEqual(a.raw(),before);
+  assert.deepEqual(readFileSync(a.marker),marker);
+  writeFileSync(join(b.dir,"turn.mjs"),"broken");
+  await w.run(["drain","--sweep-only"]);
+  assert.ok(!existsSync(sessionFile(w.paths,a.s.sessionRef)) && !existsSync(a.marker));
+  assert.ok(existsSync(w.record("other")) && existsSync(join(w.root,"refs",a.s.sessionRef)));
+  assert.deepEqual(w.posts,[]);
+});

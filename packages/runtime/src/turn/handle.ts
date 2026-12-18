@@ -9,9 +9,10 @@ import type {
   Capabilities, ContextItem, Effect, EnqueuedTurn, EventV1, IssuedRef, PrincipalTurns, RouteState, SessionBinding, SessionState, Todo,
 } from "./model";
 import { principalKey as principalKeyOf, sessionRef as sessionRefOf, pickTurn } from "./ids";
+import { EXPIRE_MS } from "./model";
 import { readBoundary } from "./boundary";
 import {
-  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, peekPrincipal, peekRoute, peekSession, readForDrain, readOriginRecord, readPrincipal, readRoute, readSession,
+  StoreCrash, findOtherOriginSession, hasQuarantined, lockFile, pastTime, peekPrincipal, peekRoute, peekSession, readForDrain, readOriginRecord, readPrincipal, readRoute, readSession,
   removeRoute, writeOriginRecord, writePrincipal, writeRoute, writeSession,
   conversationHasUnknownFormat, sessionHasUnknownFormat, type StatePaths, type StoreFaults,
 } from "./store";
@@ -1076,8 +1077,8 @@ export type PruneContext = {
 
 /**
  * 本人ごとの印の予約のうち、持ち主のセッションに無い印を外す（巡回の一部）。持ち主ごとに、本人と持ち主のセッションの鍵を
- * 1 回の withLocks で取り、読み直してから pruneReservation を当てる。持ち主が読めない・隔離済み（同じ参照で作り直した後も、
- * 隔離したファイルが残る間）なら外さない（時間では外さない）。索引が壊れていれば何もしない。
+ * 1 回の withLocks で取り、読み直してから pruneReservation を当てる。読めない持ち主の予約は外さない。
+ * 隔離した持ち主の予約は、送信役が版を照合し、予約から 8 日を超え、今の本体に印が無い場合だけ外す。
  * 読み取りはファイルを動かさない（持ち主は readForDrain、索引は peekPrincipal）。期限に達したら次の持ち主へ進まない。
  */
 export async function pruneReservations(ctx: PruneContext, key: string): Promise<{ removed: number }> {
@@ -1095,15 +1096,15 @@ export async function pruneReservations(ctx: PruneContext, key: string): Promise
     removed += await guarded(() => withLocks({ principal, session: lockFile(ctx.paths, "session", owner) }, budget, opts("sweep"), () => {
       const r = peekPrincipal(ctx.paths, key);
       if (r.kind !== "ok") return 0;
+      let quarantined = false;
       let state: "absent" | "unreadable" | { turns: ReadonlySet<string> };
       try {
         const paths = ctx.ownerPaths ? ctx.ownerPaths(owner) : ctx.paths;
         if (!paths) return 0;
         const s = readForDrain(paths, owner, ctx.now());
-        // 隔離した持ち主のセッションはその印を持っていたかもしれないので、無いと確かめられない（読めないと同じに扱う）。
-        // 同じ参照で作り直した正常なファイルがあっても、隔離が残る間は、そこに印が無いことだけでは外さない（掃除を保留する）
         // 読めない新しい形式のある会話の予約も、同じように残す（D4）
-        state = hasQuarantined(ctx.paths, "session", owner) || (s.kind === "ok" && sessionHasUnknownFormat(ctx.paths, s.value)) ? "unreadable"
+        quarantined = hasQuarantined(ctx.paths, "session", owner);
+        state = (s.kind === "ok" && sessionHasUnknownFormat(ctx.paths, s.value)) ? "unreadable"
           : s.kind === "ok" ? { turns: new Set(Object.keys(s.value.turns)) }
             : s.kind === "absent" ? "absent" : "unreadable";
       } catch (e) {
@@ -1112,7 +1113,13 @@ export async function pruneReservations(ctx: PruneContext, key: string): Promise
       }
       let p = r.value;
       for (const [turn, e] of Object.entries(r.value.reserved)) {
-        if (e.sessionRef === owner) p = pruneReservation(p, turn, { ref: owner, state });
+        if (e.sessionRef !== owner) continue;
+        if (quarantined) {
+          const now = ctx.now();
+          const at = pastTime(e.at, now);
+          if (!ctx.ownerPaths || at === null || now - at <= EXPIRE_MS) continue;
+        }
+        p = pruneReservation(p, turn, { ref: owner, state });
       }
       const n = Object.keys(r.value.reserved).length - Object.keys(p.reserved).length;
       if (allowed?.() === false) return 0;

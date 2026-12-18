@@ -67,6 +67,11 @@ export function lockFile(p: StatePaths, kind: "route" | "principal" | "session" 
   return join(p.locks, kind === "session" ? `${id}.sqlite` : `${kind}-${id}.sqlite`);
 }
 
+/** 鍵の補助ファイルは件数に入れない。 */
+export function isLockName(name: string): boolean {
+  return name.endsWith(".sqlite");
+}
+
 function checkId(id: string): void {
   if (!SAFE_ID.test(id)) throw new IsacError("INTERNAL", "状態の識別子が不正です");
 }
@@ -373,7 +378,7 @@ export function readRegular(file: string): { kind: "ok"; text: string } | { kind
 const TURN_ID = /^[0-9a-f]{8}$/;
 
 /** toISOString() と往復で同じ形の、now より未来でない時刻。違えば null。 */
-function pastTime(v: string, now: number): number | null {
+export function pastTime(v: string, now: number): number | null {
   const ms = Date.parse(v);
   return Number.isFinite(ms) && ms <= now && new Date(ms).toISOString() === v ? ms : null;
 }
@@ -494,7 +499,7 @@ export function findOtherOriginSession(
   return "none";
 }
 /** セッション状態を書く。失敗は IsacError("INTERNAL")。 */
-export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults): void {
+export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults, deferMarkerRemoval = false): void {
   checkId(ref);
   checkControl(p);
   let done: (() => void) | undefined;
@@ -509,7 +514,7 @@ export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: St
   }
   checkControl(p);
   writeJson(p.sessions, `${ref}.json`, s, f);
-  if (p.allowed?.() !== false) done?.();
+  if (!deferMarkerRemoval && p.allowed?.() !== false) done?.();
 }
 /** 経路状態を読む。 */
 export function readRoute(p: StatePaths, index: string): ReadResult<RouteState> {

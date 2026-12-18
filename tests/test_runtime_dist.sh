@@ -343,6 +343,166 @@ published() {
 hash_manifest() {
     "$real_node" -e 'console.log(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$dist/manifest.json"
 }
+(
+    fresh
+    # 配布先自身がリンクなら、mkdir・鍵の一時ファイル作成の前に断る。
+    mkdir "$work/outside-root" "$work/write-guard"
+    ln -s "$work/outside-root" "$work/root-link"
+    printf '%s\n' '#!/bin/bash' 'touch "$work/write-attempt"; exit 99' > "$work/write-guard/mktemp"
+    chmod +x "$work/write-guard/mktemp"
+    ln -s mktemp "$work/write-guard/mkdir"
+    for action in install update; do
+        for suffix in "" / //./.// /.; do
+            if ISAC_GLOBAL_DIR="$work/root-link$suffix" PATH="$work/write-guard:$PATH" run "$action"; then exit 1; fi
+            [ ! -e "$work/write-attempt" ]
+        done
+    done
+    [ -z "$(ls -A "$work/outside-root")" ]
+    ln -s "$HOME" "$work/parent-link"
+    ISAC_GLOBAL_DIR="$work/parent-link/normal/./" run install
+    [ -f "$HOME/normal/runtime/current" ]
+    fresh
+    # 鍵の確認時に親リンクの向きが変わっても別の配布先は消さない。
+    (
+        source "$cli" help >/dev/null
+        for parent in one two; do
+            root="$work/$parent/global"
+            mkdir -p "$root/state/runtime" "$root/runtime/$(printf '%064d' 1)"
+            echo 'on initial' > "$root/state/runtime/v1-control"
+            printf '%064d\n' 2 > "$root/runtime/current"
+        done
+        ln -s "$work/one" "$work/cleanup-parent"
+        ISAC_GLOBAL_DIR="$work/cleanup-parent/global"
+        runtime="$ISAC_GLOBAL_DIR/runtime"
+        state="$ISAC_GLOBAL_DIR/state/runtime"
+        lock="$runtime/.lock"
+        rm() { touch "$work/delete-attempt"; }
+        isac_runtime_owned() {
+            /bin/rm "$work/cleanup-parent"
+            ln -s "$work/two" "$work/cleanup-parent"
+        }
+        isac_runtime_cleanup
+        [ "$work/two" = "$(readlink "$work/cleanup-parent")" ]
+        [ ! -e "$work/delete-attempt" ]
+        # 最後の確認を通った後も、削除先は最初に開いたディレクトリの中。
+        isac_runtime_owned() { return 0; }
+        rm() {
+            /bin/rm "$work/cleanup-parent"
+            ln -s "$work/one" "$work/cleanup-parent"
+            [ "${!#}" -ef "$work/two/global/runtime/$(printf '%064d' 1)" ] && touch "$work/anchored"
+        }
+        isac_runtime_cleanup
+        [ -e "$work/anchored" ]
+    )
+    # 保護対象は削除要求だけを記録し、実行しない。
+    mkdir "$work/guard"
+    cat > "$work/guard/rm" <<'GUARD'
+#!/bin/bash
+for path in "$@"; do
+    if [ "${path%/*}" = . ] && [ . -ef "$ISAC_GLOBAL_DIR/runtime" ]; then
+        path="$ISAC_GLOBAL_DIR/runtime/${path##*/}"
+    fi
+    if [ "${path%/*}" = "$ISAC_GLOBAL_DIR/runtime" ]; then
+        case "${path##*/}" in .tmp.*|.lock.tmp.*) continue;; esac
+        if [ "$path" != "$permitted" ]; then echo "$path" >> "$work/blocked"; exit 1; fi
+    fi
+done
+exec /bin/rm "$@"
+GUARD
+    chmod +x "$work/guard/rm"
+    export PATH="$work/guard:$PATH" permitted=
+    run install
+    state="$g/state/runtime"
+    mkdir -p "$state/routes" "$state/jobs" "$state/pending/v1"
+    current=$(cat "$r/current")
+    recent=$(printf '%064d' 1)
+    pending=$(printf '%064d' 2)
+    busy=$(printf '%064d' 3)
+    unused=$(printf '%064d' 4)
+    outside="$work/外 'の' 置き場"
+    mkdir "$outside" "$r/other" "$r/$recent" "$r/$pending" "$r/$busy" "$r/$unused"
+    echo sentinel > "$outside/file"
+    ln -s "$outside" "$r/$(printf '%064d' 5)"
+    for v in "$recent" "$unused"; do
+        printf 'format=1\nroute=v1\norigin=%s\nversion=%s\ngeneration=initial\n' "$v" "$v" > "$state/routes/$v"
+    done
+    touch -t 200101010101 "$state/routes/$unused"
+    printf 'version=%s\nupdated=1\nunsent=1\nopen=0\n' "$pending" > "$state/pending/v1/$pending"
+    echo "$busy" > "$state/jobs/$$"
+    echo "$unused" > "$state/jobs/99999999"
+    cp -Rp "$state" "$work/saved"
+    for action in install update; do
+        PATH="$work/no-node" run "$action"
+        diff -r "$work/saved" "$state"
+    done
+    echo broken > "$state/jobs/99999999"
+    run update
+    [ ! -e "$work/blocked" ]
+    echo "$unused" > "$state/jobs/99999999"
+    sed 's/^format=1$/format=2/' "$state/routes/$recent" > "$state/routes/$busy"
+    run update
+    [ ! -e "$work/blocked" ]
+    echo broken > "$state/routes/$busy"
+    run update
+    [ ! -e "$work/blocked" ]
+    rm "$state/routes/$busy"
+    ln -s "$outside/file" "$state/routes/$busy"
+    run update
+    [ ! -e "$work/blocked" ]
+    rm "$state/routes/$busy"
+    echo broken > "$state/pending/v1/$busy"
+    run update
+    [ ! -e "$work/blocked" ]
+    rm "$state/pending/v1/$busy"
+    # 全記録を調べている間に非常停止。直前の制御確認が必要。
+    cat > "$work/guard/stat" <<'STOP'
+#!/bin/bash
+echo off > "$ISAC_GLOBAL_DIR/state/runtime/v1-control"
+exec /usr/bin/stat "$@"
+STOP
+    chmod +x "$work/guard/stat"
+    run update
+    [ "$(cat "$c")" = off ]
+    [ ! -e "$work/blocked" ]
+    rm "$work/guard/stat"
+    echo 'on initial' > "$c"
+    if [ "$(id -u)" != 0 ]; then
+        chmod 000 "$state/routes/$recent"
+        run update
+        chmod 600 "$state/routes/$recent"
+        [ ! -e "$work/blocked" ]
+    fi
+    # 経路の最終利用から 30 日ちょうどと 1 秒超を固定時計で区別する。
+    cat > "$work/guard/stat" <<'STAT'
+#!/bin/bash
+case "${!#}" in
+    */routes/*1) echo 1000000000 ;;
+    */routes/*4) echo 999999999 ;;
+    *) exec /usr/bin/stat "$@" ;;
+esac
+STAT
+    cat > "$work/guard/date" <<'DATE'
+#!/bin/bash
+if [ "$1" = +%s ]; then echo 1002592000; else exec /bin/date "$@"; fi
+DATE
+    chmod +x "$work/guard/stat" "$work/guard/date"
+    export permitted="$r/$unused"
+    run install
+    [ ! -e "$work/blocked" ]
+    [ ! -e "$r/$unused" ]
+    diff -r "$work/saved" "$state"
+    for v in "$current" "$recent" "$pending" "$busy" other; do [ -d "$r/$v" ]; done
+    [ "$(cat "$outside/file")" = sentinel ]
+    [ -L "$r/$(printf '%064d' 5)" ]
+    # 消えた版の会話を再開しても legacy に戻さない。
+    source "$g/hooks/_runtime_route.sh"
+    export CLAUDE_PROJECT_DIR="$HOME" ISAC_ENTRY_ROUTE_FORMAT=1 ISAC_RUNTIME=legacy
+    idx=$(printf 'claude-code\nresume' | isac_route_hash)
+    origin=$(printf '%s' "$HOME" | isac_route_hash)
+    sed "s/^origin=.*/origin=$origin/" "$state/routes/$unused" > "$state/routes/$idx"
+    isac_route_dispatch SessionStart '{"session_id":"resume","source":"resume"}'
+    grep -qx 'route=v1' "$state/routes/$idx"
+)
 # 新しい共通関数だけを表示件数から外す。ほかの共通関数も従来どおり数える。
 fresh
 touch "$g/hooks/_runtime_route.sh"
@@ -809,7 +969,7 @@ grep -q DENIED "$work/out"
 "$cli" runtime recover --principal aaaaaaaaaaaa
 jq -e '.v == 1 and .reserved == {}' "$v1/principals/$ref.json" >/dev/null
 "$link" runtime status > "$work/out"
-[ ! -s "$work/out" ]
+grep -Fxq "locks $(find "$v1/locks" -type f -name '*.sqlite' | wc -l | tr -d ' ')" "$work/out"
 [ "$(cat "$c")" = off ]
 echo 'on initial' > "$c"
 rm -rf "$v1"
@@ -890,6 +1050,30 @@ run update
 echo 99999999 > "$r/.lock/pid"
 run update
 published "$b"
+# 31 日前に固定した A の経路。停止中は進めず、再開した今日から 30 日保護する。
+(
+    source "$g/hooks/_runtime_route.sh"
+    export CLAUDE_PROJECT_DIR="$HOME" ISAC_ENTRY_ROUTE_FORMAT=1 ISAC_RUNTIME=legacy
+    idx=$(printf 'claude-code\nold' | isac_route_hash)
+    origin=$(printf '%s' "$HOME" | isac_route_hash)
+    old="$state/routes/$idx"
+    printf 'format=1\nroute=v1\norigin=%s\nversion=%s\ngeneration=initial\n' "$origin" "$a" > "$old"
+    python3 - "$old" <<'PYTIME'
+import os, sys, time
+past = time.time() - 31 * 86400
+os.utime(sys.argv[1], (past, past))
+PYTIME
+    touch -r "$old" "$work/oldtime"
+    echo off > "$c"
+    isac_route_dispatch UserPromptSubmit '{"session_id":"old"}'
+    [ ! "$old" -nt "$work/oldtime" ]
+    echo 'on initial' > "$c"
+    NODE_OPTIONS="--require=$work/offline.cjs" isac_route_dispatch UserPromptSubmit '{"session_id":"old"}'
+    [ "$old" -nt "$work/oldtime" ]
+    touch -r "$work/oldtime" "$record"
+    run update
+    diff -r "$work/A" "$r/$a"
+)
 pinned_a "$link" memory --json --session "$ref"
 echo off > "$c"
 memory_error UNSUPPORTED "$link" memory --json
