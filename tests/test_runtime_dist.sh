@@ -10,6 +10,265 @@ source "$ROOT/tests/_isolate.sh"
 isac_test_isolate "$HOME"
 export MEMORY_SERVICE_URL=http://127.0.0.1:1
 cd "$HOME"
+# 3F の道具。拒否試験は子コマンドを一切使えない PATH で行う。
+(
+    export TMPDIR="$HOME"
+    trial="$ROOT/scripts/trial-p03f"
+    mkdir "$work/trial-guard" "$work/trial-bin"
+    for tool in mkdir mktemp python3 node claude curl; do
+        printf '#!/bin/bash\n: > "$work/started"\nexit 91\n' > "$work/trial-guard/$tool"
+        chmod +x "$work/trial-guard/$tool"
+    done
+    export work
+    cp "$work/trial-guard/claude" "$work/trial-bin/claude"
+    export PATH="$work/trial-bin:$PATH"
+    for bad in http://192.0.2.1:8100 http://127.0.0.1:80@invalid http://127.0.0.1:65536; do
+        status=0
+        PATH="$work/trial-guard" MEMORY_SERVICE_URL="$bad" /bin/bash "$trial/setup.sh" 2>"$work/error" || status=$?
+        [ "$status" = 1 ] && [ ! -e "$work/started" ] && grep -q 'loopback' "$work/error" || {
+            echo '3F: ループバック以外を起動前に拒否できない' >&2
+            exit 1
+        }
+    done
+    mkdir "$work/unsafe"
+    ln -s missing "$work/unsafe/.claude"
+    if TMPDIR="$work/unsafe" bash "$trial/setup.sh" 2>"$work/error"; then exit 1; fi
+    grep -q 'unsafe trial parent' "$work/error"
+    export ISAC_AUTO_SUMMARY_WORKER=1 ISAC_SKIP_USAGE_SEND=1 MEMORY_MAX_TOKENS=100
+    export NOTION_API_TOKEN=synthetic CONTEXT7_API_KEY=synthetic ANTHROPIC_API_KEY=synthetic
+    export XDG_CONFIG_HOME="$work" HTTPS_PROXY=http://127.0.0.1:1 CDPATH="$work"
+    dir=$(bash "$trial/setup.sh")
+    [ -d "$dir/project/.git" ]
+    [[ "$dir" = "$HOME/"* ]]
+    printf '%s\n' '{"op":"read","result":"denied","prompt":"合成の発言","secret":"SECRET-13"}' \
+        '{"op":"SECRET-13","result":"pending"}' > "$dir/events.jsonl"
+    printf '%s\n' '{"path":"/memory/SECRET-13","method":"GET"}' > "$dir/http.jsonl"
+    python3 "$trial/summarize.py" "$dir" > "$work/table" 2>&1
+    grep -Eq '^read +0 +1 ' "$work/table"
+    ! grep -E 'SECRET-13|合成の発言' "$work/table" || exit 1
+    for port in 65536 65535; do
+        url="http://127.0.0.1:$port"
+        printf '%s\n' "$url" > "$dir/url"
+        status=0
+        env -i HOME="$dir/home" ISAC_GLOBAL_DIR="$dir/home/.isac" CLAUDE_PROJECT_DIR="$dir/project" \
+            MEMORY_SERVICE_URL="$url" "$(command -v node)" "$dir/seed-turn.mjs" invalid pipe auto -p \
+            2>"$work/error" || status=$?
+        [ "$status" = 1 ]
+        if [ "$port" = 65536 ]; then grep -q 'Error: trial only' "$work/error"
+        else grep -q 'Error: invalid trial arguments' "$work/error"; fi
+    done
+    unlink "$dir/url"
+    bash "$dir/setup.sh" --serve &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :' EXIT
+    for ((i=0; i<100; i++)); do [ ! -s "$dir/url" ] || break; sleep .05; done
+    [ -s "$dir/url" ]
+    old_url=$(<"$dir/url")
+    python3 - "$dir/setup.sh" <<'DUPLICATE'
+import subprocess
+import sys
+assert subprocess.run([sys.argv[1], "--serve"], stderr=subprocess.DEVNULL, timeout=5).returncode != 0
+DUPLICATE
+    [ "$(<"$dir/url")" = "$old_url" ]
+    : > "$dir/http.jsonl"
+    python3 - "$dir" <<'HTTP'
+import concurrent.futures
+import http.client
+import json
+import pathlib
+import sys
+root = pathlib.Path(sys.argv[1])
+port = int((root / "url").read_text().split(":")[-1])
+def send(i):
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    client.request("GET", "/synthetic-unknown?trial=13")
+    assert client.getresponse().status == 404
+    client.close()
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    list(pool.map(send, range(20)))
+assert [json.loads(x) for x in (root / "http.jsonl").read_text().splitlines()] == [{"path":"other"}]*20
+HTTP
+    export ISAC_TRIAL_CLAUDE_BIN="$work/trial-guard/fake"
+    for opt in --entry --mode --permission --style --resume; do
+        status=0
+        "$dir/run-claude.sh" "$opt" 2>"$work/error" || status=$?
+        [ "$status" = 2 ] && [ ! -s "$work/error" ] || exit 1
+    done
+    printf '%s\n' '{"session_id":"probe-hook","source":"startup"}' |
+        "$dir/hook-entry.sh" on-session-start.sh > "$work/hook"
+    grep -q '^route=v1$' "$dir"/home/.isac/state/runtime/routes/*
+    cat > "$work/trial-guard/fake" <<'FAKE'
+#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+env = os.environ
+root = pathlib.Path.cwd().parent
+assert pathlib.Path.cwd() == root / "project" and env["HOME"] == str(root / "home")
+assert env["ISAC_GLOBAL_DIR"] == str(root / "home/.isac")
+assert env["MEMORY_SERVICE_URL"] == (root / "url").read_text().strip()
+assert env["PATH"].split(":")[:2] == [env["ISAC_GLOBAL_DIR"]+"/bin", env["HOME"]+"/.local/bin"]
+assert not set(env).intersection({
+    "ISAC_AUTO_SUMMARY_WORKER", "ISAC_SKIP_USAGE_SEND", "MEMORY_MAX_TOKENS", "NOTION_API_TOKEN",
+    "CONTEXT7_API_KEY", "ANTHROPIC_API_KEY", "XDG_CONFIG_HOME", "HTTPS_PROXY", "CDPATH", "ISAC_MEMORY_API_KEY",
+})
+assert sys.argv[1:4] == ["--setting-sources", "project", "--permission-mode"]
+if "--resume" in sys.argv:
+    assert sys.argv[4:] == ["auto", "--resume", "session-13"]
+    assert env["ISAC_V1_TRIAL_PROFILE"] == "synthetic"
+    print("resumed")
+    sys.exit()
+allow = json.loads(pathlib.Path(".claude/settings.json").read_text())["permissions"].get("allow")
+assert sys.argv[4] == ("auto" if allow else "acceptEdits")
+assert sys.argv[5:] == ["-p","--permission-prompts","none","--output-format","stream-json","--verbose"]
+assert "ISAC_V1_TRIAL_PROFILE" not in env
+lines = sys.stdin.read().splitlines()
+assert lines[1] == "command -v isac"
+step = 3 if len(lines) == 14 else 1
+commands = [lines[1]] + ["\n".join(lines[i:i+step]) for i in range(2,len(lines),step)]
+for i, cmd in enumerate(commands):
+    if i and allow:
+        head = cmd.split(" | ", 1)[-1] if cmd.startswith("printf ") else cmd
+        rule = re.sub(r"--session [0-9a-f]{64}", "--session *", head)
+        rule = re.sub(r"\n.*\nEOF$", "\n*\nEOF", rule)
+        assert allow == ["Bash("+rule+")"]
+    run = subprocess.run(["bash","-eo","pipefail","-c",cmd],text=True,capture_output=True,check=True)
+    out = run.stdout
+    if i:
+        op = ("find", "read", "report", "none")[i-1]
+        assert re.fullmatch(rf"isac memory {op} ok [0-9]+ms\n", run.stderr)
+        parts = [run.stderr, out] if i % 2 else [out, run.stderr]
+        out = [dict(type="text", text=x) for x in parts] if step == 3 else "".join(parts)
+    print(json.dumps(dict(type="assistant",message=dict(content=[dict(type="tool_use",name="Bash",id=str(i),input=dict(command=cmd))]))))
+    print(json.dumps(dict(type="user",message=dict(content=[dict(type="tool_result",tool_use_id=str(i),content=out)]))))
+if not allow:
+    print(json.dumps(dict(type="result",is_error=False,permission_denials=[])))
+    sys.exit()
+print(json.dumps(dict(type="system",subtype="permission_denied",tool_use_id="extra",decision_reason_type="asyncAgent",message="SECRET-13")))
+print(json.dumps(dict(type="result",is_error=False,permission_denials=[dict(tool_use_id="extra",tool_name="Bash",tool_input=dict(command=commands[2]))])))
+FAKE
+    chmod +x "$work/trial-guard/fake"
+    touch "$dir/project/.claude/settings.tmp"
+    expected=0
+    for args in 'path none pipe' 'absolute limited heredoc' 'absolute limited pipe' 'path limited heredoc'; do
+        set -- $args
+        mode=auto
+        if [ "$2" = none ]; then mode=acceptEdits; fi
+        ISAC_MEMORY_API_KEY=synthetic ISAC_V1_TRIAL_PROFILE=unknown \
+            "$dir/run-claude.sh" --mode "$mode" --entry "$1" --permission "$2" --style "$3" --probe -p > "$work/result"
+        if [ "$2" = none ]; then
+            printf '%s\n' 'denials 0' > "$work/expected"
+        else
+            printf '%s\n' 'denials 1' 'read denied asyncAgent' > "$work/expected"
+        fi
+        printf '%s\n' 'path match' 'find ok' 'read ok' 'report ok' 'none ok' >> "$work/expected"
+        diff -u "$work/expected" "$work/result"
+        expected=$((expected + 2))
+        [ "$(find "$dir/home/.isac/state/runtime/refs" -type f | wc -l)" -eq "$expected" ]
+        jq -e --arg entry "$1" --arg style "$3" '
+            .profiles[0] | .entry == $entry and .trusted == false and .interactive == false
+              and .styles.find == $style and (.permissionDigest | length == 64)
+        ' "$dir/trial-record.example.json" >/dev/null
+        settings="$dir/project/.claude/settings.json"
+        if [ "$2" = none ]; then jq -e '.permissions | has("allow") | not' "$settings" >/dev/null
+        else jq -e '.permissions.allow | length == 1' "$settings" >/dev/null
+        fi
+    done
+    python3 - "$trial/summarize.py" <<'PROBE'
+import json
+import subprocess
+import sys
+
+script = sys.argv[1]
+prompt = "合成の発言\ncommand -v isac\nfind\nread\nreport\nnone\n"
+for args in ([], ["--probe"]):
+    p = subprocess.run([sys.executable, script, *args], capture_output=True, input=b"")
+    assert p.returncode == 2 and not p.stdout and not p.stderr
+
+def check(events, expected):
+    stream = "".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in events)
+    # 生のイベントは引数にもファイルにも残さない。
+    p = subprocess.run([sys.executable, script, "--probe", sys.executable, "-c",
+                        "import os,sys; sys.stdout.write(os.environ['STREAM']); print('SECRET-13',file=sys.stderr)"],
+                       env={"STREAM":stream}, input=prompt, text=True, capture_output=True, timeout=5)
+    assert p.returncode == 0 and not p.stderr and p.stdout == expected, expected
+
+def message(kind, **block):
+    return dict(type=kind, message=dict(content=[block]))
+
+def result(value, **extra):
+    return message("user", type="tool_result", tool_use_id="a", content=value, **extra)
+
+call = message("assistant", type="tool_use", name="Bash", id="a", input=dict(command="find"))
+end = dict(type="result", is_error=False, permission_denials=[])
+ok = '{"v":1,"ok":true,"op":"find","body":"SECRET-13"}'
+diag = "isac memory find ok 12ms"
+for command, state in (("command -v isac", "path mismatch"), ("SECRET-13", "other unknown")):
+    use = message("assistant", type="tool_use", name="Bash", id="a", input=dict(command=command))
+    check([use, result(ok), end], "denials 0\n"+state+"\n")
+check([call, result(ok), end], "denials 0\nfind ok\n")
+for value in (diag, ok+"\n"+ok, diag+"\n"+ok+"\n"+diag, "合成の発言\n"+ok,
+              ok+"\nisac memory read ok 12ms", ok+"\nisac memory find CONFIG 12ms",
+              ok.replace("find","read"), ok.replace("true","false"), ok.replace("1,", "true,"),
+              ok.replace('"v":1', '"v":2,"v":1'), "SECRET-13", None,
+              [dict(type="text", text=ok), dict(type="image", text="SECRET-13")]):
+    check([call, result(value), end], "denials 0\nfind unknown\n")
+check([call, result(ok, is_error=True), end], "denials 0\nfind unknown\n")
+check([call, end], "denials 0\nfind unknown\n")
+for events in ([call, result(ok)], [call, result(ok), end, end], [call, result(ok), result(ok), end],
+               [call, call, result(ok), end], [call, result(ok), "SECRET-13", end],
+               [call, result(ok), dict(end, is_error=True)], [call, result(ok), dict(type="result")],
+               [call, message("user", type="tool_result", content=ok), end]):
+    check(events, "denials unknown\nfind unknown\n")
+check([dict(type="assistant"), end], "denials unknown\n")
+check([message("assistant", type="tool_use", name="Bash", id="a"), end],
+      "denials unknown\nother unknown\n")
+check([message("assistant", type="tool_use", name="Bash", input=dict(command="find")), end],
+      "denials unknown\nfind unknown\n")
+second = message("assistant", type="tool_use", name="Bash", id="b", input=dict(command="find"))
+check([call, result(ok), second, end], "denials unknown\nfind unknown\nfind unknown\n")
+denial = dict(type="system", subtype="permission_denied", decision_reason_type="rule")
+item = dict(tool_name="Bash", tool_input=dict(command="find"))
+check([call, result(ok), dict(denial, tool_use_id="a"),
+       dict(end, permission_denials=[dict(item, tool_use_id="a")])],
+      "denials 1\nfind denied rule\n")
+check([denial, denial, end], "denials unknown\nother denied rule\nother denied rule\n")
+for bad in ({}, {"tool_use_id":""}, {"tool_use_id":[]}, {"tool_use_id":42}):
+    check([dict(end, permission_denials=[dict(item, **bad), item])],
+          "denials unknown\nfind denied unknown\nfind denied unknown\n")
+PROBE
+    mkdir "$work/a(b)"
+    unsafe=$(TMPDIR="$work/a(b)" bash "$trial/setup.sh")
+    printf '%s\n' "$old_url" > "$unsafe/url"
+    status=0
+    "$unsafe/run-claude.sh" --mode auto --entry absolute --permission limited --style pipe 2>"$work/error" || status=$?
+    [ "$status" = 1 ] && grep -qx 'unsafe permission path' "$work/error" || exit 1
+    [ ! -e "$unsafe/project/.claude/settings.json" ]
+    args=(--mode auto --entry path --permission none --style pipe)
+    ISAC_V1_TRIAL_PROFILE=synthetic "$dir/run-claude.sh" "${args[@]}" --resume session-13 2>/dev/null | grep -qx resumed
+    record="$dir/home/.isac/state/runtime/trial-record.json"
+    [ ! -e "$record" ]
+    ln -s missing "$record"
+    for kind in dangling existing; do
+        if [ "$kind" = existing ]; then unlink "$record"; touch "$record"; fi
+        status=0
+        "$dir/run-claude.sh" "${args[@]}" --probe -p || status=$?
+        [ "$status" = 1 ]
+        [ "$(find "$dir/home/.isac/state/runtime/refs" -type f | wc -l)" -eq "$expected" ]
+    done
+    [ "$(grep -c '/context/demo/find' "$dir/http.jsonl")" = 4 ]
+    [ "$(grep -c '/memory/m1' "$dir/http.jsonl")" = 4 ]
+    [ -z "$(find "$ROOT/packages/dist/runtime" -iname '*seed-turn*')" ]
+    unlink "$dir/url"
+    kill "$pid"
+    wait "$pid"
+    trap - EXIT
+    ! grep -rE 'seed-turn|p03f-probe' "$ROOT/packages/dist/runtime" || exit 1
+)
 if [ "${1:-}" = --strict ]; then export STRICT=true; fi
 (
     cd "$ROOT/packages"

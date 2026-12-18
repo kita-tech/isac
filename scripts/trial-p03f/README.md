@@ -1,0 +1,58 @@
+# Phase 3F の限定試行
+
+人が操作する実機用の手順。Claude の起動・ログイン・信頼の設定・権限モードの切り替えは自動試験に含めない。実機の承認結果は未確認。普段のプロジェクトやチームの記憶を使わず、合成の発言だけを使う。Claude 自体はサービスに接続し、会話履歴が残りうる。記憶の通信先だけをループバックに限定する。
+
+## 準備
+
+Bash、Node 24 以上、Python 3.11 以上、Git、jq、試行用 Claude Code を用意する。リポジトリのルートから、普段の接続設定を外した専用シェルで実行する。TMPDIR は親にプロジェクト設定がない場所を選ぶ。setup は実パスの上位に .git、.claude、CLAUDE.md、.isac.yaml などがあれば中止し、専用の project で Git を初期化する。
+
+```bash
+unset MEMORY_SERVICE_URL ISAC_MEMORY_API_KEY ISAC_V1_TRIAL_PROFILE ISAC_RUNTIME ISAC_SKIP_USAGE_SEND
+(cd packages && npm ci && npm run build)
+trial=$(TMPDIR=/tmp bash scripts/trial-p03f/setup.sh) || exit 1
+printf '%s\n' "$trial"
+"$trial/setup.sh" --serve &
+server=$!
+```
+
+設定済み URL は `http://127.0.0.1:1` からポート 65535 までの表記だけを受け付け、それ以外は起動前に終了 1。指定ポートは使わない。試行ごとに空きポートを取る 3A のスタブを使う。`$trial/url` ができてから進む。再開まで同じサーバーを保つ。サーバーが止まったらその試行も止める。
+
+`$trial/home/.isac` に配布版を置く。試験専用の印の発行器は `$trial/seed-turn.mjs` にだけ束ねる。試行中は一時 HOME を使い、設定元を project に限る。[3A の設定条件](../../docs/superpowers/specs/2026-12-14-agent-runtime/verification-p03.md#3a-の実機試験で使う設定)からの変更点は、Claude 本体も Hook と同じ一時 HOME を使い、その信頼状態を照合すること。本人の設定や認証ファイルをコピーしない。起動時は試行の配布入口と旧コマンドを PATH の先頭に置く。外部認証情報、XDG 設定、プロキシ、送信停止などは引き継がない。管理設定は有効なまま。プロキシ必須など、この条件で利用できない環境は未確認とする。起動前に専用プロジェクトと入口を点検し、初回は次の対話起動で人がログインと `$trial/project` の信頼を判断する。承認の待ちがあれば記録し、表示される「試行の記憶を調べ…」は後の通常試行用の例なので、初回は貼り付けず発言せずに終了する。
+
+```bash
+"$trial/run-claude.sh" --mode acceptEdits --entry path --permission none --style pipe
+```
+
+## 事前確認
+
+確認記録を置かず、次の組を一つずつ試す。対話では表示された合成の指示を貼り付ける。非対話は末尾に `-p` を付け、指示を標準入力で渡す。承認を求められたらその場で記録し、許可を広げて続けない。
+
+```bash
+"$trial/run-claude.sh" --mode acceptEdits --entry path --permission limited --style pipe --probe
+```
+
+- 対話と非対話でそれぞれ `--mode acceptEdits|auto`、`--entry path|absolute`、`--permission none|limited`、`--style pipe|heredoc` を組み合わせる。同時に起動しない。
+- 毎回、専用の `project/.claude/settings.json` だけを作り直す。none は allow なし。limited は選んだ入口の `memory --json --session * --agent claude-code` だけを対象にする。絶対パスは案内と同じ単一引用符で囲み、内部の引用符をエスケープする。規則の特殊文字を含むパスは拒否する。heredoc は末尾の `<<'EOF'` と本文のワイルドカード、終端の EOF まで指定する。pipe の printf、実体確認、ほかのコマンドに許可を足さない。引用や複数行の規則が実際に照合されるかは未確認。通らない場合はその組を対象外にする。標準入力の操作名を Bash の規則では絞れない。配布版が find・read・report・none を検査する。広い Bash 許可や承認の回避は使わない。
+- 事前確認用の 2 会話に印を発行し、一方で find → read → report、他方で none を行う。案内には頼らない。Bash ツールの `command -v isac` とそのリンク先を人が確認し、Hook の `$trial/home/.isac/bin/isac` と比較する。絶対パス指定ではその実体も確認する。
+- 非対話の `--probe -p` は stream-json をメモリ内で照合し、固定の分類だけを表示する。`path match` は Bash の実体が配布入口と一致、`denials 0` は最終結果に拒否なし。拒否は操作と理由の区分（例 `read denied asyncAgent`）だけを表示する。実行指示との不一致、結果の欠落、unknown、mismatch、拒否、異常終了があれば未確認とする。4 操作の ok も照合する。文字列または text ブロック配列に、操作名が一致する v1 の成功 JSON 1 行と、その前後どちらかに同じ操作の成功診断が最大 1 行ある場合だけ ok とする。実際の Claude が標準出力と標準エラーをどうまとめるかは未確認。拒否は同じ ID を 1 件とし、ID が欠けた場合は件数を unknown とする。生出力や標準エラーは保存しない。
+- 人が操作ごとに `$trial/events.jsonl` に `{"op":"read","result":"denied"}` の形式で追記する。op は startup と 4 操作、result は pending（承認待ち）・denied（拒否）・ok（成功）。発言、本文、キー、Claude の生出力は書かない。非対話で特定できないものは未確認とする。
+
+```bash
+python3 scripts/trial-p03f/summarize.py "$trial"
+```
+
+操作別の観察数と送信先別の HTTP 件数は累計。組ごとの前後差を取る。発行時の本人・context の確認も含む。find は /context/demo/find、read は /memory/m1 を確認する。report と none は手元の状態で確かめ、HTTP 件数から成功を推測しない。事前確認の印には対応する Stop が来ないため、未確定のまま残りうる。送信の確認には別の新規会話を使う。別の組に進む前に集計と雛形を控える。
+
+## 確認後の新規起動と再開
+
+事前確認が更新する `$trial/trial-record.example.json` は原稿。4 操作がすべて承認なしで成功し、実体も一致した組だけを人が選ぶ。両方通れば PATH と pipe を優先する。操作ごとに確認した styles を書く。name は起動条件ごとに一意にし、claudeVersion は会話記録の版、managed は管理設定の適用有無、trusted は本人が確認した場合だけ true、confirmedAt は ISO 8601 で記入する。その他の欄も実測と照らす。原稿をそのまま有効にしない。全組の事前確認終了後、人が `$trial/home/.isac/state/runtime/trial-record.json` に確認済みの profiles だけを 0600 で配置する。
+
+```bash
+ISAC_V1_TRIAL_PROFILE=確認した名前 "$trial/run-claude.sh" --mode acceptEdits --entry path --permission limited --style pipe
+```
+
+実際に確認した引数で新規に始める。通常起動の案内は記録の entry と操作別 styles に従う。引数だけで記録の書式は変わらない。案内から検索・読み取り・報告または none と Stop の確定を確認し、同じ起動に `--resume 会話ID` を足して再開する。未確認なら名前を付けず summary のままにする。新規だけ戻す場合は `ISAC_RUNTIME=legacy` を付ける。
+
+## 中止と終了
+
+実サービスへの要求、秘密や本文の記録、同じ発言での再停止、停止中の送信、異なる版の印の送信、使用中の版の消失、従来の経路の変化に気づいたら直ちに中止する。広い許可が必要な環境は対象外。専用シェルで `export ISAC_GLOBAL_DIR="$trial/home/.isac"` を指定してから [非常停止と復帰](../../README.md#v1-の非常停止と復帰) を使う。停止中も `"$trial/home/.isac/bin/isac" runtime status` で確認できる。調査中は状態を保全する。最後に Claude と送信役が終了したことを確認し、`kill "$server"; wait "$server"` で受け口を止め、試行の環境変数を外す。不要になった一時ディレクトリだけを人が確認して片付ける。

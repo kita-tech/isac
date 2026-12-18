@@ -157,6 +157,8 @@ isac/
 └── workflows/             # 配布された Workflow スクリプト
 ```
 
+3F の限定試行は [scripts/trial-p03f/](scripts/trial-p03f/README.md)。setup.sh が一時 HOME に配置し、試験用の seed-turn.ts だけを別に束ねる。run-claude.sh と hook-entry.sh は専用プロジェクトとループバックの受け口を使う。summarize.py は固定の分類と件数だけを出す。
+
 ## コマンド
 
 ```bash
@@ -196,6 +198,8 @@ cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・init.mjs
 ビルドのたびに配布専用の `packages/dist/runtime/` は中身ごと作り直す。`packages/dist` がシンボリックリンクの場合はビルドを中止する。
 
 `isac init --agent codex` は、プロジェクトの `AGENTS.md` の行頭の `<!-- isac:memory:start v1 -->` から `<!-- isac:memory:end -->` までだけを管理する（区画の外は 1 バイトも変えない）。手で編集された区画・片側だけの印・区画が複数・シンボリックリンク・ハードリンクでは、書かずに理由を出して終了 1。取り除くときは `node <ISAC のソース>/packages/dist/init.mjs agents-md --root <プロジェクト> --remove`（後ろに何も足されていなければ元のバイト列に戻る）。`~/.codex/config.toml` は書き換えず、接続の設定を案内するだけ（使い方は README.md の「Codex で使う」）。
+
+限定試行では `bash scripts/trial-p03f/setup.sh` が返した場所の手順に従う。信頼・承認の観察と確認記録の作成は人が行う。専用の settings.json だけに許可を書き、通常の init には配らない。切戻しは新規の会話に ISAC_RUNTIME=legacy、固定済みの会話の停止と復帰は README.md を参照。
 
 ### バージョン確認
 

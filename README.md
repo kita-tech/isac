@@ -159,6 +159,21 @@ claude
 
 初回の配置だけで `~/.isac/state/runtime/v1-control` に `on initial` を書きます。導入後に失われた場合、更新しても v1 は停止したままです。`ISAC_GLOBAL_DIR` を指定した場合はその下を確認してください。欠落・破損の原因を調べ、[停止と復帰の手順](docs/superpowers/specs/2026-12-14-agent-runtime/03-hook-typescript.md#固定済みの-v1-を非常停止する提案)でまず `off` にし、版を点検した後、新しい世代 ID で復帰させます。
 
+### v1 を隔離して試す
+
+[限定試行の手順](scripts/trial-p03f/README.md)に従って使い捨ての HOME に配置し、合成データだけで試してください。試行に参加する人が専用のプロジェクトだけを信頼し、許可の組を確認します。通常の `isac init` は試行用の許可を追加しません。新規の会話を従来の経路に戻すには `ISAC_RUNTIME=legacy` を付けて開始します。再開した会話は以前の経路を使い、送信待ちの利用報告は元の版が処理します。
+
+試行と同じ HOME と ISAC_GLOBAL_DIR で `isac runtime status` を実行すると、通信せずに問題のコードと次の操作が分かります。Node 24 以上と配布版が必要です。対象の会話を止めてから、表示された一意な先頭 12 桁か全 64 桁を ID に指定します。
+
+| 操作 | 効果 |
+|---|---|
+| `isac runtime recover --session ID` | 同じ会話のセッション・経路・起点をまとめて退避 |
+| `isac runtime recover --principal ID` | 本人の印の予約を再構築 |
+| `isac runtime recover --identity` | 本人と通信失敗のキャッシュを退避し、次の発言で再確認 |
+| `isac runtime recover --salt` | 塩を退避して再生成。既存の会話は DENIED |
+
+退避先は `state/runtime/v1/quarantine/recovered-<時刻>/` です。起点の記録だけを消さず、復旧できなければ状態を保存したまま停止します。
+
 ### v1 の非常停止と復帰
 
 実行中の Claude と同じ設定ディレクトリで、次の操作を Bash で行います。Node やサービスへの接続は不要です。制御ファイルの欠落・破損時も、まず停止の操作を行ってください。親ディレクトリがリンクになっている場合は、操作前に正しい実ディレクトリに戻してください。
