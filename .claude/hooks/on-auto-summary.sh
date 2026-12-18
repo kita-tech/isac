@@ -101,6 +101,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 command -v python3 > /dev/null 2>&1 || exit 0
 
 # 裏で起動して、すぐ戻る（標準入出力を切り離さないと、フックが終わるまで待たされる）
+# 入力や設定を読んでいる間に停止した会話では、要約を起動しない。
+if declare -F isac_route_dispatch >/dev/null && isac_route_dispatch AutoSummary "$INPUT" 2>/dev/null; then exit 0; fi
 nohup python3 "$WORKER" --event "$EVENT" --session-id "$SESSION_ID" \
     --transcript "$TRANSCRIPT" --project-dir "$PROJECT_DIR" < /dev/null > /dev/null 2>&1 &
 exit 0

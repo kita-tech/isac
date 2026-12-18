@@ -858,3 +858,15 @@ test("edit-newer-format: 経路が指すセッションが版 2 の会話は、�
   unlinkSync(file);
   assert.equal(await edit(w), 1);
 });
+
+test("非常停止後の編集の認証エラーで本人を無効にしない", async () => {
+  for (const code of [401, 403]) {
+    const w = world();
+    await w.run("UserPromptSubmit", ups("発言"));
+    const gen = storeOf(w).genNow();
+    let active = true;
+    w.on = () => { active = false; return json({}, code); };
+    assert.equal(await edit(w, "/work/src/a.ts", {}, { allowed: () => active }), 1);
+    assert.equal(storeOf(w).genNow(), gen);
+  }
+});

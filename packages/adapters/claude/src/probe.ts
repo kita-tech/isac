@@ -53,14 +53,17 @@ export function readLockSupport(paths: StatePaths): "ok" | "mismatch" | "absent"
  */
 export async function lockSupportFor(
   name: ClaudeHookName, source: string | null, paths: StatePaths,
-  io: { probe(locksDir: string, deadline: number): Promise<ProbeResult>; clock(): number }, deadline: number,
+  io: { allowed?(): boolean; probe(locksDir: string, deadline: number): Promise<ProbeResult>; clock(): number }, deadline: number,
 ): Promise<boolean> {
+  if (io.allowed?.() === false) return false;
   const cached = readLockSupport(paths);
   if (cached === "ok") return true;
   if (cached === "failed" && !(name === "SessionStart" && source === "startup")) return false;
   try {
-    const r = await io.probe(paths.locks, Math.min(deadline, io.clock() + PROBE_TOTAL_MS));
-    return r.ok === true;
+    const end = Math.min(deadline, io.clock() + PROBE_TOTAL_MS);
+    if (io.allowed?.() === false) return false;
+    const r = await io.probe(paths.locks, end);
+    return r.ok === true && io.allowed?.() !== false;
   } catch {
     return false;
   }
@@ -71,10 +74,10 @@ export async function lockSupportFor(
  * 判定のキャッシュは locksDir の親（state/runtime/v1/）の lock-support.json。onPid は試験で子の PID を知るため。
  */
 export function nodeProbe(
-  holderScript: string, now: () => number, onPid?: (pid: number) => void,
+  holderScript: string, now: () => number, onPid?: (pid: number) => void, allowed?: () => boolean,
 ): (locksDir: string, deadline: number) => Promise<ProbeResult> {
   return (locksDir, deadline) => probeLockSupport(locksDir, {
-    cacheFile: join(dirname(locksDir), "lock-support.json"), now, timeoutMs: PROBE_STAGE_MS, deadline,
+    allowed, cacheFile: join(dirname(locksDir), "lock-support.json"), now, timeoutMs: PROBE_STAGE_MS, deadline,
     spawnHolder: (file) => spawnHolder(holderScript, file, onPid),
   });
 }

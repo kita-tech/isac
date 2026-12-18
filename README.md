@@ -159,6 +159,46 @@ claude
 
 初回の配置だけで `~/.isac/state/runtime/v1-control` に `on initial` を書きます。導入後に失われた場合、更新しても v1 は停止したままです。`ISAC_GLOBAL_DIR` を指定した場合はその下を確認してください。欠落・破損の原因を調べ、[停止と復帰の手順](docs/superpowers/specs/2026-12-14-agent-runtime/03-hook-typescript.md#固定済みの-v1-を非常停止する提案)でまず `off` にし、版を点検した後、新しい世代 ID で復帰させます。
 
+### v1 の非常停止と復帰
+
+実行中の Claude と同じ設定ディレクトリで、次の操作を Bash で行います。Node やサービスへの接続は不要です。制御ファイルの欠落・破損時も、まず停止の操作を行ってください。親ディレクトリがリンクになっている場合は、操作前に正しい実ディレクトリに戻してください。
+
+```bash
+# 試行環境の v1 を停止する。実行中の Claude と同じ設定ディレクトリを指定する。
+d="${ISAC_GLOBAL_DIR:-$HOME/.isac}/state/runtime"
+(
+  set -eu
+  umask 077
+  mkdir -p "$d"
+  test ! -d "$d/v1-control"
+  tmp=$(mktemp "$d/v1-control.XXXXXXXX")
+  printf 'off\n' > "$tmp"
+  mv "$tmp" "$d/v1-control"
+)
+```
+
+停止中は新規・再開中の v1 の案内、Stop によるブロック、編集保存、送信、期限処理、要約とバックアップの新規起動を止めます。送信済みの要求や起動済みの子は取り消せません。ターン付き CLI は終了 2（`CONFIG`）となります。従来の会話と単発 CLI は引き続き通信できます。印・送信待ち・配布版は消さずに保全してください。
+
+原因を取り除き、対象版を点検したら次を実行します。毎回新しい世代 ID を作ります。古い会話は休止したままなので、新しい会話で試してください。制御ファイルの削除や `on initial` への書き戻しはしないでください。
+
+```bash
+# 停止した環境で点検が終わった後に実行する
+d="${ISAC_GLOBAL_DIR:-$HOME/.isac}/state/runtime"
+(
+  set -eu -o pipefail
+  umask 077
+  test -f "$d/v1-control"
+  test "$(cat "$d/v1-control")" = off
+  id=$(LC_ALL=C od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+  [[ "$id" =~ ^[0-9a-f]{32}$ ]]
+  tmp=$(mktemp "$d/v1-control.XXXXXXXX")
+  printf 'on %s\n' "$id" > "$tmp"
+  mv "$tmp" "$d/v1-control"
+)
+```
+
+復帰後も、停止前の会話とそのターン付き CLI は使えません。元の版の送信役が復帰後に起動すると、停止前の利用報告も処理します。停止期間も期限に含め、最終更新から 8 日以上の分は破棄し、24 時間を超えた未確定分は確定します。再送前に宛先と本人を確認し、送信禁止の分は送りません。
+
 ### Hook の経路と再開時の注意
 
 既定は従来の経路（`legacy`）です。配布後、制御が有効なときは新しい会話の開始時（`startup`）に経路とプロジェクトの起点を `~/.isac/state/runtime/routes/` に記録します。`ISAC_RUNTIME=v1` は開発中の試験用です。配布版は発言・編集・Stop・利用報告を処理します。普段の会話では指定しないでください。セッション開始時は手元の本人のキャッシュがあるときだけ接続先のプロジェクトを表示し、更新の知らせにも手元の情報だけを使います。

@@ -725,3 +725,18 @@ test("drain-newer-apply: 送信中に経路・予約が版 2 になれば結果�
     assert.equal(readFileSync(sessionFile(p, ref), "utf8"), before);
   }
 });
+
+test("非常停止が結果反映の鍵取得と重なると送信待ちを維持する", async () => {
+  const p = env();
+  const ref = put(p, session("s1", [shownQueued("00000001")]));
+  let active = true;
+  const log: string[] = [];
+  const ctx = context(p, NOW, { allowed: () => active });
+  ctx.lock.trace = e => {
+    if (e.kind === "acquire" && log.some(line => line.startsWith("send "))) active = false;
+  };
+  const r = await drainUsage(ctx, ports(log));
+  assert.equal(active, false);
+  assert.equal(r.sent, 0);
+  assert.equal(stateOf(p, ref).turns["00000001"].send, "queued");
+});

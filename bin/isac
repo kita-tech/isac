@@ -2074,8 +2074,27 @@ try {
         if (timeout <= 0) fail();
         return timeout;
     };
+    const { lstatSync } = require("node:fs");
+    const global = (process.env.ISAC_GLOBAL_DIR || "").replace(/\/+$/, "") || "/";
+    if (!process.env.ISAC_GLOBAL_DIR?.startsWith("/")) fail();
+    const control = () => {
+        for (const dir of [global, global + "/state", global + "/state/runtime"]) {
+            if (!lstatSync(dir).isDirectory()) fail();
+        }
+        const file = global + "/state/runtime/v1-control";
+        if (!lstatSync(file).isFile()) fail();
+        const value = readFileSync(file, "utf8");
+        if (!/^on (initial|[a-f0-9]{32})\n$/.test(value)) fail();
+        return value;
+    };
+    // 旧版の入力だけは受け口の開始時に固定する。
+    const initial = control();
+    if (req.generation !== undefined && (typeof req.generation !== "string" || initial !== "on " + req.generation + "\n")) fail();
+    const check = () => { if (control() !== initial) fail(); };
     const run = (cmd, args, input = "") => {
+        check();
         const r = spawnSync(cmd, args, { env, input, encoding: "utf8", timeout: left(), killSignal: "SIGKILL" });
+        check();
         if (r.status !== 0) fail();
         return r.stdout;
     };
@@ -2103,16 +2122,28 @@ try {
     const rows = [id, auth, get("/health"), get("/stats/" + project),
         get("/search?scope=project&scope_id=" + project + "&type=decision&limit=3&query=decision"), version];
     left();
+    check();
     console.log(rows.join("\n"));
 } catch { fail(); }
 JS
 }
 
 status_runtime() {
+    local base="$ISAC_GLOBAL_DIR"
+    while [ "$base" != / ] && [[ "$base" = */ ]]; do base=${base%/}; done
+    if [[ "$base" != /* ]] || [ -L "$base" ]; then
+        printf '\nRuntime v1:\n  非常停止: 有効\n'
+        return 0
+    fi
     local root="$ISAC_GLOBAL_DIR/state/runtime" runtime="$ISAC_GLOBAL_DIR/runtime"
     local version= control= stopped=有効 common=欠落 lost=0 log="$ISAC_GLOBAL_DIR/logs/runtime-usage.log"
     local f line unsent=0 open=0
-    [ -d "$runtime" ] || [ -d "$root/pending" ] || return 0
+    local safe=no pending=no
+    if [ ! -L "$ISAC_GLOBAL_DIR/state" ] && [ ! -L "$root" ]; then
+        safe=yes
+        if [ ! -L "$root/pending" ] && [ ! -L "$root/pending/v1" ]; then pending=yes; fi
+    fi
+    [ -d "$runtime" ] || { [ "$pending" = yes ] && [ -d "$root/pending" ]; } || return 0
     local current="$runtime/current" route="$ISAC_GLOBAL_DIR/hooks/_runtime_route.sh"
     if [ ! -L "$runtime" ] && [ -f "$current" ] && [ ! -L "$current" ] &&
         IFS= read -r version 2>/dev/null < "$current" && [[ "$version" =~ ^[0-9a-f]{64}$ ]] &&
@@ -2121,20 +2152,22 @@ status_runtime() {
     else
         version=不明
     fi
-    if [ -f "$root/v1-control" ] && [ ! -L "$root/v1-control" ]; then
+    if [ "$safe" = yes ] && [ -f "$root/v1-control" ] && [ ! -L "$root/v1-control" ]; then
         control=$(cat "$root/v1-control" 2>/dev/null || true)
         if [[ "$control" =~ ^on\ (initial|[0-9a-f]{32})$ ]] &&
             printf '%s\n' "$control" | cmp -s - "$root/v1-control"; then stopped=無効; fi
     fi
     if [ ! -L "$ISAC_GLOBAL_DIR/hooks" ] && [ -f "$route" ] && [ ! -L "$route" ] && [ -r "$route" ]; then common=あり; fi
-    for f in "$root/pending/v1/"*; do
-        [ -f "$f" ] && [ ! -L "$f" ] && [[ "${f##*/}" =~ ^[0-9a-f]{64}$ ]] || continue
-        while IFS= read -r line; do
-            if [[ "$line" =~ ^unsent=([0-9]{1,12})$ ]]; then unsent=$((unsent + 10#${BASH_REMATCH[1]})); fi
-            if [[ "$line" =~ ^open=([0-9]{1,12})$ ]]; then open=$((open + 10#${BASH_REMATCH[1]})); fi
-        done 2>/dev/null < "$f" || true
-    done
-    if [ -f "$log" ] && [ ! -L "$log" ]; then
+    if [ "$pending" = yes ]; then
+        for f in "$root/pending/v1/"*; do
+            [ -f "$f" ] && [ ! -L "$f" ] && [[ "${f##*/}" =~ ^[0-9a-f]{64}$ ]] || continue
+            while IFS= read -r line; do
+                if [[ "$line" =~ ^unsent=([0-9]{1,12})$ ]]; then unsent=$((unsent + 10#${BASH_REMATCH[1]})); fi
+                if [[ "$line" =~ ^open=([0-9]{1,12})$ ]]; then open=$((open + 10#${BASH_REMATCH[1]})); fi
+            done 2>/dev/null < "$f" || true
+        done
+    fi
+    if [ ! -L "$ISAC_GLOBAL_DIR/logs" ] && [ -f "$log" ] && [ ! -L "$log" ]; then
         lost=$(jq -Rn '
             reduce (inputs | fromjson? | objects) as $row (0;
                 if $row.reason == "expired" and

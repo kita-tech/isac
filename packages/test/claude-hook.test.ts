@@ -1502,3 +1502,21 @@ test("revoke-failed-no-spawn: /context と状態表示の 401 で世代の置換
     assert.deepEqual(w.spawned, [], name);
   }
 });
+
+test("非常停止の世代を status 子に渡し、交代後の認証エラーを捨てる", async () => {
+  const w = world();
+  await w.run("UserPromptSubmit", ups("発言"));
+  const gen = storeOf(w).genNow();
+  let active = true, received: string | undefined;
+  const out = await w.run("UserPromptSubmit", ups("isac status"), {
+    statusFile: "fake", allowed: Object.assign(() => active, { generation: "initial" }),
+    runStatus: async (_, req) => {
+      received = req.generation;
+      active = false;
+      return { outcome: "auth", output: "", pgid: null };
+    },
+  });
+  assert.equal(received, "initial");
+  assert.equal(out, "");
+  assert.equal(storeOf(w).genNow(), gen);
+});

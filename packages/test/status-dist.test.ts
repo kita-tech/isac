@@ -67,13 +67,13 @@ for (const [mode, keyed] of [["index", false], ["summary", false], ["index", tru
       ISAC_MEMORY_API_KEY: keyed ? key : undefined,
     };
     const stdin = Buffer.from(JSON.stringify({ ...scenario.steps[0].input, permission_mode: "acceptEdits" }));
-    const io = createHookIo({ env, stdin, versionDir, argv: [] });
     const state = join(global, "state/runtime");
     const origin = createHash("sha256").update(realpathSync(home)).digest("hex");
     mkdirSync(join(state, "routes"), { recursive: true });
     writeFileSync(join(state, "v1-control"), "on initial\n");
     writeFileSync(join(state, "routes", routeIndex("claude-code", "s1")),
       `format=1\nroute=v1\norigin=${origin}\nversion=${hash}\ngeneration=initial\n`);
+    const io = createHookIo({ env, stdin, versionDir, argv: [] });
     process.chdir(home);
     // 試行資格だけ固定。本物の transport と runStatusChild を通す。
     const result = await runHook("UserPromptSubmit", {

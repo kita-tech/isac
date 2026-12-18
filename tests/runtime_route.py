@@ -192,10 +192,63 @@ console.log('{label}', process.argv[3]);
             time.sleep(0.01)
         self.assertIn("nohup", self.trace.read_text())
 
+    def test_emergency(self) -> None:
+        """README の操作をそのまま実行。Node も旧経路も起動前に検出する。"""
+        import re
+        readme = (HOOKS.parents[1] / "README.md").read_text()
+        stop, restart = re.findall(r"```bash\n(# (?:試行環境の v1|停止した環境で).*?)\n```", readme, re.S)
+        self.assertEqual(self.call(mode="v1"), "A SessionStart")
+        self.assertIn("generation=initial\n", self.record().read_text())
+        self.call(sid="legacy")
+        ref = "b"*64
+        (self.state / "pending/v1").mkdir(parents=True)
+        (self.state / "pending/v1" / ref).write_text(f"version={self.a}\nupdated=1\nunsent=1\nopen=1\n")
+        (self.state / "refs").mkdir()
+        (self.state / "refs" / ref).write_text(f"index={self.record().name}\n")
+        with self.record().open("a") as f:
+            f.write(f"ref={ref}\n")
+        self.env["ISAC_SKIP_USAGE_SEND"] = "0"
+        node_log = self.root / "trace.node"
+        node_log.write_text("")
+        subprocess.run(["bash", "-c", stop], env=self.env, check=True)
+        self.assertEqual(self.control.read_bytes(), b"off\n")
+        tools = self.root / "tools"
+        tools.mkdir()
+        digest = "sha256sum" if shutil.which("sha256sum") else "shasum"
+        for tool in ("bash", "cat", "jq", digest, "cmp", "tr", "dirname", "python3", "nohup", "curl"):
+            (tools / tool).symlink_to(self.root / tool if tool in ("nohup", "curl") else shutil.which(tool))
+        for command_path in (self.env["PATH"], str(tools)):
+            for direct in (False, True):
+                before = self.tree()
+                self.trace.write_text("")
+                for event in EVENTS:
+                    self.assertEqual(self.call(event, direct=direct, PATH=command_path), "")
+                for sid in ("s", "new"):
+                    self.assertEqual(self.call(mode="v1", sid=sid, source="resume" if sid == "s" else "startup",
+                                               direct=direct, PATH=command_path), "")
+                self.assertEqual(before, self.tree())
+                self.assertEqual(self.trace.read_text(), "")
+        self.call(sid="legacy", source="resume")
+        self.assertIn("curl", self.trace.read_text())
+        self.assertEqual(node_log.read_text(), "")
+        subprocess.run(["bash", "-c", restart], env=self.env, check=True)
+        self.assertRegex(self.control.read_text(), r"^on [a-f0-9]{32}\n$")
+        self.quiet()
+        self.assertEqual(self.call(mode="v1", sid="after"), "A SessionStart")
+        self.assertIn("generation=" + self.control.read_text()[3:], self.record("after").read_text())
+
+    def tree(self) -> dict:
+        """空ディレクトリと時刻の変化も検出する。"""
+        return {p: (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                for p in [self.state, *self.state.rglob("*")]}
+
     def test_control(self) -> None:
         self.call(mode="v1")
         self.current.unlink()
-        for value in ("off", "on initial\n", "on initial\0", "on " + "a"*32, None):
+        self.control.write_bytes(b"")
+        self.quiet()
+        self.quiet("v1", "new")
+        for value in ("off", "", "invalid", "on initial\n", "on initial\0", "on " + "a"*32, None):
             if value is None:
                 self.control.unlink()
             else:
@@ -208,6 +261,11 @@ console.log('{label}', process.argv[3]);
             for mode in (None, "legacy"):
                 self.call(mode=mode, sid="new")
             self.assertEqual(before, self.snapshot())
+
+        self.control.symlink_to(self.root / "absent")
+        self.quiet()
+        self.quiet("v1", "new")
+        self.assertTrue(self.control.is_symlink())
 
     def test_unavailable(self) -> None:
         self.call(mode="v1")
@@ -247,14 +305,17 @@ console.log('{label}', process.argv[3]);
                 self.fail("root では権限試験不可")
             self.skipTest("SKIP root では探索不能・読取不能を再現できない")
         self.call(mode="v1")
-        self.current.unlink()
-        for path in (self.record().parent, self.state, self.control):
+        for path in (self.record().parent, self.state.parent, self.state, self.control):
+            before = self.tree()
             path.chmod(0)
             try:
-                self.assertEqual(self.call(PROMPT), "")
+                for event in EVENTS:
+                    self.assertEqual(self.call(event), "")
+                self.assertEqual(self.call(mode="v1", sid="new"), "")
                 self.assertEqual(self.trace.read_text(), "")
             finally:
                 path.chmod(0o700)
+            self.assertEqual(before, self.tree())
 
     def test_no_python_or_pin(self) -> None:
         lock = self.state / (".pin-" + self.record().name)
@@ -335,6 +396,10 @@ console.log('{label}', process.argv[3]);
         for suffix in ("/", "///"):
             self.env["ISAC_GLOBAL_DIR"] = str(alias) + suffix
             self.quiet()
+
+    def test_relative_global(self) -> None:
+        self.env["ISAC_GLOBAL_DIR"] = os.path.relpath(self.g, self.link)
+        self.quiet("v1", "new")
 
     def test_empty_global(self) -> None:
         self.g.rename(self.root / ".isac")

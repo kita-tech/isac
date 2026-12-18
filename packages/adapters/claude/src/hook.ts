@@ -1,3 +1,4 @@
+import { controlCheck, controlledFetch } from "../../../runtime/src/turn/control";
 import { addRouteRef, pinned } from "../../../runtime/src/turn/marker";
 // Claude Code の Hook の本体（Phase 3C Task 10）。入力を IF-02 のイベントにし、区切りの前半（本人より先）・本人の確認・
 // handle・出力の組み立てを 1 回の呼び出しで行う。どの失敗でも終了 0 で、標準出力は Claude に見せる文か Stop の JSON だけ。
@@ -83,6 +84,8 @@ export type HookIo = {
   stopRegistered(): boolean | null;
   entryPresent(): boolean;
   versionHash?: string;
+  /** 配布版の入口で固定した制御世代と、その照合。 */
+  allowed?: ReturnType<typeof controlCheck>;
   startNotice?(project: string | null): string;
   entry: EntryText;
   /** 状態表示の起動先（無ければ状態表示を省く） */
@@ -111,7 +114,14 @@ type After = { write?: () => Promise<void>; done?: () => void };
 export async function runHook(name: ClaudeHookName, io: HookIo): Promise<HookResult> {
   const after: After = {};
   try {
-    const stdout = await run(name, io, after);
+    const allowed = io.allowed ?? controlCheck(io.env, io.versionHash);
+    if (!allowed()) return { stdout: "", exitCode: 0 };
+    // entry の getter は試行条件を確認した後に読む。
+    const guarded: HookIo = Object.create(io);
+    guarded.allowed = allowed;
+    guarded.fetch = controlledFetch(io.fetch, allowed);
+    const stdout = await run(name, guarded, after);
+    if (!allowed()) return { stdout: "", exitCode: 0 };
     return after.write && stdout !== "" ? { stdout, exitCode: 0, afterWrite: after.write } : { stdout, exitCode: 0 };
   } catch {
     return { stdout: "", exitCode: 0 };
@@ -122,7 +132,7 @@ export async function runHook(name: ClaudeHookName, io: HookIo): Promise<HookRes
 
 /** 裏の起動。失敗は結果を変えない。 */
 function launch(io: HookIo, kind: BackgroundKind): void {
-  try { io.spawnBackground(kind); } catch { /* 起動の失敗は結果を変えない */ }
+  try { if (io.allowed?.() !== false) io.spawnBackground(kind); } catch { /* 起動の失敗は結果を変えない */ }
 }
 
 /** 発言の世代を記録するイベントの種類（人の発言・startup・clear・compact）。ほかは null。 */
@@ -151,6 +161,7 @@ function recordPrompt(io: HookIo, event: EventV1): BoundaryRecord | "unknown-for
   const at = hookOrigin(io.env, io.originFs);
   if (kind === null || globalDir === "" || at === null) return null;
   const paths = statePaths(globalDir);
+  paths.allowed = io.allowed;
   const index = routeIndex(CLAUDE_AGENT, event.sessionId);
   if (conversationHasUnknownFormat(paths, { routeIndex: index }) || boundaryHasUnknownFormat(paths, index, at.originHash)) return "unknown-format";
   try {
@@ -211,12 +222,18 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
     if (body.kind !== "session_started") return "";
   }
   let salt: Buffer | null = null;
-  const resolved = resolveHookConfig(io.env, io.fs, (p) => (salt = (io.salt ?? fingerprintSalt)(p)), io.originFs);
+  const resolved = resolveHookConfig(io.env, io.fs, p => {
+    if (io.allowed?.() === false) throw Error("v1 stopped");
+    p.allowed = io.allowed;
+    salt = (io.salt ?? fingerprintSalt)(p);
+    return salt;
+  }, io.originFs);
   if ("skip" in resolved) return "";
   const cfg: HookConfig = resolved;
   const event: EventV1 = { ...parsed.event, projectId: cfg.projectId };
   const paths = statePaths(cfg.globalDir);
   paths.versionHash = io.versionHash;
+  paths.allowed = io.allowed;
   const diag = (d: { op: string; reason: string; count: 1 }): void => {
     try { io.diag({ op: d.op, reason: d.reason, count: 1 }); } catch { /* 診断の失敗は結果を変えない */ }
   };
@@ -246,7 +263,7 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   // SessionStart の送信役は、後半の成否や Effect.enqueue に関わらず、処理（確定の保存）が終わった後に 1 回だけ起こす
   if (body.kind === "session_started") after.done = () => launch(io, "usage");
   // 経路に触れる前に終える（送信役は起こしてよい: ほかの会話の分を送り、この会話は送信役の側でも飛ばす）
-  if (recorded === "unknown-format" || newerState(body.kind)) return "";
+  if (io.allowed?.() === false || recorded === "unknown-format" || newerState(body.kind)) return "";
 
   // 試行条件（permission_mode はこのイベントの入力のもの。SessionStart の値を使い回さない）
   const trial = io.trial({ originHash: cfg.originHash, permissionMode: parsed.permissionMode });
@@ -258,7 +275,7 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
   });
 
   const lockDiag: LockDiag = (d) => diag({ op: d.op, reason: d.reason, count: 1 });
-  const lock = { now: io.clock, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
+  const lock = { allowed: io.allowed, now: io.clock, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
   const rc: RouteContext = {
     paths, routeIndex: routeIndex(CLAUDE_AGENT, event.sessionId), lock, diag: lockDiag, deadline, now: io.now, originHash: cfg.originHash,
   };
@@ -276,7 +293,7 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
       }, io.originFs);
       return !("skip" in again) && again.originHash === cfg.originHash && again.baseUrl === cfg.baseUrl
         && again.keyFingerprint === cfg.keyFingerprint && again.projectId === cfg.projectId
-        && cacheStillValid(store, start, io.now());
+        && cacheStillValid(store, start, io.now()) && io.allowed?.() !== false;
     } catch {
       return false;
     }
@@ -300,10 +317,12 @@ async function run(name: ClaudeHookName, io: HookIo, after: After): Promise<stri
     if (e.enqueue.includes("usage")) launch(io, kind);
   };
 
+  if (io.allowed?.() === false) return "";
   if (body.kind === "user_message") {
     const onShown = (issued: IssuedRef, ctx: HandleContext): void => {
       after.write = async () => {
         try {
+          if (io.allowed?.() === false) return;
           await recordGuidanceShown({ ...ctx, maxWaitMs: SHOWN_LOCK_WAIT_MS }, issued);
         } catch { /* 記録できなくても結果を変えない（この印は送らないだけ） */ }
       };
@@ -360,9 +379,10 @@ async function userMessage(
   const boundary: Boundary = b0;
 
   // 4. 本人。無効にした本体が残っていれば、/me の前に掃除する（キャッシュの鍵は単独で取る。ほかの鍵は持っていない）
+  if (io.allowed?.() === false) return "";
   if (store.read(io.now()).state === "revoked") await store.sweepStaleBody();
   const comm = createCommPorts({
-    cfg, store, fetch: io.fetch, sessionId: event.sessionId, now: io.now, clock: io.clock, deadline,
+    cfg, store, fetch: io.fetch, allowed: io.allowed, sessionId: event.sessionId, now: io.now, clock: io.clock, deadline,
     gitEmail: () => io.gitEmail(cfg.origin), stillValid: validSince, diag,
   });
   const first = await comm.binding();
@@ -399,8 +419,9 @@ async function userMessage(
       // 受け口には照合済みの値（この呼び出しで解決した cfg）を渡す。起動の直前に設定を読み直さない
       const res = await runStatus(statusFile, {
         url: cfg.baseUrl, projectId: cfg.projectId, auth: cfg.apiKey === null ? "anonymous" : "key", apiKey: cfg.apiKey,
-        remainingMs: deadline - io.clock(),
+        generation: io.allowed?.generation, remainingMs: deadline - io.clock(),
       }, { deadline, now: io.clock, env: io.env });
+      if (io.allowed?.() === false) return { ok: false, authFailed: false, outcome: "failed" };
       if (res.outcome === "auth") {
         statusAuth = true;
         let rv: "revoked" | "failed";

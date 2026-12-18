@@ -44,6 +44,7 @@ export function remainingWait(b: LockBudget, now: number): number {
 export type LockDiag = (d: { op: string; stage: LockStage; reason: "LOCK_TIMEOUT" | "LOCK_ERROR" | "ORIGIN_MISMATCH" | "DENIED" | "MASK_FAILED" | "UNKNOWN_FORMAT"; count: 1 }) => void;
 
 export type LockOptions = {
+  allowed?(): boolean;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   pollMs?: number; // 既定 20
@@ -103,14 +104,20 @@ function prepareLockFile(file: string): void {
 export function withBoundaryLock<T>(paths: StatePaths, id: string, fn: () => T): T {
   installSqliteWarningFilter();
   const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+  checkActive(paths);
   const file = lockFile(paths, "boundary", id);
   prepareLockFile(file);
   const db = new sqlite.DatabaseSync(file);
   try {
     db.exec("PRAGMA busy_timeout=50");
     db.exec("BEGIN IMMEDIATE");
+    checkActive(paths);
     return fn();
   } finally { release(db); }
+}
+
+function checkActive(o: { allowed?(): boolean }): void {
+  if (o.allowed?.() === false) throw new IsacError("CONFIG", "v1 は停止中です");
 }
 
 function release(db: DatabaseSync): void {
@@ -170,6 +177,7 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
       for (;;) {
         let busy = false;
         for (const name of names) {
+          checkActive(o);
           const a = tryAcquire(sqlite, set[name]!);
           if (a.kind === "busy") { busy = true; break; }
           held.push({ name, db: a.db });
@@ -198,8 +206,10 @@ export async function withLocks<T>(set: LockSet, budget: LockBudget, o: LockOpti
         throw e;
       }
       emit(o, "LOCK_ERROR");
+      if (e instanceof IsacError && e.code === "CONFIG") throw e;
       throw new IsacError("INTERNAL", "鍵を取れませんでした");
     }
+    checkActive(o);
     return names.length > 0 ? await holding.run(names.length === 1 && names[0] === "route" ? "route" : "locks", fn) : await fn();
   } finally {
     releaseAll();
@@ -239,6 +249,7 @@ export async function withCacheLock<T>(paths: StatePaths, key: string, o: CacheL
       const sqlite = await loadSqlite();
       let waited = false;
       for (;;) {
+        checkActive(paths);
         const a = tryAcquire(sqlite, file);
         if (a.kind === "ok") {
           db = a.db;
@@ -255,8 +266,10 @@ export async function withCacheLock<T>(paths: StatePaths, key: string, o: CacheL
       }
     } catch (e) {
       if (e instanceof LockTimeout) throw e;
+      if (e instanceof IsacError && e.code === "CONFIG") throw e;
       throw new IsacError("INTERNAL", "鍵を取れませんでした");
     }
+    checkActive(paths);
     return await holding.run("cache", fn);
   } finally {
     if (db) release(db);
@@ -290,6 +303,7 @@ export type ProbeResult = { ok: boolean; reason?: "no-contention" | "no-recovery
 export type ProbeOptions = {
   /** 鍵を持つ別プロセスを起動する。handle はすぐ返し、ready は鍵を取れたら解決する。kill は止めて exit を待つ */
   spawnHolder: (file: string) => LockHolder;
+  allowed?(): boolean;
   cacheFile: string;
   now: () => number;
   timeoutMs?: number; // 既定 2000（段階ごと）
@@ -319,9 +333,10 @@ function tryOnce(sqlite: typeof import("node:sqlite"), file: string): boolean {
 }
 
 /** until の結果が want になるまで、ms の間だけ繰り返し試す。 */
-async function pollUntil(sqlite: typeof import("node:sqlite"), file: string, want: boolean, ms: number): Promise<boolean> {
+async function pollUntil(sqlite: typeof import("node:sqlite"), file: string, want: boolean, ms: number, o: ProbeOptions): Promise<boolean> {
   const end = Date.now() + ms;
   for (;;) {
+    checkActive(o);
     if (tryOnce(sqlite, file) === want) return true;
     if (Date.now() >= end) return false;
     await pause(10);
@@ -386,20 +401,23 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
     return ms;
   };
   try {
+    checkActive(o);
     if (!existsSync(locksDir)) {
       mkdirSync(locksDir, { recursive: true, mode: 0o700 });
       chmodSync(locksDir, 0o700);
     }
     const sqlite = await loadSqlite();
+    checkActive(o);
     const file = probeLockFile(locksDir);
     prepareLockFile(file);
+    checkActive(o);
     holder = o.spawnHolder(file);
     await within(holder.ready, stageCut());
-    if (!(await pollUntil(sqlite, file, false, stageCut()))) {
+    if (!(await pollUntil(sqlite, file, false, stageCut(), o))) {
       result = { ok: false, reason: "no-contention" };
     } else {
       await within(holder.kill(), stageCut());
-      result = (await pollUntil(sqlite, file, true, stageCut())) ? { ok: true } : { ok: false, reason: "no-recovery" };
+      result = (await pollUntil(sqlite, file, true, stageCut(), o)) ? { ok: true } : { ok: false, reason: "no-recovery" };
     }
   } catch {
     result = { ok: false, reason: "error" };
@@ -416,6 +434,7 @@ export async function probeLockSupport(locksDir: string, o: ProbeOptions): Promi
   if (o.deadline !== undefined && ((cut && !result.ok) || o.now() >= o.deadline)) return result;
   try {
     const st = statSync(locksDir);
+    checkActive(o);
     writeCache(o.cacheFile, {
       realpath: realpathSync(locksDir), dev: st.dev, ok: result.ok,
       ...(result.reason ? { reason: result.reason } : {}), at: new Date(o.now()).toISOString(),

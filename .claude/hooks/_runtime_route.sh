@@ -23,7 +23,8 @@ isac_route_line() {
 
 isac_v1_control() {
     local value
-    if value=$(isac_route_line "$ISAC_GLOBAL_DIR/state/runtime/v1-control" 2>/dev/null) &&
+    if [ ! -L "$ISAC_GLOBAL_DIR/state" ] && [ ! -L "$ISAC_GLOBAL_DIR/state/runtime" ] &&
+        value=$(isac_route_line "$ISAC_GLOBAL_DIR/state/runtime/v1-control" 2>/dev/null) &&
         [[ "$value" =~ ^on\ (initial|[0-9a-f]{32})$ ]]; then
         printf '%s\n' "$value"
     else
@@ -120,6 +121,7 @@ isac_route_dispatch() (
     while [ "$ISAC_GLOBAL_DIR" != / ] && [[ "$ISAC_GLOBAL_DIR" = */ ]]; do
         ISAC_GLOBAL_DIR=${ISAC_GLOBAL_DIR%/}
     done
+    [[ "$ISAC_GLOBAL_DIR" = /* ]] || return 0
     local event=$1 input=$2 runtime="$ISAC_GLOBAL_DIR/runtime" state="$ISAC_GLOBAL_DIR/state/runtime"
     local routes="$state/routes" mode=${ISAC_RUNTIME:-legacy} path sid index origin record control
     local route version generation reason
@@ -175,8 +177,9 @@ isac_route_dispatch() (
     fi
     [ "$control" = "on $generation" ] || return 0
     [ ! -L "$runtime" ] && isac_route_ready pinned || return 0
+    [ "$(isac_v1_control)" = "$control" ] || return 0
     [ "$event" != AutoSummary ] || return 1
-    [ "$(isac_v1_control)" = "$control" ] && touch -c "$record" || return 0
+    touch -c "$record" || return 0
     printf '%s' "$input" | node "$runtime/$version/hook.mjs" claude "$event" || :
     return 0
 )

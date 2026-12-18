@@ -1,7 +1,7 @@
 import { basename, join } from "node:path";
 import { verifyManifest } from "../../../cli/src/manifest";
 import { installSqliteWarningFilter } from "../../../runtime/src/turn/lock";
-import { readControl } from "../../../runtime/src/turn/control";
+import { controlCheck } from "../../../runtime/src/turn/control";
 import { appendDiagnostic, appendUsageLog, runDrain } from "./drain";
 import { runHook } from "./hook";
 import { createMask } from "../../../runtime/src/mask";
@@ -70,7 +70,9 @@ async function main(argv: string[]) {
     }
     return;
   }
-  if (!global || readControl(global).kind !== "on") return;
+  if (!global) return;
+  const allowed = controlCheck(env, manifest.hash);
+  if (!allowed()) return;
   const chunks: Buffer[] = [];
   if (argv[0] === "claude" && argv.length === 2) {
     let size = 0;
@@ -85,13 +87,14 @@ async function main(argv: string[]) {
       chunks.push(chunk);
     }
   } else if (!(argv[0] === "drain" && (argv.length === 1 || (argv.length === 2 && argv[1] === "--sweep-only")))) return;
-  const io = createHookIo({ versionDir, env, argv, stdin: Buffer.concat(chunks) });
+  const io = createHookIo({ allowed, versionDir, env, argv, stdin: Buffer.concat(chunks) });
   await io.mask!("");
+  if (!allowed()) return;
   if (argv[0] === "drain") {
     await runDrain({ ...io, sweepOnly: argv[1] === "--sweep-only", appendLog: line => appendUsageLog(global, line) });
   } else {
     const r = await runHook(argv[1] as ClaudeHookName, io);
-    if (r.stdout && await writeStdout(process.stdout, r.stdout)) await r.afterWrite?.();
+    if (r.stdout && allowed() && await writeStdout(process.stdout, r.stdout)) await r.afterWrite?.();
   }
 }
 

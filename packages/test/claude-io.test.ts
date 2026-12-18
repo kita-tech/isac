@@ -459,3 +459,51 @@ test("仮の経路の保存に失敗したら本人確認も summary も呼ば�
     assert.equal(await w.run(["claude","Stop"]),"");
   } finally { chmodSync(w.paths.routes,0o700); }
 });
+
+test("停止中の配布版は未確定・送信待ち・期限切れを変えず、復帰後も旧会話を再開しない", async t => {
+  const w = await world(t);
+  assert.match(await w.prompt(), /この発言の印/);
+  const s = w.session();
+  const open = s.turns[s.latest!];
+  const past = new Date(Date.now() - 9 * 86400000).toISOString();
+  for (const [turn, at] of [["aaaaaaaa", past], ["bbbbbbbb", open.createdAt]]) {
+    s.turns[turn] = { ...open, turn, createdAt: at, updatedAt: at, finalizedAt: at,
+      status: "reported", report: { use: [], skip: [], unread: "rest", at }, send: "queued" };
+  }
+  writeSession(w.paths, s.sessionRef, s);
+  const snapshot = () => ["", ...readdirSync(w.root, { recursive: true, encoding: "utf8" }).sort()].map(name => {
+    const file = join(w.root, name);
+    const stat = statSync(file, { bigint: true });
+    return [name, stat.mtimeNs, stat.isFile() ? readFileSync(file) : null];
+  });
+  const guard = join(w.home, "offline.cjs");
+  writeFileSync(guard, 'require("node:net").Socket.prototype.connect = global.fetch = () => process.exit(99);');
+  w.env.NODE_OPTIONS = "--require=" + guard;
+  w.calls.length = 0;
+  const control = join(w.root, "v1-control");
+  writeFileSync(control, "off\n");
+  const before = snapshot();
+  assert.equal(await w.prompt(), "");
+  assert.equal(await w.run(["claude", "SessionStart"]), "");
+  assert.equal(await w.run(["claude", "Stop"]), "");
+  assert.equal(await w.run(["claude", "PostToolUse"], "first", JSON.stringify({
+    session_id: "first", tool_name: "Edit", tool_input: { file_path: join(w.home, "example.ts") },
+  })), "");
+  for (const args of [["drain"], ["drain", "--sweep-only"]]) assert.equal(await w.run(args), "");
+  const runCli = () => spawnSync(process.execPath, [join(w.dir, "turn.mjs"), "--json", "--session", s.sessionRef], {
+    cwd: w.home, env: w.env, input: JSON.stringify({ v: 1, op: "none", turn: open.turn }), encoding: "utf8", timeout: 5000,
+  });
+  const cli = runCli();
+  assert.equal(cli.status, 2);
+  assert.equal(JSON.parse(cli.stdout).error.code, "CONFIG");
+  assert.deepEqual(snapshot(), before);
+  writeFileSync(control, "on " + "e".repeat(32) + "\n");
+  const restored = snapshot();
+  assert.equal(await w.prompt(), "");
+  assert.equal(await w.run(["claude", "Stop"]), "");
+  const old = runCli();
+  assert.equal(old.status, 2);
+  assert.equal(JSON.parse(old.stdout).error.code, "CONFIG");
+  assert.deepEqual(snapshot(), restored);
+  assert.deepEqual(w.calls, []);
+});

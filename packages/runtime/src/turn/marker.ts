@@ -46,12 +46,12 @@ export function pinned(global: string, index: string, version: string, origin: s
   return readPinned(global, index, version, origin);
 }
 
-function readPinned(global: string, index: string, version: string, origin?: string): string | null {
+function readPinned(global: string, index: string, version: string, origin?: string, drainGeneration?: string): string | null {
   if (!hex.test(index)) return null;
   try {
     const text = regular(join(global, "state/runtime/routes", index));
     const m = route.exec(text);
-    return m && (origin === undefined || m[1] === origin) && m[2] === version && controlAllows(global, m[3]) ? text : null;
+    return m && (origin === undefined || m[1] === origin) && m[2] === version && controlAllows(global, drainGeneration ?? m[3]) ? text : null;
   } catch { return null; }
 }
 
@@ -83,7 +83,7 @@ export function belongsToVersion(p: StatePaths, s: SessionState, version: string
   const global = join(p.root, "../../..");
   try {
     return hex.test(s.sessionRef) && regular(join(global, "state/runtime/refs", s.sessionRef)) === "index=" + index + "\n"
-      && !!pinned(global, index, version, s.binding.originHash)?.includes("ref=" + s.sessionRef + "\n");
+      && !!readPinned(global, index, version, s.binding.originHash, p.drainGeneration)?.includes("ref=" + s.sessionRef + "\n");
   } catch { return false; }
 }
 

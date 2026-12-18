@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { controlCheck } from "../../../runtime/src/turn/control";
 import { appendDiagnostic } from "./drain";
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
@@ -49,27 +50,28 @@ export function hookGlobalDir(env: NodeJS.ProcessEnv): string | null {
   return dir && isAbsolute(dir) ? dir : null;
 }
 
-export function createHookIo(o: { versionDir: string; env: NodeJS.ProcessEnv; stdin: Uint8Array; argv: string[] }): HookIo {
+export function createHookIo(o: { allowed?: ReturnType<typeof controlCheck>; versionDir: string; env: NodeJS.ProcessEnv; stdin: Uint8Array; argv: string[] }): HookIo {
   const { env, stdin, versionDir } = o;
   const globalDir = hookGlobalDir(env);
   if (!globalDir) throw Error("missing global directory");
   const versionHash = basename(versionDir);
+  const allowed = o.allowed ?? controlCheck(env, versionHash);
   const clock = Date.now;
   const trial = trialPorts(globalDir, versionHash, env, stdin);
   return {
-    env, stdin, versionHash, fs: nodeConfigFs, originFs: nodeOriginFs, now: clock, clock,
+    env, stdin, allowed, versionHash, fs: nodeConfigFs, originFs: nodeOriginFs, now: clock, clock,
     trial: trial.trial, entryPresent: trial.entryPresent, stopRegistered: trial.stopRegistered,
     get entry() { return trial.entry; },
     mask: createMask(join(versionDir, "sensitive-patterns.json")),
     fetch: createTransport({ connectTimeoutMs: CONNECT_TIMEOUT_MS }),
     random8: () => randomBytes(4).toString("hex"),
-    probe: nodeProbe(join(versionDir, "lock-holder.mjs"), clock),
+    probe: nodeProbe(join(versionDir, "lock-holder.mjs"), clock, undefined, allowed),
     statusFile: join(globalDir, "bin/isac"),
     gitEmail: cwd => new Promise(resolve => {
       execFile("git", ["config", "user.email"], { cwd, env: gitEnv(env), timeout: 500, killSignal: "SIGKILL", maxBuffer: 4096 },
         (err, stdout) => resolve(err ? null : stdout.trim() || null));
     }),
-    spawnBackground: kind => launchBackground(kind, { globalDir, env, execPath: process.execPath, drainEntry: join(versionDir, "hook.mjs") }),
+    spawnBackground: kind => launchBackground(kind, { allowed, globalDir, env, execPath: process.execPath, drainEntry: join(versionDir, "hook.mjs") }),
     startNotice: project => renderStart(project, updateAvailable(globalDir, env)),
     diag: d => appendDiagnostic(globalDir, d),
   };

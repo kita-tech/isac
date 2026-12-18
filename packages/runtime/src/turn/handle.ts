@@ -1069,7 +1069,7 @@ export async function recordGuidanceShown(
 
 // ---- 予約の掃除 ----
 
-export type PruneContext = Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | "diag" | "deadline" | "now">;
+export type PruneContext = { allowed?(): boolean } & Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | "diag" | "deadline" | "now">;
 
 /**
  * 本人ごとの印の予約のうち、持ち主のセッションに無い印を外す（巡回の一部）。持ち主ごとに、本人と持ち主のセッションの鍵を
@@ -1079,7 +1079,7 @@ export type PruneContext = Pick<HandleContext, "paths" | "lock" | "maxWaitMs" | 
  */
 export async function pruneReservations(ctx: PruneContext, key: string): Promise<{ removed: number }> {
   const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: ctx.maxWaitMs });
-  const opts = (stage: LockStage): LockOptions => ({ ...ctx.lock, op: "prune", stage, diag: ctx.diag });
+  const opts = (stage: LockStage): LockOptions => ({ ...ctx.lock, allowed: ctx.allowed ?? ctx.lock.allowed, op: "prune", stage, diag: ctx.diag });
   const principal = lockFile(ctx.paths, "principal", key);
   const owners = await guarded(() => withLocks({ principal }, budget, opts("sweep"), () => {
     const r = peekPrincipal(ctx.paths, key);
@@ -1087,7 +1087,7 @@ export async function pruneReservations(ctx: PruneContext, key: string): Promise
   }), [] as string[]);
   let removed = 0;
   for (const owner of owners) {
-    if (ctx.lock.now() >= ctx.deadline) break;
+    if (ctx.allowed?.() === false || ctx.lock.now() >= ctx.deadline) break;
     removed += await guarded(() => withLocks({ principal, session: lockFile(ctx.paths, "session", owner) }, budget, opts("sweep"), () => {
       const r = peekPrincipal(ctx.paths, key);
       if (r.kind !== "ok") return 0;
@@ -1109,6 +1109,7 @@ export async function pruneReservations(ctx: PruneContext, key: string): Promise
         if (e.sessionRef === owner) p = pruneReservation(p, turn, { ref: owner, state });
       }
       const n = Object.keys(r.value.reserved).length - Object.keys(p.reserved).length;
+      if (ctx.allowed?.() === false) return 0;
       if (n > 0) writePrincipal(ctx.paths, key, p);
       return n;
     }), 0);

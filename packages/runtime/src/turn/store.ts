@@ -13,6 +13,9 @@ import type { OriginRecord, PrincipalTurns, RouteState, SessionState, TurnRecord
 
 export type StatePaths = {
   versionHash?: string;
+  allowed?(): boolean;
+  /** 復帰後の送信役だけ、会話開始時に代えて巡回開始時の制御世代を照合する。 */
+  drainGeneration?: string;
   root: string; sessions: string; routes: string; principals: string; locks: string; quarantine: string; secret: string;
   /** 会話ごとの起点の記録（OriginRecord） */
   origins: string;
@@ -35,6 +38,10 @@ export class StoreCrash extends Error {
     super(`store crash: ${where}`);
     this.name = "StoreCrash";
   }
+}
+
+function checkControl(p: StatePaths): void {
+  if (p.allowed?.() === false) throw new IsacError("CONFIG", "v1 は停止中です");
 }
 
 const DIR_MODE = 0o700;
@@ -175,6 +182,7 @@ function fchmodSafe(path: string): void {
 
 /** 壊れたファイルを quarantine/<kind>-<id>.<epochms>.json に移す（既存の隔離ファイルは消さない）。 */
 function quarantineFile(p: StatePaths, kind: string, id: string, from: string): void {
+  checkControl(p);
   ensureDir(p.quarantine);
   let ms = Date.now();
   let to = join(p.quarantine, `${kind}-${id}.${ms}.json`);
@@ -183,6 +191,7 @@ function quarantineFile(p: StatePaths, kind: string, id: string, from: string): 
 }
 
 function readJson<T>(p: StatePaths, dir: string, kind: string, id: string, validate: (v: unknown) => "ok" | "corrupt" | "unknown-format"): ReadResult<T> {
+  checkControl(p);
   checkId(id);
   const file = join(dir, `${id}.json`);
   let text: string;
@@ -487,6 +496,7 @@ export function findOtherOriginSession(
 /** セッション状態を書く。失敗は IsacError("INTERNAL")。 */
 export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults): void {
   checkId(ref);
+  checkControl(p);
   let done: (() => void) | undefined;
   if (p.versionHash) {
     if (ref !== s.sessionRef || !belongsToVersion(p, s, p.versionHash)) throw internal("経路確認", null);
@@ -497,8 +507,9 @@ export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: St
       throw internal("目印の書き込み", e);
     }
   }
+  checkControl(p);
   writeJson(p.sessions, `${ref}.json`, s, f);
-  done?.();
+  if (p.allowed?.() !== false) done?.();
 }
 /** 経路状態を読む。 */
 export function readRoute(p: StatePaths, index: string): ReadResult<RouteState> {
@@ -525,10 +536,12 @@ export function peekRoute(p: StatePaths, index: string): { kind: "ok"; value: Ro
 /** 経路状態を書く。 */
 export function writeRoute(p: StatePaths, index: string, r: RouteState, f?: StoreFaults): void {
   checkId(index);
+  checkControl(p);
   writeJson(p.routes, `${index}.json`, r, f);
 }
 /** 経路状態を消す（無ければ何もしない）。消せなければ IsacError("INTERNAL")。経路の鍵を持ち、消してよい経路だと読んで確かめてから呼ぶ。 */
 export function removeRoute(p: StatePaths, index: string): void {
+  checkControl(p);
   checkId(index);
   try {
     unlinkSync(join(p.routes, `${index}.json`));
@@ -567,6 +580,7 @@ export function readOriginRecord(p: StatePaths, index: string): OriginRead {
 /** 会話の起点の記録を書く。経路の鍵を持ち、読んで absent だと確かめてから呼ぶ（使えない記録を上書きしない）。失敗は IsacError("INTERNAL")。 */
 export function writeOriginRecord(p: StatePaths, index: string, r: OriginRecord, f?: StoreFaults): void {
   checkId(index);
+  checkControl(p);
   writeJson(p.origins, `${index}.json`, r, f);
 }
 /** 本人ごとの印の予約を読む。 */
@@ -587,11 +601,13 @@ export function hasQuarantined(p: StatePaths, kind: "session" | "route" | "princ
 /** 本人ごとの印の予約を書く。 */
 export function writePrincipal(p: StatePaths, key: string, v: PrincipalTurns, f?: StoreFaults): void {
   checkId(key);
+  checkControl(p);
   writeJson(p.principals, `${key}.json`, v, f);
 }
 
 /** 鍵の指紋の塩（32 バイト）。無ければ作り、先に置かれていればそれを読む。常にディスク上の値を返す。 */
 export function fingerprintSalt(p: StatePaths): Buffer {
+  checkControl(p);
   const file = join(p.secret, "fingerprint-salt");
   const readIt = (): Buffer | null => {
     try {
@@ -605,6 +621,7 @@ export function fingerprintSalt(p: StatePaths): Buffer {
   try {
     const have = readIt();
     if (have) return have;
+    checkControl(p);
     ensureDir(p.secret);
     const tmp = join(p.secret, `.fingerprint-salt.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
     const fd = openSync(tmp, "wx", FILE_MODE);
@@ -620,6 +637,7 @@ export function fingerprintSalt(p: StatePaths): Buffer {
       throw e;
     }
     try {
+      checkControl(p);
       linkSync(tmp, file);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;

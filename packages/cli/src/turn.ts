@@ -1,3 +1,4 @@
+import { controlCheck, controlledFetch } from "../../runtime/src/turn/control";
 // ターン付き CLI（isac memory --json --session <参照>）の入口。
 // 配布版は versionHash で経路と版を照合し、単発の dist/cli.mjs とは分ける。
 // 標準入力の要求 1 件を、Hook が発行したセッションの状態に照らして 3B の executeTurn に渡し、応答 1 件と改行を返す。
@@ -112,7 +113,7 @@ async function peekVerified(paths: StatePaths, ref: string, deadline: number, cl
   if (p.kind === "ok") return p.value;
   const r = await withLocks(
     { session: lockFile(paths, "session", ref) }, newLockBudget({ deadline }),
-    { now: clock, sleep, op: "resolve", stage: "before-request" },
+    { allowed: paths.allowed, now: clock, sleep, op: "resolve", stage: "before-request" },
     () => {
       requireTurnVersion(paths, ref);
       return readSession(paths, ref);
@@ -125,7 +126,7 @@ async function peekVerified(paths: StatePaths, ref: string, deadline: number, cl
   return r.value;
 }
 
-async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => void): Promise<{ ctx: TurnContext; raw: unknown }> {
+async function prepare(argv: string[], io: TurnCliIo, active: () => boolean, setOp: (op: string) => void): Promise<{ ctx: TurnContext; raw: unknown }> {
   const args = parseTurnArgs(argv);
   const text = await readStdin(io.stdin);
   let raw: unknown;
@@ -145,6 +146,7 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
   const paths = statePaths(globalDir);
 
   paths.versionHash = io.versionHash;
+  paths.allowed = active;
   const s = await peekVerified(paths, args.session, deadline, clock);
   const origin = s.origin;
   if (origin === undefined || origin === "") throw new IsacError("CONFIG", "参照のセッションの起点が分かりません");
@@ -170,11 +172,15 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
   const store = identityStore(paths, cfg, { clock, deadline: () => Math.min(clock() + CACHE_LOCK_MAX_WAIT_MS, deadline) });
   // 本人を確かめ始めたときの世代と本人（stillValid の相手。強制の /me で同じ本人を取り直しても置き換えない）
   let start: { gen: string; identity: Identity } | null = null;
-  const transport = io.fetch ?? globalThis.fetch;
+  const allowed = () => {
+    if (!active()) return false;
+    try { requireTurnVersion(paths, args.session, s); return true; } catch { return false; }
+  };
+  const transport = controlledFetch(io.fetch ?? globalThis.fetch, allowed);
   // ターン付きの明示の操作は通信失敗の記録を読まない。応答を得たら記録を消す
   const tracked = (async (input: string | URL | Request, init?: RequestInit) => {
     const res = await transport(input, init);
-    store.clearOffline();
+    if (allowed()) store.clearOffline();
     return res;
   }) as typeof fetch;
   const client = createClient({ baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, fetch: tracked, deadline, now: clock, actor: `agent:${agent}` });
@@ -193,7 +199,7 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
     },
     identity: async ({ force }) => {
       const r = await resolveIdentity(store, cfg, {
-        now, clock, deadline, fetch: transport, force, ignoreOffline: true, revokeOnAuth: false,
+        now, clock, deadline, allowed, fetch: transport, force, ignoreOffline: true, revokeOnAuth: false,
       });
       if (r.kind === "auth") return { auth: r.status };
       if (r.kind !== "ok") return "unknown";
@@ -201,7 +207,7 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
       return r.identity;
     },
     stillValid: () => {
-      if (start === null) return false;
+      if (!allowed() || start === null) return false;
       try {
         if (!settingsUnchanged()) return false;
       } catch {
@@ -211,9 +217,9 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
     },
     revoke: async () => {
       // 記録できなくても（REVOKE_FAILED）turnops は受け取った HTTP の AUTH / DENIED を本文なしで返す
-      await store.revoke();
+      if (allowed()) await store.revoke();
     },
-    lock: { now: clock, sleep },
+    lock: { allowed, now: clock, sleep },
     deadline, now, diag: () => { /* 診断の置き場は 3F */ },
   };
   return { ctx, raw };
@@ -227,12 +233,16 @@ export async function runTurnCli(argv: string[], io: TurnCliIo): Promise<TurnCli
   let exit: number;
   let afterWrite: (() => Promise<void>) | undefined;
   try {
-    const p = await prepare(argv, io, (o) => { op = o; });
+    const allowed = controlCheck(io.env, io.versionHash);
+    const check = () => { if (!allowed()) throw new IsacError("CONFIG", "v1 は停止中です"); };
+    check();
+    const p = await prepare(argv, io, allowed, (o) => { op = o; });
     const r = await executeTurn(p.ctx, p.raw);
+    check();
     res = r.response;
     exit = r.exit;
     const shown = r.shown;
-    if (shown !== undefined) afterWrite = () => commitShown(p.ctx, shown);
+    if (shown !== undefined) afterWrite = async () => { if (allowed()) await commitShown(p.ctx, shown); };
   } catch (e) {
     if (e instanceof LockTimeout) {
       res = { v: 1, ok: false, error: { code: "CONFLICT", reason: "LOCK_TIMEOUT", message: "印の状態を確認できませんでした", retryable: false } };

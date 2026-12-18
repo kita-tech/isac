@@ -35,9 +35,10 @@ export function spawnDetached(cmd: { file: string; args: string[] }, o: { env: N
  * 親の作業場所で絶対にしてから、引数・作業場所・子の環境の ISAC_GLOBAL_DIR に同じ値を渡す。
  */
 export function launchBackground(
-  kind: BackgroundKind, o: { execPath: string; drainEntry: string; globalDir: string; env: NodeJS.ProcessEnv },
+  kind: BackgroundKind, o: { execPath: string; drainEntry: string; globalDir: string; env: NodeJS.ProcessEnv; allowed?: () => boolean },
 ): void {
   const globalDir = resolve(o.globalDir);
+  if (o.allowed?.() === false) return;
   spawnDetached(backgroundCommand(kind, { execPath: o.execPath, drainEntry: o.drainEntry, globalDir }), {
     env: { ...o.env, ISAC_GLOBAL_DIR: globalDir }, cwd: globalDir,
   });

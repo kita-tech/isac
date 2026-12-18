@@ -1408,3 +1408,26 @@ test("配布版の find・read はマスクしてループバックへ送り、�
   assert.equal((await run(READ())).content, row().content);
   assert.deepEqual(requests, ["POST " + FIND_PATH, "GET /memory/m1?turn=" + TURN]);
 });
+
+test("非常停止・世代交代後の find の認証エラーで本人を無効にしない", async () => {
+  for (const value of ["off", "on " + "a".repeat(32)]) {
+    const w = world();
+    await reach(w, "open");
+    const { root, version: versionHash } = deploy(w);
+    const control = join(root, "v1-control");
+    const before = sessionOf(w);
+    w.on = q => {
+      if (q.path !== FIND_PATH) return;
+      writeFileSync(control, value + "\n");
+      return json({}, value === "off" ? 401 : 403);
+    };
+    const { revokes, value: result } = await countRevokes(w, () => runTurnCli(["--json", "--session", w.ref], {
+      stdin: Readable.from([Buffer.from(JSON.stringify(FIND()))]), env: w.env, cwd: w.origin,
+      mask: async s => s, fetch: w.stub.fetch, now: () => w.t, versionHash,
+    }));
+    assert.equal(readFileSync(control, "utf8"), value + "\n");
+    assert.equal(revokes, 0);
+    assert.equal(JSON.parse(result.stdout).error.code, "CONFIG");
+    assert.deepEqual(sessionOf(w), before);
+  }
+});

@@ -22,6 +22,7 @@ export const APPLY_LOCK_WAIT_MS = 200;
 
 export type DrainContext = {
   paths: StatePaths;
+  allowed?(): boolean;
   /** 状態に残す時刻（試験の時計） */
   now(): number;
   lock: HandleContext["lock"];
@@ -61,7 +62,7 @@ function listed(list: (p: StatePaths) => string[], p: StatePaths): string[] {
 export async function sweepSessions(ctx: DrainContext): Promise<SweepResult> {
   const out: SweepResult = { sources: [], finalized: 0, expired: 0, lost: 0, skipped: 0 };
   for (const ref of listed(listSessionRefs, ctx.paths)) {
-    if (ctx.lock.now() >= ctx.deadline) break;
+    if (ctx.allowed?.() === false || ctx.lock.now() >= ctx.deadline) break;
     try {
       const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: SWEEP_LOCK_WAIT_MS });
       await withLocks(
@@ -80,6 +81,7 @@ export async function sweepSessions(ctx: DrainContext): Promise<SweepResult> {
 /** 鍵の中で 1 セッションを読み直して巡回する。 */
 function sweepOne(ctx: DrainContext, ref: string, out: SweepResult): void {
   const now = ctx.now();
+  if (ctx.allowed?.() === false) return;
   const r = readForDrain(ctx.paths, ref, now);
   if (r.kind !== "ok") {
     if (r.kind === "unusable") out.skipped++;
@@ -92,6 +94,7 @@ function sweepOne(ctx: DrainContext, ref: string, out: SweepResult): void {
   }
   const before = r.value;
   const next = sweep(before, now).state;
+  if (ctx.allowed?.() === false) return;
   if (next !== before) writeSession(ctx.paths, ref, next, ctx.faults);
   for (const t of Object.values(before.turns)) {
     const after = next.turns[t.turn];
@@ -110,7 +113,7 @@ function sweepOne(ctx: DrainContext, ref: string, out: SweepResult): void {
 export async function pruneAllReservations(ctx: DrainContext): Promise<{ removed: number }> {
   let removed = 0;
   for (const key of listed(listPrincipalKeys, ctx.paths)) {
-    if (ctx.lock.now() >= ctx.deadline) break;
+    if (ctx.allowed?.() === false || ctx.lock.now() >= ctx.deadline) break;
     try {
       removed += (await pruneReservations({ ...ctx, maxWaitMs: SWEEP_LOCK_WAIT_MS }, key)).removed;
     } catch (e) {
@@ -185,7 +188,7 @@ export async function drainUsage(ctx: DrainContext, ports: DrainPorts | null): P
     finalized: swept.finalized, expired: swept.expired, lost: swept.lost, pruned: pruned.removed,
     sent: 0, rejected: 0, held: 0, requests: 0,
   };
-  if (ports !== null && !ctx.skipUsage) await sendQueued(ctx, ports, swept.sources, out);
+  if (ctx.allowed?.() !== false && ports !== null && !ctx.skipUsage) await sendQueued(ctx, ports, swept.sources, out);
   out.held = swept.sources.length - out.sent - out.rejected;
   return out;
 }
@@ -298,11 +301,13 @@ async function applyOutcomes(ctx: DrainContext, outcomes: Outcome[], out: DrainR
     else bySession.set(o.ref.sessionRef, [o]);
   }
   for (const [ref, list] of bySession) {
+    if (ctx.allowed?.() === false) break;
     try {
       const budget = newLockBudget({ deadline: ctx.deadline, maxWaitMs: APPLY_LOCK_WAIT_MS });
       await withLocks(
         { session: lockFile(ctx.paths, "session", ref) }, budget, { ...ctx.lock, op: "apply", stage: "write", diag: ctx.diag },
         () => {
+          if (ctx.allowed?.() === false) return;
           const r = readForDrain(ctx.paths, ref, ctx.now());
           if (r.kind !== "ok" || sessionHasUnknownFormat(ctx.paths, r.value)) return;
           let state = r.value;
@@ -315,7 +320,7 @@ async function applyOutcomes(ctx: DrainContext, outcomes: Outcome[], out: DrainR
             if (o.result === "accepted") sent++;
             else rejected++;
           }
-          if (state === r.value) return;
+          if (ctx.allowed?.() === false || state === r.value) return;
           writeSession(ctx.paths, ref, state, ctx.faults);
           out.sent += sent;
           out.rejected += rejected;

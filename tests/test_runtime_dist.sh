@@ -83,16 +83,24 @@ done
     rm tools/grep
     cp "$ROOT/bin/isac" source/bin/isac
     export PATH="$dir/tools:$PATH"
+    mkdir -p state/runtime
+    echo 'on initial' > state/runtime/v1-control
     cat > tools/git <<'SH'
 #!/bin/bash
 if env | grep -q synthetic-F9 || [[ "$*" = *synthetic-F9* ]]; then touch leaked; fi
+if [ -f flip_git ]; then
+    echo off > state/runtime/v1-control
+    echo 'on aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > state/runtime/v1-control
+fi
 echo test
 SH
     cat > tools/curl <<'SH'
 #!/bin/bash
 if env | grep -q synthetic-F9 || [[ "$*" = *synthetic-F9* ]]; then touch leaked; fi
 if [ -r /proc/$$/cmdline ] && grep -aq synthetic-F9 /proc/{$$,$PPID}/{cmdline,environ}; then touch leaked; fi
+if [ -f flip_git ]; then touch attempted; exit 9; fi
 echo "${!#}" >> calls
+if [ -f stop_after_health ]; then echo off > state/runtime/v1-control; fi
 [[ "$*" = *"--config -"* ]] && grep -q "X-API-Key: synthetic-F9" || exit 9
 if [ -f failure ]; then read -r failure http < failure; fi
 if [[ "${!#}" = *"$failure" ]] && [ -n "$failure" ]; then
@@ -124,6 +132,29 @@ SH
         bin/isac status <<< "$request" >out || code=$?
         [ "$code" = "$expected" ] && [ "$(wc -l < calls)" -eq "$n" ] || exit 1
     done
+    pinned_request=${request/3500/3500,\"generation\":\"initial\"}
+    echo 'on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' > state/runtime/v1-control
+    : > calls
+    code=0
+    bin/isac status <<< "$pinned_request" >out || code=$?
+    [ "$code" = 1 ] && [ ! -s calls ] && [ ! -s out ] || exit 1
+    echo 'on initial' > state/runtime/v1-control
+    touch flip_git
+    code=0
+    bin/isac status <<< "$pinned_request" >out || code=$?
+    [ "$code" = 1 ] && [ ! -e attempted ] && [ ! -s out ] || exit 1
+    rm flip_git
+    echo 'on initial' > state/runtime/v1-control
+    touch stop_after_health
+    for http in 200 401 403; do
+        echo 'on initial' > state/runtime/v1-control
+        echo "health $http" > failure
+        : > calls
+        code=0
+        bin/isac status <<< "$pinned_request" >out || code=$?
+        [ "$code" = 1 ] && [ "$(wc -l < calls)" -eq 1 ] && [ ! -s out ] || exit 1
+    done
+    echo 'on initial' > state/runtime/v1-control
     rmdir source/.git
     # 時間切れの子を残さず、次の要求へ進まない。
     printf '#!/bin/bash\necho start >> slow\nexec sleep 10\n' > tools/curl
@@ -146,6 +177,7 @@ import pty, subprocess
 master, slave = pty.openpty()
 assert subprocess.check_output(["bin/isac", "status"], stdin=slave, timeout=5) == open("plain","rb").read()
 PY
+    echo off > state/runtime/v1-control
     mkdir -p state/runtime/pending/v1 logs runtime
     printf '%064d\n' 1 > runtime/current
     for i in 1 2; do
@@ -175,6 +207,23 @@ PY
     bin/isac status </dev/null | grep -Fx '  版: 不明' >/dev/null
     echo 'on initial' > state/runtime/v1-control
     bin/isac status </dev/null | grep '非常停止: 無効' >/dev/null
+    ln -s "$dir" "$work/status-link"
+    ISAC_GLOBAL_DIR="$work/status-link/" source/bin/isac status </dev/null >out
+    grep -Fxq '  非常停止: 有効' out
+    for parent in state state/runtime state/runtime/pending state/runtime/pending/v1 logs; do
+        mv "$parent" saved
+        ln -s "$dir/saved" "$parent"
+        bin/isac status </dev/null >out
+        case "$parent" in
+            logs) grep -Fxq '  直近の破棄: 0' out ;;
+            *)
+                grep -Fxq '  未送信: 0' out
+                grep -Fxq '  保留: 0' out
+                case "$parent" in state|state/runtime) grep -Fxq '  非常停止: 有効' out ;; esac ;;
+        esac
+        rm "$parent"
+        mv saved "$parent"
+    done
     echo >> state/runtime/v1-control
     bin/isac status </dev/null | grep '非常停止: 有効' >/dev/null
 )
@@ -512,6 +561,15 @@ for mark in "runtime/$other" "runtime/$a" runtime/current bin/isac state/runtime
         [ ! -e "$c" ]
         grep -q '停止.*README' "$work/log"
         published "$a"
+        if [ "$mark" = "runtime/$a" ]; then
+            : > "$work/node.log"
+            for event in on-session-start on-prompt on-stop-memory-report; do
+                ISAC_RUNTIME=v1 CLAUDE_PROJECT_DIR="$HOME" bash "$g/hooks/$event.sh" \
+                    <<< '{"session_id":"absent","source":"startup","prompt":"test"}' > "$work/out" 2> "$work/err"
+                [ ! -s "$work/out" ] && [ ! -s "$work/err" ] && [ ! -s "$work/node.log" ] || exit 1
+            done
+            [ ! -e "$g/state/runtime/routes" ]
+        fi
     done
 done
 fresh
@@ -525,6 +583,33 @@ fresh
 fault=stop run install
 [ "$(cat "$c")" = off ]
 published "$a"
+# 期限を過ぎた状態・目印と未参照の版も、停止中の配布では保全する。
+(
+    state="$g/state/runtime"
+    mkdir -p "$state/pending/v1" "$state/v1/sessions"
+    cp -R "$r/$a" "$work/unused"
+    # 生成物が同じでも入力の異なる版を作る。
+    "$real_node" -e '
+        const fs = require("fs"), file = process.argv[1];
+        const m = JSON.parse(fs.readFileSync(file));
+        m.inputDigest = "0".repeat(64);
+        fs.writeFileSync(file, JSON.stringify(m) + "\n");
+    ' "$work/unused/manifest.json"
+    other=$(dist="$work/unused" hash_manifest)
+    cp -R "$work/unused" "$r/$other"
+    "$real_node" "$r/$other/hook.mjs" --self-test
+    printf 'version=%s\nupdated=1\nunsent=1\nopen=1\n' "$a" > "$state/pending/v1/$other"
+    printf '{"turns":{"12345678":{"send":"queued"}}}\n' > "$state/v1/sessions/$other.json"
+    touch -t 200101010101 "$r/$other" "$state/pending/v1/$other" "$state/v1/sessions/$other.json"
+    cp -Rp "$state" "$work/preserved"
+    for action in install update; do
+        run "$action"
+        diff -r "$work/preserved" "$state"
+        diff -r "$work/unused" "$r/$other"
+        [ ! -e "$g/logs/runtime-usage.log" ]
+    done
+    rm -r "$r/$other" "$state/pending" "$state/v1"
+)
 rm "$c"
 ln -s "$work/absent" "$c"
 run update
@@ -788,7 +873,9 @@ echo 99999999 > "$r/.lock/pid"
 run update
 published "$b"
 pinned_a "$link" memory --json --session "$ref"
+echo off > "$c"
 memory_error UNSUPPORTED "$link" memory --json
+echo "on initial" > "$c"
 grep -Fxq "$src/packages/dist/cli.mjs" "$work/node.log"
 mv "$src" "$work/gone"
 pinned_a "$link" memory --json --session "$ref"

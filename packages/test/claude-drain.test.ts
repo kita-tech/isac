@@ -20,7 +20,7 @@ import {
 } from "../adapters/claude/src/identity";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import { handleDetailed, recordGuidanceShown } from "../runtime/src/turn/handle";
-import { keyFingerprint, principalKey, sessionRef } from "../runtime/src/turn/ids";
+import { routeIndex, keyFingerprint, principalKey, sessionRef } from "../runtime/src/turn/ids";
 import { DELAY_MS, EXPIRE_MS, type SessionBinding, type SessionState, type TurnRecord } from "../runtime/src/turn/model";
 import { fingerprintSalt, lockFile, statePaths, writePrincipal, writeSession, type StatePaths } from "../runtime/src/turn/store";
 import type { UsageTurnBody } from "../runtime/src/turn/usage";
@@ -239,6 +239,43 @@ if (process.env.ISAC_SENDER_CHILD) {
   await drainTestMain(c.env, [], { now: () => c.t, fetch: stub.fetch, faults });
   process.exit(0);
 }
+
+test("配布版の巡回・/me・POST の直前に停止すると送信待ちを保つ", async () => {
+  for (const when of ["sweep", "me", "post", "on"]) {
+    const w = world();
+    await w.seed(P.a);
+    const originHash = "c".repeat(64), versionHash = "d".repeat(64);
+    const ref = put(w, P.a, "demo", [queued(w, id8(1))], { originHash });
+    const root = join(w.global, "state/runtime");
+    const index = routeIndex(AGENT, "demo");
+    for (const name of ["refs", "routes"]) mkdirSync(join(root, name));
+    writeFileSync(join(root, "refs", ref), "index=" + index + "\n");
+    writeFileSync(join(root, "routes", index),
+      `format=1\nroute=v1\norigin=${originHash}\nversion=${versionHash}\ngeneration=initial\nref=${ref}\n`);
+    const control = join(root, "v1-control");
+    writeFileSync(control, "on initial\n");
+    let stopped = false, attempts = 0;
+    const stop = () => { stopped = true; writeFileSync(control, "off\n"); };
+    if (when === "sweep") stop();
+    const before = sessionText(w, ref);
+    await w.run(P.a, {
+      versionHash,
+      faults: {
+        beforeResolve() { if (when === "me") stop(); },
+        beforePost() { if (when === "post") stop(); },
+      },
+      fetch: (input, init) => {
+        if (stopped) { attempts++; throw Error("停止中の通信を送信前に遮断"); }
+        return w.stub.fetch(input, init);
+      },
+    });
+    assert.equal(stopped, when !== "on", when);
+    assert.equal(attempts, 0, when);
+    assert.equal(meCount(w), Number(when === "post" || when === "on"));
+    assert.equal(posts(w).length, Number(when === "on"));
+    if (stopped) assert.equal(sessionText(w, ref), before);
+  }
+});
 
 // ---- 正常系と本人 ----
 
@@ -1344,4 +1381,78 @@ test("drain-worker / drain-lock-unsupported: 要約のワーカーの中・排�
     assert.deepEqual([sessionText(w, ref), readFileSync(reservation, "utf8")], before, how);
     assert.deepEqual(w.stub.log(), []);
   }
+});
+
+test("旧世代の確定・期限・禁止分と再送は元の版の drain に限る", async () => {
+  const w = world();
+  await w.seed(P.a);
+  const originHash = "c".repeat(64), versionHash = "d".repeat(64);
+  const ref = put(w, P.a, "demo", [
+    queued(w, id8(1)), queued(w, id8(2), EXPIRE_MS),
+    queued(w, id8(3), DELAY_MS + 1, { status: "open", send: "none", finalizedAt: null, report: null }),
+    queued(w, id8(4), 1000, { send: "skip", skipUsage: true }),
+  ], { originHash });
+  const root = join(w.global, "state/runtime"), index = routeIndex(AGENT, "demo");
+  for (const name of ["refs", "routes"]) mkdirSync(join(root, name));
+  writeFileSync(join(root, "refs", ref), "index=" + index + "\n");
+  writeFileSync(join(root, "routes", index),
+    `format=1\nroute=v1\norigin=${originHash}\nversion=${versionHash}\ngeneration=initial\nref=${ref}\n`);
+  writeFileSync(join(root, "v1-control"), "on " + "a".repeat(32) + "\n");
+  const before = sessionText(w, ref);
+  await w.run(P.a, { versionHash: "b".repeat(64), sweepOnly: true });
+  assert.equal(sessionText(w, ref), before);
+  await w.run(P.a, { versionHash, sweepOnly: true });
+  assert.deepEqual(sends(w, ref), { [id8(1)]: "queued", [id8(3)]: "queued", [id8(4)]: "skip" });
+  assert.equal(w.stub.requests.length, 0);
+  await w.run(P.a, { versionHash });
+  assert.deepEqual(posts(w).flat().map(t => t.turn).sort(), [id8(1), id8(3)]);
+  assert.deepEqual(sends(w, ref), { [id8(1)]: "sent", [id8(3)]: "sent", [id8(4)]: "skip" });
+});
+
+test("非常停止を挟む /me・報告の応答で本人・保留印・送信待ちを変えない", async () => {
+  for (const path of ["/me", "/usage/report"]) for (const code of [401, 403, 200]) {
+    const w = world();
+    await w.seed(P.a);
+    const ref = put(w, P.a, "demo", [queued(w, id8(1))]);
+    const before = sessionText(w, ref), gen = storeOf(w, P.a).genNow();
+    let active = true;
+    w.on = q => {
+      if (q.path !== path) return;
+      active = false;
+      return code === 200 ? undefined : json({}, code);
+    };
+    await w.run(P.a, { allowed: () => active });
+    assert.equal(active, false);
+    assert.equal(storeOf(w, P.a).genNow(), gen);
+    assert.deepEqual(kinds(w), ["sending"]);
+    assert.equal(sessionText(w, ref), before);
+  }
+});
+
+test("非常停止が本人の保存の鍵待ちと重なるとキャッシュも保留印も残す", async () => {
+  const w = world();
+  await w.seed(P.a);
+  const files = filesOf(w, P.a);
+  const old = readFileSync(files.body);
+  const h = await storeOf(w, P.a).hold(w.t + 100);
+  assert.ok(h);
+  const db = new DatabaseSync(lockFile(w.paths, "cache", files.lockKey));
+  db.exec("BEGIN IMMEDIATE");
+  let active = true;
+  const store = identityStore({ ...w.paths, allowed: () => active }, storeCfg(w, P.a), {
+    deadline: () => Date.now() + 3000,
+    clock: () => {
+      // deadline は固定。時刻を最初に求めるのは競合を検出したとき。
+      if (active) { active = false; db.exec("ROLLBACK"); }
+      return Date.now();
+    },
+  });
+  try {
+    const r = store.read(w.t);
+    assert.equal(await store.save(r.identity!, w.t, r.stamp), "rejected");
+    assert.equal(active, false);
+    store.dropHolds([h.name]);
+    assert.deepEqual(kinds(w), ["sending"]);
+    assert.deepEqual(readFileSync(files.body), old);
+  } finally { db.close(); }
 });
