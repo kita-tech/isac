@@ -115,6 +115,69 @@ console.log('{label}', process.argv[3]);
             blocks.append(script.split("# >>> isac-route")[1].split("# <<< isac-route")[0])
         self.assertEqual(len(set(blocks)), 1)
 
+    def test_pending_pipes(self) -> None:
+        """別版の検査を止めたまま、Hook の終了と全パイプの切断を確かめる。"""
+        self._check_pending_pipes("v1", b"A SessionStart\n")
+
+    def test_legacy_pending_pipes(self) -> None:
+        """legacy の前景も別版の検査を待たず、通常の接続警告だけを返す。"""
+        self.env["MEMORY_SERVICE_URL"] = "http://127.0.0.1:1"
+        (self.root / "curl").write_text("#!/bin/bash\nexit 1\n")
+        self._check_pending_pipes(
+            "legacy", b"ISAC Status:\n  Memory Service: Not connected (http://127.0.0.1:1)\n"
+        )
+
+    def _check_pending_pipes(self, route: str, expected: bytes) -> None:
+        pending = self.state / "pending/v1"
+        pending.mkdir(parents=True)
+        (pending / ("a" * 64)).write_text(
+            f"version={self.b}\nupdated={int(time.time())}\nunsent=1\nopen=0\n"
+        )
+        version, generation = (self.a, "initial") if route == "v1" else ("-", "-")
+        self.record().parent.mkdir()
+        self.record().write_text(
+            f"format=1\nroute={route}\norigin={digest(os.fsencode(self.project.resolve()))}\n"
+            f"version={version}\ngeneration={generation}\n"
+        )
+        node = self.root / "node"
+        node.write_text("""#!/bin/bash
+if [ "$1" = --version ]; then
+    echo ready > "$TRACE.ready"
+    for ((i=0; i<500; i++)); do
+        [ ! -f "$TRACE.release" ] || break
+        sleep 0.02
+    done
+    [ -f "$TRACE.release" ] || exit 1
+fi
+echo diagnostic >&2
+exec "$REAL_NODE" "$@"
+""")
+        (self.root / "nohup").write_text('#!/bin/bash\necho "$@" > "$TRACE"\n')
+
+        def wait_for(path: Path) -> None:
+            deadline = time.monotonic() + 4
+            while not path.exists() or not path.stat().st_size:
+                self.assertLess(time.monotonic(), deadline, path)
+                time.sleep(0.01)
+
+        with subprocess.Popen(
+            ["bash", self.link / (START + ".sh")], env=self.env, cwd=self.link,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as hook:
+            try:
+                # NUL で read を終え、書き手は残して複製を含む読み手の有無を調べる。
+                os.write(hook.stdin.fileno(), b'{"session_id":"s","source":"startup"}\0')
+                wait_for(self.root / "trace.ready")
+                self.assertEqual(hook.wait(timeout=4), 0)
+                with self.assertRaises(BrokenPipeError):
+                    os.write(hook.stdin.fileno(), b"x")
+                self.assertEqual(hook.communicate(timeout=1), (expected, b""))
+                self.assertFalse(self.trace.read_bytes())
+            finally:
+                (self.root / "trace.release").touch()
+        wait_for(self.trace)
+        self.assertEqual(self.trace.read_text(), f"node {self.current.parent / self.b}/hook.mjs drain\n")
+
     def test_pending_hup(self) -> None:
         """版の検査中に HUP を受けても起動処理が続く。"""
         pending = self.state / "pending/v1"

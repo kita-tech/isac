@@ -23,7 +23,8 @@ done
 _isac_lib="$ISAC_GLOBAL_DIR/hooks/_runtime_route.sh"
 if [ -f "$_isac_lib" ] && [ ! -L "$_isac_lib" ] && [ -r "$_isac_lib" ] &&
     source "$_isac_lib" >/dev/null 2>&1 && declare -F isac_route_dispatch >/dev/null; then
-    if isac_route_dispatch "$_isac_event" "$INPUT" 2>/dev/null; then exit 0; fi
+    # 関数に直接 2> を付けると、Bash が退避した stderr が裏の子にも残る。
+    if (exec 2>/dev/null && isac_route_dispatch "$_isac_event" "$INPUT"); then exit 0; fi
 else
     # 未導入を確かめられる旧経路だけ続行する。検索不能やリンク切れを欠落と見なさない。
     _isac_absent() {

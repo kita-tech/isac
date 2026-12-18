@@ -182,7 +182,9 @@ isac_route_dispatch() (
     touch -c "$record" || return 0
     printf '%s' "$input" | node "$runtime/$version/hook.mjs" claude "$event" || :
     if [ "$event" = SessionStart ] && [ "$(isac_v1_control)" = "$control" ]; then
-        isac_drain_pending </dev/null >/dev/null 2>&1 &
+        # 子が動き始める前に、このサブシェルで Hook のパイプを切り離す。
+        exec </dev/null >/dev/null 2>&1 || return 0
+        isac_drain_pending &
         if [ -d "$ISAC_GLOBAL_DIR/state/memory-report/turns" ] && [ "${ISAC_SKIP_USAGE_SEND:-}" != 1 ] &&
             [ ! -L "$ISAC_GLOBAL_DIR/hooks/memory-report-send.sh" ] && [ -f "$ISAC_GLOBAL_DIR/hooks/memory-report-send.sh" ]; then
             nohup bash "$ISAC_GLOBAL_DIR/hooks/memory-report-send.sh" </dev/null >/dev/null 2>&1 &
