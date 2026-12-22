@@ -211,7 +211,11 @@ Codex だけのときに `.claude/`・`~/.claude.json`・`~/.codex` を作らな
 テスト25は、検出の定義（`sensitive-patterns.json`）が `isac install`・`update` で配られ、`init` したプロジェクトのフィルターがマスクし、定義を消すと終了 3 になること、`/isac-todo`・`/isac-later` の手順がフィルターを通せないときに保存を中止することを確かめる。
 
 テスト23が流す `packages/` の試験には、マスクの互換性（`mask-compat.test.ts`。`sensitive-filter.sh` と TypeScript の比較。基準は `fixtures/mask-golden.json`）と、送信経路の漏れ（`claude-mask.test.ts`）が入る。
+MCP（`mcp-*.test.ts`。Phase 4）も同じく入る。部品ごとの試験（ビルド・接続・ツール・関門・サーバー）のほか、`mcp-contract.test.ts` は、同じ受け口に向けた `dist/cli.mjs` と `dist/mcp.mjs` の実プロセスに同じ要求を流し、応答の全体・操作の要求（パスと本文）・`/me` の回数を比べる。
+違ってよいのは [operations.md](../docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md) の「実行元 `mcp` と CLI との差」の D1〜D6 だけで、それぞれを 1 件以上で確かめる。D3（マスク）は、合成の定義を入れたソースの写しを一時の場所でビルドして使う。子プロセスの環境は空から作り、`127.0.0.1` の受け口だけに向ける。
 `mask-golden.json` は、定義や sh の動きを意図して変えるときだけ `ISAC_UPDATE_MASK_GOLDEN=1` で作り直し、差分を確かめる。
+
+テスト26は、`isac mcp serve --stdio` の入口（`bin/isac` の分岐・リンク越しの起動・生成物や Node の不足・`install`・`init`・`update` が登録しないこと・`isac help` の行）を、一時の場所と空から作った環境で確かめる。
 
 `npm test` に入れない手動の道具: `packages/test/measure-hook.mjs`（Hook の時間。`ISAC_MEASURE_MASK=test|real`）と `packages/test/compare-mask-search.mjs`（マスク前後の検索の差。[docs/EVAL_context.md](../docs/EVAL_context.md)）。
 
@@ -222,8 +226,11 @@ Codex だけのときに `.claude/`・`~/.claude.json`・`~/.codex` を作らな
 
 認証ありのテスト用サービス（8201。`REQUIRE_AUTH=true`）に向けて流す pytest。接続設定は一時 HOME に置き、本人の設定・普段使いの記憶には触れない。
 `isac memory --json --agent codex`（Codex 側の使い方）と、Claude のスキルが使う保存の形で、知見 A（Claude 側で保存）を Codex 側が find → read で同じ ID・本文・revision として読めること、
-知見 B（Codex 側で保存）を Claude 側が読めること、別のプロジェクトや権限のない利用者には読めないことを確かめる。`packages/dist/cli.mjs`（ビルド済み）と Node 24 以上が要る。
+知見 B（Codex 側で保存）を Claude 側が読めること、別のプロジェクトや権限のない利用者には読めないことを確かめる。`packages/dist/cli.mjs`・`dist/mcp.mjs`（ビルド済み）と Node 24 以上が要る。
+MCP（`isac mcp serve`）は、本物のサービスに対して、find → read が CLI と同じ本文・revision になること、別のプロジェクトの記憶とメンバーでない利用者には本文が出ないこと、途中で利用者のチームが変わると `DENIED` で接続を閉じること、
+途中でプロジェクトのメンバーから外れると、`find` は `DENIED` で閉じ、project の記憶の `read` は `NOT_FOUND` で閉じないことを確かめる。子プロセスの環境は、CLI も MCP も空から作る（`MEMORY_SERVICE_URL`・`ISAC_MEMORY_API_KEY` が設定ファイルより優先されるため）。
 `--pytest-only` は、先に `packages/` をビルドしてから流す（`tests/run_all_tests.sh` の `ensure_packages_built`）ので、このオプション単独でも通る。
+MCP のホスト（Claude Code・Codex）の実機での確認は、このテストの外（[04-mcp.md](../docs/superpowers/specs/2026-12-14-agent-runtime/04-mcp.md) の「完了判定と戻し方」。未実施）。
 実機の Codex での確認（`AGENTS.md` の自動読み込みなど）は、このテストの外（[02-codex.md](../docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「完了判定」）。
 
 ### 送信役の試験 (`test_agent_drain.py`)

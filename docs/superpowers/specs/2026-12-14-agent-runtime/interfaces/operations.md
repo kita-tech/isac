@@ -15,7 +15,7 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 {"v":1,"ok":true,"op":"find","data":{"scene":[{"id":"m1","headline":"接続先は端末の設定から決める","review_flag":null,"scenes":["design"]}],"extra":[],"truncated":false}}
 ```
 
-内部の `execute(context, request) → Promise<Response>` は標準入出力を扱わない。context には信頼する起動元が解決したプロジェクト、接続設定、実行元、書き込み可否、期限と任意のセッション参照を渡す。MCP も同じ関数を呼ぶ。`--agent` は記録用で、権限の根拠にはしない。
+内部の `execute(context, request) → Promise<Response>` は標準入出力を扱わない。context には信頼する起動元が解決したプロジェクト、接続設定、実行元、書き込み可否、期限と任意のセッション参照を渡す。MCP も同じ関数を、実行元 `mcp` で呼ぶ（[下の差](#実行元-mcp-と-cli-との差2026-12-22-確定)）。`--agent` は記録用で、権限の根拠にはしない。`isac memory --agent mcp` は `INVALID_INPUT` で断る。
 
 - v1 の入力は未知のキー・型違い・未知の版を拒否。空白だけの文字列、サイズ、操作の解禁時期、状態との整合は Schema の後に検査する。v1 の追加操作は既存の受け手に送らない。必須項目や意味の変更は v2 にする。
 - 正常応答の `op` は要求と一致させる。HTTP 成功でも必須項目がなければ異常。HTTP 側の追加項目は無視し、公開する項目だけを投影する。例は [operations.json](../examples/operations.json) にある。
@@ -118,6 +118,23 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 
 `read` では他プロジェクトの本文をホストに返さない。project は `scope_id` 一致、team は現在の `/me.team_id` 一致（単発の read で `GET /me` を呼ぶのは team の記憶だけ）、global はサービスで読み取り可能なもの。単発は暫定を除外。ターン付きはサービスの `session_id` が照合済みの ID と一致する暫定だけを許す。欠落時も本文を返さない。想定外のスコープは拒否。直接 GET はクライアントで除外してもサービス側のアクセス数が増え得る。MCP での ID 制約は [Phase 4](../04-mcp.md) を参照。
 
+### 実行元 `mcp` と CLI との差（2026-12-22 確定）
+
+`isac mcp serve --stdio` のツール `memory_find`・`memory_read` は、引数を `find`・`read` の `input`（`turn` を除く）として、単発の CLI と同じ検査と `execute` に通す。応答は v1 の JSON をテキスト 1 件で返し、`ok:false` なら `isError:true` を付ける。知らないツール名（`memory_store`・`memory_report` を含む）と、名前・引数の形の誤りは、v1 の応答ではなく JSON-RPC の `-32602` になる。
+
+単発の CLI と違うのは次の 6 つだけで、ほかの違いは `packages/test/mcp-contract.test.ts` が落とす。
+
+| # | 単発の CLI | MCP |
+|---|---|---|
+| D1 | 操作だけを送る（team の `read` は `/me` 1 回） | 操作の前に `/me` で本人を確かめ、失敗したら操作を送らない。成功した操作の後にも確かめ、失敗したら結果を捨てる。どちらもエラーは `/me` の側のコード。結果を捨てた `read` でも、サービスのアクセス数は増えている。操作が失敗したときは、後の `/me` を足さず操作のエラーを返す |
+| D2 | 10 秒を操作だけで使う | 10 秒に、枠の待ち・前後の `/me`・操作を全部入れる。CLI なら間に合う遅い応答が `UNAVAILABLE` になりうる |
+| D3 | 伏せ字の後の残りを調べない（`sensitive-filter.sh`） | 検出対象の一部が残る入力と、残りを調べ切れない入力も `FILTER_FAILED`（`mask.ts`） |
+| D4 | 応答の大きさに上限なし | 4 MiB を超えた応答は `INVALID_RESPONSE`（`/me` も対象） |
+| D5 | 並行の上限なし | 同時 4・待ち 32 を超えた呼び出しは、送らずに `RATE_LIMITED` |
+| D6 | どの ID も `read` できる。`default_project` を使える | この接続の `find` で返していない ID は、送らずに `DENIED`。`.isac.yaml` が無ければ起動しない（`CONFIG`） |
+
+本人・設定の変化、401、403 では、応答の後に接続を閉じる。プロセスの終了値は、標準入力の終わり・信号・読み手の切断が 0、設定が 2、本人・認証が 3、入力の超過と出力の停止が 5。
+
 ### 入力の境界
 
 - [constants.ts](../../../../../memory-service/src/core/constants.ts)・[validate.ts](../../../../../memory-service/src/core/validate.ts) に合わせる。文字数は Unicode コードポイント、メタデータは JSON 化した UTF-8 バイトで測る。
@@ -126,8 +143,8 @@ printf '%s\n' '{"v":1,"op":"find","input":{"scenes":["design"],"query":"記憶�
 - `save` の `category` と `tags` は必須（2026-12-14 確定。CLAUDE.md の「保存には category と tags を必ず付ける」に合わせる）。分類は呼び出し元の AI が決め、Runtime は検証だけをする。Runtime に分類の推定（本文の語から選ぶなど）を入れない。`category` は `MEMORY_CATEGORIES` の 1 つ。`tags` は 1〜10 個で、各タグは前後の空白（サービスの `pyStrip` と同じ文字の集合）を除いて 1〜50 文字、検索用に正規化（NFKC・小文字）した後も 50 文字以下（サービスの `tagsTooLong`）。空白除去後に空になるタグと、空白除去後に重なるタグは送信前に拒否する（サービスは黙って落とし、全部落ちると本文から自動で拾うため）。送るのは空白を除いた値。
 - 場面・分類・各種上限の正は [constants.ts](../../../../../memory-service/src/core/constants.ts)。クライアント側の定義と [要求の JSON Schema](request.schema.json) が constants.ts と食い違ったら落ちるテストを置く。
 - 新しい経路は検索語、保存本文・見出しを [sensitive-filter.sh](../../../../../.claude/hooks/sensitive-filter.sh) と同等に処理。フィルターの失敗（非 0 終了・時間切れ）・不正 JSON・`filtered` が文字列でない・`masking_error` が無いか真偽値でない・`masking_error:true`・空でない入力が空（空白だけを含む）に変換された、のどれも `FILTER_FAILED` で送信前に失敗（2026-12-14 確定。マスクできたか分からない値を送らない）。変換後にも長さを検査し、超えたら `INVALID_INPUT`。将来の新経路のために既存 Hook の振る舞いは変えない。
-- 検出パターンの定義は [sensitive-patterns.json](../../../../../.claude/hooks/sensitive-patterns.json) の 1 か所で、`sensitive-filter.sh` と TypeScript のマスク（[mask.ts](../../../../../packages/runtime/src/mask.ts)。試験だけで使い、配布は 3F）が同じファイルを読む。定義が読めない・形が不正なときも `FILTER_FAILED`（sh は標準出力なし・終了 3）。
-- TypeScript のマスクは、置き換えの後に検出対象の一部が残る場合と、残りを調べ切れない場合も `FILTER_FAILED` にする（2026-12-17 確定）。長さ 0 の一致を返す定義も `FILTER_FAILED`。単発の CLI は sh を使うので、この検査は無い（3E の時点）。
+- 検出パターンの定義は [sensitive-patterns.json](../../../../../.claude/hooks/sensitive-patterns.json) の 1 か所で、`sensitive-filter.sh` と TypeScript のマスク（[mask.ts](../../../../../packages/runtime/src/mask.ts)。配布版 v1 と MCP が使う）が同じファイルを読む。定義が読めない・形が不正なときも `FILTER_FAILED`（sh は標準出力なし・終了 3）。
+- TypeScript のマスクは、置き換えの後に検出対象の一部が残る場合と、残りを調べ切れない場合も `FILTER_FAILED` にする（2026-12-17 確定）。長さ 0 の一致を返す定義も `FILTER_FAILED`。単発の CLI は sh を使うので、この検査は無い（MCP との差 D3）。
 - `turn` は端末で発行した 8 桁の小文字 16 進。数値の推測だけで操作を許可せず、呼び出し元のセッション・プロジェクト・接続先と照合。単発 CLI では省略する。Phase 3 以降も対応するセッションなしの指定は拒否する。
 - `report`・`none` はターン付きの操作で、Phase 3 で `isac memory --json --session <参照>` から使えるようにする。Phase 3 では、`--session` の無い呼び出しは入力の正しさに関わらず `UNSUPPORTED`（終了 2）。Phase 1 の実装（PR #197）は `report` を `UNSUPPORTED`、`none` を知らない操作として `INVALID_INPUT`（どちらも終了 2・送信なし）で断る。この違いは Phase 3 で `UNSUPPORTED` にそろえる。ターン付きの操作の例は [operations-turn.json](../examples/operations-turn.json) に置く（[operations.json](../examples/operations.json) は単発の操作の例で、Phase 1 の契約テストが全件を読む）。
 

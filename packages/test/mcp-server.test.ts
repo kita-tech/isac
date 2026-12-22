@@ -150,6 +150,22 @@ test("呼び出し: 成功も業務の失敗も v1 の JSON のテキスト 1 �
   ]);
 });
 
+test("呼び出し: 名前が無い・文字列でない、引数がオブジェクトでない tools/call は -32602 で通信せず、次の要求は成功する", async (t) => {
+  const r = await ready(t);
+  const bad: Array<object | undefined> = [
+    undefined, {}, { arguments: FIND },
+    ...[null, 1, true, ["memory_find"], { name: "memory_find" }].map((name) => ({ name, arguments: FIND })),
+    ...["memory_find", "memory_read"].flatMap((name) => [[], [FIND], "合成の引数", "", null, 1, false].map((args) => ({ name, arguments: args }))),
+  ];
+  for (const params of bad) {
+    const m = await r.mcp.request("tools/call", params);
+    assert.deepEqual([m.error?.code, m.result], [-32602, undefined], JSON.stringify(params));
+  }
+  assert.deepEqual(r.svc.count(), NONE);
+  assert.equal(codeOf(await r.mcp.call("memory_find", FIND)), "OK");
+  await finish(r);
+});
+
 test("ID の表は接続ごと: 別の接続が返した ID は読めない", async (t) => {
   const r = await ready(t);
   assert.equal(codeOf(await r.mcp.call("memory_find", FIND)), "OK");
