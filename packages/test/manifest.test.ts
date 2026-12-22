@@ -94,7 +94,7 @@ test("再ビルドで余分なファイルを除き、リンク先と無関係�
   build();
   check(0);
 
-  for (const path of ["runtime/hook.mjs", "runtime/turn.mjs", "runtime/manifest.json", "check.mjs"]) {
+  for (const path of ["runtime/hook.mjs", "runtime/turn.mjs", "runtime/manifest.json", "check.mjs", "mcp.mjs"]) {
     rmSync(join(dist, path));
     symlinkSync(marker, join(dist, path));
   }
@@ -133,7 +133,8 @@ test("再ビルドの再現性・入力ごとの版変更・check の終了値�
   const oldChecker = readFileSync(checker);
   assert.deepEqual(build(), base);
   check(0);
-  for (const file of ["packages/adapters/claude/src/main.ts", ".claude/hooks/sensitive-patterns.json",
+  for (const file of ["packages/adapters/claude/src/main.ts", "packages/mcp-server/src/main.ts",
+    "docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/request.schema.json", ".claude/hooks/sensitive-patterns.json",
     "packages/scripts/build.mjs", "packages/adapters/claude/entry/hook.mjs"]) {
     const path = join(root, file);
     appendFileSync(path, "\n");

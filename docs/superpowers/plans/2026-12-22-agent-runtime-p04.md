@@ -370,24 +370,26 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 
 **Interfaces:** Produces: `parseServeArgs`、`packages/dist/mcp.mjs`
 
-- [ ] **Step 1:** 着手の日に npm と SDK の Releases を見直し、M2 の版を確定する。`npm install --save-dev --save-exact --ignore-scripts @modelcontextprotocol/server@<確定した版>` を `packages/` で流し、増えたパッケージの一覧とライセンスを PR に書く
-- [ ] **Step 2:** 失敗する試験を書く
+- [x] **Step 1:** 着手の日に npm と SDK の Releases を見直し、M2 の版を確定する。`npm install --save-dev --save-exact --ignore-scripts @modelcontextprotocol/server@<確定した版>` を `packages/` で流し、増えたパッケージの一覧とライセンスを PR に書く
+  - 確認（2026-12-22）: npm の `latest` と GitHub の Releases のどちらも 2.6.0。増えたのは次の 4 個だけ。PR はまだ作っていないので、PR を作るときにこの一覧を写す
+  - `@modelcontextprotocol/server` 2.6.0（Apache-2.0）、`@modelcontextprotocol/core` 2.6.0（Apache-2.0）、`@opentelemetry/api` 1.9.1（Apache-2.0）、`zod` 4.6.7（MIT）
+- [x] **Step 2:** 失敗する試験を書く
   - `parseServeArgs(["serve","--stdio"])` は `{projectDir:null}`。`--project-dir /a` と `--project-dir=/a` は `{projectDir:"/a"}`
   - 次はどれも `INVALID_INPUT`: `serve` なし、`--stdio` なし、重複、値なし、相対パス、`--allow-store`、`--port 1`、余分な語
   - `node dist/mcp.mjs serve --stdio` を子プロセスで起動し、`initialize`（`protocolVersion:"2025-11-25"`）を送ると、同じ版と `serverInfo.name:"isac-memory"` が返り、stdin を閉じると終わる。SDK が束ねられ、未使用として消えていないことを、動かして確かめる
   - `mcp.mjs` があり、`cli.mjs`・`init.mjs`・`check.mjs`・`runtime/*` に文字列 `modelcontextprotocol` が無い
   - 許可していないパッケージを `mcp-server` から import すると、ビルドが終了 1
   - `mcp-server/src` のファイルと `interfaces/request.schema.json` は、どちらを変えても `computeBuildHash` が変わる
-- [ ] **Step 3:** `T mcp-build` を流す。期待: `mcp.mjs` と `parseServeArgs` が無いため FAIL
-- [ ] **Step 4:** 実装する
+- [x] **Step 3:** `T mcp-build` を流す。期待: `mcp.mjs` と `parseServeArgs` が無いため FAIL
+- [x] **Step 4:** 実装する
   - `main.ts` は、引数を読んだ後に `Server({ name: "isac-memory", version }, { capabilities: { tools: {} }, supportedProtocolVersions: ["2025-11-25"] })` を作り、`StdioServerTransport` に `connect` するところまで書く（ツールは Task 3、関門は Task 4）
   - `build.mjs` では `mcp` を別の `build()` にし、`metafile` の検査を分ける。既存の生成物は今の規則のまま
   - `mcp` だけは、パスの最後の `node_modules/` の後ろが `@modelcontextprotocol/server`・`@modelcontextprotocol/core`・`zod`・`@opentelemetry/api` のどれかなら許す。`manifest.test.ts` は `node_modules` をリンクで共有するので、入力がソースの外を指すことがある
   - `buildhash.ts` の `SRC_DIRS` に `packages/mcp-server/src`、`FIXED` に `interfaces/request.schema.json` を足す。版の一致は、すでに対象の `package-lock.json` で見る
   - `buildhash.test.ts` の `FILES` に `packages/mcp-server/src/a.ts` と `docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/request.schema.json` の **2 つ**を足す。`test_runtime_dist.sh` の `cp -R` の一覧に `mcp-server` を足す（Schema は設計のフォルダごと複写済み）。漏れると `computeBuildHash` が `null` になる
   - `tsconfig.json` の `include` に `mcp-server` を足す
-- [ ] **Step 5:** `T mcp-build`、`T buildhash`、`T manifest` が PASS。`node packages/dist/check.mjs "$PWD"` は `current`
-- [ ] **Step 6:** コミット `Phase 4: MCP サーバーの入口と SDK のビルドを足す`
+- [x] **Step 5:** `T mcp-build`、`T buildhash`、`T manifest` が PASS。`node packages/dist/check.mjs "$PWD"` は `current`
+- [x] **Step 6:** コミット `Phase 4: MCP サーバーの入口と SDK のビルドを足す`
 
 **中止:** SDK が 1 ファイルに束ねられない、または許可した 4 つ以外の依存が要るときは、止めて M2 に戻る。
 

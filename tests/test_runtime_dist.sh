@@ -398,7 +398,7 @@ mkdir -p "$src/packages" "$src/memory-service/src" "$src/docs/superpowers/specs"
 cp -R "$ROOT/bin" "$ROOT/.claude" "$ROOT/templates" "$src/"
 cp -R "$ROOT/memory-service/src/core" "$src/memory-service/src/"
 cp -R "$ROOT/docs/superpowers/specs/2026-12-14-agent-runtime" "$src/docs/superpowers/specs/"
-cp -R "$ROOT/packages/"{client,runtime,cli,init,adapters,scripts,dist,*.json} "$src/packages/"
+cp -R "$ROOT/packages/"{client,runtime,cli,init,adapters,mcp-server,scripts,dist,*.json} "$src/packages/"
 dist="$src/packages/dist/runtime"
 unset fault old_link interrupt signal
 export real_node="$(command -v node)" real_path="$PATH" work

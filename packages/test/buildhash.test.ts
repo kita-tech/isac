@@ -17,11 +17,13 @@ const FILES = [
   "memory-service/src/core/py.ts",
   "memory-service/src/core/text_match.ts",
   OPS,
+  "docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/request.schema.json",
   "packages/client/src/a.ts",
   "packages/runtime/src/a.ts",
   "packages/cli/src/a.ts",
   "packages/init/src/x.ts",
   "packages/adapters/claude/src/input.ts",
+  "packages/mcp-server/src/a.ts",
   "templates/agents/memory-common.md",
 ];
 

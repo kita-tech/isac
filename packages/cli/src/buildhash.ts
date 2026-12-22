@@ -1,9 +1,11 @@
 // 生成物のハッシュ。scripts/build.mjs（ビルド時に埋める）と CLI（起動時に確かめる）が同じこの関数を使う。
-// 対象: packages/{client,runtime,cli,init}/src・packages/adapters/claude/src の *.ts すべて・templates/agents の *.md・packages/package-lock.json・
+// 対象: packages/{client,runtime,cli,init,mcp-server}/src・packages/adapters/claude/src の *.ts すべて・templates/agents の *.md・packages/package-lock.json・
 // packages/adapters/claude/entry の *.mjs・.claude/hooks/sensitive-patterns.json・
 // packages/package.json・packages/tsconfig.json・packages/scripts/build.mjs・
 // 取り込む memory-service/src/core/{constants,py,text_match}.ts・
-// 取り込む docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json。
+// 取り込む docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json・
+// MCP のツールの入力の元になる同じ設計の interfaces/request.schema.json。
+// mcp.mjs に束ねる SDK などの node_modules は読まず、版を package-lock.json で見る。
 // ISAC のソースからの相対パス（/ 区切り）の順に並べ、各ファイルの「パス + NUL + 中身」を SHA-256 に流す。
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -17,6 +19,7 @@ const SRC_DIRS: Array<[string, string]> = [
   ["packages/init/src", ".ts"],
   ["packages/adapters/claude/src", ".ts"],
   ["packages/adapters/claude/entry", ".mjs"],
+  ["packages/mcp-server/src", ".ts"],
   ["templates/agents", ".md"],
 ];
 const FIXED = [
@@ -29,6 +32,7 @@ const FIXED = [
   "memory-service/src/core/py.ts",
   "memory-service/src/core/text_match.ts",
   "docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json",
+  "docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/request.schema.json",
 ];
 
 function walk(isacDir: string, rel: string, ext: string, out: string[]): void {
