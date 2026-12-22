@@ -26,8 +26,28 @@ ISAC_CMD="$SCRIPT_DIR/bin/isac"
 # isac install / update / init は ~/.isac・~/.claude（CLAUDE.md・settings.json・statusline）・
 # ~/.claude.json（MCP 登録）に書き込む。実 HOME のまま流すと、テストしているブランチの内容が
 # 自分の環境に配られてしまうため、テスト全体を一時 HOME で実行する。
+
+# 一時の場所を作り、絶対パスを TMP_MADE に入れる。呼び出し側はこの場所に書き、最後に丸ごと消す。
+# 作った空の場所だと確かめられなければ、何も書かず消さずに終了 1（子シェルの中ではなく、直接呼ぶ）
+# $1: 場所の名前の頭、$2: 失敗の文に出す名前
+make_test_tmp() {
+    local parent="${TMPDIR:-/tmp}" made dir left
+    made=$(mktemp -d "${parent%/}/$1.XXXXXX") || made=""
+    if [[ "${made##*/}" != "$1".?????? ]] || [ -L "$made" ] || [ ! -d "$made" ]; then
+        echo "SETUP FAILED: $2 の一時の場所を作れません" >&2
+        exit 1
+    fi
+    dir=$(CDPATH= cd -P -- "$made" && pwd -P) || dir=""
+    left=$(ls -A -- "$made") || left="読めない"
+    if [[ "$dir" != /* ]] || [ ! "$dir" -ef "$made" ] || [ -n "$left" ]; then
+        echo "SETUP FAILED: $2 の一時の場所を確かめられません: $made" >&2
+        exit 1
+    fi
+    TMP_MADE="$dir"
+}
 REAL_HOME="$HOME"
-TEST_HOME=$(mktemp -d)
+make_test_tmp isac-cli-test "一時 HOME"
+TEST_HOME="$TMP_MADE"
 export HOME="$TEST_HOME"
 unset ISAC_GLOBAL_DIR
 # キーの環境変数も消し、接続先はテスト用（ISAC_TEST_URL）にする（本人の設定から切り離す。tests/_isolate.sh）。
@@ -66,6 +86,68 @@ test_fail() {
 echo "========================================"
 echo "ISAC CLI テスト"
 echo "========================================"
+echo ""
+
+# ========================================
+# テスト0: 一時 HOME を用意できないときは、何も変えずに終わる
+# ========================================
+# このファイルの写しを、別のプロセスで冒頭だけ流す。環境は空から作り、PATH には偽のコマンドだけを置く。
+# rm・touch・isac は記録するだけで、isac install は必ず失敗するので、冒頭が壊れていても何も書かず消さず、先にも進まない
+echo -e "${BLUE}テスト0: 一時 HOME の用意${NC}"
+echo "----------------------------------------"
+HG="$TEST_HOME/home-guard"
+mkdir -p "$HG/src/tests" "$HG/src/bin" "$HG/bin" "$HG/home" "$HG/tmp/isac-cli-test.filled/x" \
+    "$HG/tmp/isac-cli-test.target" "$HG/tmp/isac-cli-test.abcdef" "$HG/tmp/other"
+: > "$HG/tmp/isac-cli-test.isfile"
+ln -s isac-cli-test.target "$HG/tmp/isac-cli-test.linked"
+cp "$SCRIPT_DIR/tests/test_cli.sh" "$SCRIPT_DIR/tests/_isolate.sh" "$HG/src/tests/"
+for _tool in dirname ls; do ln -s "$(command -v "$_tool")" "$HG/bin/$_tool"; done
+for _tool in rm touch; do
+    printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$_tool" "$HG/log" > "$HG/bin/$_tool"
+done
+printf '#!/bin/sh\necho "isac $* HOME=$HOME" >> "%s"\nexit 1\n' "$HG/log" > "$HG/src/bin/isac"
+# 冒頭が自分の trap を張る前に終われば、この trap が残っていて、そのときの HOME を記録する
+printf '%s\n' "trap 'echo \"exit HOME=\$HOME\" >> \"$HG/log\"' EXIT" > "$HG/env.sh"
+
+# $1: 偽の mktemp の中身（sh）。終了の値を HG_STATUS、標準出力と標準エラーを HG_OUT、記録を HG_LOG に入れる
+run_header() {
+    : > "$HG/log"
+    printf '#!/bin/sh\n%s\n' "$1" > "$HG/bin/mktemp"
+    chmod +x "$HG/bin/"{mktemp,rm,touch} "$HG/src/bin/isac"
+    HG_STATUS=0
+    HG_OUT=$(cd "$HG/tmp" && timeout 20 env -i HOME="$HG/home" PATH="$HG/bin" TMPDIR="$HG/tmp" BASH_ENV="$HG/env.sh" \
+        "$BASH" "$HG/src/tests/test_cli.sh" 2>&1) || HG_STATUS=$?
+    HG_LOG=$(cat "$HG/log")
+}
+header_refuses() {
+    run_header "$2"
+    if [ "$HG_STATUS" = 1 ] && [[ "$HG_OUT" = "SETUP FAILED: 一時 HOME の一時の場所を"* ]] && [[ "$HG_OUT" != *$'\n'* ]] \
+        && [ "$HG_LOG" = "exit HOME=$HG/home" ]; then
+        test_pass "0. $1 → HOME の変更・書き込み・trap の前に終了 1"
+    else
+        test_fail "0. $1" "終了 ${HG_STATUS}: $HG_OUT / 記録: $HG_LOG"
+    fi
+}
+header_refuses "mktemp が失敗する" 'exit 1'
+header_refuses "mktemp がパスを出してから失敗する" "echo '$HG/tmp/isac-cli-test.abcdef'; exit 1"
+header_refuses "mktemp が何も出さずに成功する" ':'
+header_refuses "mktemp がルートを返す" 'echo /'
+header_refuses "mktemp が今の HOME を返す" 'echo "$HOME"'
+header_refuses "mktemp が別の名前の場所を返す" "echo '$HG/tmp/other'"
+header_refuses "mktemp が無い場所を返す" "echo '$HG/tmp/isac-cli-test.absent'"
+header_refuses "mktemp がディレクトリでないものを返す" "echo '$HG/tmp/isac-cli-test.isfile'"
+header_refuses "mktemp が空でない場所を返す" "echo '$HG/tmp/isac-cli-test.filled'"
+header_refuses "mktemp がリンクを返す" "echo '$HG/tmp/isac-cli-test.linked'"
+# 成功したとき: 相対パスでも絶対パスにして使い、HOME をそこに変え、終わりにそこだけを消す
+run_header 'echo isac-cli-test.abcdef'
+if [ "$HG_LOG" = "touch $HG/tmp/isac-cli-test.abcdef/.real-home-marker
+isac install HOME=$HG/tmp/isac-cli-test.abcdef
+rm -rf $HG/tmp/isac-cli-test.abcdef" ]; then
+    test_pass "0. 用意できたら、絶対パスを HOME にして使い、終わりにそこだけを消す"
+else
+    test_fail "0. 一時 HOME の用意" "終了 ${HG_STATUS}: $HG_OUT / 記録: $HG_LOG"
+fi
+rm -rf "$HG"
 echo ""
 
 # ========================================
@@ -4110,22 +4192,10 @@ echo ""
 echo -e "${BLUE}テスト26: isac mcp serve --stdio${NC}"
 echo "----------------------------------------"
 
-# 一時の場所を作り、絶対パスを MCP_TMP に入れて、終わりに消すようにする。
-# この後はこの場所に書き、最後に丸ごと消す。作った空の場所だと確かめられなければ、何も書かず消さずに終わる
+# テスト26 の一時の場所を MCP_TMP に用意し、終わりに消すようにする（確かめ方は冒頭の make_test_tmp）
 mcp_setup_tmp() {
-    local parent="${TMPDIR:-/tmp}" made dir left
-    made=$(mktemp -d "${parent%/}/isac-mcp-test.XXXXXX") || made=""
-    if [[ "${made##*/}" != isac-mcp-test.?????? ]] || [ -L "$made" ] || [ ! -d "$made" ]; then
-        echo "SETUP FAILED: テスト26 の一時の場所を作れません" >&2
-        exit 1
-    fi
-    dir=$(CDPATH= cd -P -- "$made" && pwd -P) || dir=""
-    left=$(ls -A -- "$made") || left="読めない"
-    if [[ "$dir" != /* ]] || [ ! "$dir" -ef "$made" ] || [ -n "$left" ]; then
-        echo "SETUP FAILED: テスト26 の一時の場所を確かめられません: $made" >&2
-        exit 1
-    fi
-    MCP_TMP="$dir"
+    make_test_tmp isac-mcp-test "テスト26"
+    MCP_TMP="$TMP_MADE"
     trap 'rm -rf "$MCP_TMP"; cleanup_test_home' EXIT
     trap 'rm -rf "$MCP_TMP"; cleanup_test_home; exit 130' INT TERM
 }
@@ -4203,14 +4273,20 @@ ln -s "$(command -v node)" "$MCP_BIN/node"
 MCP_PATH="$MCP_BIN:/usr/bin:/bin"
 
 # SDK を使わない MCP の相手と、127.0.0.1 の受け口。どの待ちにも期限があり、期限を過ぎた子は止める。
-#   serve <HOME> <作業ディレクトリ> <PATH> <期待するプロジェクト> <囮の ISAC_GLOBAL_DIR か -> <コマンド...>
-#   fail  <HOME> <作業ディレクトリ> <PATH> <期待する標準エラー> <囮の ISAC_GLOBAL_DIR か -> <コマンド...>
-# <HOME> の .isac が、つながるべき接続先。環境変数 MCP_LAUNCH_HOME があれば、子の HOME はそちらにし、その .isac も囮にする
+#   serve <HOME> <作業ディレクトリ> <PATH> <期待するプロジェクト> <囮の ISAC_GLOBAL_DIR か -> <起動する HOME か -> <コマンド...>
+#   fail  <HOME> <作業ディレクトリ> <PATH> <期待する標準エラー> <囮の ISAC_GLOBAL_DIR か -> <起動する HOME か -> <コマンド...>
+# <HOME> の .isac が、つながるべき接続先。<起動する HOME> があれば、子の HOME はそちらにし、その .isac も囮にする
+# 設定を書くのは、このファイルを置いた場所（テスト26 の一時の場所）の中だけ。外なら何も書かずに終わる。環境変数は読まない
 # 期待どおりなら ok だけを出す。違えば理由を出して終了 1
 cat > "$MCP_TMP/probe.py" <<'PROBE'
 import http.server, json, os, re, select, subprocess, sys, threading, time
 
-mode, home, cwd, path, expected, decoy, *command = sys.argv[1:]
+mode, home, cwd, path, expected, decoy, launch, *command = sys.argv[1:]
+root = os.path.dirname(os.path.realpath(__file__))
+# 環境は呼び出し側が空から作る。LC_CTYPE と __ で始まるものは、Python や macOS が自分で足す
+extra_env = [k for k in os.environ if k not in ("HOME", "PATH", "LC_CTYPE") and not k.startswith("__")]
+if extra_env:
+    sys.exit("親の環境変数が渡っている: %s" % sorted(extra_env))
 
 def stub(hits):
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -4239,10 +4315,16 @@ def configure(directory, key):
         f.write("memory_service_url: %s\nmemory_api_key: %s\n" % (stub(hits), key))
     return hits
 
-hits = configure(os.path.join(home, ".isac"), "synth-key")
-launch_home = os.environ.get("MCP_LAUNCH_HOME", home)
+launch_home = home if launch == "-" else launch
+targets = [os.path.join(home, ".isac"), os.path.join(launch_home, ".isac")] + ([] if decoy == "-" else [decoy])
+for target in targets:
+    # リンクをたどった先で見る。1 つでも外なら、どこにも書かない
+    if not os.path.realpath(os.path.join(target, "config.yaml")).startswith(root + os.sep):
+        sys.exit("一時の場所の外には書かない: " + target)
+
+hits = configure(targets[0], "synth-key")
 env = {"HOME": launch_home, "PATH": path}
-launch_hits = configure(os.path.join(launch_home, ".isac"), "synth-launch") if launch_home != home else []
+launch_hits = configure(targets[1], "synth-launch") if launch != "-" else []
 decoy_hits = []
 if decoy != "-":
     decoy_hits = configure(decoy, "synth-decoy")
@@ -4306,11 +4388,17 @@ except Exception as e:
     sys.exit(1)
 PROBE
 
+# probe.py を、空から作った環境で流す（親の環境変数を渡さない）。引数は probe.py の引数
+MCP_PYTHON=$(python3 -c 'import sys; print(sys.executable)')
+mkdir "$MCP_TMP/probe-home"
+mcp_run_probe() {
+    timeout 40 env -i HOME="$MCP_TMP/probe-home" PATH=/usr/bin:/bin "$MCP_PYTHON" -I -X utf8 "$MCP_TMP/probe.py" "$@" 2>&1
+}
 # $1: 試験の名前。残りは probe.py の引数
 mcp_probe() {
     local name="$1" result
     shift
-    if result=$(timeout 40 python3 "$MCP_TMP/probe.py" "$@" 2>&1) && [ "$result" = ok ]; then
+    if result=$(mcp_run_probe "$@") && [ "$result" = ok ]; then
         test_pass "$name"
     else
         test_fail "$name" "$result"
@@ -4324,19 +4412,19 @@ mkdir -p "$MCP_TMP/no-node"
 for _tool in bash readlink dirname; do ln -s "$(command -v "$_tool")" "$MCP_TMP/no-node/$_tool"; done
 mcp_probe "26.1 node が無い → Node 24 の案内・終了 2・標準出力 0 バイト" \
     fail "$MCP_HOME" "$MCP_PROJ" "$MCP_TMP/no-node" \
-    $'isac mcp start CONFIG\nnode が見つかりません。Node 24 以上を入れてください' - "$(command -v bash)" "$MCP_SRC/bin/isac" mcp serve --stdio
+    $'isac mcp start CONFIG\nnode が見つかりません。Node 24 以上を入れてください' - - "$(command -v bash)" "$MCP_SRC/bin/isac" mcp serve --stdio
 for _ver in v23.11.0 vx.y.z; do
     mkdir -p "$MCP_TMP/node-$_ver"
     printf '#!/bin/bash\n[ "$*" = --version ] || echo "unexpected: $*"\necho %s\n' "$_ver" > "$MCP_TMP/node-$_ver/node"
     chmod +x "$MCP_TMP/node-$_ver/node"
     mcp_probe "26.1 node --version が ${_ver} → Node 24 の案内・終了 2・標準出力 0 バイト" \
-        fail "$MCP_HOME" "$MCP_PROJ" "$MCP_TMP/node-$_ver:$MCP_PATH" "$MCP_NODE_ERR" - "$MCP_SRC/bin/isac" mcp serve --stdio
+        fail "$MCP_HOME" "$MCP_PROJ" "$MCP_TMP/node-$_ver:$MCP_PATH" "$MCP_NODE_ERR" - - "$MCP_SRC/bin/isac" mcp serve --stdio
 done
 
 # 26.2 引数の誤り → 終了 2、標準出力 0 バイト、通信なし
 mcp_bad_args() {
     mcp_probe "26.2 引数の誤り（mcp${1+$(printf " '%s'" "$@")}）→ 終了 2・標準出力 0 バイト" \
-        fail "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" "isac mcp start INVALID_INPUT" - "$MCP_SRC/bin/isac" mcp "$@"
+        fail "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" "isac mcp start INVALID_INPUT" - - "$MCP_SRC/bin/isac" mcp "$@"
 }
 mcp_bad_args
 mcp_bad_args add
@@ -4347,11 +4435,11 @@ mcp_bad_args serve --stdio ""
 
 # 26.3 握手・一覧・検索まで進み、期待したプロジェクトを引いて、stdin を閉じると終了 0
 mcp_probe "26.3 空白と日本語を含むソースとプロジェクトで握手し、検索できる" \
-    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" mcp-spaced - "$MCP_SRC/bin/isac" mcp serve --stdio
+    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" mcp-spaced - - "$MCP_SRC/bin/isac" mcp serve --stdio
 mcp_probe "26.3 PATH のリンクから起動して握手し、検索できる" \
-    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_LINKBIN:$MCP_PATH" mcp-spaced - /usr/bin/env isac mcp serve --stdio
+    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_LINKBIN:$MCP_PATH" mcp-spaced - - /usr/bin/env isac mcp serve --stdio
 mcp_probe "26.3 別の作業ディレクトリから、--project-dir のプロジェクトで握手し、検索できる" \
-    serve "$MCP_HOME" "$MCP_OTHER" "$MCP_PATH" mcp-spaced - "$MCP_SRC/bin/isac" mcp serve --stdio --project-dir "$MCP_PROJ"
+    serve "$MCP_HOME" "$MCP_OTHER" "$MCP_PATH" mcp-spaced - - "$MCP_SRC/bin/isac" mcp serve --stdio --project-dir "$MCP_PROJ"
 
 # 26.4 install・init・update の後、偽の claude と codex の記録に isac-memory の登録が無い
 mkdir -p "$MCP_TMP/hosts" "$MCP_TMP/new-project"
@@ -4388,20 +4476,62 @@ if [ "$(readlink "$MCP_DIST_LINK")" = "$MCP_HOME/.isac/bin/isac" ] && cmp -s "$M
 else
     test_fail "26.5 配布したリンク" "$(ls -l "$MCP_DIST_LINK" 2>&1)"
 fi
-MCP_LAUNCH_HOME="$MCP_TMP/起動 の HOME" \
-    mcp_probe "26.5 配布したリンクは、別の HOME と ISAC_GLOBAL_DIR を渡しても配布先の接続先だけにつながる" \
-    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" mcp-spaced "$MCP_TMP/decoy" "$MCP_DIST_LINK" mcp serve --stdio
+mcp_probe "26.5 配布したリンクは、別の HOME と ISAC_GLOBAL_DIR を渡しても配布先の接続先だけにつながる" \
+    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" mcp-spaced "$MCP_TMP/decoy" "$MCP_TMP/起動 の HOME" "$MCP_DIST_LINK" mcp serve --stdio
+
+# 26.5 probe は親の環境変数で書き先を変えず、一時の場所の外を引数で渡されても書かない。
+# 外の HOME は合成したもの（一時 HOME の中で、テスト26 の一時の場所の外）で、目印が変わらないことを見る
+MCP_OUTSIDE="$TEST_HOME/mcp-outside"
+mkdir -p "$MCP_OUTSIDE/.isac"
+echo "目印" > "$MCP_OUTSIDE/.isac/config.yaml"
+mcp_outside_kept() {
+    if [ "$(cat "$MCP_OUTSIDE/.isac/config.yaml")" = "目印" ] && [ "$(cd "$MCP_OUTSIDE" && find . | sort | tr '\n' ' ')" = ". ./.isac ./.isac/config.yaml " ]; then
+        test_pass "26.5 $1 → 外の HOME は変わらない"
+    else
+        test_fail "26.5 $1 → 外の HOME" "$(cd "$MCP_OUTSIDE" && find . -type f -exec tail -n +1 {} +)"
+        rm -rf "$MCP_OUTSIDE/.isac"
+        mkdir "$MCP_OUTSIDE/.isac"
+        echo "目印" > "$MCP_OUTSIDE/.isac/config.yaml"
+    fi
+}
+# 子シェルにすると件数が残らないので、関数の前に置いて、呼ぶ間だけ親の環境に入れる
+MCP_LAUNCH_HOME="$MCP_OUTSIDE" ISAC_GLOBAL_DIR="$MCP_OUTSIDE/.isac" \
+    mcp_probe "26.5 親に MCP_LAUNCH_HOME と ISAC_GLOBAL_DIR があっても、通常の起動は渡した HOME につながる" \
+    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" mcp-spaced - - "$MCP_SRC/bin/isac" mcp serve --stdio
+mcp_outside_kept "親に MCP_LAUNCH_HOME がある（通常の起動）"
+MCP_LAUNCH_HOME="$MCP_OUTSIDE" ISAC_GLOBAL_DIR="$MCP_OUTSIDE/.isac" \
+    mcp_probe "26.5 親に MCP_LAUNCH_HOME と ISAC_GLOBAL_DIR があっても、配布したリンクは配布先につながる" \
+    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" mcp-spaced "$MCP_TMP/decoy" "$MCP_TMP/起動 の HOME" "$MCP_DIST_LINK" mcp serve --stdio
+mcp_outside_kept "親に MCP_LAUNCH_HOME がある（配布したリンク）"
+
+# $1: 試験の名前、$2: HOME、$3: 囮、$4: 起動する HOME。断るときは、中の書き先（fresh）にも書かない
+mcp_probe_refuses() {
+    local out status=0
+    out=$(mcp_run_probe serve "$2" "$MCP_PROJ" "$MCP_PATH" mcp-spaced "$3" "$4" "$MCP_SRC/bin/isac" mcp serve --stdio) || status=$?
+    if [ "$status" = 1 ] && [[ "$out" = "一時の場所の外には書かない: "* ]] && [ ! -e "$MCP_TMP/fresh" ]; then
+        test_pass "26.5 $1 → 何も書かずに断る"
+    else
+        test_fail "26.5 $1" "終了 ${status}: $out"
+        rm -rf "$MCP_TMP/fresh"
+    fi
+    mcp_outside_kept "$1"
+}
+ln -s "$MCP_OUTSIDE" "$MCP_TMP/outside-link"
+mcp_probe_refuses "HOME が一時の場所の外" "$MCP_OUTSIDE" - "$MCP_TMP/fresh"
+mcp_probe_refuses "起動する HOME が一時の場所の外" "$MCP_TMP/fresh" - "$MCP_OUTSIDE"
+mcp_probe_refuses "囮が一時の場所の外" "$MCP_TMP/fresh" "$MCP_OUTSIDE/.isac" -
+mcp_probe_refuses "起動する HOME が外へのリンク" "$MCP_TMP/fresh" - "$MCP_TMP/outside-link"
 
 # 26.6 生成物が無い → 再ビルドの案内（写しから mcp.mjs だけを消す。本物の packages/dist には触らない）
 rm "$MCP_SRC/packages/dist/mcp.mjs"
 mcp_probe "26.6 生成物が無い → 再ビルドの案内・終了 2・標準出力 0 バイト" \
-    fail "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" "$MCP_BUILD_ERR" - "$MCP_SRC/bin/isac" mcp serve --stdio
+    fail "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" "$MCP_BUILD_ERR" - - "$MCP_SRC/bin/isac" mcp serve --stdio
 
 # 26.7 配布したリンクの先にソースが無い → 終了 2、標準出力 0 バイト
 mv "$MCP_SRC" "$MCP_TMP/moved"
 mcp_probe "26.7 配布したリンクの先にソースが無い → install の案内・終了 2・標準出力 0 バイト" \
     fail "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" \
-    'ISAC のソースが見つかりません。ソースのルートで bash bin/isac install を実行してください。' "$MCP_TMP/decoy" "$MCP_DIST_LINK" mcp serve --stdio
+    'ISAC のソースが見つかりません。ソースのルートで bash bin/isac install を実行してください。' "$MCP_TMP/decoy" - "$MCP_DIST_LINK" mcp serve --stdio
 
 # 26.8 isac help に mcp が出る
 if "$ISAC_CMD" help 2>&1 | grep -qE '^[[:space:]]+mcp[[:space:]].*mcp serve --stdio'; then
