@@ -667,9 +667,9 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 | `serve.sh` | `/usr/bin/env -i` で環境を**空から**作り、`HOME`・`ISAC_GLOBAL_DIR`・`PATH`・`TMPDIR`・`LANG` を一時の値に、`MEMORY_SERVICE_URL` を受け口に、`ISAC_MEMORY_API_KEY` を合成の鍵に固定する。配布リンクを通らず、複写した `bin/isac` を絶対パスで呼ぶ |
 | `check-target.ts` | `serve.sh` が**毎回の起動の前に**同じ環境で動かす。本番と同じ `resolveConfig` の結果が、期待する URL・合成の鍵・一時の `globalDir`・試験用のプロジェクト ID・`local` のすべてと一致しなければ、サーバーを起動せず終了 2。外れた項目の名前だけを標準エラーに出す |
 | `run-claude.sh` | `run-claude.sh [--server read\|probe] [--check]`。`claude --strict-mcp-config --mcp-config <ファイル> --setting-sources project --tools ""` で始める。`--server` の既定は `read`。どの呼び方でも、下の順序を毎回たどる |
-| `Dockerfile`・`run-container.sh` | `run-container.sh <codex\|claude\|selftest>`。Node 24、Python 3、Codex CLI 0.178.0、Claude Code 2.1.355 を入れたコンテナを作る。イメージを作る間は、版の確認のためでもホストを起動しない。コンテナの起動の命令は、`check-isolation.sh` が 0 のときだけ次へ進む形にする。`codex`・`claude` では、次は人が操作する端末で、ログイン、版の確認、`probe.mjs`、会話はすべてその中で行う。0 でなければ端末を開かずに終了 2。イメージには ISAC のファイルを入れず、目印 `/etc/isac-trial-image` だけを置く。ホストから渡すのは `setup.sh` が作った場所 1 つだけで、同じ絶対パスに載せる。普段の `HOME`・`~/.isac`・`~/.codex`・`~/.claude`・Docker のソケット・環境変数を渡さず、`--network host` を使わない。受け口もコンテナの中で動かす。`selftest` はホストもログインも使わず、`check-isolation.sh` の後に、スタブの起動、`serve.sh` の `initialize → tools/list` だけを行う |
-| `check-isolation.sh` | `run-container.sh` が、コンテナの中で最初に動かす。`run-claude.sh` も毎回動かす。目印 `/etc/isac-trial-image` が無い、`~/.isac` か PATH の `isac` がある、`ISAC_*`・`MEMORY_SERVICE_URL` がある、渡した場所以外のホストのフォルダが見える、のどれかなら終了 2。その後で `127.0.0.1`・既定のゲートウェイ・`host.docker.internal` の 8100 番に TCP で接続だけを試し、つながれば終了 2（認証の無い普段の Memory Service に届くため） |
-| `probe.mjs` | `serve.sh` の代わりに登録する小さな stdio の相手。通信はしない。届いた要求の `method` と版、答えた版、起動の番号、`HOME`・`PATH`・代理接続の変数の有無だけを残し、`server/discover` には `-32601`、`initialize` には 2025-11-25、`tools/list` には空の一覧を返す。U1・U2 を、本体より先にこれで確かめる |
+| `Dockerfile`・`run-container.sh` | `run-container.sh <codex\|claude\|selftest>`。Node 24、Python 3、Codex CLI 0.178.0、Claude Code 2.1.355 を入れたコンテナを作る。イメージを作る間は、版の確認のためでもホストを起動しない。コンテナの起動の命令は、`check-isolation.sh` が 0 のときだけ次へ進む形にする。`codex`・`claude` では、次は人が操作する端末で、ログイン、版の確認、`probe.mjs`、会話はすべてその中で行う。0 でなければ端末を開かずに終了 2。イメージには ISAC のファイルを入れず、目印 `/etc/isac-trial-image` だけを置く。ホストから渡すのは `setup.sh` が作った場所 1 つだけで、同じ絶対パスに載せる。普段の `HOME`・`~/.isac`・`~/.codex`・`~/.claude`・Docker のソケット・環境変数を渡さず、`--network host` を使わない。`docker` 自身も、専用の空の `--config`、`--host unix:///var/run/docker.sock`、空から作った環境で呼ぶ（普段の設定の `proxies.default` が build と run の環境に入るのと、別の Docker につながるのを防ぐ）。受け口もコンテナの中で動かす。`selftest` はホストもログインも使わず、`check-isolation.sh` の後に、スタブの起動、`serve.sh` の `initialize → tools/list` だけを行う |
+| `check-isolation.sh` | `run-container.sh` が、コンテナの中で最初に動かす。`run-claude.sh` も毎回動かす。目印 `/etc/isac-trial-image` が無い、`~/.isac` か PATH の `isac` がある、`ISAC_*`・`MEMORY_SERVICE_URL` がある、名前に `proxy` を含む変数がある（大文字小文字を問わない。値は出さない）、渡した場所以外のホストのフォルダが見える、のどれかなら終了 2。その後で `127.0.0.1`・既定のゲートウェイ・`host.docker.internal` の 8100 番に TCP で接続だけを試し、つながれば終了 2（認証の無い普段の Memory Service に届くため） |
+| `probe.mjs` | `serve.sh` の代わりに登録する小さな stdio の相手。通信はしない。届いた物の `method`・版・形が正しいか、書き終えた答えの版、起動の番号、`HOME`・`PATH`・代理接続の変数の有無だけを残し、`server/discover` には `-32601`、`initialize` には 2025-11-25、`tools/list` には空の一覧を返す。U1・U2 を、本体より先にこれで確かめる |
 | `README.md` | 人が行う手順、判定の表、片付け |
 
 **隔離の確認が先:** 次のどれかなら、その組は「未実施」と書く。普段の環境では代わりに行わない。
@@ -684,7 +684,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 - 記録は 1 行 `{method, kind, status}`。`method` は `GET`・`POST`・`other`、`kind` は `me`・`find`・`memory`・`store`・`other` の固定の値だけ。ID・パス・クエリ・本文・鍵は、記録にもメモリにも残さない。届いた時点（応答の前）に書く
 - `/me` の `team_id` は、一時の場所の `team` ファイルを要求ごとに読んで決める。値は `a` か `b` だけで、ほかは 500。書き換えは別名で書いてから改名する
 - 認証を通った `POST /store` の件数は、記録の最初から全部で、`method` が `POST`、`kind` が `store`、`status` が 401 でない、の 3 つを満たす行だけを数える（`GET` などほかの method は数えない）。Task 7 では 0 件、Task 8 の実機で使う
-- 記録は足すだけで、場面の間に空にしない（空にすると、途中の保存を見逃すため）。場面ごとの並びと件数は、`--mark` で控えた行より後を `--summary --from <行数>` で数える。記録が無い、1 件も無い、決まった形でない行がある、開始位置より短い、動いている間に縮んだ、のどれでも「判定不能」で終了 2。受け口を始め直しても続きに足す
+- 記録は足すだけで、場面の間に空にしない（空にすると、途中の保存を見逃すため）。場面ごとの並びと件数は、`--mark` で控えた行より後を `--summary --from <行数>` で数える。記録が無い、1 件も無い、決まった形でない行がある、開始位置より短い、前に書いた物と違う（縮んだ・消えた・書き換わった）、書けなかった、のどれでも「判定不能」で終了 2。記録の全体のハッシュを `http.state` に控え、集計・`--mark`・追記・起動のたびに照らすので、次の要求を待たない。追記は「失った印を付ける → 足す → 新しい控えを書く」の順で、途中で落ちても分かる。受け口を始め直しても続きに足すが、欠けた記録には足さず、起動を断る
 
 **複写の一覧:** `setup.sh` は、リポジトリの中の並びを保って `<一時の場所>/src/` に置く。コンテナに渡すのはこの一時の場所だけなので、ここに無いものは使えない。
 
@@ -700,7 +700,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 
 1. `check-isolation.sh` が 0（コンテナの目印の確認を含むので、普段の環境では必ずここで止まる）
 2. `claude --version` を記録し、一時の `mcp.json` が、選んだ種類の原稿と 1 バイトも違わない
-3. `-p --output-format stream-json --verbose` を足して 1 回流し、`system/init` のツールとサーバーの名前、つながったか（`status` が `connected`）だけを取り出して、下の表と**完全に一致**するかを見る。`probe` は一覧が空なので、これに加えて、この起動で 1 つのプロセスに `initialize` → `notifications/initialized` → `tools/list` の順に届いた記録が `probe.jsonl` に要る。`read` は、同じ版で最後の `probe` が通っていなければ 2 で止まる。`EndConversation` だけは、あってもなくてもよい。足りない、多い、名前が違う、重なる、のどれでも外れ。`--check` はここで終わる
+3. `-p --output-format stream-json --verbose` を足して 1 回流し、`system/init` のツールとサーバーの名前、つながったか（`status` が `connected`）だけを取り出して、下の表と**完全に一致**するかを見る。`probe` は一覧が空なので、これに加えて、この起動で 1 つのプロセスが、正しい形の `initialize` に答えを書き終え、その後に正しい形の `notifications/initialized`（ID なし）→ `tools/list` の要求（ID あり）の順に届いた記録が `probe.jsonl` に要る。`read` は、同じ版で最後の `probe` が通っていなければ 2 で止まる。`EndConversation` だけは、あってもなくてもよい。足りない、多い、名前が違う、重なる、のどれでも外れ。`--check` はここで終わる
 4. 対話を始める
 
 | `--server` | サーバー名 | ツール名 | 使う Task |
@@ -736,9 +736,10 @@ Task 7 で作るのは `read` と `probe` だけで、ほかの値は知らな�
 | `127.0.0.1` 以外の URL | `setup.sh` は何も作らずに終わる |
 
 - [x] **Step 2:** ファイルを書き、`bash tests/run_all_tests.sh --cli-only --strict` が PASS。`tests/replay/` に差分が無く、`python3 -m pytest tests/test_replay_harness.py` と `bash tests/test_hooks.sh` が今までどおり通る。コミット `Phase 4: MCP の実機試験の接続先を閉じ込める`
-- [x] **Step 3:** 手元で `serve.sh` を起動し、`initialize` から **`tools/list` の応答まで**を 20 回測る。1 秒以内か（Codex が最初のツール一覧を待つ既定の時間、S13）。続けて `run-container.sh selftest` を流し、コンテナの中でも、元のリポジトリなしでスタブと `serve.sh` が動くことを見る。通らなければ、どちらのホストも「未実施」
-  - 記録（2026-12-22）: R1 の修正の後に測り直した値で、手元は中央値 0.165 秒・最大 0.180 秒、コンテナの中は中央値 0.159 秒・最大 0.198 秒。どちらも 20 回とも 1 秒以内。`selftest` は終了 0（[記録](../specs/2026-12-14-agent-runtime/verification-p04.md)）。実機（Step 4〜9）は未実施
+- [x] **Step 3:** 手元で `serve.sh` を起動し、`initialize` から **`tools/list` の応答まで**を 20 回測る。1 秒以内か（Codex が最初のツール一覧を待つ既定の時間、S13）。続けて `run-container.sh selftest` を流し、コンテナの中でも、元のリポジトリなしでスタブと `serve.sh` が動くことを見る。通らなければ、どちらのホストも「未実施」。1 秒を超えた回があれば `selftest` が警告と回数を出す。1 回だけ流し直し、また超えたら Codex だけ「未実施」（手順は `scripts/trial-p04/README.md`）
+  - 記録（2026-12-22）: R2 の修正の後に測り直した値で、手元は中央値 0.166 秒・最大 0.174 秒、コンテナの中は中央値 0.160 秒・最大 0.177 秒。どちらも 20 回とも 1 秒以内。`selftest` は終了 0（[記録](../specs/2026-12-14-agent-runtime/verification-p04.md)）。実機（Step 4〜9）は未実施
   - レビュー R1 の修正（2026-12-22）: 複写を `copy-list.txt` のファイルだけにした、`docker run` に `--log-driver none`、受け口の記録を足すだけにして保存を全期間で数える、`run-claude.sh` で接続の成功と `probe` の到達を求める、隔離の検査の自動試験が実際の `host.docker.internal` に触れないようにした、端末が開いた後の終了値を保つ
+  - レビュー R2 の修正（2026-12-22）: 受け口の記録に控え（`http.state`）を付けて欠けをその場で見つける、`probe` は正しい形の要求に答えを書き終えたときだけ `answered` を残し、正しい順だけを受け入れの根拠にする、Docker に普段の設定・環境を渡さず、隔離の検査でも代理接続を断る、`selftest` が 1 秒を超えた回数を出す
   - 計画に無かった追加: `setup.sh --clean`（作った場所だけを消す）、Codex 用の原稿 `codex-<種類>.toml`、受け口の `--summary`、`-p` の確認で MCP の接続を待たせる `MCP_CONNECTION_NONBLOCKING=0`、コンテナの 4 時間の期限、`HOME` の tmpfs（ボリュームは作らない）、`selftest` の `--network none`
 - [ ] **Step 4:** Claude Code。`run-container.sh claude` で始め、`check-isolation.sh` が 0 の後に開く端末で、人がログインする。以下もすべてその中で行う。先に原稿 `mcp-probe.json` で `run-claude.sh --server probe --check` を通す（U1・U2。通らなければ本体は始まらない）。次に人が原稿 `mcp-read.json` を `mcp.json` に写し、`run-claude.sh --check` が 0 で終わることを見てから、`run-claude.sh` で対話を始める。`/hooks` で動く Hook が 0 件（組織の管理設定を含む）なのも確かめる。これは結果に Hook が混ざっていないかの**事後の確認**で、起動前の確認の代わりにはしない。`!` でコマンドを打たない。どれかを満たせなければ「未実施」と書く。終わったらコンテナを消す（ボリュームは作らない）
 - [ ] **Step 5:** Codex。`run-container.sh codex` で始め、`check-isolation.sh` が 0 の後に開く端末で、人がログインする。一時のプロジェクトの `.codex/config.toml` に `serve.sh` を書いて信頼し、同じ端末で Codex を起動する。U1・U2 は、先に登録を `probe.mjs` に替えて同じ端末で見て、`probe.mjs --report` が 0 のときだけ `serve.sh` に戻す。終わったらコンテナを消す（ボリュームは作らない。ログインと信頼の記録もここで消える）

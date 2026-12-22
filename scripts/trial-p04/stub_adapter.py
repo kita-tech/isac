@@ -2,13 +2,17 @@
 
 鍵を調べ、固定の合成の記憶だけを返し、`{method, kind, status}` だけを記録する。
 ID・パス・クエリ・本文・鍵は、記録にもメモリにも残さない。記録は足すだけで、空にしない。
+記録の全体のハッシュを `http.state` に控え、1 行でも欠けたら、集計も受け口の起動もしない。
 `--mark` は今の行数を、`--summary [--from <行数>]` は集計を出して終わる（判定できなければ終了 2）。
 """
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import hmac
 import json
+import os
 import re
 import signal
 import sys
@@ -30,6 +34,8 @@ if not Path(stub_server.__file__).resolve().is_relative_to(SRC):
     sys.exit(2)
 
 LOG = TRIAL / "http.jsonl"
+STATE = TRIAL / "http.state"  # 最初の値は setup.sh が書く
+LOST = b"-" * 64 + b"\n"  # digest と同じ長さで、どの digest とも一致しない
 KINDS = (("me", r"/me"), ("find", r"/context/[^/]+/find"), ("memory", r"/memory/[^/]+"), ("store", r"/store"))
 STATUSES = (200, 401, 404, 405, 500)
 METHODS = {"me": "GET", "find": "POST", "memory": "GET", "store": "POST"}
@@ -41,6 +47,34 @@ MEMORIES = {
     "p04-long": ("合成の話題: 10,000 文字の記憶。長い本文の届き方を試すときに要る", ("始まり。" + "あいうえお" * 2000)[:9995] + "終わりの印"),
     "p04-hidden": ("合成の話題: 検索では返さない記憶", "合成データ。find が返していない記憶の本文。"),
 }
+
+
+def digest(data: bytes) -> bytes:
+    """記録の中身に対応する、控えの値。"""
+    return hashlib.sha256(data).hexdigest().encode() + b"\n"
+
+
+def append(line: bytes, expected: bytes | None) -> bytes | None:
+    """記録に 1 行足し、新しい控えの値を返す。前の記録が expected と違うか書けなければ、判定不能のまま残して None。"""
+    try:
+        with STATE.open("r+b", buffering=0) as state:
+            fcntl.flock(state, fcntl.LOCK_EX)  # 集計が、足している途中を読まないように
+            intact = state.read() == expected
+            os.pwrite(state.fileno(), LOST, 0)  # 書き終わるまでは失った扱い。途中で落ちても分かる
+            data = LOG.read_bytes()
+            log = os.open(LOG, os.O_WRONLY | os.O_APPEND)
+            try:
+                written = os.write(log, line)
+            finally:
+                os.close(log)
+            if not intact or digest(data) != expected or written != len(line):
+                return None
+            new = digest(data + line)
+            os.pwrite(state.fileno(), new, 0)
+            return new
+    except OSError:
+        STATE.unlink(missing_ok=True)  # 控えに印を付けられなかったときも、判定不能にする
+        return None
 
 
 def respond(kind: str, method: str, path: str) -> tuple[int, dict[str, Any]]:
@@ -77,21 +111,22 @@ class TrialServer(stub_server.StubServer):
         super().__init__([], port=port)
         self._key = key.encode()
         self._log_lock = threading.Lock()
-        self._log_size = LOG.stat().st_size
+        self._expected: bytes | None = STATE.read_bytes()
+
+    def __enter__(self) -> "TrialServer":
+        super().__enter__()
+        # 終わるときは、受けた要求を記録し終えるまで待つ。黙っている相手は 5 秒で切る
+        self._httpd.daemon_threads = False
+        self._httpd.RequestHandlerClass.timeout = 5
+        return self
 
     def _record(self, row: dict[str, Any]) -> None:
-        """1 行足す。前に書いた後で記録が変わっていれば、集計できない行を足して、失ったことを残す。"""
+        """1 行足す。一度でも失敗したら、その後もずっと判定不能のままにする。"""
         with self._log_lock:
-            kept, self._log_size = self._log_size, -1  # 書けなかったときも、次で失ったと分かる
-            with LOG.open("a", encoding="utf-8") as f:
-                if f.tell() != kept:
-                    print("lost", file=f)
-                print(json.dumps(row), file=f)
-                f.flush()
-                self._log_size = f.tell()
+            expected, self._expected = self._expected, None
+            self._expected = append((json.dumps(row) + "\n").encode(), expected)
 
     def _serve(self, h: BaseHTTPRequestHandler) -> None:
-        self._read_body(h)  # 読み切って捨てる
         path = h.path.split("?", 1)[0]
         kind = next((k for k, pattern in KINDS if re.fullmatch(pattern, path)), "other")
         given = (h.headers.get("X-API-Key") or "").encode("utf-8", "surrogateescape")
@@ -100,23 +135,29 @@ class TrialServer(stub_server.StubServer):
         else:
             status, body = 401, {"error": "unauthorized"}
         method = h.command if h.command in ("GET", "POST") else "other"
-        self._record(dict(method=method, kind=kind, status=status))
+        self._record(dict(method=method, kind=kind, status=status))  # 本文を待つ前に。届き切らない要求も残す
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         try:
+            self._read_body(h)  # 読み切って捨てる
             h.send_response(status)
             h.send_header("Content-Type", "application/json")
             h.send_header("Content-Length", str(len(data)))
             h.end_headers()
             if h.command != "HEAD":
                 h.wfile.write(data)
-        except OSError:  # 呼び手が切った
+        except (OSError, ValueError):  # 呼び手が切った・長さの形が違う
             pass
 
 
 def read_log() -> list[dict[str, Any]] | None:
-    """記録の全部の行。無い・読めない・途中で切れた・決まった形でない行があるなら None。"""
+    """記録の全部の行。控えと違う・無い・読めない・途中で切れた・決まった形でない行があるなら None。"""
     try:
-        text = LOG.read_text(encoding="utf-8")
+        with STATE.open("rb") as state:
+            fcntl.flock(state, fcntl.LOCK_SH)
+            data = LOG.read_bytes()
+            if state.read() != digest(data):
+                return None
+        text = data.decode("utf-8")
         rows = [json.loads(line) for line in text.splitlines()]
         ok = (text == "" or text.endswith("\n")) and all(
             type(r) is dict and r.keys() == {"method", "kind", "status"} and r["method"] in ("GET", "POST", "other")
@@ -130,7 +171,7 @@ def summary(start: int) -> bool:
     """start 行より後（場面）の kind の並びと件数、記録の全体で認証を通った POST /store の件数を出す。判定できなければ偽。"""
     rows = read_log()
     if not rows or start > len(rows):
-        print("trial-p04 stub: 記録が無いか、壊れているか、開始位置より短いので、判定不能", file=sys.stderr)
+        print("trial-p04 stub: 記録が無いか、欠けたか、壊れているか、開始位置より短いので、判定不能", file=sys.stderr)
         return False
     scene = rows[start:]
     print("order", ", ".join(r["kind"] for r in scene))
@@ -152,7 +193,10 @@ def main() -> int:
     if args[:1] == ["--summary"]:
         start = args[2] if len(args) == 3 and args[1] == "--from" else "0" if len(args) == 1 else ""
         return 0 if re.fullmatch(r"[0-9]+", start) and summary(int(start)) else 2
-    if args or not LOG.is_file():  # 記録は setup.sh が作る。無ければ失っている
+    if args:
+        return 2
+    if read_log() is None:  # 記録と控えは setup.sh が作る。欠けた記録に足して、正常に見せない
+        print("trial-p04 stub: 記録が欠けたか壊れているので、始めません（判定不能）", file=sys.stderr)
         return 2
     try:
         url = (TRIAL / "url").read_text(encoding="utf-8").strip()

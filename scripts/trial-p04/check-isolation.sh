@@ -13,7 +13,10 @@ fail() {
 [ ! -e "$HOME/.isac" ] && [ ! -L "$HOME/.isac" ] || fail '~/.isac exists'
 ! type -P isac >/dev/null || fail 'isac is on PATH'
 for name in $(compgen -e); do
-    case "$name" in ISAC_* | MEMORY_SERVICE_URL | DOCKER_HOST) fail "environment: $name" ;; esac
+    # 代理接続は、大文字小文字と種類を問わず名前で断る（値は出さない）。普段の Docker の設定から入ることがある
+    case "$name" in
+        ISAC_* | MEMORY_SERVICE_URL | DOCKER_HOST | *[Pp][Rr][Oo][Xx][Yy]*) fail "environment: $name" ;;
+    esac
 done
 dir=$(cd -- "${BASH_SOURCE[0]%/*}/../../.." && pwd -P) || fail 'trial directory'
 python3 -I -S - "$dir" "$HOME" <<'PY' || exit 2

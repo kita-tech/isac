@@ -6,21 +6,22 @@
 
 ## 準備の実測（2026-12-22、Linux x86_64・WSL2、Docker Engine 29.10.1）
 
-`serve.sh` の起動から `initialize` → `tools/list` の応答まで（各 20 回。照合の `check-target` と、受け口への起動時の `/me` を含む）。レビュー R1 の修正を入れた版で、同じ計測の部分（`run-container.sh` の `handshake`）を使って両方を測り直した値で、以前の値は使わない:
+`serve.sh` の起動から `initialize` → `tools/list` の応答まで（各 20 回。照合の `check-target` と、受け口への起動時の `/me` を含む）。レビュー R2 の修正を入れた版で、同じ計測の部分（`run-container.sh` の `handshake`）を使って両方を測り直した値で、以前の値は使わない:
 
 | 場所 | 中央値 | 最大 | 1 秒超 |
 |---|---|---|---|
-| 手元（Node 26.14.0） | 0.165 秒 | 0.180 秒 | 0 回 |
-| コンテナの `selftest`（Node 24.24.0、`--network none`） | 0.159 秒 | 0.198 秒 | 0 回 |
+| 手元（Node 26.14.0） | 0.166 秒 | 0.174 秒 | 0 回 |
+| コンテナの `selftest`（Node 24.24.0、`--network none`） | 0.160 秒 | 0.177 秒 | 0 回 |
 
-Codex が最初のツール一覧を待つ既定の 1 秒（計画の S13）に収まる。**どちらも自動の確認の値で、実機の値ではない**（ホストの起動も、ホストの中での時間も含まない）。
+Codex が最初のツール一覧を待つ既定の 1 秒（計画の S13）に収まる。超えたときの進め方は[手順](../../../../scripts/trial-p04/README.md#1-秒を超えたとき)。**どちらも自動の確認の値で、実機の値ではない**（ホストの起動も、ホストの中での時間も含まない）。
 
 | 確認 | 結果 |
 |---|---|
 | `run-container.sh selftest` | 終了 0。元のリポジトリなしで、受け口と `serve.sh` が動き、ツールは 2 件 |
 | `selftest` のコンテナの設定（`docker inspect`） | 記録の方式は `none`、網は `none` |
-| `run-container.sh claude`・`codex` で端末を開き、ホストを起動せずに閉じる（R1 の修正の前の版。修正の後は偽の Docker だけで確かめた） | どちらも隔離の検査が 0（既定の bridge 網のまま）。`isac` も `ISAC_*` も無く、`HOME` は空 |
+| `run-container.sh claude`・`codex` で端末を開き、ホストを起動せずに閉じる（R1 の修正の前の版。その後の版では、この 2 つは偽の Docker だけで確かめた） | どちらも隔離の検査が 0（既定の bridge 網のまま）。`isac` も `ISAC_*` も無く、`HOME` は空 |
 | 隔離の検査の対照（8100 番の待ち受けはコンテナの中の偽物） | `127.0.0.1` と `host.docker.internal` で待ち受けあり、余分なマウント、`MEMORY_SERVICE_URL` あり、コンテナの外、のどれも終了 2 |
+| 代理接続の対照（実 Docker。一時の `HOME` に、合成の値だけの `proxies.default` を置いた） | 直す前の `run-container.sh`: build の環境に 8 件入り、コンテナの中では新しい隔離の検査が終了 2。直した後: build は 0 件、`selftest` は終了 0。普段の Docker の設定は、読みも変えもしていない |
 | イメージに入った版（`package.json`。起動はしていない） | Codex CLI 0.178.0、Claude Code 2.1.355 |
 
 実際に動かして直した点: `docker run --init` はホストの `docker-init` を載せるので使わない（検査の側は緩めない）。端末の期限は、対話の bash が TERM を無視するので HUP で切る。

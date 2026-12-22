@@ -11,12 +11,25 @@
 
 Docker、Node 24 以上、Python 3 が要る。リポジトリのルートで行う。
 
+Docker は、手元のソケット `/var/run/docker.sock` だけを使う（無ければ「未実施」。`DOCKER_HOST` や context は見ない）。`run-container.sh` は普段の `~/.docker` を読まず、空の設定で動く。普段の設定の `proxies.default` はコンテナの環境に自動で入り、代理接続の先に会話や鍵が流れうるため。コンテナの中に代理接続の変数（`HTTP_PROXY` など。大文字小文字を問わない）が 1 つでもあれば、隔離の検査が止める。代理接続が無いと外に出られない網では「未実施」にする。
+
 ```bash
 (cd packages && npm ci && npm run build)
 bash scripts/trial-p04/run-container.sh selftest
 ```
 
 初回はイメージを作る（約 1.5 GB。公式の Node のイメージ、Debian と npm の配布物を取る）。`selftest ok: …` が出て終了 0 なら進む。ホストは起動しない。0 でなければ、どちらのホストも「未実施」。
+
+### 1 秒を超えたとき
+
+`selftest` は、`serve.sh` の起動から `tools/list` の応答までを 20 回測り、中央値、最大、1 秒を超えた回数（`over-1s <回数>/20`）を出す。1 秒は、Codex が最初のツールの一覧を待つ既定の時間。1 回でも超えると「警告」が出る。超えても終了値は 0 のまま（道具は正しく動いているため）なので、終了値だけで決めず、この行を見る。
+
+| `over-1s` | Claude Code | Codex |
+|---|---|---|
+| `0/20` | 進む | 進む |
+| 1 回以上 | 進む（一覧が最初の会話に間に合うかは、4 の表で見る） | 手元の負荷を下げて 1 回だけ流し直す。`0/20` なら進む。また超えたら「未実施」 |
+
+流し直したら、両方の行を[記録](../../docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md)に書く。`0/20` は進んでよいという意味だけで、実機の合格ではない。
 
 試験の場所は `TMPDIR`（無ければ `/tmp`）に `isac-p04.XXXXXXXX` の名前で作る。`selftest` と、端末が開く前の失敗では自動で消える。
 
@@ -36,7 +49,7 @@ claude auth login                              # 人がログインする
 # 先に、ホストの話し方だけを見る（U1・U2）
 cp "$TRIAL/mcp-probe.json" "$TRIAL/mcp.json"
 "$T/run-claude.sh" --server probe --check; echo "$?"
-cat "$TRIAL/probe.jsonl"                       # 起動の番号、変数の有無、要求の method・版だけ
+cat "$TRIAL/probe.jsonl"                       # 起動の番号、変数の有無、届いた物の method・版・形が正しいか、答えた版だけ
 
 # 本体
 cp "$TRIAL/mcp-read.json" "$TRIAL/mcp.json"
@@ -45,7 +58,7 @@ cp "$TRIAL/mcp-read.json" "$TRIAL/mcp.json"
 ```
 
 - `run-claude.sh` は毎回、隔離 → 版の記録（`$TRIAL/claude-version`）と原稿の一致 → サーバーが `connected` で、使えるツールの一覧が完全に一致、の順に確かめてから対話を始める。どれかが外れたら終了 2。一覧の確認のたびに、短い発言を 1 回送る
-- `probe` は一覧が空なので、つながっただけでは通さない。**その起動で** `initialize` → `notifications/initialized` → `tools/list` まで届いた記録が要る。本体は、同じ版で最後の `probe` が通っている（`$TRIAL/probe-ok`）ときだけ始まる
+- `probe` は一覧が空なので、つながっただけでは通さない。**その起動で**、正しい形の `initialize` に答えを書き終え、その後に `notifications/initialized`、`tools/list` の要求の順に届いた記録が要る。本体は、同じ版で最後の `probe` が通っている（`$TRIAL/probe-ok`）ときだけ始まる
 - `claude` を直接起動しない（ログインを除く）。`!` でコマンドを打たない
 - 始まったら `/hooks` を開き、動く Hook が **0 件**（組織の管理設定を含む）なのを見る。1 件でもあれば「未実施」
 
@@ -83,8 +96,8 @@ codex                                          # /mcp でツールの一覧を�
 | 行 | 意味 |
 |---|---|
 | `proposed` | ホストが `initialize` で提案した版。この版で話したとは限らない |
-| `answered` | こちらが答えた版（いつも `2025-11-25`。本体のサーバーも、対応するのはこの版だけ） |
-| `accepted` | ホストが答えを受け入れた根拠。同じ起動で、答えの後に `notifications/initialized` と `tools/list` が届いた |
+| `answered` | こちらが答えた版（いつも `2025-11-25`。本体のサーバーも、対応するのはこの版だけ）。正しい形の `initialize` に、実際に書き終えたときだけ残る |
+| `accepted` | ホストが答えを受け入れた根拠。同じ起動で、答えの後に、正しい形の `notifications/initialized`（ID なし）と `tools/list` の要求（ID あり）がこの順に届いた |
 
 `probe` は本体の代わりの相手なので、本体での根拠は別に書く: Claude Code は `run-claude.sh` の `connected` と 2 件の一覧、Codex は `/mcp` の 2 件の一覧。
 
@@ -93,15 +106,16 @@ codex                                          # /mcp でツールの一覧を�
 受け口や記録の操作は、別の端末から同じコンテナに入って行う（ホストの会話の中では行わない）。コンテナの名前は、端末が開いたときに出る。
 
 ```bash
-docker exec -it <isac-p04.XXXXXXXX> /bin/bash --noprofile --norc
+docker --host unix:///var/run/docker.sock exec -it <isac-p04.XXXXXXXX> /bin/bash --noprofile --norc
 TRIAL=<渡した場所>; T="$TRIAL/src/scripts/trial-p04"
 N=$(python3 -I -S "$T/stub_adapter.py" --mark)      # 場面の前に、今の行数を控える
 python3 -I -S "$T/stub_adapter.py" --summary --from "$N"   # 場面の後に
 ```
 
-- `http.jsonl` は**空にしない・消さない・書き換えない**（足すだけ）。受け口を始め直しても続きに足す
+- `http.jsonl` と `http.state` は**空にしない・消さない・書き換えない**。受け口だけが足す。始め直しても続きに足す
+- `http.state` は `http.jsonl` の全体のハッシュの控え。最後の 1 行が消えただけでも、次の要求を待たずに判定不能になる。受け口が動いていても止まっていても同じ
 - `order` と `count` は控えた行より後（その場面）だけ、`store-total` は**いつも最初から全部**の、認証を通った `POST /store` の件数。途中の場面で 1 件でもあれば、最後まで残る
-- 終了 2（「判定不能」）は、記録が無い、壊れている、途中で縮んだ、のどれか。`store-total` が出ないので、0 件とは書かず、その組を「未実施」にする
+- 終了 2（「判定不能」）は、記録が無い、欠けた、壊れている、書けなかった、のどれか。`store-total` が出ないので、0 件とは書かず、その組を「未実施」にする。こうなると受け口も始まらない（終了 2）。直さず、試験の場所から作り直す
 
 | 場面 | 操作 | 合格 |
 |---|---|---|
@@ -124,8 +138,8 @@ python3 -I -S "$T/stub_adapter.py" --summary --from "$N"   # 場面の後に
 
 ```bash
 bash scripts/trial-p04/setup.sh --clean <渡した場所>   # 終了時に出る命令。この道具が作った場所でなければ断る
-docker ps -a --filter label=isac-trial-p04             # 何も残っていないこと
-docker image rm "isac-trial-p04:$(id -u)-$(id -g)"     # もう使わないとき
+docker --host unix:///var/run/docker.sock ps -a --filter label=isac-trial-p04          # 何も残っていないこと
+docker --host unix:///var/run/docker.sock image rm "isac-trial-p04:$(id -u)-$(id -g)"  # もう使わないとき
 ```
 
 `run-container.sh` の終了値は、端末が開いた後は端末のもの:
@@ -137,7 +151,7 @@ docker image rm "isac-trial-p04:$(id -u)-$(id -g)"     # もう使わないと�
 | 2 で「未実施」と出た | 端末が開いていない | 試験の場所は自動で消えている |
 | ほか（2 で「未実施」が出ないときも） | 端末が失敗した、ウィンドウが閉じた、最後に打ったコマンドの値、のどれか | 先に下のコンテナの確認。その後は上のとおり |
 
-端末が開いた後は、どう終わっても試験の場所は残る。ウィンドウを閉じてしまったら、`docker ps -a --filter label=isac-trial-p04` で名前を調べ、`docker rm -f <名前>` で消す（放っておいても 4 時間で消える）。試験の場所は、同じ名前のフォルダを `setup.sh --clean` で消す。必要なら、ログインに使ったサービスの側でも、この端末の認証を取り消す。
+端末が開いた後は、どう終わっても試験の場所は残る。ウィンドウを閉じてしまったら、`docker --host unix:///var/run/docker.sock ps -a --filter label=isac-trial-p04` で名前を調べ、`docker --host unix:///var/run/docker.sock rm -f <名前>` で消す（放っておいても 4 時間で消える）。試験の場所は、同じ名前のフォルダを `setup.sh --clean` で消す。必要なら、ログインに使ったサービスの側でも、この端末の認証を取り消す。
 
 ## ファイル
 
@@ -145,11 +159,11 @@ docker image rm "isac-trial-p04:$(id -u)-$(id -g)"     # もう使わないと�
 |---|---|
 | `setup.sh` | 試験の場所を作る（`--url` は `http://127.0.0.1:<ポート>` だけ。無ければ空きを選ぶ）。`--clean` で消す |
 | `copy-list.txt` | コンテナに渡す複写の一覧。ここに無いファイルは、読みも渡しもしない。`packages/` などに生成物の元になるソースを足したら、ここにも足す（足し忘れると `setup.sh` が止まる） |
-| `run-container.sh`・`Dockerfile` | コンテナを作り、隔離を確かめてから端末を開く。イメージを作る間はホストを起動しない |
-| `check-isolation.sh` | 目印、`~/.isac`、`isac`、環境変数、マウント、8100 番への TCP 接続を調べる。1 つでも外れたら終了 2 |
+| `run-container.sh`・`Dockerfile` | コンテナを作り、隔離を確かめてから端末を開く。イメージを作る間はホストを起動しない。Docker には、空の設定・手元のソケット・空から作った環境だけを渡す |
+| `check-isolation.sh` | 目印、`~/.isac`、`isac`、環境変数（代理接続を含む。名前だけを出す）、マウント、8100 番への TCP 接続を調べる。1 つでも外れたら終了 2 |
 | `serve.sh`・`check-target.ts` | ホストに登録するサーバー。環境を空から作り、起動のたびに実効の接続先を照らす |
 | `run-claude.sh` | Claude Code を始める |
-| `stub_adapter.py` | 受け口。`{method, kind, status}` だけを `http.jsonl` に足す。`--mark`・`--summary` で集計する |
+| `stub_adapter.py` | 受け口。`{method, kind, status}` だけを `http.jsonl` に足し、全体のハッシュを `http.state` に控える。`--mark`・`--summary` で集計する |
 | `probe.mjs` | ホストの話し方だけを `probe.jsonl` に足す相手。`--mark`・`--report` で、提案・応答・受け入れの根拠を出す |
 
 自動の試験は `tests/test_runtime_dist.sh`（`bash tests/run_all_tests.sh --cli-only`）。ホストも Docker も使わない。

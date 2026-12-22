@@ -102,6 +102,7 @@ printf '%s\n' 'import { readFileSync } from "node:fs"; import { computeBuildHash
 rm -- "$dir/verify.mjs" "$trial/check-target.ts"
 
 "${clean[@]}" "$python" -I -S - "$dir" "$url" "$node" <<'PY' || fail '試験の場所を作れません'
+import hashlib
 import json
 import secrets
 import socket
@@ -134,7 +135,9 @@ for name in ("home/.isac", "tmp", "tools", "project/.claude"):
 (out / "url").write_text(url + "\n")
 (out / "key").write_text(key + "\n")
 (out / "team").write_text("a\n")
-(out / "http.jsonl").touch()  # 受け口は足すだけ。後で無くなっていれば、記録を失ったと分かる
+# 受け口は足すだけ。http.state は記録の全体のハッシュで、欠けたら分かる（形は stub_adapter.py の digest と同じ）
+(out / "http.jsonl").touch()
+(out / "http.state").write_text(hashlib.sha256(b"").hexdigest() + "\n")
 (out / "project/.isac.yaml").write_text("project_id: trial-p04\n")
 (out / "project/.claude/settings.json").write_text('{"disableAllHooks": true}\n')
 (out / "expected.json").write_text(json.dumps(

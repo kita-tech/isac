@@ -348,15 +348,18 @@ PROBE
 # --- Phase 4 の実機試験の道具（ここから） ---
 # ホスト（Claude Code・Codex）も Docker も使わない。「普段の側」は一時 HOME と受け口 B で、本物の ~/.isac には触れない。
 python3 - "$ROOT" "$work" <<'P04'
+import hashlib
 import http.client
 import json
 import os
 import pathlib
 import re
+import resource
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 ROOT, WORK = map(pathlib.Path, sys.argv[1:])
@@ -585,7 +588,7 @@ with Stub(d) as A:
 
 # --- 記録の集計: 場面は開始位置から、保存は全期間で数える ---
 trial = setup()
-LOG = trial / "http.jsonl"
+LOG, STATE = trial / "http.jsonl", trial / "http.state"
 TKEY = (trial / "key").read_text().strip()
 
 
@@ -597,6 +600,12 @@ def summary(*args):
     p = adapter("--summary", *args)
     assert p.returncode == 0, p.stderr
     return p.stdout.splitlines()
+
+
+def keep(data):
+    """記録と控えを、合った組で置く（行の形だけを試すため）。"""
+    LOG.write_bytes(data)
+    STATE.write_text(hashlib.sha256(data).hexdigest() + "\n")
 
 
 def undecided(why, *args):
@@ -631,26 +640,98 @@ LINE = good.splitlines()[0]
 for bad in ("not json", "[]", "{}", LINE.replace("}", ', "x": 1}'), LINE.replace("200", "true"), LINE.replace("200", "204"),
             LINE.replace('"me"', '"SECRET-04"'), LINE.replace('"GET"', '"PUT"'), LINE.replace('"me"', "[]"), "", LINE[:-1]):
     for text in (good + bad + "\n", bad + "\n" + good):
-        LOG.write_text(text)
+        keep(text.encode())
         undecided(bad)
         undecided(bad, "--from", "7")
         assert adapter("--mark").returncode == 2, bad
-LOG.write_text(good[:-1])
+keep(good[:-1].encode())
 undecided("最後の行が途中")
-LOG.write_bytes(b"\xff\n")
+keep(b"\xff\n")
 undecided("UTF-8 でない")
-LOG.unlink()
-undecided("記録が無い")
-assert adapter("--mark").returncode == 2 and adapter().returncode == 2 and not LOG.exists()
-# 動いている間に記録を消す・縮めると、残りが正しい行だけでも判定不能のまま
-for spoil in (lambda: LOG.write_text(""), LOG.unlink, lambda: LOG.write_text(good)):
-    LOG.write_text(good + good)
-    with Stub(trial) as A:
-        A.send("GET", "/me", TKEY)
-        spoil()
-        for _ in range(3):
-            assert A.send("GET", "/me", TKEY)[0] == 200
-        undecided("途中で縮めた")
+
+
+# 記録が欠けたら、次の要求を待たずに判定不能。始め直しても、欠けたまま正常に戻さない
+def refused_start(why):
+    held = [f.read_bytes() if f.exists() else None for f in (LOG, STATE)]
+    p = adapter()
+    assert p.returncode == 2 and p.stdout == "", (why, p.stdout, p.stderr)
+    assert held == [f.read_bytes() if f.exists() else None for f in (LOG, STATE)], (why, "壊れた記録に触れた")
+    assert adapter("--mark").returncode == 2, why
+    undecided(why)
+
+
+ROW = LINE + "\n"
+SPOILS = {
+    "最後の保存の行が消えた": lambda: LOG.write_text(ROW),
+    "空になった": lambda: LOG.write_text(""),
+    "消えた": LOG.unlink,
+    "同じ長さで書き換わった": lambda: LOG.write_text(LOG.read_text().replace("store", "other")),
+    "よそから足された": lambda: LOG.write_text(LOG.read_text() + ROW),
+    "控えが消えた": STATE.unlink,
+    "控えが空になった": lambda: STATE.write_text(""),
+}
+for why, spoil in SPOILS.items():
+    for running in (True, False):
+        keep(b"")
+        with Stub(trial) as A:
+            A.send("GET", "/me", TKEY)
+            assert A.send("POST", "/store", TKEY, "{}")[0] == 200
+            assert summary() == ["order me, store", "count me 200 1", "count store 200 1", "store-total 1"]
+            whole = LOG.read_bytes(), STATE.read_bytes()
+            if running:
+                spoil()
+                undecided(why)  # 次の要求の前
+                assert A.send("GET", "/me", TKEY)[0] == 200
+                undecided(why)
+                LOG.write_bytes(whole[0])  # 要求を受けた後では、元の中身に戻しても直らない
+                undecided(why)
+        if not running:
+            spoil()
+        refused_start(why)
+# 記録と控えを古い組にそろえて戻しても、動いている受け口が次の要求で気づく
+keep(b"")
+with Stub(trial) as A:
+    A.send("GET", "/me", TKEY)
+    older = LOG.read_bytes(), STATE.read_bytes()
+    A.send("POST", "/store", TKEY, "{}")
+    LOG.write_bytes(older[0])
+    STATE.write_bytes(older[1])
+    A.send("GET", "/me", TKEY)
+    undecided("古い組")
+refused_start("古い組")
+# 書けなかった・途中までしか書けなかった・控えも書けなかった要求を、無かったことにしない
+if hasattr(resource, "prlimit"):
+    for room, why in ((0, "書けない"), (10, "途中まで"), (None, "控えも書けない")):
+        keep((ROW * 5).encode())  # 控えより長くして、控えの上書きは上限に掛からないようにする
+        with Stub(trial) as A:
+            soft = 0 if room is None else LOG.stat().st_size + room
+            limits = resource.prlimit(A.p.pid, resource.RLIMIT_FSIZE)
+            resource.prlimit(A.p.pid, resource.RLIMIT_FSIZE, (soft, limits[1]))
+            A.send("POST", "/store", TKEY, "{}")
+            undecided(why)
+            resource.prlimit(A.p.pid, resource.RLIMIT_FSIZE, limits)
+            A.send("GET", "/me", TKEY)
+            undecided(why)
+        refused_start(why)
+# 本文が届き終わらない保存も数える
+keep(b"")
+with Stub(trial) as A:
+    with socket.create_connection(("127.0.0.1", A.port), timeout=5) as c:
+        c.sendall(f"POST /store HTTP/1.0\r\nX-API-Key: {TKEY}\r\nContent-Length: 9\r\n\r\n".encode())
+        for _ in range(100):
+            if A.rows():
+                break
+            time.sleep(0.05)
+        assert summary()[-1] == "store-total 1"
+    # 並べて送っても、同時に集計しても、欠けも誤った判定不能も出ない
+    senders = [threading.Thread(target=lambda: [A.send("GET", "/me", TKEY) for _ in range(20)]) for _ in range(6)]
+    for s in senders:
+        s.start()
+    while any(s.is_alive() for s in senders):
+        assert summary()[-1] == "store-total 1"
+    assert adapter("--mark").stdout == "121\n"
+with Stub(trial):
+    assert adapter("--mark").stdout == "121\n"
 assert run(["bash", ROOT / TRIAL / "setup.sh", "--clean", trial]).returncode == 0
 
 # --- 別の場所の tests を読んだら止まる ---
@@ -776,7 +857,7 @@ for server in config["mcpServers"].values():
         assert p.returncode == 0, p.stderr
     elif "-p" in args:
         for sent in json.loads((fake / "talk").read_text()):  # 1 要素が 1 回の起動
-            text = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=dict(protocolVersion="2026-07-28"))
+            text = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=dict(protocolVersion="2026-07-28", capabilities={{}}, clientInfo=dict(name="f", version="1")))
                            if not m.startswith("notifications/") else dict(jsonrpc="2.0", method=m)) + "\\n" for i, m in enumerate(sent))
             p = subprocess.run([{NODE!r}, *server["args"]], input=text, text=True, capture_output=True)
             assert p.returncode == 0, p.stderr
@@ -980,6 +1061,7 @@ def isolated(expected, why, mounts=GOOD, env=ISO_ENV, gateway="0200007F", marker
     p = run([tool(d, "check-isolation.sh")], env)
     assert "GUARD" not in p.stderr, (why, p.stderr)
     assert p.returncode == expected and p.stdout == "", (why, p.returncode, p.stderr)
+    return p
 
 
 isolated(0, "隔離できている")
@@ -987,6 +1069,11 @@ assert set((ISO / "hosts").read_text().split()) == {"127.0.0.1", "127.0.0.2", "1
 isolated(2, "目印が無い", marker=False)
 for name in ("ISAC_MEMORY_API_KEY", "ISAC_GLOBAL_DIR", "ISAC_X", "MEMORY_SERVICE_URL", "DOCKER_HOST"):
     isolated(2, name, env=dict(ISO_ENV, **{name: ""}))
+for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY", "npm_config_proxy"):
+    for name in {name, name.lower(), name.title()}:
+        for value in ("", "http://SECRET-04:9"):
+            p = isolated(2, name, env=dict(ISO_ENV, **{name: value}))
+            assert name in p.stderr and "SECRET-04" not in p.stderr, p.stderr
 isolated(2, "PATH の isac", env=dict(ISO_ENV, PATH=f"{NORMAL / '.local/bin'}:{ISO_ENV['PATH']}"))
 isolated(2, "HOME が無い", env={k: v for k, v in ISO_ENV.items() if k != "HOME"})
 (ISO / "home/.isac").symlink_to("missing")
@@ -1021,6 +1108,12 @@ executable(FAKE / "bin/docker", f"""#!{sys.executable}
 import json, os, pathlib, subprocess, sys
 fake = pathlib.Path({str(FAKE)!r})
 args = sys.argv[1:]
+# 本物と同じく、設定の場所は --config、DOCKER_CONFIG、HOME の順に探す
+config = pathlib.Path(args[1] if args[0] == "--config" else os.environ.get("DOCKER_CONFIG") or os.environ["HOME"] + "/.docker")
+with (fake / "docker-client").open("a") as f:
+    print(json.dumps(dict(config=str(config), files=[x.name for x in config.iterdir()], mode=config.stat().st_mode & 0o777,
+                          host=args[2:4], env=dict(os.environ))), file=f)
+args = args[4:] if args[0] == "--config" else args
 with (fake / "docker-args").open("a") as f:
     print(json.dumps(args), file=f)
 if args[0] == "build":
@@ -1039,18 +1132,28 @@ for name in ("claude", "codex"):
     executable(FAKE / "bin" / name, f"#!/bin/bash\necho \"{name} $*\" >> '{FAKE}/order'\n")
 if shutil.which("timeout", path=OSPATH) is None:  # macOS
     executable(FAKE / "bin/timeout", '#!/bin/bash\nwhile [[ "$1" = -* ]]; do shift; done\nshift\nexec "$@"\n')
+# 普段の Docker の設定。代理接続は、本物なら build と run に入る
+(NORMAL / ".docker").mkdir()
+(NORMAL / ".docker/config.json").write_text(json.dumps(dict(proxies=dict(default=dict(httpProxy="http://SECRET-04:9")), currentContext="SECRET-04")))
+DOCKER_SIDE = dict(POLLUTED, DOCKER_HOST="tcp://192.0.2.1:2375", DOCKER_CONTEXT="SECRET-04", DOCKER_CONFIG=str(NORMAL / ".docker"),
+                   BUILDX_BUILDER="SECRET-04", BUILDKIT_HOST="tcp://192.0.2.1:1234", HTTPS_PROXY="http://SECRET-04:9", DOCKER_AUTH_CONFIG="{}")
 TYPED = "claude --version\ncodex --version\ncodex login\nclaude\necho opened\n"
 
 
 def container(mode, isolation, build=0, typed=TYPED):
-    for name in ("order", "docker-args"):
+    for name in ("order", "docker-args", "docker-client"):
         (FAKE / name).unlink(missing_ok=True)
     (FAKE / "isolation").write_text(str(isolation))
     (FAKE / "build").write_text(str(build))
     before = set(AREA.iterdir())
-    p = run(["bash", repo / TRIAL / "run-container.sh", *mode], dict(POLLUTED), input=typed)
+    p = run(["bash", repo / TRIAL / "run-container.sh", *mode], DOCKER_SIDE, input=typed)
     order = (FAKE / "order").read_text().splitlines() if (FAKE / "order").exists() else []
     calls = [json.loads(x) for x in (FAKE / "docker-args").read_text().splitlines()] if (FAKE / "docker-args").exists() else []
+    # どの docker も、専用の空の設定と手元のソケットだけを使い、普段の環境を受け取らない。設定の場所は残さない
+    for c in [json.loads(x) for x in (FAKE / "docker-client").read_text().splitlines()] if calls else []:
+        assert c["host"] == ["--host", "unix:///var/run/docker.sock"] and c["files"] == [] and c["mode"] == 0o700, c
+        assert c["env"].keys() - {"LC_CTYPE", "PWD", "SHLVL", "_"} == {"HOME", "TMPDIR", "PATH", "LANG"}, c["env"]
+        assert c["env"]["HOME"] == c["env"]["TMPDIR"] == c["config"] and not pathlib.Path(c["config"]).exists(), c
     return p, order, calls, set(AREA.iterdir()) - before
 
 
@@ -1061,6 +1164,8 @@ for mode in ("codex", "claude", "selftest"):
     assert p.returncode == 0 and order[0] == "check", (mode, p.stdout, p.stderr)
     if mode == "selftest":
         assert order == ["check"] and not left and "tools/list" in p.stdout, p.stdout
+        n = re.search(r" max [0-9.]+s over-1s (\d+)/20$", p.stdout.strip())
+        assert n and ("警告" in p.stderr) == (n[1] != "0"), p.stdout + p.stderr
     else:
         assert "timeout --foreground -s HUP -k 10 4h " in " ".join(calls[1]), "端末の期限"
         assert order[1:] == ["claude --version", "codex --version", "codex login", "claude "] and "opened" in p.stdout, order
@@ -1086,7 +1191,7 @@ for value, words in ((7, "終了値 7"), (124, "期限"), (2, "終了値 2")):
     p, order, calls, left = container(["codex"], 0, typed=f"exit {value}\n")
     assert p.returncode == value and len(left) == 1 and words in p.stdout and "未実施" not in p.stderr, (value, p.stdout, p.stderr)
     (made,) = left
-    assert f"--clean {made}".replace(" ", "") in p.stdout.replace("\\", "").replace(" ", "") and f"docker rm -f {made.name}" in p.stdout, p.stdout
+    assert f"--clean {made}".replace(" ", "") in p.stdout.replace("\\", "").replace(" ", "") and f"docker --host unix:///var/run/docker.sock rm -f {made.name}" in p.stdout, p.stdout
     assert run(["bash", clean, "--clean", made]).returncode == 0
 (FAKE / "window-closed").touch()
 p, order, calls, left = container(["codex"], 0)
@@ -1097,6 +1202,13 @@ assert run(["bash", clean, "--clean", *left]).returncode == 0
 p, order, calls, left = container(["codex"], 0)
 assert p.returncode == 2 and not left and "未実施" in p.stderr, p.stderr
 (FAKE / "run-fails").unlink()
+# 1 秒を超えた回は、合否を変えずに、回数と警告で出す
+serve = (repo / TRIAL / "serve.sh").read_text()
+executable(repo / TRIAL / "serve.sh", serve.replace("set -eu\n", f"set -eu\nif mkdir '{FAKE}/slow' 2>/dev/null; then sleep 1.1; fi\n", 1))
+p, order, calls, left = container(["selftest"], 0)
+n = re.search(r" over-1s (\d+)/20$", p.stdout.strip())
+assert p.returncode == 0 and (FAKE / "slow").is_dir() and n and int(n[1]) >= 1 and "警告" in p.stderr and "Codex" in p.stderr, p.stdout + p.stderr
+executable(repo / TRIAL / "serve.sh", serve)
 for bad in ([], ["other"], ["claude", "extra"]):
     p, order, calls, left = container(bad, 0)
     assert p.returncode == 2 and not calls and not left, bad
@@ -1107,40 +1219,103 @@ for line in (ROOT / TRIAL / "Dockerfile").read_text().splitlines():
     assert line.lstrip().startswith("#") or not re.search(r"(^|[;&|]|RUN)\s*(claude|codex)\b", line), line
 
 # --- probe.mjs ---
-sent = [dict(id=1, method="server/discover", params={"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "x": "SECRET-04"}}),
-        dict(id=2, method="initialize", params=dict(protocolVersion="2025-11-25", clientInfo=dict(name="SECRET-04"))),
-        dict(method="notifications/initialized"), dict(id=3, method="tools/list"), dict(id=4, method="SECRET-04", params=dict(protocolVersion="SECRET-04"))]
-(d / "probe.jsonl").unlink(missing_ok=True)
-p = run([NODE, tool(d, "probe.mjs")], dict(PATH="/usr/bin", https_proxy="SECRET-04"),
-        input="".join(json.dumps(dict(jsonrpc="2.0", **x)) + "\n" for x in sent) + "broken SECRET-04\n")
-got = [json.loads(x) for x in p.stdout.splitlines()]
-assert p.returncode == 0 and [x["id"] for x in got] == [1, 2, 3, 4], p.stderr
-assert got[0]["error"]["code"] == got[3]["error"]["code"] == -32601
-assert got[1]["result"]["protocolVersion"] == "2025-11-25" and got[2]["result"] == {"tools": []}
-text = (d / "probe.jsonl").read_text()
-rows = [json.loads(x) for x in text.splitlines()]
-assert "SECRET-04" not in text + p.stdout + p.stderr
-ids = {r.pop("run") for r in rows}
-assert len(ids) == 1 and all(type(x) is int for x in ids), ids
-assert rows[0] == dict(env=dict(HOME=False, PATH=True, HTTP_PROXY=False, HTTPS_PROXY=True, ALL_PROXY=False, NO_PROXY=False)), rows[0]
-assert rows[1:] == [dict(method="server/discover", version="2026-07-28"), dict(method="initialize", version="2025-11-25", answered="2025-11-25"),
-                    dict(method="notifications/initialized", version=None), dict(method="tools/list", version=None),
-                    dict(method="other", version="other")], rows
+PARAMS = dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="SECRET-04", version="1"))
+START = dict(id="SECRET-04-id", method="initialize", params=PARAMS)
+READY = dict(method="notifications/initialized")
+TOOLS = dict(id=3, method="tools/list")
+PLOG = d / "probe.jsonl"
+ACCEPTED = "proposed 2025-11-25\nanswered 2025-11-25\naccepted notifications/initialized tools/list\n"
+
+
+def probe(*sent, **kw):
+    """1 回の起動で送り、(終了値, 応答, その起動の記録) を返す。"""
+    old = PLOG.read_text() if PLOG.exists() else ""
+    text = "".join((x if isinstance(x, str) else json.dumps({"jsonrpc": "2.0", **x})) + "\n" for x in sent)
+    p = subprocess.run([NODE, tool(d, "probe.mjs")], env=dict(PATH="/usr/bin", https_proxy="SECRET-04"), input=text, text=True, timeout=30,
+                       **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **kw})
+    new = PLOG.read_text()[len(old):]
+    assert "SECRET-04" not in new + (p.stderr or ""), "中身か ID が残った"
+    return p.returncode, [json.loads(x) for x in (p.stdout or "").splitlines()], [json.loads(x) for x in new.splitlines()]
 
 
 def report(*args):
     return run([NODE, tool(d, "probe.mjs"), *args], {})
 
 
-assert report("--mark").stdout == "6\n"
+PLOG.unlink(missing_ok=True)
+code, got, rows = probe(dict(id=1, method="server/discover", params={"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "x": "SECRET-04"}}),
+                        START, READY, TOOLS, dict(id=4, method="SECRET-04", params=dict(protocolVersion="SECRET-04")), "broken SECRET-04")
+assert code == 0 and [x["id"] for x in got] == [1, "SECRET-04-id", 3, 4]
+assert got[0]["error"]["code"] == got[3]["error"]["code"] == -32601
+assert got[1]["result"]["protocolVersion"] == "2025-11-25" and got[2]["result"] == {"tools": []}
+assert len({r.pop("run") for r in rows}) == 1
+assert rows == [dict(env=dict(HOME=False, PATH=True, HTTP_PROXY=False, HTTPS_PROXY=True, ALL_PROXY=False, NO_PROXY=False)),
+                dict(method="server/discover", version="2026-07-28", valid=True), dict(method="initialize", version="2025-11-25", valid=True),
+                dict(answered="2025-11-25"), dict(method="notifications/initialized", version=None, valid=True),
+                dict(method="tools/list", version=None, valid=True), dict(method="other", version="other", valid=True)], rows
+assert report("--mark").stdout == "7\n"
 p = report("--report", "0")
-assert p.returncode == 0 and p.stdout == "proposed 2025-11-25\nanswered 2025-11-25\naccepted notifications/initialized tools/list\n", p.stdout + p.stderr
-for bad in (["--report", "6"], ["--report", "1"], ["--report", "7"], ["--report", ""], ["--report", "x"], ["--report"], ["--mark", "1"], ["x"]):
+assert p.returncode == 0 and p.stdout == ACCEPTED, p.stdout + p.stderr
+for bad in (["--report", "7"], ["--report", "1"], ["--report", "8"], ["--report", ""], ["--report", "x"], ["--report"], ["--mark", "1"], ["x"]):
     p = report(*bad)
     assert p.returncode == 2 and p.stdout == "", bad
-with (d / "probe.jsonl").open("a") as f:
-    f.write("broken\n")
-assert report("--report", "0").returncode == 2 and report("--mark").returncode == 2
+
+
+def reached(expected, why, *sent, answered=None, **kw):
+    """その起動だけの判定と、答えた記録の有無を照らす。"""
+    at = report("--mark").stdout.strip()
+    _, got, rows = probe(*sent, **kw)
+    p = report("--report", at)
+    assert (p.returncode, p.stdout) == ((0, ACCEPTED) if expected else (2, "")), (why, rows, p.stdout)
+    if answered is not None:
+        assert any("answered" in r for r in rows) == answered, (why, rows)
+        assert any("protocolVersion" in x.get("result", {}) for x in got) == answered, (why, got)
+
+
+def without(x, key):
+    return {k: v for k, v in x.items() if k != key}
+
+
+for i in (0, -1, 7, "a", ""):
+    reached(True, f"正しい id {i!r}", dict(START, id=i), READY, TOOLS, answered=True)
+reached(True, "間の ping と通知", START, dict(id=9, method="ping"), READY, dict(method="notifications/cancelled"), dict(id=10, method="ping"), TOOLS)
+reached(True, "正しくない initialize の後のやり直し", without(START, "id"), START, READY, TOOLS, answered=True)
+wrong = {
+    "id が無い": without(START, "id"), "jsonrpc が違う": dict(START, jsonrpc="1.0"), "jsonrpc が無い": json.dumps(START), "配列": json.dumps([dict(START, jsonrpc="2.0")]),
+    "params が無い": without(START, "params"), "params が配列": dict(START, params=[]),
+    **{f"id {i!r}": dict(START, id=i) for i in (None, True, 1.5, [], {})},
+    **{f"版 {v!r}": dict(START, params=dict(PARAMS, protocolVersion=v)) for v in (None, "", 1, "SECRET-04", ["2025-11-25"])},
+    **{f"{k} が無い": dict(START, params=without(PARAMS, k)) for k in PARAMS},
+    "capabilities が配列": dict(START, params=dict(PARAMS, capabilities=[])), "clientInfo に版が無い": dict(START, params=dict(PARAMS, clientInfo=dict(name="x"))),
+}
+for why, first in wrong.items():
+    reached(False, why, first, READY, TOOLS, answered=False)
+for why, sent in {
+    "通知に id": (START, dict(READY, id=2), TOOLS), "通知に null の id": (START, dict(READY, id=None), TOOLS), "通知の jsonrpc": (START, dict(READY, jsonrpc="1"), TOOLS),
+    "通知の params": (START, dict(READY, params=[]), TOOLS), "一覧に id が無い": (START, READY, without(TOOLS, "id")), "一覧の id が null": (START, READY, dict(TOOLS, id=None)),
+    "一覧の id が使い済み": (START, READY, dict(TOOLS, id=START["id"])), "一覧の params": (START, READY, dict(TOOLS, params=1)),
+    "通知が先": (READY, START, TOOLS), "一覧が先": (TOOLS, START, READY), "一覧が通知より先": (START, TOOLS, READY), "通知が無い": (START, TOOLS), "一覧が無い": (START, READY),
+}.items():
+    reached(False, why, *sent, answered=True)
+# 別々の起動の分を合わせない
+at = report("--mark").stdout.strip()
+probe(START)
+probe(READY, TOOLS)
+probe(START, READY)
+probe(TOOLS)
+assert report("--report", at).returncode == 2
+# 応答を書けなければ、答えたと残さない
+if os.path.exists("/dev/full"):
+    with open("/dev/full", "w") as full:
+        reached(False, "書けない出力", START, READY, TOOLS, answered=False, stdout=full)
+r, w = os.pipe()
+os.close(r)
+reached(False, "閉じた出力", START, READY, TOOLS, answered=False, stdout=w)
+os.close(w)
+good = PLOG.read_text()
+for bad in ("broken\n", "null\n", '{"run":', "\n"):  # 途中で切れた最後の行も見逃さない
+    PLOG.write_text(good + bad)
+    assert report("--report", "0").returncode == 2 and report("--mark").returncode == 2, bad
 b_count(1, "全体")
 B.close()
 print("Phase 4 の実機の道具 PASS")

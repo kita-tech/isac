@@ -11,7 +11,7 @@ fail() {
 mode=$1
 case "$mode" in codex | claude | selftest) ;; *) fail '使い方: run-container.sh <codex|claude|selftest>' ;; esac
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-command -v docker >/dev/null 2>&1 || fail 'docker がありません。この組は「未実施」です'
+client=$(type -P docker) && [[ "$client" = /* ]] || fail 'docker がありません。この組は「未実施」です'
 
 # ここから先はコンテナの中で動く。$1 は渡した場所。check-isolation.sh が 0 のときだけ次へ進む
 # 端末を開いた印 opened を置き、終了値は端末のものをそのまま返す（期限切れは timeout の 124）。期限は HUP で切る（対話の bash は TERM を無視する）。
@@ -22,7 +22,7 @@ terminal='
 export TRIAL="$1"
 cd "$1/project" || exit 2
 echo "隔離を確かめました。4 時間で自動で終わります。手順は scripts/trial-p04/README.md"
-echo "2 つ目の端末: docker exec -it ${1##*/} /bin/bash --noprofile --norc"
+echo "2 つ目の端末: docker --host unix:///var/run/docker.sock exec -it ${1##*/} /bin/bash --noprofile --norc"
 : > "$1/opened" || exit 2
 timeout --foreground -s HUP -k 10 4h /bin/bash --noprofile --norc
 '
@@ -68,24 +68,33 @@ try:
 finally:
     stub.terminate()
     stub.wait(10)
-print(f"selftest ok: initialize -> tools/list x{len(times)} median {statistics.median(times):.3f}s max {max(times):.3f}s")
+slow = sum(t > 1 for t in times)
+print(f"selftest ok: initialize -> tools/list x{len(times)} median {statistics.median(times):.3f}s max {max(times):.3f}s over-1s {slow}/{len(times)}")
+if slow:
+    print(f"警告: {slow}/{len(times)} 回が、Codex が最初の一覧を待つ 1 秒を超えました。Codex に進めるかは README.md の「1 秒を超えたとき」で決めます", file=sys.stderr)
 PY
 
-dir=
+dir= config=
 # 端末が開く前に終わったら場所を消す。開いた後は、どう終わっても匿名の記録を残し、片付け方を出す
 cleanup() {
+    [ -z "$config" ] || rm -rf -- "$config"
     [ -n "$dir" ] || return 0
     [ -e "$dir/opened" ] || { /bin/bash "$here/setup.sh" --clean "$dir"; return; }
     printf '\n匿名の記録は %s にあります。控えたら次で消してください:\n  bash %q --clean %q\n' "$dir" "$here/setup.sh" "$dir"
-    printf 'コンテナが残っていないこと（docker ps -a --filter label=isac-trial-p04）も見て、残っていれば先に消してください:\n  docker rm -f %s\n' "${dir##*/}"
+    printf 'コンテナが残っていないこと（docker --host unix:///var/run/docker.sock ps -a --filter label=isac-trial-p04）も見て、残っていれば先に消してください:\n  docker --host unix:///var/run/docker.sock rm -f %s\n' "${dir##*/}"
 }
 trap cleanup EXIT
 trap 'exit 2' HUP INT TERM
 dir=$(/bin/bash "$here/setup.sh") || fail '試験の場所を作れません'
+# docker には、空の設定・手元のソケット・空から作った環境だけを渡す。普段の設定（~/.docker）は読まない。
+# 読むと、proxies.default が build と run の環境に入り、currentContext や DOCKER_HOST で別の Docker につながり、保存した鍵も使われる
+config=$(mktemp -d "${TMPDIR:-/tmp}/isac-p04-docker.XXXXXXXX") || fail '一時の場所を作れません'
+docker=(/usr/bin/env -i "HOME=$config" "TMPDIR=$config" PATH=/usr/bin:/bin LANG=C.UTF-8
+    "$client" --config "$config" --host unix:///var/run/docker.sock)
 
 # build context は Dockerfile だけ（標準入力）
 image="isac-trial-p04:$(id -u)-$(id -g)"
-docker build --build-arg "TRIAL_UID=$(id -u)" --build-arg "TRIAL_GID=$(id -g)" -t "$image" - < "$here/Dockerfile" >&2 ||
+"${docker[@]}" build --build-arg "TRIAL_UID=$(id -u)" --build-arg "TRIAL_GID=$(id -g)" -t "$image" - < "$here/Dockerfile" >&2 ||
     fail 'イメージを作れません。この組は「未実施」です'
 # 渡すのは作った場所 1 つだけ。環境変数、普段の HOME、Docker のソケットは渡さない
 # --init は使わない（ホストの docker-init が載り、check-isolation.sh の「渡した場所だけ」に合わなくなるため）
@@ -96,11 +105,11 @@ options=(--rm --log-driver none --cap-drop ALL --security-opt no-new-privileges 
     --mount "type=bind,src=$dir,dst=$dir")
 status=0
 if [ "$mode" = selftest ]; then
-    docker run "${options[@]}" --network none "$image" /bin/bash -c "$selftest" trial "$dir" "$handshake" || status=$?
+    "${docker[@]}" run "${options[@]}" --network none "$image" /bin/bash -c "$selftest" trial "$dir" "$handshake" || status=$?
     [ "$status" = 0 ] || fail 'selftest が通りません。どちらのホストも「未実施」です'
     exit 0
 fi
-docker run "${options[@]}" -it "$image" /bin/bash -c "$terminal" trial "$dir" || status=$?
+"${docker[@]}" run "${options[@]}" -it "$image" /bin/bash -c "$terminal" trial "$dir" || status=$?
 [ -e "$dir/opened" ] || fail '隔離を確かめられないか、端末を開けません。この組は「未実施」です'
 case "$status" in
     0) ;;
