@@ -432,7 +432,7 @@ async function userMessage(
           diag({ op: "status", reason: "REVOKE_FAILED", count: 1 });
         }
       }
-      if (res.outcome === "ok") statusOutput = renderStatus(res.output);
+      if (res.outcome === "ok") statusOutput = res.output;
       return { ok: res.outcome === "ok", authFailed: res.outcome === "auth", outcome: res.outcome };
     };
   }
@@ -455,7 +455,11 @@ async function userMessage(
     : g.mode === "index" ? (styles ? renderIndex(g, styles, io.entry) : null)
       : g.mode === "todos" ? renderTodos(g)
         : renderSummary(g);
-  const output = composeOutput(statusOutput, text);
+  const status = statusOutput === null ? null : renderStatus(statusOutput);
+  // index の状態表示は legacy の on-prompt.sh と同じ前後の空行を含める。
+  const output = mode === "index" && statusOutput && text === null
+    ? `\n${status}\n\n`
+    : composeOutput(status, text);
   if (g?.mode === "index" && r.issued !== undefined) onShown(r.issued, ctx);
   return output;
 }

@@ -117,23 +117,31 @@ test("replay-v1-adapt-table: 行は実在する手順・スタブを指し、台
   assert.deepEqual(ok.kind === "ok" ? ok.todos.map((t) => t.id) : [], ["todo-1"]);
 });
 
+test("replay-v1-status: 配布版の子の 3 要求と出力を照合し、後続の注入と区別する", async () => {
+  const r = await run("isac-status-direct");
+  for (const g of loadGolden(r.scenario)) {
+    const s = r.steps.get(g.step_id)!;
+    assert.deepEqual(s.statusRequests, g.http.slice(0, 3));
+    assert.equal(s.statusOutcome, "ok");
+    if (g.step_id === "status-index") {
+      assert.deepEqual(s.requests.map(q => [q.method, q.path]), [["GET", "/health"]]);
+    } else {
+      assert.ok(s.stdout.startsWith("## ISAC Status (CLI出力)"));
+      assert.equal(V1_EXPECT.R123(r, g.step_id), null);
+    }
+  }
+  assert.equal(r.steps.get("status-index")!.stdout, loadGolden(r.scenario)[0].stdout);
+});
+
 // ---- 範囲 ----
 
 test("replay-v1-scope: 比べない手順の一覧と、範囲外の規則から作った一覧が両方向で一致し、理由は 3F（決めること 12）だけ", () => {
   const listed = OUT_OF_SCOPE.map((e) => `${e.scenario}:${e.step}:${e.fields === "*" ? "*" : [...e.fields].sort().join(",")}`).sort();
   const expected = expectedOutOfScope().map((e) => `${e.scenario}:${e.step}:${e.fields === "*" ? "*" : [...e.fields].sort().join(",")}`).sort();
   assert.deepEqual(listed, expected);
-  // 理由は「3F（決めること 12）」。例外は status-index の stdout・http の 1 件だけ（本物の bin/isac status の
-  // 受け口。計画の「範囲と範囲外」の表で 3F。状態と終了値と起動は比べる）
   for (const e of OUT_OF_SCOPE) {
-    const statusIndex = e.scenario === "isac-status-direct" && e.step === "status-index";
-    if (statusIndex) {
-      assert.deepEqual(e.fields, ["http", "stdout"]);
-      assert.ok(e.reason.startsWith("3F（本物の bin/isac status の受け口。計画の「範囲と範囲外」の表）"), e.reason);
-    } else {
-      assert.ok(e.reason.startsWith("3F（決めること 12"), `${e.scenario}:${e.step} の理由: ${e.reason}`);
-      assert.ok(e.fields !== "*", "3F（決めること 12）は SessionStart の項目だけ");
-    }
+    assert.ok(e.reason.startsWith("3F（決めること 12"), `${e.scenario}:${e.step} の理由: ${e.reason}`);
+    assert.ok(e.fields !== "*", "3F（決めること 12）は SessionStart の項目だけ");
     const sc = loadScenario(e.scenario);
     assert.ok((sc.steps as Json[]).some((s) => s.id === e.step), `${e.scenario}:${e.step} は手順に無い`);
   }

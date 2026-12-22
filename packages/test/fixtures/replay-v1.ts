@@ -1,3 +1,4 @@
+import { statusDist } from "./status-dist";
 import { TEST_TRIAL_SELECTION } from "./trial-fixture";
 import { createHookIo } from "../../adapters/claude/src/io";
 // legacy の基準データとの再生比較の世界（Phase 3C Task 14）。tests/replay/scenarios/*.json を対応表（replay-v1-adapt.ts）で補い、
@@ -85,8 +86,6 @@ export function classOf(rows: ExpRow[], scenario: string, step: string, field: F
 // ---- 範囲 ----
 
 export type ScopeEntry = { scenario: string; step: string; fields: Field[] | "*"; reason: string };
-const R_3F_STATUS = "3F（本物の bin/isac status の受け口。計画の「範囲と範囲外」の表）。legacy は実際の CLI の出力と通信をそのまま出す。v1 は試験用の受け口で流し、状態・終了値・起動だけを比べる";
-const STATUS_OUT: Field[] = ["http", "stdout"];
 const R_3F_START = "3F（決めること 12・D9: SessionStart は手元のキャッシュだけで表示し、/projects/suggest を含め HTTP 0 回）。送信役・バックアップの起動と状態は比べる";
 const START_OUT: Field[] = ["exit", "http", "stdout"];
 /** ワーカーの中（ISAC_AUTO_SUMMARY_WORKER=1）の手順か。SessionStart でも接続表示・通信は無いので全部の項目を比べる。 */
@@ -94,7 +93,6 @@ const inWorker = (st: Json): boolean => isRec(st.env) && st.env.ISAC_AUTO_SUMMAR
 
 /** 比べない手順・項目の一覧（明示）。 */
 export const OUT_OF_SCOPE: readonly ScopeEntry[] = [
-  { scenario: "isac-status-direct", step: "status-index", fields: STATUS_OUT, reason: R_3F_STATUS },
   ...["startup", "resume", "compact", "clear", "startup-again", "update-none", "update-source-dir", "update-source-bin", "backup-none",
     "backup-placed", "backup-skipped", "backup-disabled"].map((step) => ({ scenario: "session-lifecycle", step, fields: START_OUT, reason: R_3F_START })),
   { scenario: "failures", step: "unwritable-start", fields: START_OUT, reason: R_3F_START },
@@ -108,10 +106,7 @@ export function expectedOutOfScope(): ScopeEntry[] {
     for (const st of sc.steps) {
       const step = String(st.id);
       const ev = st.event;
-      if (isRec(sc.sandbox) && sc.sandbox.real_isac_bin === true && ev === "UserPromptSubmit"
-        && (!isRec(st.env) || st.env.ISAC_CONTEXT_MODE !== "summary")) {
-        out.push({ scenario: name, step, fields: STATUS_OUT, reason: R_3F_STATUS });
-      } else if (ev === "SessionStart" && !inWorker(st)) {
+      if (ev === "SessionStart" && !inWorker(st)) {
         out.push({ scenario: name, step, fields: START_OUT, reason: R_3F_START });
       }
     }
@@ -178,7 +173,7 @@ function transportError(phase: "connect" | "response", reason: "error" | "aborte
 
 type Stub = { fetch: typeof fetch; requests: StubRec[]; setRules(rules: Json[]): void };
 
-function stubServer(initial: Json[]): Stub {
+function stubServer(initial: Json[], baseUrl: string): Stub {
   let rules = initial;
   const requests: StubRec[] = [];
   const setRules = (r: Json[]) => {
@@ -188,7 +183,7 @@ function stubServer(initial: Json[]): Stub {
   setRules(initial);
   const f = (async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
-    if (url.origin !== STUB_URL) throw transportError("connect", "error");
+    if (url.origin !== baseUrl) throw transportError("connect", "error");
     const method = init.method ?? "GET";
     const query: Record<string, string> = {};
     url.searchParams.forEach((v, k) => { query[k] = v; });
@@ -441,7 +436,7 @@ function v1Out(text: string, items: ContextRow[], problems: string[]): OutProj {
   return {
     marks: [...text.matchAll(MARK_RE)].map((m) => m[1]), block: blockOf(text), todos, memoryIds,
     review: all.filter((l) => l.includes("⚠️要確認")).length,
-    status: text.includes("ISAC status (synthetic)"), empty: text.trim() === "",
+    status: text.split("\n").includes("=== ISAC Status ==="), empty: text.trim() === "",
   };
 }
 const oneLine = (s: string): string => s.replace(/\s*[\r\n]+\s*/g, " ");
@@ -475,6 +470,7 @@ export type V1Step = {
   /** 記号にした出力 */
   stdout: string;
   requests: StubRec[];
+  statusRequests: HttpRec[];
   spawns: string[];
   state: StateProj;
   /** handle に渡した ctx.mode（handle を呼ばなければ null） */
@@ -628,14 +624,20 @@ export async function replayV1(
   };
   writeLockCache();
   let holder: Holder | null = null;
+  let closeStatus: (() => void) | undefined;
   const cleanup = () => {
+    closeStatus?.();
     if (holder) { try { holder.child.kill("SIGKILL"); } catch { /* 終わっている */ } }
     for (const d of [paths.sessions, paths.principals]) { try { chmodSync(d, 0o700); } catch { /* 無い */ } }
     rmSync(dir, { recursive: true, force: true });
   };
 
   try {
-    const stub = stubServer((sc.stub as Json[] | undefined) ?? []);
+    const rules = (sc.stub as Json[] | undefined) ?? [];
+    const dist = sandbox.real_isac_bin === true ? await statusDist(home, gd, rules) : null;
+    closeStatus = dist?.close;
+    const baseUrl = dist?.url ?? STUB_URL;
+    const stub = stubServer(rules, baseUrl);
     const bin = join(dir, "bin");
     const forbidden = join(bin, "forbidden");
     mkdirSync(bin);
@@ -643,7 +645,7 @@ export async function replayV1(
       writeFileSync(join(bin, name), '#!/bin/sh\nprintf "%s\\n" "$0" >> "${0%/*}/forbidden"\nexit 1\n', { mode: 0o700 });
     }
     const baseEnv: NodeJS.ProcessEnv = {
-      HOME: home, ISAC_GLOBAL_DIR: gd, CLAUDE_PROJECT_DIR: origin, MEMORY_SERVICE_URL: STUB_URL, ISAC_V1_TURN_CLI: "1",
+      HOME: home, ISAC_GLOBAL_DIR: gd, CLAUDE_PROJECT_DIR: origin, MEMORY_SERVICE_URL: baseUrl, ISAC_V1_TURN_CLI: "1",
       ISAC_BACKUP_DIR: join(dir, "backups"),
       PATH: `${bin}${delimiter}${process.env.PATH}`, ISAC_SKIP_UPDATE_CHECK: "1", LANG: "C.UTF-8", TZ: "UTC",
     };
@@ -699,6 +701,7 @@ export async function replayV1(
         env[k] = String(v);
       }
       // 指示（steps[].v1）
+      const statusRequests: HttpRec[] = [];
       let statusFile: string | null = null;
       const v1d = isRec(st.v1) ? st.v1 : null;
       if (st.v1 !== undefined && v1d === null) throw new Error("v1 の指示はオブジェクト");
@@ -707,9 +710,8 @@ export async function replayV1(
         if (v1d.statusCli !== "source-missing") throw new Error(`知らない statusCli: ${String(v1d.statusCli)}`);
         // 配布した入口と固定版を残し、status に渡すソースだけが無い（受け口は終了 2）
         statusFile = join(STATUS_DIR, "source-missing.sh");
-      } else if (isRec(sandbox) && sandbox.real_isac_bin === true) {
-        // 本物の bin/isac status の受け口は 3F。summary の手順は試験用の受け口で状態表示を出す
-        statusFile = join(STATUS_DIR, "ok.sh");
+      } else if (dist) {
+        statusFile = join(gd, "bin/isac");
       }
       // files の操作
       const files = Array.isArray(st.files) ? st.files as Json[] : [];
@@ -781,8 +783,19 @@ export async function replayV1(
           entry: { kind: "path" },
           statusFile,
           runStatus: async (file, req, o) => {
-            const r = await runStatusChild(file, req, o);
+            const cwd = process.cwd();
+            let r;
+            try {
+              if (dist) process.chdir(origin);
+              r = await runStatusChild(file, req, o);
+            } finally {
+              if (dist) process.chdir(cwd);
+            }
             statusOutcome = r.outcome;
+            for (const { method, path, query, body, status } of dist?.calls.splice(0) ?? []) {
+              if (new Set(query.map(([k]) => k)).size !== query.length) problems.push("status のクエリが重複");
+              statusRequests.push({ method, path, query: Object.fromEntries(query), body, status });
+            }
             // 状態表示の子のグループと、受け口が書いた PID（"$HOME/pids"）が消えたか
             if (r.pgid !== null) run.children.push({ kind: "status", target: "pgid", id: r.pgid, gone: await goneWithin(-r.pgid) });
             for (const l of (readIf(join(home, "pids")) ?? "").split("\n").filter((x) => x.trim() !== "")) {
@@ -849,7 +862,7 @@ export async function replayV1(
         const items = ctxRes ? contextRows(ctxRes.response) : [];
         v1Out(stdout, items, problems);
         run.steps.set(step, {
-          step, op, turn, exit, stdout, requests: stub.requests.slice(before), spawns, state: {}, mode, capsMode, statusOutcome, response, sends: {},
+          step, op, turn, exit, stdout, statusRequests, requests: stub.requests.slice(before), spawns, state: {}, mode, capsMode, statusOutcome, response, sends: {},
           writable: null, routeChanged: false, sessionChanged: false, combo, offlineFiles: offlineCount(), problems, spawnArgs, settled: {},
         });
       } else if (st.send === true) {
@@ -863,7 +876,7 @@ export async function replayV1(
           appendLog: (line) => appendUsageLog(gd, line),
         });
         run.steps.set(step, {
-          step, op, turn, exit, stdout, requests: stub.requests.slice(before), spawns, state: {}, mode, capsMode: null, statusOutcome, response, sends: {},
+          step, op, turn, exit, stdout, statusRequests, requests: stub.requests.slice(before), spawns, state: {}, mode, capsMode: null, statusOutcome, response, sends: {},
           writable: null, routeChanged: false, sessionChanged: false, combo: false, offlineFiles: offlineCount(), problems, spawnArgs, settled: {},
         });
       } else if (Array.isArray(st.cli)) {
@@ -899,7 +912,7 @@ export async function replayV1(
         response = JSON.parse(r.stdout);
         stdout = symbolize(r.stdout);
         run.steps.set(step, {
-          step, op, turn, exit, stdout, requests: stub.requests.slice(before), spawns, state: {}, mode, capsMode: null, statusOutcome, response, sends: {},
+          step, op, turn, exit, stdout, statusRequests, requests: stub.requests.slice(before), spawns, state: {}, mode, capsMode: null, statusOutcome, response, sends: {},
           writable: null, routeChanged: false, sessionChanged: false, combo: false, offlineFiles: offlineCount(), problems, spawnArgs, settled: {},
         });
       } else {
@@ -1136,6 +1149,8 @@ export function compareStep(run: ReplayRun, step: string): Verdict[] {
       detail = same(L.exit, s.exit);
     } else if (field === "spawns") {
       detail = [same(L.spawns, [...s.spawns].sort()), same(sortedArgs(L.spawnArgs), sortedArgs(s.spawnArgs))].filter((x) => x !== "").join("\n");
+    } else if (field === "http" && id === "R120") {
+      detail = [same(exactHttp(L.http), exactHttp(s.statusRequests)), same([{ method: "GET", path: "/health", query: {}, body: null, status: 200 }], exactHttp(s.requests))].filter(Boolean).join("\n");
     } else if (field === "http" && s.op === "send" && cls === "semantic") {
       // 本人の再照合（/me・/health）は別に数える（replay-v1-usage）。発言は（session_id, turn）で並べて全項目
       const v1 = JSON.parse(run.symbolize(JSON.stringify(s.requests))) as HttpRec[];
@@ -1333,7 +1348,11 @@ const editStore: V1Check = (run, step) => {
 export const V1_EXPECT: Record<string, V1Check> = {};
 const assign = (ids: string[], c: V1Check) => { for (const i of ids) V1_EXPECT[i] = c; };
 assign(["R005", "R025", "R042", "R059", "R076", "R101", "R107", "R126", "R147", "R157", "R171", "R185", "R195", "R250", "R277", "R284", "R293"], guideCmd);
-assign(["R006", "R026", "R043", "R060", "R077", "R102", "R108", "R115", "R118", "R123", "R127", "R148", "R158", "R172", "R186", "R196", "R251", "R278", "R285", "R294", "R306"], postOnce);
+assign(["R123"], (run, step) => all(
+  postOnce(run, step),
+  same(exactHttp(legacyOf(run, step).http.slice(0, 3)), exactHttp(st(run, step).statusRequests)) || null,
+));
+assign(["R006", "R026", "R043", "R060", "R077", "R102", "R108", "R115", "R118", "R127", "R148", "R158", "R172", "R186", "R196", "R251", "R278", "R285", "R294", "R306"], postOnce);
 assign(["R258"], compatOnce);
 assign(["R262"], noCompatAfter(405));
 assign(["R268"], noCompatAfter(401));
