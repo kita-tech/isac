@@ -590,23 +590,37 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 
 **Interfaces:** Consumes: Task 1〜5 の全部、「CLI との差」の表
 
-- [ ] **Step 1:** 契約の試験を書く。`operations.json` の `find`・`read` 全件（`find-one`・`find-empty`・`read-review`・`find-empty-scenes`・`read-denied`・`read-not-found`・`find-timeout`）を、同じスタブに向けた `dist/cli.mjs` と MCP に流す
+- [x] **Step 1:** 契約の試験を書く。`operations.json` の `find`・`read` 全件（`find-one`・`find-empty`・`read-review`・`find-empty-scenes`・`read-denied`・`read-not-found`・`find-timeout`）を、同じスタブに向けた `dist/cli.mjs` と MCP に流す
   - `data`、並び順、`error.code`、`error.retryable` が一致し、応答が `response.schema.json` に合う
   - `read` の例は、先に同じ ID を返す `find` を呼んでから比べる
   - 操作本体の要求（パスと本文）が一致する。`/me` は別に数え、「1 回の呼び出しの順序」の回数の表と一致する（`find-empty-scenes` は 0 回、`read-denied`・`read-not-found`・`find-timeout` は 1 回、`find-one`・`find-empty`・`read-review` は 2 回）。`read` の前に流す `find` の分は、記録を区切って除く
   - 例に無い 404 の `find` は、CLI と MCP のどちらも `UNSUPPORTED`
   - D1〜D6 を 1 件ずつ、CLI と MCP に同じ条件で流し、違いが表のとおりで、ほかに違いが無いことを見る。D3 の `FILTER_FAILED` と CLI の成功、D4 の 1 MiB を超える正常な応答の一致、操作の失敗と後の `/me` の失敗の組を含む
   - `save`・`report` の例はツールが無いので `-32602`、HTTP 0 回
-- [ ] **Step 2:** pytest を足す。試験用サービスで `find → read` の本文と revision が CLI と一致する。別のプロジェクトの記憶と、メンバーでない利用者には本文が出ない。途中でチームを変えると閉じる。管理者でない利用者を途中でプロジェクトのメンバーから外すと、`find` は `DENIED` で閉じ、別の接続での project スコープの記憶の `read` は `NOT_FOUND` で閉じない（「検知の範囲」の表）
-- [ ] **Step 3:** 文書を全文読んで直す
+  - 記録（2026-12-22）: `mcp-contract.test.ts` は 22 件。Node 24.24.0 と 26.14.0 の両方で全件が通り、skip 0。D3 は、合成の定義を入れたソースの写しを一時の場所でビルドして確かめる
+  - 記録（2026-12-22）: Task 4 のレビューの任意の指摘を受け、`mcp-server.test.ts` に、名前の欠落・文字列でない名前、引数が配列・文字列・`null` などの `tools/call` が `-32602` で HTTP 0 回になる試験を足した（26 件が通る）
+- [x] **Step 2:** pytest を足す。試験用サービスで `find → read` の本文と revision が CLI と一致する。別のプロジェクトの記憶と、メンバーでない利用者には本文が出ない。途中でチームを変えると閉じる。管理者でない利用者を途中でプロジェクトのメンバーから外すと、`find` は `DENIED` で閉じ、別の接続での project スコープの記憶の `read` は `NOT_FOUND` で閉じない（「検知の範囲」の表）
+  - 記録（2026-12-22）: 試験用サービス（8201）で、既存と合わせて 10 件が通る。`GET /memory/{id}` はアクセス数を返さないので、返していない ID を送らないことは pytest では数えず、契約の試験（D6）が受け口で数える
+- [x] **Step 3:** 文書を全文読んで直す
   - `README.md`・`CLAUDE.md`: コマンドの意味、読み取りがアクセス数を増やすこと、非常停止の対象外であること、「実機の確認前」であること。**登録の例はまだ載せない**（Task 7 の合格の後）
   - `04-mcp.md`: M1〜M12 のうち**人が承認したものだけ**を、値と日付つきで書く。「接続」の定義、検知の範囲、段階を分けた完了判定も同じ
   - `operations.md`: 実行元 `mcp` と、「CLI との差」の D1〜D6
   - 設計の `README.md`: Phase 4 の進み具合と、Codex の Hook が範囲外であること
-- [ ] **Step 4:** コミット `Phase 4: MCP と CLI の一致を確かめ、使い方を書く`
-- [ ] **Step 5:** 変異の確認。[テスト設計ガイド](../../TEST_DESIGN_GUIDE.md)のとおり、**コミットした後**に、下の候補から 3〜5 件を選ぶ。1 件ずつ、壊す → `git diff --stat` で差分があることを見る → `timeout 300` を付けて対象の試験を流し、落ちることを見る → `git checkout -- <ファイル>` で戻す → `git status --short` が空 → 同じ試験が通る。生き残ったら試験を足すか理由を書く。壊した場所、落ちた試験、生き残りを PR の説明に書く
+- [x] **Step 4:** コミット `Phase 4: MCP と CLI の一致を確かめ、使い方を書く`
+- [x] **Step 5:** 変異の確認。[テスト設計ガイド](../../TEST_DESIGN_GUIDE.md)のとおり、**コミットした後**に、下の候補から 3〜5 件を選ぶ。1 件ずつ、壊す → `git diff --stat` で差分があることを見る → `timeout 300` を付けて対象の試験を流し、落ちることを見る → `git checkout -- <ファイル>` で戻す → `git status --short` が空 → 同じ試験が通る。生き残ったら試験を足すか理由を書く。壊した場所、落ちた試験、生き残りを PR の説明に書く
+  - 記録（2026-12-22）: 5 件を 1 件ずつ流し、全部が検出された。どれも戻した後に `git status --short` が空、SHA-256 が元と一致し、同じ試験が通った
+
+    | 壊した所 | 落ちた試験 |
+    |---|---|
+    | `tools.ts` の `known` と `allows` を両方消す | `mcp-tools` 9 件、`mcp-contract` 2 件（D1 の `find`・D6）、往復の pytest 4 件 |
+    | `tools.ts` の、成功した操作の後の本人の確認を消す | `mcp-tools` 10 件、`mcp-contract` 10 件（D1・一致・例ほか） |
+    | `connection.ts` の `onChange` を呼ばない | `mcp-tools` 1 件（内部の `/me` でチームが変わる） |
+    | `server.ts` の `supportedProtocolVersions` を渡さない | `mcp-server` 1 件（ほかの版の握手） |
+    | `connection.ts` の `projectSource` の検査を消す | `mcp-connection` 3 件、`mcp-contract` 1 件（D6） |
 - [ ] **Step 6:** `/code-review` を行い、指摘を直してコミットする
-- [ ] **Step 7:** `bash tests/run_all_tests.sh --strict` を流す。期待: 失敗 0、SKIPPED 0。Hook の再生と `contract.test.ts` の 20 件は変更なしで通る
+  - 記録（2026-12-22）: **実質的に未実施**。`/code-review low` を Task 6 の差分に流したが、差分がテストと文書だけで、テストはこのレベルの対象外と返り、指摘 0 件でも確認にはならない。別のエージェントに分岐して動く形で、この担当には再委任が許されていないので、流し直していない。独立したレビューは別に行う
+- [x] **Step 7:** `bash tests/run_all_tests.sh --strict` を流す。期待: 失敗 0、SKIPPED 0。Hook の再生と `contract.test.ts` の 20 件は変更なしで通る
+  - 記録（2026-12-22）: 空から作った環境（一時 `HOME`・`TMPDIR`、`LANG=C.UTF-8`、標準入力は `/dev/null`）で流し、12 種類が全部 PASSED、失敗 0、終了 0（約 10 分、Node 26.14.0）。Hook の再生は 39 件が一致。種類の単位の SKIPPED は 0。ただし `tests/test_hooks.sh` の Typo 検出の 1 項目は飛ばされた。試験用の DB に `isac` プロジェクトが無いと飛ばす、最初のコミットからある作りで、`--strict` は拾わない。この Task の範囲外なので直していない
 
 | 変異の候補 | 落ちるべき試験 |
 |---|---|
