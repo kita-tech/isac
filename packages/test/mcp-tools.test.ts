@@ -496,6 +496,50 @@ test("書き込み中の ID の read は、受け付けから 10 秒で UNAVAILA
   assert.deepEqual(r.svc.log, []);
 });
 
+test("書き込みの結果が出た時に期限に達していたら、タイマーが動く前でも UNAVAILABLE で先へ進まない。1 ms 前なら結果に従う", async (t) => {
+  for (const [end, inTime] of [["commit", "OK"], ["discard", "DENIED"]] as const) {
+    for (const [spent, want] of [[9_999, inTime], [10_000, "UNAVAILABLE"], [10_001, "UNAVAILABLE"]] as const) {
+      let checks = 0;
+      const r = await rig(t, {
+        // 設定の照合まで進んだら時計を戻す。後の通信の期限切れで、同じ UNAVAILABLE になるのを防ぐ
+        fs: (fs) => ({ ...fs, exists: (p) => { checks++; r.clock.at = 1_000_000; return fs.exists(p); } }),
+      });
+      r.presented.hold(1, ["m1"]);
+      r.presented.writing(1);
+      r.clock.at = 1_000_000;
+      const read = r.call("memory_read", { id: "m1" });
+      const what = `${end} ${spent} ms`;
+      await pending(read, what);
+      assert.equal(checks, 0, `${what}: 待つ間は照合しない`);
+      r.clock.at = 1_000_000 + spent; // 本物のタイマーはまだ動かない
+      r.presented[end](1);
+      const res = await read;
+      assert.equal(code(res), want, what);
+      if (want === "UNAVAILABLE") assert.equal(res.ok || res.error.retryable, true, what);
+      assert.equal(checks > 0, want === "OK", `${what}: 設定の照合へ進むのは読めるときだけ`);
+      assert.deepEqual(r.svc.count(), want === "OK" ? { me: 2, find: 0, read: 1 } : { me: 0, find: 0, read: 0 }, what);
+      assert.deepEqual(terminated(r.events), [], what);
+    }
+  }
+});
+
+test("書き込みの結果が出たら、許可でも不許可でも、期限のタイマーを残さない", async (t) => {
+  const timers = () => process.getActiveResourcesInfo().filter((x) => x === "Timeout").length;
+  for (const end of ["commit", "discard"] as const) {
+    const r = await rig(t);
+    r.presented.hold(1, ["m1"]);
+    r.presented.writing(1);
+    const before = timers();
+    const read = r.call("memory_read", { id: "m1" });
+    await pending(read, end);
+    r.setConfig("key-2"); // 許可の側も、通信のタイマーが混ざる前に設定の照合で終える
+    r.presented[end](1);
+    assert.equal(code(await read), "DENIED", end);
+    assert.equal(terminated(r.events).length, end === "commit" ? 1 : 0, `${end}: 照合まで進むのは許可の側だけ`);
+    assert.equal(timers(), before, end);
+  }
+});
+
 test("100 件を超えて省かれた ID は読めない", async (t) => {
   const r = await rig(t);
   r.svc.routes.find = () => ({ body: { scene: Array.from({ length: 101 }, (_, i) => hit(`s${i}`)), extra: [] } });

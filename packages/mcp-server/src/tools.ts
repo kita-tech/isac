@@ -91,17 +91,19 @@ export function createTools(d: ToolDeps): (name: ToolName, args: unknown, call: 
 
 const notPresented = () => new IsacError("DENIED", "この接続の memory_find が返した ID だけを読めます");
 
-/** この接続で返した ID でなければ DENIED。その ID を書いている途中なら結果を待ち、期限が切れたら UNAVAILABLE。 */
+/** この接続で返した ID でなければ DENIED。その ID を書いている途中なら結果を待つ。待つ間に期限が切れたら、結果によらず UNAVAILABLE。 */
 async function requirePresented(d: ToolDeps, id: string, deadline: number, signal: AbortSignal): Promise<void> {
   const expired = new AbortController();
   const timer = setTimeout(() => expired.abort(), deadline - d.now());
+  let allowed: boolean;
   try {
-    if (await d.presented.allows(id, AbortSignal.any([signal, expired.signal]))) return;
+    allowed = await d.presented.allows(id, AbortSignal.any([signal, expired.signal]));
   } finally {
     clearTimeout(timer);
   }
-  if (expired.signal.aborted) throw new IsacError("UNAVAILABLE", "ID の確定を待つ間に期限が切れました");
-  throw notPresented();
+  // タイマーは遅れて動くことがあるので、時計も見る
+  if (expired.signal.aborted || d.now() >= deadline) throw new IsacError("UNAVAILABLE", "ID の確定を待つ間に期限が切れました");
+  if (!allowed) throw notPresented();
 }
 
 /** 枠を取った後の 1 回分。照合 → 操作 → 照合の順に進み、最後まで通った結果だけを返す。 */
