@@ -178,6 +178,80 @@ FAKE
         else jq -e '.permissions.allow | length == 1' "$settings" >/dev/null
         fi
     done
+    # 既存の binding と同じ URL で再開する。使用中・範囲外なら起動しない。
+    port=${old_url##*:}
+    for bad in 0 65536 127.0.0.1:80 -1 01; do
+        status=0
+        "$dir/setup.sh" --serve "$bad" 2>/dev/null || status=$?
+        [ "$status" = 2 ]
+    done
+    python3 - "$dir/setup.sh" "$port" <<'BUSY'
+import errno
+import subprocess
+import sys
+run = subprocess.run([sys.argv[1], "--serve", sys.argv[2]], capture_output=True, timeout=5)
+assert run.returncode and f"[Errno {errno.EADDRINUSE}]".encode() in run.stderr
+BUSY
+    [ "$(<"$dir/url")" = "$old_url" ]
+    kill "$pid"
+    wait "$pid"
+    trap - EXIT
+    [ ! -e "$dir/url" ]
+    "$dir/setup.sh" --serve "$port" &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :' EXIT
+    for ((i=0; i<100; i++)); do [ ! -s "$dir/url" ] || break; sleep .05; done
+    [ "$(<"$dir/url")" = "$old_url" ]
+    # 発行済みの合成会話を配布版の Stop で確定し、送信役だけを同期実行する。
+    (
+        source "$dir/hook-entry.sh"
+        cd "$project"
+        state="$global/state/runtime"
+        version=$(<"$global/runtime/current")
+        hook="$global/runtime/$version/hook.mjs"
+        ref=$(jq -r 'select(any(.turns[]; .report.use == ["m1"])) | .sessionRef' \
+            "$state"/v1/sessions/*.json | sed -n '1p')
+        [[ "$ref" =~ ^[a-f0-9]{64}$ ]]
+        session="$state/v1/sessions/$ref.json"
+        marker="$state/pending/v1/$ref"
+        jq '{session_id:.httpSessionId, permission_mode:"auto"}' "$session" |
+            "${clean[@]}" ISAC_SKIP_USAGE_SEND=1 "$global/hooks/on-stop-memory-report.sh" >/dev/null
+        jq -e 'any(.turns[]; .status == "reported" and .send == "queued")' "$session" >/dev/null
+        grep -qx unsent=1 "$marker"
+        "${clean[@]}" node "$hook" drain
+        if ! jq -e 'any(.turns[]; .send == "sent")' "$session" >/dev/null; then
+            grep -q HELD "$global/logs/runtime-hook.log" && echo '3F: HELD' >&2
+            exit 1
+        fi
+        [ ! -e "$marker" ]
+        [ "$(grep -c '/usage/report' "$dir/http.jsonl")" = 1 ]
+    )
+    python3 - "$dir" "$port" <<'PAIRS'
+import http.client
+import json
+import pathlib
+import sys
+root = pathlib.Path(sys.argv[1])
+turns = [{"session_id": sid, "turn": turn} for sid, turn in
+         [("a", "1234abcd"), ("b-_", "1234abcd"), ("a", "87654321")]]
+client = http.client.HTTPConnection("127.0.0.1", int(sys.argv[2]), timeout=5)
+client.request("POST", "/usage/report", json.dumps({"turns": turns}))
+response = client.getresponse()
+assert response.status == 200
+assert json.load(response) == {"results": [dict(t, result="accepted") for t in turns]}
+client.close()
+# 同じスタブでも、明示しない従来の再生は turn だけを返す。
+sys.path.insert(0, str(root))
+from stub_server import StubServer
+with StubServer([dict(path_prefix="/usage/report", echo_turns="accepted")]) as legacy:
+    client = http.client.HTTPConnection("127.0.0.1", int(legacy.url.split(":")[-1]), timeout=5)
+    client.request("POST", "/usage/report", json.dumps({"turns": turns}))
+    assert json.load(client.getresponse()) == {"results": [
+        dict(turn=t["turn"], result="accepted") for t in turns]}
+    client.close()
+rows = [json.loads(x) for x in (root / "http.jsonl").read_text().splitlines()]
+assert [r for r in rows if r["path"] == "/usage/report"] == [{"path": "/usage/report"}] * 2
+PAIRS
     python3 - "$trial/summarize.py" <<'PROBE'
 import json
 import subprocess

@@ -11,13 +11,17 @@ fi
 unset CDPATH
 here=$(cd -- "$(dirname "$0")" && pwd -P)
 if [ "${1:-}" = --serve ]; then
-    [ "$#" = 1 ] || exit 2
+    [ "$#" -le 2 ] || exit 2
+    if [ "$#" = 2 ]; then
+        [[ "$2" =~ ^[1-9][0-9]{0,4}$ ]] && (( $2 <= 65535 )) || exit 2
+    fi
     cd "$here"
     [ -f seed-turn.mjs ] && [ -f stub_server.py ] || exit 1
-    exec /usr/bin/env -i PATH="$here/tools:/usr/local/bin:/usr/bin:/bin" HOME="$here/home" python3 - <<'PY'
+    exec /usr/bin/env -i PATH="$here/tools:/usr/local/bin:/usr/bin:/bin" HOME="$here/home" python3 - "${2-0}" <<'PY'
 import json
 import os
 import signal
+import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler
@@ -38,7 +42,7 @@ routes = [
          deprecated=False, provisional=False, session_id=None, access_count=0)),
     dict(path_prefix="/context/demo", body=dict(global_knowledge=[], team_knowledge=[],
          project_decisions=[], project_recent=[], my_todos=[], total_tokens=0)),
-    dict(path_prefix="/usage/report", echo_turns="accepted", body={}),
+    dict(path_prefix="/usage/report", echo_turns="accepted", echo_session_id=True, body={}),
     dict(path_prefix="/store", body=dict(id="m2")),
 ]
 
@@ -61,7 +65,7 @@ class TrialServer(StubServer):
 stop = threading.Event()
 for sig in (signal.SIGINT, signal.SIGTERM):
     signal.signal(sig, lambda *_: stop.set())
-with TrialServer(routes) as server:
+with TrialServer(routes, port=int(sys.argv[1])) as server:
     with tempfile.NamedTemporaryFile(dir=".", mode="w") as f:
         print(server.url, file=f, flush=True)
         os.link(f.name, "url")  # 完成した内容だけを公開。先に起動した試行を奪わない。
