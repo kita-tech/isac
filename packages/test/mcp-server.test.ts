@@ -511,6 +511,56 @@ test("後始末: 終わらない子と、親が終わった後に残った子は
   }
 });
 
+test("後始末: 番号を調べられない・止められない失敗は、消滅と扱わずに試験へ伝え、その後は番号に触れず、残りの後始末を流す", async (t) => {
+  const w = world(t, "http://127.0.0.1:1");
+  const eperm = () => Object.assign(new Error("合成の EPERM"), { code: "EPERM" });
+  const wait = "setTimeout(() => {}, 60_000);";
+  const cases: Array<{ name: string; code: string; failAt: number; sent: unknown[] }> = [
+    { name: "子の終了と同時に調べたとき", code: "", failAt: 1, sent: [0] },
+    { name: "タイマーで調べ直したとき", code: "", failAt: 2, sent: [0, 0] },
+    { name: "後始末で止めるとき", code: `process.stdout.write("up\\n"); ${wait}`, failAt: 1, sent: ["SIGKILL"] },
+  ];
+  // リスナーとタイマーから漏れた例外は、試験の失敗ではなくここで数える
+  const leaked: unknown[] = [];
+  process.setUncaughtExceptionCaptureCallback((e) => { leaked.push(e); });
+  try {
+    for (const { name, code, failAt, sent: expected } of cases) {
+      const file = join(w.root, "fail.mjs");
+      writeFileSync(file, code);
+      const ctx = heldContext(t);
+      const ran: string[] = [];
+      cleanup(ctx.t, () => { ran.push("先"); });
+      const mcp = startMcp(ctx.t, w, { file });
+      cleanup(ctx.t, () => { ran.push("後"); });
+      const error = eperm();
+      const sent = pretendReused(t, mcp.pid, (n) => { if (n === failAt) throw error; });
+      try {
+        if (code === "") {
+          await within(mcp.exited, "終了");
+          await until(() => sent.length === failAt, "失敗する送信");
+          assert.throws(() => mcp.groupAlive(), (e) => e === error, `${name}: 消滅と扱わない`);
+        } else {
+          await until(() => mcp.lines().length === 1, "起動");
+        }
+        await assert.rejects(ctx.run(), (e) => e === error, name);
+        assert.deepEqual(ran, ["後", "先"], name);
+        // 番号を使わずに、起動した子だけは止める
+        assert.equal((await within(mcp.exited, "子の終了")).signal, code === "" ? null : "SIGKILL", name);
+        await new Promise((ok) => setTimeout(ok, 50));
+        assert.throws(() => mcp.groupAlive(), (e) => e === error, `${name}: 失敗を忘れない`);
+        assert.deepEqual(sent, expected.map((signal) => [-mcp.pid, signal]), `${name}: 失敗の後は番号に触れない`);
+        assert.deepEqual(leaked, [], name);
+        ctx.drop();
+      } finally {
+        t.mock.restoreAll();
+        mcp.kill("SIGKILL");
+      }
+    }
+  } finally {
+    process.setUncaughtExceptionCaptureCallback(null);
+  }
+});
+
 // ---- 同じプロセスで serve を動かす ----
 
 function inProcess(t: TestContext, w: ReturnType<typeof world>, o: Partial<Parameters<typeof serve>[1]> = {}) {

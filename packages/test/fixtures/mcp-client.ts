@@ -86,18 +86,33 @@ export async function until(cond: () => boolean, what: string, ms = 5_000) {
  * detached で起動した子のグループ。起動した直後に呼ぶ。後始末で、終わっていない子と残った子だけを止め、無くなるまで待つ。
  * 番号は、グループが無くなると無関係なグループに使い回されうる。無くなったのを子の終了と同時（残った子がいれば 5 ms ごと）に見て、
  * 見た後はその番号を調べも止めもしない。
+ * 無くなったと扱うのは ESRCH だけ。ほかの失敗（EPERM など）は番号の持ち主が分からないので、覚えて番号には二度と触れず、
+ * alive・empty・後始末の失敗として試験へ伝える。そのとき止められるのは、起動した子だけ（孫は残りうる）。
  */
 export function ownGroup(t: TestContext, child: ChildProcess) {
   const pid = child.pid!;
   assert.ok(Number.isInteger(pid) && pid > 1);
   let gone = false;
+  let failure: unknown;
   let timer: NodeJS.Timeout | undefined;
   /** 残っていれば送り、残っているかを返す。0 は調べるだけ。 */
   const send = (signal: 0 | "SIGKILL") => {
-    if (!gone) try { process.kill(-pid, signal); } catch { gone = true; }
-    return !gone;
+    if (failure !== undefined) throw failure;
+    if (gone) return false;
+    try {
+      process.kill(-pid, signal);
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw failure = e;
+      gone = true;
+      return false;
+    }
   };
-  const watch = () => { if (send(0)) timer = realTimeout(watch, 5); };
+  const watch = () => {
+    try {
+      if (send(0)) timer = realTimeout(watch, 5);
+    } catch { /* ここで投げると未捕捉の例外になる。failure に残り、alive・empty・後始末で伝わる */ }
+  };
   child.once("exit", watch);
   const alive = () => send(0);
   const empty = () => until(() => !alive(), "子のグループが残らない");
@@ -106,6 +121,8 @@ export function ownGroup(t: TestContext, child: ChildProcess) {
       if (send("SIGKILL")) await empty();
     } finally {
       realClear(timer);
+      // 番号ではなく子のハンドルで止める。終わった子には何も送らない
+      if (failure !== undefined) child.kill("SIGKILL");
     }
   });
   return { pid, alive, empty };
@@ -122,16 +139,22 @@ export function heldContext(t: TestContext) {
   const hooks: Array<() => unknown> = [];
   const run = async () => { for (const hook of hooks) await hook(); };
   t.after(run);
-  return { t: { after: (hook: () => unknown) => { hooks.push(hook); } } as unknown as TestContext, run };
+  /** 流し終えた後始末を外す。必ず失敗する後始末を確かめた後に、本物の t でもう一度流さないために使う。 */
+  const drop = () => { hooks.length = 0; };
+  return { t: { after: (hook: () => unknown) => { hooks.push(hook); } } as unknown as TestContext, run, drop };
 }
 
-/** pid の番号が無関係なグループに使い回された形にする。この番号への送信は、実際には送らずに記録して成功を返す。 */
-export function pretendReused(t: TestContext, pid: number) {
+/**
+ * pid の番号が無関係なグループに使い回された形にする。この番号への送信は、実際には送らずに記録して成功を返す。
+ * reply は記録した後に呼ぶ。投げれば送信の失敗になる（別の利用者のグループなら EPERM）。
+ */
+export function pretendReused(t: TestContext, pid: number, reply: (n: number, signal: unknown) => void = () => {}) {
   const sent: Array<[target: number, signal: unknown]> = [];
   const real = process.kill.bind(process);
   t.mock.method(process, "kill", (target: number, signal?: NodeJS.Signals | 0) => {
     if (Math.abs(target) !== pid) return real(target, signal);
     sent.push([target, signal]);
+    reply(sent.length, signal);
     return true;
   });
   return sent;
