@@ -179,7 +179,7 @@ isac projects           # プロジェクト一覧
 isac backup             # Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧。セッション開始時にも24時間ごとに自動で取る）
 isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh。local＝手元の Docker 版、dev＝練習用の Memory Service（Miniflare・見本入り・使い捨て）、dev --from-prod＝練習用の Memory Service を本番の D1 の写しで起動（本番には書かない）。web/README.md）
 isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
-isac mcp serve --stdio [--project-dir <絶対パス>] # 1 プロジェクトに固定した記憶の検索（memory_find）と全文取得（memory_read）を MCP の標準入出力で渡す（ホストが起動する。実機で確かめたホストは Claude Code だけ。下の「isac mcp」）
+isac mcp serve --stdio [--project-dir <絶対パス>] # 1 プロジェクトに固定した記憶の検索（memory_find）と全文取得（memory_read）を MCP の標準入出力で渡す（ホストが起動する。実機で合格したホストは Claude Code だけ。下の「isac mcp」）
 ```
 
 `isac runtime` には Node 24 以上と配布済みの版が必要。非常停止中も通信せずに使える。復旧前に対象の会話の操作を止める。元の記録は `state/runtime/v1/quarantine/recovered-<時刻>/` に残す。鍵と本人の無効化の世代、送信の保留印は消さない。会話やキャッシュの退避が途中で失敗したら、移した順の逆に戻す。本人の世代が変わったものや、鍵の競合・元ファイルの再作成などで安全に戻せないものは退避先に残す。

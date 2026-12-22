@@ -101,7 +101,7 @@ claude
 | `isac projects` | 登録済みの全プロジェクト一覧を表示 | どんなプロジェクトがあるか確認 |
 | `isac backup` | Memory Service のデータベースを `~/.isac/backups/` にバックアップ（`--list` で一覧。セッション開始時にも24時間ごとに自動で取る。戻し方は `memory-service/README.md`） | 記憶を守る |
 | `isac memory --json [--agent cli\|claude-code\|codex]` | 標準入力の要求（JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（下の「isac memory」。Node 24 以上と `packages/` のビルドが要る） | Claude の設定・セッションが無い所（Codex・シェル）から記憶を使うとき |
-| `isac mcp serve --stdio [--project-dir <絶対パス>]` | 1 つのプロジェクトの記憶の検索と全文取得を、MCP（標準入出力）で渡す（下の「isac mcp」。実機で確かめたホストは **Claude Code 2.1.355 だけ**。Node 24 以上と `packages/` のビルドが要る） | MCP に対応したホストから記憶を読むとき。人が直接打つものではなく、ホストが起動する |
+| `isac mcp serve --stdio [--project-dir <絶対パス>]` | 1 つのプロジェクトの記憶の検索と全文取得を、MCP（標準入出力）で渡す（下の「isac mcp」。実機で合格したホストは **Claude Code 2.1.355 だけ**。Node 24 以上と `packages/` のビルドが要る） | MCP に対応したホストから記憶を読むとき。人が直接打つものではなく、ホストが起動する |
 
 ### isac init の動作
 
