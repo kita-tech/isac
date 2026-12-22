@@ -3,6 +3,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
@@ -146,6 +147,9 @@ test("SDK は mcp.mjs だけに入り、ほかの生成物には入らない", (
   }
 });
 
+/** 生成物の比較に使う。中身をそのまま assert で比べると、違ったときの差分の作成が終わらない。 */
+const digest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
 /** ソースの写し。node_modules は中身を 1 つずつリンクし、パッケージを足せるようにする。 */
 function buildFixture(t: TestContext) {
   const root = temp(t);
@@ -165,12 +169,19 @@ function buildFixture(t: TestContext) {
   }
   const env = cleanEnv(temp(t));
   const build = () => spawnSync(process.execPath, ["scripts/build.mjs"], { cwd, env, encoding: "utf8", timeout: 30_000 });
-  const addPackage = (path: string) => {
+  const addPackage = (path: string, main = "index.js") => {
     mkdirSync(join(modules, path), { recursive: true });
-    writeFileSync(join(modules, path, "package.json"), JSON.stringify({ name: "x", version: "1.0.0", main: "index.js" }));
-    writeFileSync(join(modules, path, "index.js"), 'console.log("extra");\n');
+    writeFileSync(join(modules, path, "package.json"), JSON.stringify({ name: "x", version: "1.0.0", main }));
+    writeFileSync(join(modules, path, main), 'console.log("extra");\n');
   };
-  return { cwd, modules, build, addPackage };
+  /** SDK をリンクから実体に替え、中や隣に足せるようにする。1 つだけ替えると、残りのリンク先が元の場所の実体を読む。 */
+  const copySdk = () => {
+    for (const name of ["@modelcontextprotocol/server", "@modelcontextprotocol/core", "zod", "@opentelemetry/api"]) {
+      rmSync(join(modules, name));
+      cpSync(join("node_modules", name), join(modules, name), { recursive: true });
+    }
+  };
+  return { cwd, modules, build, addPackage, copySdk };
 }
 
 test("mcp.mjs は node_modules が無い場所でも動く", async (t) => {
@@ -185,20 +196,21 @@ test("mcp.mjs は node_modules が無い場所でも動く", async (t) => {
 });
 
 test("許可していない依存と未登録の入力は、mcp でもほかの入口でもビルドを止める", (t) => {
-  const { cwd, modules, build, addPackage } = buildFixture(t);
+  const { cwd, build, addPackage, copySdk } = buildFixture(t);
   const first = build();
   assert.equal(first.status, 0, first.stderr);
   const mcp = join(cwd, "dist/mcp.mjs");
-  const before = readFileSync(mcp);
+  const before = digest(mcp);
 
   // 名前が許可したものの前方に一致するだけ、許可したパッケージの中に入れ子、許可していない同じ組織
   addPackage("left-extra");
   addPackage("zod-extra");
   addPackage("@modelcontextprotocol/client");
   addPackage("@modelcontextprotocol/server-extra");
-  rmSync(join(modules, "@opentelemetry/api"));
-  cpSync("node_modules/@opentelemetry/api", join(modules, "@opentelemetry/api"), { recursive: true });
+  copySdk();
   addPackage("@opentelemetry/api/build/node_modules/nested-extra");
+  // 許可したパッケージの実体の隣にある、名前が前方に一致するもの
+  addPackage("@opentelemetry/api-extra");
   writeFileSync(join(cwd, "omitted.js"), 'console.log("omitted");\n');
   // src の中の node_modules は ISAC のソースではない。.ts でもハッシュの対象に入れず、依存として断る
   for (const src of ["mcp-server/src", "cli/src"]) {
@@ -214,6 +226,7 @@ test("許可していない依存と未登録の入力は、mcp でもほかの�
     ["mcp-server/src/main.ts", "@modelcontextprotocol/client", "@modelcontextprotocol/client/index.js"],
     ["mcp-server/src/main.ts", "@modelcontextprotocol/server-extra", "@modelcontextprotocol/server-extra/index.js"],
     ["mcp-server/src/main.ts", "../../node_modules/@opentelemetry/api/build/node_modules/nested-extra/index.js", "nested-extra/index.js"],
+    ["mcp-server/src/main.ts", "@opentelemetry/api-extra", "@opentelemetry/api-extra/index.js"],
     ["mcp-server/src/main.ts", "../../omitted.js", "packages/omitted.js"],
     ["mcp-server/src/main.ts", "extra", "packages/mcp-server/src/node_modules/extra/index.ts"],
     ["cli/src/main.ts", "extra", "packages/cli/src/node_modules/extra/index.ts"],
@@ -229,8 +242,48 @@ test("許可していない依存と未登録の入力は、mcp でもほかの�
     assert.equal(r.status, 1, `${entry} ← ${spec}`);
     assert.match(r.stderr, /未登録の入力/, `${entry} ← ${spec}`);
     assert.ok(r.stderr.includes(reported), `${entry} ← ${spec}: ${r.stderr}`);
-    assert.deepEqual(readFileSync(mcp), before, "失敗したビルドは前の生成物を変えない");
+    assert.equal(digest(mcp), before, "失敗したビルドは前の生成物を変えない");
     writeFileSync(path, original);
+  }
+  const last = build();
+  assert.equal(last.status, 0, last.stderr);
+});
+
+test("許可した名前でも、packages/node_modules の直下の実体でなければビルドを止める", async (t) => {
+  const { cwd, build, addPackage, copySdk } = buildFixture(t);
+  copySdk();
+  const first = build();
+  assert.equal(first.status, 0, first.stderr);
+  const dist = join(cwd, "dist");
+  const snapshot = () => readdirSync(dist, { recursive: true, encoding: "utf8" }).sort()
+    .map((f) => [f, statSync(join(dist, f)).isFile() ? digest(join(dist, f)) : null]);
+  const before = snapshot();
+  const main = join(cwd, "mcp-server/src/main.ts");
+  const original = readFileSync(main);
+
+  // 置き場所は packages/ から。spec は main.ts から見た読み込み方
+  const cases: Array<[dir: string, file: string, spec: string]> = [
+    ["mcp-server/src/node_modules/zod", "index.ts", "zod"],
+    ["mcp-server/src/node_modules/@modelcontextprotocol/core", "index.ts", "@modelcontextprotocol/core"],
+    ["mcp-server/node_modules/zod", "index.js", "zod"],
+    ["../node_modules/zod", "index.js", "../../../node_modules/zod/index.js"],
+    ["node_modules/left-extra/node_modules/zod", "index.js", "../../node_modules/left-extra/node_modules/zod/index.js"],
+    ["node_modules/@opentelemetry/api/build/node_modules/zod", "index.js", "../../node_modules/@opentelemetry/api/build/node_modules/zod/index.js"],
+  ];
+  for (const [dir, file, spec] of cases) {
+    await t.test(dir, () => {
+      addPackage(join("..", dir), file);
+      appendFileSync(main, `\nimport * as extra from ${JSON.stringify(spec)};\nconsole.log(extra);\n`);
+      try {
+        const r = build();
+        assert.equal(r.status, 1, "ビルドが止まらない");
+        assert.ok(r.stderr.includes("未登録の入力 " + join("packages", dir, file)), r.stderr);
+        assert.deepEqual(snapshot(), before, "失敗したビルドは前の生成物を変えない");
+      } finally {
+        writeFileSync(main, original);
+        rmSync(join(cwd, dir), { recursive: true });
+      }
+    });
   }
   const last = build();
   assert.equal(last.status, 0, last.stderr);

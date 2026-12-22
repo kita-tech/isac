@@ -1,7 +1,7 @@
 // 全入口の実際の入力を、CLI と配置前の検査が共用するハッシュの対象と照合する。
 import { build } from "esbuild";
-import { copyFileSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { copyFileSync, lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dirname, "../..");
 const dist = resolve(root, "packages/dist");
@@ -44,10 +44,19 @@ const result = await build({
 // node_modules を束ねてよいのは mcp だけ。ほかの生成物に SDK が混ざらないよう、別に束ねて別に照合する。
 const mcp = await build({ ...common, entryPoints: { mcp: "packages/mcp-server/src/main.ts" }, ...output });
 const mcpPackages = ["@modelcontextprotocol/server", "@modelcontextprotocol/core", "zod", "@opentelemetry/api"];
-/** パスの最後の node_modules/ の後ろが、許可したパッケージか（リンク先がソースの外でも、入れ子でも判定できる）。 */
+/**
+ * 許可したパッケージの実体の中のファイルか。packages/node_modules の直下の実体を起点にし、
+ * 別の場所にある同じ名前と、実体の中の入れ子の node_modules は断る（起点は node_modules ごと・パッケージごとのリンクでもよい）。
+ */
 function allowedForMcp(path) {
-  const [, ...rest] = path.split(/(?:^|\/)node_modules\//);
-  return rest.length > 0 && mcpPackages.some((name) => rest.at(-1).startsWith(name + "/"));
+  return mcpPackages.some((name) => {
+    try {
+      const inner = relative(realpathSync(resolve(root, "packages/node_modules", name)), realpathSync(resolve(root, path)));
+      return !isAbsolute(inner) && !inner.split(sep).some((part) => part === ".." || part === "node_modules");
+    } catch {
+      return false; // 実体を確かめられないものは許さない
+    }
+  });
 }
 const copied = {
   "hook.mjs": "packages/adapters/claude/entry/hook.mjs",
