@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { ProtocolError, Server } from "@modelcontextprotocol/server";
+import { ProtocolError, Server, type StandardSchemaV1 } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { computeBuildHash } from "../../cli/src/buildhash";
 import { fsReader } from "../../cli/src/io";
@@ -46,6 +46,15 @@ class StaleBuild extends IsacError {
   constructor() { super("CONFIG", REBUILD); }
 }
 
+/**
+ * tools/call の params を、届いたまま受け取るための型。検査は足さない。
+ * 名前と引数の形は、SDK がこの前に確かめて -32602 にする。ただしその結果からは、引数の __proto__ のキーが落ちる（z.record）。
+ * 落ちた後では未知の項目として断れないので、変える前の引数を validateRequest に渡す。
+ */
+const AS_RECEIVED: StandardSchemaV1<unknown, { name: string; arguments?: unknown }> = {
+  "~standard": { version: 1, vendor: "isac", validate: (params) => ({ value: params as { name: string; arguments?: unknown } }) },
+};
+
 const isTool = (name: string): name is ToolName => Object.hasOwn(OPS, name);
 
 /** SDK の低水準の Server に、2 つのツールをつなぐ（McpServer は引数の誤りを自分の文で返し、v1 の JSON にならない）。 */
@@ -57,7 +66,7 @@ export function createMcpServer(gate: ConnectionGate, d: Omit<ToolDeps, "closeSi
     { capabilities: { tools: {} }, supportedProtocolVersions: ["2025-11-25"] },
   );
   server.setRequestHandler("tools/list", () => ({ tools: toolDefinitions() }));
-  server.setRequestHandler("tools/call", async ({ params }, ctx) => {
+  server.setRequestHandler("tools/call", { params: AS_RECEIVED }, async (params, ctx) => {
     const { name } = params;
     if (!isTool(name)) throw new ProtocolError(INVALID_PARAMS, "そのツールはありません");
     const t0 = performance.now();

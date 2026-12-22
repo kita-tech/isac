@@ -30,12 +30,16 @@ async function ready(t: TestContext) {
 }
 type Mcp = ReturnType<typeof startMcp>;
 
-/** 終わるのを待ち、終了値と、残ったプロセスが無いことと、終わるまでの時間（since から）を確かめる。 */
-async function ends(mcp: Mcp, code: number, since: number, ms: number) {
+/**
+ * 終わるのを待ち、終了値と、残ったプロセスが無いことと、終わるまでの時間（since から）を確かめる。
+ * 出力に未完の行が無いことも確かめる。試験がわざと標準出力を読まない・閉じるときだけ cut で外す。
+ */
+async function ends(mcp: Mcp, code: number, since: number, ms: number, cut?: "cut") {
   const e = await within(mcp.exited, "終了", 15_000);
   assert.deepEqual({ code: e.code, signal: e.signal }, { code, signal: null }, mcp.stderr());
   assert.ok(e.at - since < ms, `${ms} ms 以内に終わる: ${e.at - since}`);
   await until(() => !mcp.groupAlive(), "子プロセスが残らない");
+  if (!cut) await mcp.complete();
 }
 /** 標準エラーが決めた形の行だけで、合成の値を含まないこと。 */
 function cleanStderr(r: { mcp: Mcp; svc: { url: string }; w: Parameters<typeof assertNoSecrets>[1] }) {
@@ -47,8 +51,6 @@ async function finish(r: Parameters<typeof cleanStderr>[0]) {
   const at = performance.now();
   r.mcp.end();
   await ends(r.mcp, 0, at, 1_000);
-  await within(r.mcp.closed, "出力の終わり");
-  for (const m of r.mcp.messages()) assert.equal(m.jsonrpc, "2.0");
   cleanStderr(r);
 }
 
@@ -156,6 +158,33 @@ test("ID の表は接続ごと: 別の接続が返した ID は読めない", as
   r.svc.reset();
   assert.equal(codeOf(await other.call("memory_read", { id: "synth-m1" })), "DENIED");
   assert.deepEqual(r.svc.count(), NONE);
+  await finish({ ...r, mcp: other });
+  await finish(r);
+});
+
+// JSON.parse は __proto__ を自分のキーとして残すが、SDK の検証は落とす。JSON の文字列で送り、キーが消えないようにする
+test("呼び出し: 引数の未知のキー __proto__ も INVALID_INPUT で、通信せず値も出さない。次の要求は成功する", async (t) => {
+  const r = await ready(t);
+  assert.equal(codeOf(await r.mcp.call("memory_find", FIND)), "OK");
+  r.svc.reset();
+  const valid = { memory_find: JSON.stringify(FIND), memory_read: '{"id":"synth-m1"}' };
+  let id = 0;
+  for (const [name, args] of Object.entries(valid)) {
+    for (const value of ['"synth-proto"', '{"synth-proto":1}', "null"]) {
+      const sent = `raw${++id}`;
+      const withKey = args.replace(/}$/, `,"__proto__":${value}}`);
+      assert.ok(Object.hasOwn(JSON.parse(withKey), "__proto__"));
+      r.mcp.writeRaw(`{"jsonrpc":"2.0","id":"${sent}","method":"tools/call","params":{"name":"${name}","arguments":${withKey}}}\n`);
+      const m = await r.mcp.response(sent);
+      assert.equal(codeOf(m), "INVALID_INPUT", withKey);
+      assert.ok(!/synth|__proto__/.test(JSON.stringify(m)), "入力を写さない");
+    }
+    assert.deepEqual(r.svc.count(), NONE, name);
+    // 直後の正しい要求は成功する
+    assert.equal(codeOf(await r.mcp.call(name, JSON.parse(args))), "OK");
+    r.svc.reset();
+  }
+  await finish(r);
 });
 
 test("取り消し: その要求には応答せず、次の要求は成功する", async (t) => {
@@ -239,7 +268,7 @@ test("終了: 起動時の /me を待つ間のシグナルでも、何も出さ�
   const at = performance.now();
   mcp.kill("SIGTERM");
   await ends(mcp, 0, at, 400);
-  assert.deepEqual([mcp.lines(), mcp.stderr()], [[], ""]);
+  assert.deepEqual([mcp.bytes(), mcp.stderr()], [0, ""]);
 });
 
 /** 標準出力を読まずに、1 MiB を超える find の応答を書いている途中にする。 */
@@ -260,7 +289,7 @@ test("終了: 書いている途中で標準出力の読み手が閉じたら 1 
   await new Promise((ok) => setTimeout(ok, 100));
   const at = performance.now();
   r.mcp.closeStdout();
-  await ends(r.mcp, 0, at, 1_000);
+  await ends(r.mcp, 0, at, 1_000, "cut");
   assert.deepEqual(r.svc.count(), NONE);
   cleanStderr(r);
 });
@@ -271,7 +300,7 @@ test("終了: 標準出力を読まなくても、本人の変化を見つけた
   r.svc.routes.me = () => { found = performance.now(); return { body: OTHER }; };
   r.mcp.sendCall("memory_find", FIND);
   await until(() => found > 0, "/me が届く");
-  await ends(r.mcp, 3, found, 2_000);
+  await ends(r.mcp, 3, found, 2_000, "cut");
   assert.deepEqual(r.svc.count(), { ...NONE, me: 1 });
   cleanStderr(r);
 });
@@ -279,7 +308,7 @@ test("終了: 標準出力を読まなくても、本人の変化を見つけた
 test("終了: 標準出力を読まないまま 10 秒たてば終了 5", async (t) => {
   const at = performance.now();
   const r = await stuck(t);
-  await ends(r.mcp, 5, at, 13_000);
+  await ends(r.mcp, 5, at, 13_000, "cut");
   cleanStderr(r);
 });
 
@@ -297,7 +326,6 @@ test("終了: 本人が変わったら、エラーの応答 1 件の後に終了
     const m = await (op === "find" ? r.mcp.call("memory_find", FIND) : r.mcp.call("memory_read", { id: "synth-m1" }));
     assert.equal(codeOf(m), "DENIED");
     await ends(r.mcp, 3, performance.now(), 1_000);
-    await within(r.mcp.closed, "出力の終わり");
     assert.equal(r.mcp.answered(beside), undefined);
     assert.ok(!JSON.stringify(m).includes("本文"));
     cleanStderr(r);
@@ -311,6 +339,35 @@ test("終了: 動いている間に設定が変わったら終了 2、鍵が無�
     assert.equal(codeOf(await r.mcp.call("memory_find", FIND)), code);
     await ends(r.mcp, exit, performance.now(), 1_000);
     assert.equal(r.svc.count().find, 0);
+  }
+});
+
+// ---- 試験の道具 ----
+
+test("試験の道具: 改行の無い出力も数え、未完の行を見逃さない", async (t) => {
+  const w = world(t, "http://127.0.0.1:1");
+  const run = async (name: string, code: string) => {
+    const file = join(w.root, `${name}.mjs`);
+    writeFileSync(file, code);
+    const mcp = startMcp(t, w, { file });
+    await within(mcp.closed, name);
+    return mcp;
+  };
+  const line = '{"jsonrpc":"2.0","id":1,"result":{}}\\n';
+  const none = await run("none", "");
+  assert.equal(none.bytes(), 0);
+  await none.complete();
+  const whole = await run("whole", `process.stdout.write('${line}')`);
+  assert.equal(whole.bytes(), line.length - 1);
+  await whole.complete();
+  // 1 文字、文字の途中で切れた余り、BOM。どれも、単独でも行の後でも見つける
+  for (const [name, tail, size] of [["x", "'x'", 1], ["cut", "Buffer.from([0xe5])", 1], ["bom", "Buffer.from([0xef, 0xbb, 0xbf])", 3]] as const) {
+    const only = await run(name, `process.stdout.write(${tail})`);
+    assert.equal(only.bytes(), size, name);
+    await assert.rejects(only.complete(), /未完の行/, name);
+    const after = await run(`${name}-after`, `process.stdout.write('${line}'); process.stdout.write(${tail})`);
+    assert.equal(after.bytes(), line.length - 1 + size, name);
+    await assert.rejects(after.complete(), /未完の行/, name);
   }
 });
 
@@ -341,7 +398,7 @@ test("起動の失敗: 標準出力は 0 バイトで、標準エラーは決め
     const mcp = startMcp(t, w, prepare(w));
     const e = await within(mcp.exited, name, 15_000);
     await within(mcp.closed, "出力の終わり");
-    assert.deepEqual([e.code, mcp.lines().length, mcp.stderr(), svc.count()], [exit, 0, stderr, { ...NONE, me }], name);
+    assert.deepEqual([e.code, mcp.bytes(), mcp.stderr(), svc.count()], [exit, 0, stderr, { ...NONE, me }], name);
     assertNoSecrets(mcp.stderr(), w, url);
   }
 });
@@ -379,7 +436,17 @@ function inProcess(t: TestContext, w: ReturnType<typeof world>, o: Partial<Param
     await request(1, "initialize", INITIALIZE);
     stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   };
-  return { stdin, code, request, handshake, out: () => out, err: () => err };
+  /** 標準入力を閉じて終わらせ、終了値を返す。残りの出力に未完の行が無いことも確かめる。 */
+  const finish = async () => {
+    stdin.end();
+    const exit = await within(code, "終了");
+    const read = new Promise<void>((ok) => stdout.on("end", () => ok()));
+    stdout.end();
+    await within(read, "出力の終わり");
+    assert.match(out, /\n$/, "未完の行が無い");
+    return exit;
+  };
+  return { code, request, handshake, finish, out: () => out, err: () => err };
 }
 
 test("想定外の例外: 呼び出しの途中でも起動の途中でも INTERNAL の固定の文で、例外の文を出さない", async (t) => {
@@ -394,8 +461,7 @@ test("想定外の例外: 呼び出しの途中でも起動の途中でも INTER
   broken = true;
   const m = await p.request(2, "tools/call", { name: "memory_find", arguments: FIND });
   assert.deepEqual(v1Of(m).error, { code: "INTERNAL", message: "内部エラーが発生しました", retryable: false });
-  p.stdin.end();
-  assert.equal(await within(p.code, "終了"), 0);
+  assert.equal(await p.finish(), 0);
   assert.match(p.err(), /^isac mcp find INTERNAL \d+ms\n$/);
   assert.equal(signals(), before, "シグナルの受け手を残さない");
 
@@ -416,8 +482,7 @@ test("マスクの定義は起動時に読む: 後で消えても伏せ字は効
   assert.equal(codeOf(await p.request(2, "tools/call", { name: "memory_find", arguments: { ...FIND, query: secret } })), "OK");
   assert.match(svc.bodies[0], /\[MASKED:/);
   assert.ok(!svc.bodies[0].includes("Synth-Secret"));
-  p.stdin.end();
-  assert.equal(await within(p.code, "終了"), 0);
+  assert.equal(await p.finish(), 0);
 
   svc.reset();
   writeFileSync(defs, "{");

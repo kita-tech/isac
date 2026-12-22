@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import { Socket, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 /** 試験の中で時計を差し替えても、待ちの上限は本物の時計で数える。 */
 const { setTimeout: realTimeout, clearTimeout: realClear } = globalThis;
@@ -177,9 +178,12 @@ export function startMcp(t: TestContext, w: World, o: { file?: string; args?: st
   const groupAlive = () => { try { process.kill(-pid, 0); return true; } catch { return false; } };
   t.after(() => { if (groupAlive()) process.kill(-pid, "SIGKILL"); });
   let stdout = "";
+  let bytes = 0;
   let stderr = "";
   let ended = false;
-  child.stdout.setEncoding("utf8").on("data", (s: string) => { stdout += s; });
+  const decoder = new StringDecoder("utf8");
+  child.stdout.on("data", (b: Buffer) => { bytes += b.length; stdout += decoder.write(b); });
+  child.stdout.on("end", () => { stdout += decoder.end(); });
   child.stderr.setEncoding("utf8").on("data", (s: string) => { stderr += s; });
   child.stdout.on("error", () => { /* 読み手を閉じた */ });
   child.stdin.on("error", () => { /* 先に終わったときは、終了値で分かる */ });
@@ -187,8 +191,15 @@ export function startMcp(t: TestContext, w: World, o: { file?: string; args?: st
     child.on("exit", (code, signal) => { ended = true; ok({ code, signal, at: performance.now() }); });
   });
   const closed = new Promise<void>((ok) => child.on("close", () => ok()));
+  /** 届き終えた行。末尾の未完の行は含まないので、終わった後は complete でも確かめる。 */
   const lines = () => stdout.split("\n").slice(0, -1);
   const messages = () => lines().map((l) => JSON.parse(l) as Message);
+  /** 出力を最後まで読み終えるのを待ち、全部が改行で終わる JSON-RPC の行だと確かめる。 */
+  const complete = async () => {
+    await within(closed, "出力の終わり");
+    assert.ok(stdout === "" || stdout.endsWith("\n"), `未完の行がある: 全部で ${bytes} バイト`);
+    for (const m of messages()) assert.equal(m.jsonrpc, "2.0");
+  };
   let next = 0;
   const line = (m: object) => JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n";
   const send = (method: string, params?: object, id: Id = ++next): Id => { child.stdin.write(line({ id, method, params })); return id; };
@@ -203,7 +214,7 @@ export function startMcp(t: TestContext, w: World, o: { file?: string; args?: st
   const request = (method: string, params?: object, id?: Id) => response(send(method, params, id));
   const notify = (method: string, params?: object) => { child.stdin.write(line({ method, params })); };
   return {
-    pid, line, send, response, request, notify, groupAlive, lines, messages, exited, closed, answered,
+    pid, line, send, response, request, notify, groupAlive, lines, messages, complete, exited, closed, answered,
     call: (name: string, args?: object, id?: Id) => request("tools/call", { name, arguments: args }, id),
     sendCall: (name: string, args?: object, id?: Id) => send("tools/call", { name, arguments: args }, id),
     async handshake() {
@@ -215,6 +226,8 @@ export function startMcp(t: TestContext, w: World, o: { file?: string; args?: st
     pauseStdout: () => { child.stdout.pause(); },
     resumeStdout: () => { child.stdout.resume(); },
     closeStdout: () => { child.stdout.destroy(); },
+    /** 標準出力から受け取ったバイト数。改行の無い分も数える。 */
+    bytes: () => bytes,
     stderr: () => stderr,
     end: () => { child.stdin.end(); },
     kill: (signal: NodeJS.Signals) => { process.kill(pid, signal); },
