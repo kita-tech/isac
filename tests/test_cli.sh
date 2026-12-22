@@ -4535,11 +4535,17 @@ mcp_probe "26.7 配布したリンクの先にソースが無い → install の
     fail "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" \
     'ISAC のソースが見つかりません。ソースのルートで bash bin/isac install を実行してください。' "$MCP_TMP/decoy" - "$MCP_DIST_LINK" mcp serve --stdio
 
-# 26.8 isac help に mcp が出る
-if "$ISAC_CMD" help 2>&1 | grep -qE '^[[:space:]]+mcp[[:space:]].*mcp serve --stdio'; then
+# 26.8 isac help に mcp が出る。空から作った環境で 1 度だけ流し、失敗したときもその結果を出す
+# 親の環境が子に届けば、標準出力に目印が出て落ちる
+echo 'echo 親の環境が届いた' > "$MCP_TMP/parent-env"
+MCP_STATUS=0
+MCP_GOT=$(BASH_ENV="$MCP_TMP/parent-env" timeout -k 2 10 env -i HOME="$MCP_HOME" ISAC_GLOBAL_DIR="$MCP_HOME/.isac" PATH="$MCP_PATH" \
+    "$ISAC_CMD" help < /dev/null 2> "$MCP_TMP/help.err") || MCP_STATUS=$?
+if [ "$MCP_STATUS" = 0 ] && [[ "$MCP_GOT" != *親の環境が届いた* ]] \
+    && grep -qE '^[[:space:]]+mcp[[:space:]].*mcp serve --stdio' <<< "$MCP_GOT"; then
     test_pass "26.8 isac help に mcp が出る"
 else
-    test_fail "26.8 isac help" "$("$ISAC_CMD" help 2>&1)"
+    test_fail "26.8 isac help" "終了 ${MCP_STATUS}: $MCP_GOT / 標準エラー: $(cat "$MCP_TMP/help.err")"
 fi
 
 trap cleanup_test_home EXIT

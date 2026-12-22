@@ -841,10 +841,10 @@ DATE
 # 新しい共通関数だけを表示件数から外す。ほかの共通関数も従来どおり数える。
 fresh
 touch "$g/hooks/_runtime_route.sh"
-run status
+run status < /dev/null
 grep -qx '  Hooks: 0' "$work/log"
 touch "$g/hooks/_log.sh" "$g/hooks/extra.sh"
-run status
+run status < /dev/null
 grep -qx '  Hooks: 2' "$work/log"
 
 # 旧コマンドの配布失敗は install/update 自体の失敗。権限は呼び出し元に従う。
@@ -1375,7 +1375,7 @@ for fault in self readonly copy entry link switch current; do
     cmp "$entry" "$work/old"
     [ "$(find "$entry" -perm 0751)" = "$entry" ]
     [ "$(readlink "$link")" = "$entry" ]
-    "$link" status > /dev/null
+    "$link" status < /dev/null > /dev/null
     pinned_a "$link" memory --json --session "$ref"
 done
 unset fault
