@@ -166,6 +166,41 @@ def test_unauthorized_user_cannot_read(user_a_client, codex_env, test_users):
 # ---- MCP（isac mcp serve --stdio） ----
 
 
+class OwnGroup:
+    """start_new_session で起動した子のグループ。
+
+    番号は、グループが無くなると無関係なグループに使い回されうる。無くなったと分かった後は、調べも止めもしない。
+    """
+
+    def __init__(self, proc: subprocess.Popen):
+        self._proc = proc
+        self._gone = False
+
+    def _send(self, sig: int) -> bool:
+        """残っていれば送り、残っているかを返す。0 は調べるだけ。"""
+        if not self._gone:
+            try:
+                os.killpg(self._proc.pid, sig)
+            except ProcessLookupError:
+                self._gone = True
+        return not self._gone
+
+    def wait_gone(self, seconds: float = 3) -> bool:
+        """無くなるのを期限まで待ち、無くなったかを返す。"""
+        deadline = time.monotonic() + seconds
+        while self._send(0):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+        return True
+
+    def stop(self) -> None:
+        """終わっていない子と残った子だけを止め、無くなるまで待つ。止まらなければ失敗する。"""
+        if self._send(signal.SIGKILL):
+            self._proc.wait(timeout=10)
+            assert self.wait_gone(), "子のグループが止まらない"
+
+
 class McpProcess:
     """isac mcp serve を子プロセスで動かし、JSON-RPC の行で話す。応答も終了も期限つきで待つ。"""
 
@@ -175,6 +210,7 @@ class McpProcess:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=_child_env(home), cwd=str(home), start_new_session=True,
         )
+        self._group = OwnGroup(self._proc)
         self.raw = b""  # 標準出力の全部（本文が漏れていないかを見る）
         self.stderr = b""
         self._lines: queue.Queue[bytes | None] = queue.Queue()
@@ -225,11 +261,14 @@ class McpProcess:
     def wait_exit(self) -> int:
         """自分で終わるのを待ち、終了値を返す。出力を最後まで読み、残った子がいないことも確かめる。"""
         code = self._proc.wait(timeout=10)
+        # 終わった直後に見る。残っていれば、番号が確かなうちに止める
+        clean = self._group.wait_gone()
+        self._group.stop()
         for t in self._threads:
             t.join(timeout=10)
             assert not t.is_alive(), "出力が閉じない"
         assert self.raw == b"" or self.raw.endswith(b"\n")
-        assert not self._group_alive(), "子プロセスが残っている"
+        assert clean, "子プロセスが残っている"
         return code
 
     def finish(self) -> int:
@@ -237,23 +276,9 @@ class McpProcess:
         self._proc.stdin.close()
         return self.wait_exit()
 
-    def _group_alive(self) -> bool:
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            try:
-                os.killpg(self._proc.pid, 0)
-            except ProcessLookupError:
-                return False
-            time.sleep(0.02)
-        return True
-
     def close(self) -> None:
         """後始末。残っていれば、この子のグループだけを止める。"""
-        try:
-            os.killpg(self._proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        self._proc.wait(timeout=10)
+        self._group.stop()
         for t in self._threads:
             t.join(timeout=10)
         for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
@@ -275,8 +300,13 @@ def start_mcp():
         return mcp
 
     yield start
-    for mcp in started:
-        mcp.close()
+    errors = []
+    for mcp in started:  # 1 つが失敗しても、残りを止める
+        try:
+            mcp.close()
+        except Exception as e:
+            errors.append(e)
+    assert not errors, errors
 
 
 @pytest.fixture
@@ -423,3 +453,43 @@ def test_mcp_member_removed(admin_client, mcp_user, start_mcp):
     assert len(reader.request("tools/list")["result"]["tools"]) == 2, "接続は続いている"
     assert reader.finish() == 0
     assert content not in (finder.raw + finder.stderr + reader.raw + reader.stderr).decode()
+
+
+# ---- 試験の道具の後始末 ----
+
+
+def test_mcp_close_ignores_finished_group(codex_env, start_mcp, monkeypatch):
+    """正常に終わった子の番号には、別のグループに使い回されていても、照会も停止も送らない。"""
+    home, project_dir, _ = codex_env
+    mcp = start_mcp(home, project_dir)
+    assert mcp.finish() == 0
+    sent: list[tuple[int, int]] = []
+    with monkeypatch.context() as m:
+        m.setattr(os, "killpg", lambda pgid, sig: sent.append((pgid, sig)))
+        mcp.close()
+    assert sent == []
+
+
+@pytest.mark.parametrize("command", ["exec sleep 60", "sleep 60 &"], ids=["終わらない子", "残った孫"])
+def test_own_group_stops_what_is_left(monkeypatch, command):
+    """終わらない子と、親が終わった後に残った孫は止める。止まらなければ、期限で失敗する。"""
+    proc = subprocess.Popen(["/bin/sh", "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}, start_new_session=True)
+    group = OwnGroup(proc)
+    try:
+        if command.endswith("&"):
+            assert proc.wait(timeout=10) == 0
+            with monkeypatch.context() as m:
+                m.setattr(os, "killpg", lambda pgid, sig: None)
+                with pytest.raises(AssertionError, match="止まらない"):
+                    group.stop()
+        assert not group.wait_gone(0.1), "前提: 残っている"
+    finally:
+        group.stop()
+    assert proc.returncode == (0 if command.endswith("&") else -signal.SIGKILL)
+    sent: list[tuple[int, int]] = []
+    with monkeypatch.context() as m:
+        m.setattr(os, "killpg", lambda pgid, sig: sent.append((pgid, sig)))
+        assert group.wait_gone()
+        group.stop()
+    assert sent == [], "無くなったと分かった後は送らない"

@@ -21,7 +21,8 @@ const changed = (what: string): Check =>
 /** 固定するプロジェクトの場所を実体パスで返す。後でリンク先が変わっても動かない。ディレクトリでなければ CONFIG。 */
 export function resolveProjectDir(arg: string | null, cwd: string): string {
   try {
-    const real = realpathSync(arg ?? cwd);
+    // JS 版の realpathSync は、Node の版によって、リンクをたどる前や途中が無くても .. を文字の上で消す。OS の解決に任せる
+    const real = realpathSync.native(arg ?? cwd);
     if (statSync(real).isDirectory()) return real;
   } catch { /* 無い・たどれない */ }
   throw new IsacError("CONFIG", "プロジェクトのディレクトリを使えません");

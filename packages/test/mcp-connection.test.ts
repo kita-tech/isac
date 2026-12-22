@@ -160,6 +160,27 @@ test("--project-dir: 作業ディレクトリより優先し、無い場所・�
   }
 });
 
+test("--project-dir: リンクの直後の .. は、OS と同じくリンク先の親をたどる。途中が無ければ、後の .. で消える所でも CONFIG", (t) => {
+  const w = world(t);
+  for (const [dir, id] of [["a", "lexical"], ["b", "linked"]] as const) {
+    mkdirSync(join(w.root, dir, "project"), { recursive: true });
+    writeFileSync(join(w.root, dir, "project/.isac.yaml"), `project_id: ${id}\n`);
+  }
+  mkdirSync(join(w.root, "b/sub"));
+  symlinkSync(join(w.root, "b/sub"), join(w.root, "a/link"));
+  writeFileSync(join(w.root, "a/file"), "");
+  // join は .. を文字の上で消すので、生の文字列で渡す
+  const raw = `${w.root}/a/link/../project`;
+  for (const projectDir of [resolveProjectDir(raw, w.project), resolveProjectDir(null, raw)]) {
+    assert.equal(projectDir, join(w.root, "b/project"));
+    assert.equal(loadLocal(w.env, projectDir, w.fs).projectId, "linked");
+  }
+  assert.equal(resolveProjectDir(`${w.root}/a/../a/./project`, w.project), join(w.root, "a/project"), "リンクの無い .. はそのまま使える");
+  for (const name of ["missing", "file"]) {
+    assert.throws(() => resolveProjectDir(`${w.root}/a/${name}/../project`, w.project), isCode("CONFIG"), name);
+  }
+});
+
 test("--project-dir のリンクは実体パスに固定し、後でリンク先を変えても固定した場所を見る", (t) => {
   const w = world(t);
   const other = join(w.root, "other");

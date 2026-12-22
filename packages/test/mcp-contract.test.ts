@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { buildHashFiles } from "../cli/src/buildhash";
 import { OVERLAP_CASES } from "./fixtures/mask-corpus";
-import { KEY, latch, ME, startMcp, tempDir, until, v1Of, within, world, type World } from "./fixtures/mcp-client";
+import { cleanup, heldContext, KEY, latch, ME, ownGroup, pretendReused, startMcp, tempDir, until, v1Of, within, world, type World } from "./fixtures/mcp-client";
 import { checkResponse, operationCases } from "./schema-check";
 
 type V1 = { v: 1; ok: boolean; op?: string; data?: any; error?: { code: string; message: string; retryable: boolean } };
@@ -62,7 +62,7 @@ async function memoryStub(t: TestContext) {
     });
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
-  t.after(async () => {
+  cleanup(t, async () => {
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));
     assert.deepEqual(unknown, [], "知らない要求は来ない");
@@ -80,9 +80,7 @@ type Stub = Awaited<ReturnType<typeof memoryStub>>;
 /** 単発の CLI を 1 回呼ぶ。環境は MCP の子と同じ物を空から作る。 */
 async function cli(t: TestContext, w: World, request: Request, file = resolve("dist/cli.mjs")) {
   const child = spawn(process.execPath, [file, "--json"], { cwd: w.project, env: w.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
-  const pid = child.pid!;
-  assert.ok(Number.isInteger(pid) && pid > 1);
-  t.after(() => { try { process.kill(-pid, "SIGKILL"); } catch { /* 終わっている */ } });
+  const group = ownGroup(t, child);
   const out: Buffer[] = [];
   let stderr = "";
   child.stdout.on("data", (b: Buffer) => { out.push(b); });
@@ -91,9 +89,10 @@ async function cli(t: TestContext, w: World, request: Request, file = resolve("d
   const closed = new Promise<number | null>((ok, ng) => { child.on("error", ng); child.on("close", (code) => ok(code)); });
   child.stdin.end(JSON.stringify({ v: 1, ...request }));
   const exit = await within(closed, "CLI の終了", 30_000);
+  await group.empty();
   const text = Buffer.concat(out).toString("utf8");
   assert.match(text, /^[^\n]+\n$/, `応答は 1 行だけ: ${stderr}`);
-  return { res: JSON.parse(text) as V1, exit };
+  return { res: JSON.parse(text) as V1, exit, pid: group.pid };
 }
 
 type Mcp = ReturnType<typeof startMcp>;
@@ -460,12 +459,24 @@ test("D6: .isac.yaml が無いとき、CLI は default_project を使い、MCP �
 async function rebuild(t: TestContext, root: string) {
   symlinkSync(resolve("node_modules"), join(root, "packages/node_modules"));
   const child = spawn(process.execPath, ["scripts/build.mjs"], { cwd: join(root, "packages"), env: { HOME: root, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "ignore", "pipe"] });
-  t.after(() => { child.kill("SIGKILL"); });
+  cleanup(t, () => { child.kill("SIGKILL"); });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (s: string) => { stderr += s; });
   const code = await within(new Promise<number | null>((ok, ng) => { child.on("error", ng); child.on("close", ok); }), "ビルド", 60_000);
   assert.equal(code, 0, stderr);
 }
+
+// ---- 試験の道具の後始末。process.kill を差し替えるので、並べずに流す ----
+
+test("後始末: 正常に終わった CLI の番号には、使い回されていても何も送らない", async (t) => {
+  const r = await rig(t);
+  const ctx = heldContext(t);
+  const { exit, pid } = await cli(ctx.t, r.w, FIND);
+  assert.equal(exit, 0);
+  const sent = pretendReused(t, pid);
+  await ctx.run();
+  assert.deepEqual(sent, []);
+});
 
 // ---- 数で差が出るもの。37 個の子が他の試験の期限を遅らせないよう、最後に 1 件だけで流す ----
 

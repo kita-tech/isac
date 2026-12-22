@@ -2,7 +2,7 @@
 // 子プロセスの環境は空から作る。普段の設定・鍵・接続先は使わない。
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { closeSync, constants, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { Socket, type AddressInfo } from "node:net";
@@ -15,9 +15,28 @@ const { setTimeout: realTimeout, clearTimeout: realClear } = globalThis;
 
 export const cleanEnv = (home: string) => ({ HOME: home, ISAC_GLOBAL_DIR: join(home, ".isac"), PATH: "/usr/bin:/bin" });
 
+const cleanups = new WeakMap<TestContext, Array<() => unknown>>();
+/**
+ * 試験の後始末を足す。後に足した物から、1 つが失敗しても残りを全部流す。
+ * t.after を並べると、Node は最初の失敗で残りを飛ばすので、受け口の検査が失敗しただけで子プロセスが残る。
+ */
+export function cleanup(t: TestContext, fn: () => unknown) {
+  const known = cleanups.get(t);
+  if (known) { known.push(fn); return; }
+  const fns = [fn];
+  cleanups.set(t, fns);
+  t.after(async () => {
+    const errors: unknown[] = [];
+    for (const f of [...fns].reverse()) {
+      try { await f(); } catch (e) { errors.push(e); }
+    }
+    if (errors.length > 0) throw errors.length === 1 ? errors[0] : new AggregateError(errors, "後始末の失敗");
+  });
+}
+
 export function tempDir(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "isac mcp '試験' ")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
@@ -47,7 +66,7 @@ export function openPipe(t: TestContext, dir: string) {
     if (socket) socket.destroy();
     else closeSync(readFd);
   };
-  t.after(close);
+  cleanup(t, close);
   return {
     writeFd,
     read: () => (socket ??= new Socket({ fd: readFd, readable: true, writable: false })),
@@ -63,10 +82,59 @@ export async function until(cond: () => boolean, what: string, ms = 5_000) {
   assert.ok(cond(), `${what}: ${ms} ms 以内にならない`);
 }
 
+/**
+ * detached で起動した子のグループ。起動した直後に呼ぶ。後始末で、終わっていない子と残った子だけを止め、無くなるまで待つ。
+ * 番号は、グループが無くなると無関係なグループに使い回されうる。無くなったのを子の終了と同時（残った子がいれば 5 ms ごと）に見て、
+ * 見た後はその番号を調べも止めもしない。
+ */
+export function ownGroup(t: TestContext, child: ChildProcess) {
+  const pid = child.pid!;
+  assert.ok(Number.isInteger(pid) && pid > 1);
+  let gone = false;
+  let timer: NodeJS.Timeout | undefined;
+  /** 残っていれば送り、残っているかを返す。0 は調べるだけ。 */
+  const send = (signal: 0 | "SIGKILL") => {
+    if (!gone) try { process.kill(-pid, signal); } catch { gone = true; }
+    return !gone;
+  };
+  const watch = () => { if (send(0)) timer = realTimeout(watch, 5); };
+  child.once("exit", watch);
+  const alive = () => send(0);
+  const empty = () => until(() => !alive(), "子のグループが残らない");
+  cleanup(t, async () => {
+    try {
+      if (send("SIGKILL")) await empty();
+    } finally {
+      realClear(timer);
+    }
+  });
+  return { pid, alive, empty };
+}
+
 export function latch() {
   let open!: () => void;
   const opened = new Promise<void>((ok) => { open = ok; });
   return { open, opened };
+}
+
+/** 後始末を登録するだけの代わりの t。run でその場で流す。途中で失敗しても、本物の t の後始末で必ず流れる。 */
+export function heldContext(t: TestContext) {
+  const hooks: Array<() => unknown> = [];
+  const run = async () => { for (const hook of hooks) await hook(); };
+  t.after(run);
+  return { t: { after: (hook: () => unknown) => { hooks.push(hook); } } as unknown as TestContext, run };
+}
+
+/** pid の番号が無関係なグループに使い回された形にする。この番号への送信は、実際には送らずに記録して成功を返す。 */
+export function pretendReused(t: TestContext, pid: number) {
+  const sent: Array<[target: number, signal: unknown]> = [];
+  const real = process.kill.bind(process);
+  t.mock.method(process, "kill", (target: number, signal?: NodeJS.Signals | 0) => {
+    if (Math.abs(target) !== pid) return real(target, signal);
+    sent.push([target, signal]);
+    return true;
+  });
+  return sent;
 }
 
 // ---- 合成のデータ。どれも標準エラーに出てはいけない ----
@@ -122,7 +190,7 @@ export async function memoryService(t: TestContext) {
     s.on("close", () => sockets.delete(s));
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
-  t.after(async () => {
+  cleanup(t, async () => {
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));
     assert.deepEqual(unknown, [], "知らない要求は来ない");
@@ -172,11 +240,7 @@ export function startMcp(t: TestContext, w: World, o: { file?: string; args?: st
   const child = spawn(process.execPath, [o.file ?? resolve("dist/mcp.mjs"), ...(o.args ?? ["serve", "--stdio"])], {
     cwd: o.cwd ?? w.project, env: w.env, stdio: "pipe", detached: true,
   });
-  const pid = child.pid!;
-  assert.ok(Number.isInteger(pid) && pid > 1);
-  /** 子のグループに残っているプロセスがあるか。 */
-  const groupAlive = () => { try { process.kill(-pid, 0); return true; } catch { return false; } };
-  t.after(() => { if (groupAlive()) process.kill(-pid, "SIGKILL"); });
+  const group = ownGroup(t, child);
   let stdout = "";
   let bytes = 0;
   let stderr = "";
@@ -214,7 +278,7 @@ export function startMcp(t: TestContext, w: World, o: { file?: string; args?: st
   const request = (method: string, params?: object, id?: Id) => response(send(method, params, id));
   const notify = (method: string, params?: object) => { child.stdin.write(line({ method, params })); };
   return {
-    pid, line, send, response, request, notify, groupAlive, lines, messages, complete, exited, closed, answered,
+    pid: group.pid, groupAlive: group.alive, line, send, response, request, notify, lines, messages, complete, exited, closed, answered,
     call: (name: string, args?: object, id?: Id) => request("tools/call", { name, arguments: args }, id),
     sendCall: (name: string, args?: object, id?: Id) => send("tools/call", { name, arguments: args }, id),
     async handshake() {
@@ -230,7 +294,7 @@ export function startMcp(t: TestContext, w: World, o: { file?: string; args?: st
     bytes: () => bytes,
     stderr: () => stderr,
     end: () => { child.stdin.end(); },
-    kill: (signal: NodeJS.Signals) => { process.kill(pid, signal); },
+    kill: (signal: NodeJS.Signals) => { child.kill(signal); },
   };
 }
 

@@ -2,13 +2,13 @@
 // 子プロセスにしにくいもの（想定外の例外、マスクの定義の差し替え）だけ、serve を同じプロセスで動かす。
 import { describe, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { buildHashFiles, computeBuildHash } from "../cli/src/buildhash";
 import { serve } from "../mcp-server/src/server";
 import {
-  assertNoSecrets, bigFind, BODY, codeOf, FIND, hit, INITIALIZE, ME, memoryService, OTHER, row, startMcp, tempDir, until, v1Of, within, world,
+  assertNoSecrets, bigFind, BODY, cleanup, codeOf, FIND, heldContext, hit, INITIALIZE, ME, memoryService, OTHER, pretendReused, row, startMcp, tempDir, until, v1Of, within, world,
   type Message,
 } from "./fixtures/mcp-client";
 
@@ -427,6 +427,88 @@ test("起動: --project-dir があれば、作業ディレクトリの設定は�
   assert.equal(codeOf(await mcp.call("memory_find", FIND)), "OK");
   await finish({ mcp, w, svc });
 });
+
+test("起動: --project-dir のリンクの直後の .. は、リンク先の側の設定を使う。途中が無ければ通信せずに終了 2", async (t) => {
+  const svc = await memoryService(t);
+  const w = world(t, svc.url);
+  // 受け口は demo だけを知っているので、a の側を選ぶと知らない要求になる
+  for (const [dir, id] of [["a", "lexical"], ["b", "demo"]] as const) {
+    mkdirSync(join(w.root, dir, "project"), { recursive: true });
+    writeFileSync(join(w.root, dir, "project/.isac.yaml"), `project_id: ${id}\n`);
+  }
+  mkdirSync(join(w.root, "b/sub"));
+  symlinkSync(join(w.root, "b/sub"), join(w.root, "a/link"));
+  const at = (raw: string) => startMcp(t, w, { args: ["serve", "--stdio", "--project-dir", raw] });
+  const mcp = at(`${w.root}/a/link/../project`);
+  await mcp.handshake();
+  assert.equal(codeOf(await mcp.call("memory_find", FIND)), "OK");
+  await finish({ mcp, w, svc });
+
+  svc.reset();
+  const missing = at(`${w.root}/a/missing/../project`);
+  await ends(missing, 2, performance.now(), 15_000);
+  assert.deepEqual([missing.bytes(), missing.stderr(), svc.count()], [0, "isac mcp start CONFIG\n", NONE]);
+});
+});
+
+// ---- 試験の道具の後始末。process.kill を差し替えるので、並べずに流す ----
+
+test("後始末: 正常に終わった子の番号には、使い回されていても何も送らない", async (t) => {
+  const w = world(t, "http://127.0.0.1:1");
+  const file = join(w.root, "done.mjs");
+  writeFileSync(file, "");
+  const ctx = heldContext(t);
+  const mcp = startMcp(ctx.t, w, { file });
+  assert.equal((await within(mcp.exited, "終了")).code, 0);
+  await until(() => !mcp.groupAlive(), "子プロセスが残らない");
+  const sent = pretendReused(t, mcp.pid);
+  assert.equal(mcp.groupAlive(), false, "無くなったと分かった後は、調べ直さない");
+  mcp.kill("SIGTERM");
+  await ctx.run();
+  assert.deepEqual(sent, []);
+});
+
+test("後始末: 1 つが失敗しても残りを流し、後に足した物から流す", async (t) => {
+  const ctx = heldContext(t);
+  const ran: number[] = [];
+  const error = new Error("合成の失敗");
+  cleanup(ctx.t, () => { ran.push(1); });
+  cleanup(ctx.t, () => { ran.push(2); if (ran.length === 2) throw error; });
+  cleanup(ctx.t, async () => { ran.push(3); });
+  await assert.rejects(ctx.run(), (e) => e === error);
+  assert.deepEqual(ran, [3, 2, 1]);
+});
+
+test("後始末: 終わらない子と、親が終わった後に残った子は止め、無くなるまで待つ。止まらなければ期限で失敗する", async (t) => {
+  const w = world(t, "http://127.0.0.1:1");
+  const wait = "setTimeout(() => {}, 60_000);";
+  const files = {
+    stays: `process.stdout.write("up\\n"); ${wait}`,
+    leaves: `import { spawn } from "node:child_process";
+      spawn(process.execPath, ["-e", ${JSON.stringify(wait)}], { stdio: "ignore" }).unref(); process.stdout.write("up\\n");`,
+  };
+  for (const [name, code] of Object.entries(files)) {
+    const file = join(w.root, `${name}.mjs`);
+    writeFileSync(file, code);
+    const ctx = heldContext(t);
+    const mcp = startMcp(ctx.t, w, { file });
+    await until(() => mcp.lines().length === 1, "起動");
+    if (name === "leaves") {
+      assert.equal((await within(mcp.exited, "終了")).code, 0);
+      const kill = t.mock.method(process, "kill", () => true);
+      try {
+        const at = performance.now();
+        await assert.rejects(ctx.run(), /子のグループが残らない/);
+        assert.ok(performance.now() - at < 7_000, "期限で終わる");
+      } finally {
+        kill.mock.restore();
+      }
+    }
+    assert.equal(mcp.groupAlive(), true, "前提: 残っている");
+    await ctx.run();
+    assert.equal(mcp.groupAlive(), false, name);
+    if (name === "stays") assert.equal((await within(mcp.exited, "終了")).signal, "SIGKILL");
+  }
 });
 
 // ---- 同じプロセスで serve を動かす ----
@@ -441,7 +523,7 @@ function inProcess(t: TestContext, w: ReturnType<typeof world>, o: Partial<Param
   stderr.setEncoding("utf8").on("data", (s: string) => { err += s; });
   const isacDir = o.isacDir ?? resolve("..");
   const code = serve(["serve", "--stdio"], { stdin, stdout, stderr, env: w.env, cwd: w.project, isacDir, buildHash: computeBuildHash(isacDir), ...o });
-  t.after(() => { stdin.end(); });
+  cleanup(t, () => { stdin.end(); });
   const messages = () => out.split("\n").slice(0, -1).map((l) => JSON.parse(l) as Message);
   const request = async (id: number, method: string, params?: object) => {
     stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");

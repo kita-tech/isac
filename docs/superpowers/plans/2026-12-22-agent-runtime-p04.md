@@ -619,6 +619,11 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
     | `connection.ts` の `projectSource` の検査を消す | `mcp-connection` 3 件、`mcp-contract` 1 件（D6） |
 - [ ] **Step 6:** `/code-review` を行い、指摘を直してコミットする
   - 記録（2026-12-22）: **実質的に未実施**。`/code-review low` を Task 6 の差分に流したが、差分がテストと文書だけで、テストはこのレベルの対象外と返り、指摘 0 件でも確認にはならない。別のエージェントに分岐して動く形で、この担当には再委任が許されていないので、流し直していない。独立したレビューは別に行う
+  - 記録（2026-12-22）: 独立したレビュー（Codex）の必須 2 件・任意 1 件を直した。再レビューは別に行う
+    - `--project-dir` の解決を `realpathSync.native` にした。JS 版は、Node 24.24.0 で `リンク/../project` をリンク先の親ではなく文字の上の親にし、`無い所/../project` も通す。26.14.0 でも `ファイル/../project` を通す。`native` はどちらの版でも OS と同じ
+    - 試験の後始末は、子のグループが無くなったと分かった後は番号を調べも止めもしない（使い回された無関係なグループを止めないため）。TypeScript は `ownGroup`、pytest は `OwnGroup`。終わらない子と残った子は止め、無くなるまで期限つきで待つ。`t.after` は 1 つ失敗すると残りが流れず子が残るので、`cleanup` でまとめて全部流す
+    - `operations.md` に、操作のエラーより優先する設定・本人の変化と、原因の要求への応答が届かない場合を書いた
+    - `npm test` は Node 24.24.0・26.14.0 とも 2,261 件、`run_all_tests.sh --pytest-only --strict` は 3 種類が通り、失敗・skip 0。全体の `--strict` は再レビューの後に流す
 - [x] **Step 7:** `bash tests/run_all_tests.sh --strict` を流す。期待: 失敗 0、SKIPPED 0。Hook の再生と `contract.test.ts` の 20 件は変更なしで通る
   - 記録（2026-12-22）: 空から作った環境（一時 `HOME`・`TMPDIR`、`LANG=C.UTF-8`、標準入力は `/dev/null`）で流し、12 種類が全部 PASSED、失敗 0、終了 0（約 10 分、Node 26.14.0）。Hook の再生は 39 件が一致。種類の単位の SKIPPED は 0。ただし `tests/test_hooks.sh` の Typo 検出の 1 項目は飛ばされた。試験用の DB に `isac` プロジェクトが無いと飛ばす、最初のコミットからある作りで、`--strict` は拾わない。この Task の範囲外なので直していない
 
