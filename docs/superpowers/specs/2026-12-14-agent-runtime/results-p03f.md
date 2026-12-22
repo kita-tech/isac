@@ -212,3 +212,47 @@ Claude Code 2.1.348 を使用。各条件 1 組で、検索・読取の要求は
 - 両版の対応済み入口は同じ内容で、入口と経路はいずれも形式 1。そこで一時コピーの A 側だけ入口の形式を非互換にした場合と、経路を未知の形式にした場合を別々に試した。どちらも Hook は無出力で、HTTP 要求は 0 件、経路の上書きはなかった。試験用の変更は復元した。
 
 送信の分離は独立したプロジェクトで確認し、共有の worktree では再試験していない。両試験とも実際の Claude や移行前の入口での確認には数えない。legacy への切戻し後の未送信分の処理と非常停止・復帰はこの節の対象外。Task 15 は未完了で、既定は legacy のまま。
+
+## Task 15 対話での限定試行（2026-12-22、中間結果）
+
+前節の版表の A・B を使用。実機試行開始時の HEAD は `49795cef6ad18d021a1ba60641b94763d725487a`。Claude Code は自動更新まで 2.1.348。[試行手順](../../../../scripts/trial-p03f/README.md)に沿い、専用のループバックに接続し、対話の `run-claude.sh --mode auto --entry path --permission limited --style pipe` の 1 組に絞った。事前確認は `--probe` を追加し、確認記録の配置後は `--probe` を外して `ISAC_V1_TRIAL_PROFILE` に記録名を指定した。
+
+A・B それぞれで人が `/status` を確認し、設定元は Shared project settings のみ、managed の表示なしとして `managed=false` で確認記録を置いた。追加プラグインの影響は不明。
+
+### A での新規・再開と切戻し、B への更新
+
+- A の新規会話の初回は index の案内がなく、Claude が独自に調べた。UUID を使い、標準入力を渡さなかった CLI は `INVALID_INPUT`。次の発言で find → read → report（use）が成功した。続く発言と再開時はともに find で既読 1 件、候補なし。read を呼ばず空の報告に成功した。
+- Stop で確定した上記 3 件は `queued` のまま送信が `HELD` になった。試行スタブの応答に `session_id` が欠けていたため、`3b58b570da4f663e4fa843bf4285d7c8cb96d39f` でスタブを修正し、同じポートで再起動した。`ISAC_RUNTIME=legacy` で新規会話を始めると 3 件とも `sent` になり、目印が消えた。
+- A でターン付き save は終了値 2（`UNSUPPORTED`、再試行不可）、保存要求 0 件。続く none は成功した。B の配置後も A の旧会話で none が成功し、送信された。
+- B の事前確認では実体確認と記憶 4 操作の計 5 件が自動許可され、実体は配布入口と一致した。人が確認記録を置いた後、新規会話の初回は案内なし。次の発言で find → read → report（skip）を実行し、送信された。
+
+### 状態表示の再生と実機での再確認
+
+A の `status-index` 再生では出力の先頭に LF が 1 個、末尾に 2 個足りなかった。B で修正し、配布経路での再生で子の 3 要求と出力が基準データに完全一致した。再生の除外を解除し、`packages/` の `npm test`（2,090 件）と `bash tests/test_runtime_dist.sh --strict` が通り、legacy の再生も 13 件一致した。**以下の B の実機照合は除外解除後の再確認。** `73fdd9fd5547fdb925245bb41b5487ff0876673f` で試行専用の匿名観測を加えた。配布版は B のまま。
+
+Claude に `isac status` と入力したときの表示本文は、同じ環境で legacy を直接実行した結果と一致した。匿名観測では先頭 LF 1 個、末尾 LF 2 個。要求は `/health` → `/stats/demo` → `/search` の順で、別の試行ではこの前に本人確認に相当する `/health` が 1 件加わった。実機の HTTP ログで分かるのはパスだけで、メソッドなどは配布試験で照合した。画面から出力のバイト単位の一致までは判断できない。
+
+### B の匿名観測で確認した発言と編集
+
+| 場面 | 観測結果 | shownUs（µs） |
+|---|---|---:|
+| 新規初回 | mode 一致、`version`・`versionAfter` とも `missing`、案内なし。初回 Stop で版一致 | — |
+| 新規 2 回目 | 版一致、案内あり、shown を確認。find → read → report（skip）が sent | 11183 |
+| 編集 | Write・Edit が各 1 回成功。手動承認なし、`/store` 2 件、none が sent | 11727 |
+| 再開初回 | 案内あり。find で既読 1 件、read なし、空の報告が sent | 10952 |
+| acceptEdits へ切替 | mode は `different`、版一致。案内なし、`/context/demo` のみ、Stop の block なし | — |
+| auto に復帰 | none が sent | 13565 |
+
+Write・Edit の `tool_response` はともに object で、観測した `isError`・`successFalse`・`failed` はすべて false。管理設定による失敗通知と、中継での互換 GET のログは未確認。
+
+版は子の標準入力を閉じる直前と終了後に調べた。新規初回の結果は版を取得できないときの summary への退避と整合するが、Hook 内の判定とは時差があり、原因は断定できない。`shownUs` は案内の最終バイトの中継直後から、子の終了を待って同じ印の shown を確認するまでの時間。終了待ち、スケジューリング、読み取りを含み、中継前に記録済みの可能性もあるため、書き込み時間やその上下限は分からない。
+
+### 非常停止と解除、Claude Code 更新後の再確認
+
+非常停止中に auto で発言すると、案内も Stop の block もなく、HTTP 要求は 0 件、保存済みのセッションに変化はなかった。ターン付き CLI は終了値 2（`CONFIG`）。A・B 両版の整合と自己検査を確認し、新しい世代で停止を解除した。旧会話は解除後も案内・block ともになく、HTTP 要求 0 件で保存状態は変わらなかった。
+
+解除後の新規会話では Claude Code が 2.1.355 に自動更新されていた。版は初回発言で `missing`、初回 Stop 以降は `different`。3 発言とも mode は一致し、案内なし、各発言で `/context/demo` が 1 件、すべての Stop で block なし。
+
+人が旧記録を退避し、2.1.355 で同じ 1 組だけを再度 `--probe` で確認した。`/status` は Shared project settings のみ。5 件とも自動許可で成功し、実体は配布入口と一致した。find・read の要求は各 1 件、report・none はともに `recorded=true`。
+
+**Task 15 は未完了。** 再確認後の新規会話で index に復帰するかは未確認。未確認の組は対象外とし、D8 の応答上限 1 MiB と既定の legacy を維持する。
