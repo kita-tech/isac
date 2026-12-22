@@ -1,0 +1,101 @@
+#!/bin/bash
+# 実機試験のコンテナを作って始める。run-container.sh <codex|claude|selftest>（手順は README.md）
+# codex・claude: 隔離を確かめてから、人が操作する端末を開く。selftest: ホストもログインも使わず、受け口と serve.sh だけを確かめる。
+set -eu
+unset CDPATH
+fail() {
+    printf 'trial-p04 run-container: %s\n' "$1" >&2
+    exit 2
+}
+[ "$#" = 1 ] || fail '使い方: run-container.sh <codex|claude|selftest>'
+mode=$1
+case "$mode" in codex | claude | selftest) ;; *) fail '使い方: run-container.sh <codex|claude|selftest>' ;; esac
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+command -v docker >/dev/null 2>&1 || fail 'docker がありません。この組は「未実施」です'
+
+# ここから先はコンテナの中で動く。$1 は渡した場所。check-isolation.sh が 0 のときだけ次へ進む
+# 期限は HUP で切る（対話の bash は TERM を無視する）。最初の bash が終わると、残りのプロセスもコンテナごと消える
+# shellcheck disable=SC2016
+terminal='
+"$1/src/scripts/trial-p04/check-isolation.sh" || exit 2
+export TRIAL="$1"
+cd "$1/project" || exit 2
+echo "隔離を確かめました。4 時間で自動で終わります。手順は scripts/trial-p04/README.md"
+echo "2 つ目の端末: docker exec -it ${1##*/} /bin/bash --noprofile --norc"
+timeout --foreground -s HUP -k 10 4h /bin/bash --noprofile --norc
+exit 0
+'
+# shellcheck disable=SC2016
+selftest='
+"$1/src/scripts/trial-p04/check-isolation.sh" || exit 2
+exec timeout 120 python3 -I -S -c "$2" "$1"
+'
+read -r -d '' handshake <<'PY' || :
+import json
+import statistics
+import subprocess
+import sys
+import time
+
+trial = sys.argv[1]
+tools = trial + "/src/scripts/trial-p04/"
+INIT = dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="selftest", version="1"))
+FIRST = dict(jsonrpc="2.0", id=1, method="initialize", params=INIT)
+REST = [dict(jsonrpc="2.0", method="notifications/initialized"), dict(jsonrpc="2.0", id=2, method="tools/list")]
+
+
+def once() -> float:
+    """serve.sh を起動し、tools/list の応答までの秒数を返す。"""
+    start = time.monotonic()
+    p = subprocess.Popen([tools + "serve.sh"], cwd="/", env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    p.stdin.write(json.dumps(FIRST) + "\n")
+    p.stdin.flush()
+    version = json.loads(p.stdout.readline())["result"]["protocolVersion"]
+    p.stdin.write("".join(json.dumps(x) + "\n" for x in REST))
+    p.stdin.flush()
+    names = [t["name"] for t in json.loads(p.stdout.readline())["result"]["tools"]]
+    seconds = time.monotonic() - start
+    rest, _ = p.communicate(timeout=10)
+    assert (version, names, rest, p.returncode) == ("2025-11-25", ["memory_find", "memory_read"], "", 0)
+    return seconds
+
+
+stub = subprocess.Popen([sys.executable, "-I", "-S", tools + "stub_adapter.py"], cwd="/", env={}, stdout=subprocess.PIPE, text=True)
+try:
+    assert stub.stdout.readline().startswith("http://127.0.0.1:")
+    times = [once() for _ in range(20)]
+finally:
+    stub.terminate()
+    stub.wait(10)
+print(f"selftest ok: initialize -> tools/list x{len(times)} median {statistics.median(times):.3f}s max {max(times):.3f}s")
+PY
+
+dir=
+keep=
+cleanup() {
+    [ -z "$dir" ] || [ -n "$keep" ] || /bin/bash "$here/setup.sh" --clean "$dir"
+}
+trap cleanup EXIT
+trap 'exit 2' HUP INT TERM
+dir=$(/bin/bash "$here/setup.sh") || fail '試験の場所を作れません'
+
+# build context は Dockerfile だけ（標準入力）
+image="isac-trial-p04:$(id -u)-$(id -g)"
+docker build --build-arg "TRIAL_UID=$(id -u)" --build-arg "TRIAL_GID=$(id -g)" -t "$image" - < "$here/Dockerfile" >&2 ||
+    fail 'イメージを作れません。この組は「未実施」です'
+# 渡すのは作った場所 1 つだけ。環境変数、普段の HOME、Docker のソケットは渡さない
+# --init は使わない（ホストの docker-init が載り、check-isolation.sh の「渡した場所だけ」に合わなくなるため）
+options=(--rm --cap-drop ALL --security-opt no-new-privileges --pids-limit 1024
+    --label isac-trial-p04 --name "${dir##*/}"
+    --tmpfs "/home/trial:rw,exec,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)"
+    --mount "type=bind,src=$dir,dst=$dir")
+status=0
+if [ "$mode" = selftest ]; then
+    docker run "${options[@]}" --network none "$image" /bin/bash -c "$selftest" trial "$dir" "$handshake" || status=$?
+    [ "$status" = 0 ] || fail 'selftest が通りません。どちらのホストも「未実施」です'
+    exit 0
+fi
+docker run "${options[@]}" -it "$image" /bin/bash -c "$terminal" trial "$dir" || status=$?
+[ "$status" = 0 ] || fail '隔離を確かめられないか、端末を開けません。この組は「未実施」です'
+keep=1
+printf '\n匿名の記録は %s にあります。控えたら次で消してください:\n  bash %q --clean %q\n' "$dir" "$here/setup.sh" "$dir"

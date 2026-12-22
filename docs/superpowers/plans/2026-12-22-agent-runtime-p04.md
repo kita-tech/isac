@@ -708,7 +708,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 
 Task 7 で作るのは `read` と `probe` だけで、ほかの値は知らない引数として終了 2。
 
-- [ ] **Step 1:** `tests/test_runtime_dist.sh` に、ホストを使わない失敗する試験を書く。「普段の側」として、別の一時 `HOME` に配布リンクと `config.yaml` を置き、別のループバックの受け口 B と別の合成の鍵を書く。本物の `~/.isac` は使わない。`run-claude.sh` の一覧と原稿の試験は、道具を一時の場所に写し、`check-isolation.sh` を決まった終了値の偽物に替えて流す（試験はコンテナの外で動き、本物に抜け道の引数を作らないため）
+- [x] **Step 1:** `tests/test_runtime_dist.sh` に、ホストを使わない失敗する試験を書く。「普段の側」として、別の一時 `HOME` に配布リンクと `config.yaml` を置き、別のループバックの受け口 B と別の合成の鍵を書く。本物の `~/.isac` は使わない。`run-claude.sh` の一覧と原稿の試験は、道具を一時の場所に写し、`check-isolation.sh` を決まった終了値の偽物に替えて流す（試験はコンテナの外で動き、本物に抜け道の引数を作らないため）
 
 | 場面 | 期待 |
 |---|---|
@@ -731,7 +731,7 @@ Task 7 で作るのは `read` と `probe` だけで、ほかの値は知らな�
 | スタブ: 合成の鍵で `POST /store` を 2 件と `GET /store` を 1 件、違う鍵で `POST /store` を 1 件 | 件数は 2 |
 | `127.0.0.1` 以外の URL | `setup.sh` は何も作らずに終わる |
 
-- [ ] **Step 2:** ファイルを書き、`bash tests/run_all_tests.sh --cli-only --strict` が PASS。`tests/replay/` に差分が無く、`python3 -m pytest tests/test_replay_harness.py` と `bash tests/test_hooks.sh` が今までどおり通る。コミット `Phase 4: MCP の実機試験の接続先を閉じ込める`
+- [x] **Step 2:** ファイルを書き、`bash tests/run_all_tests.sh --cli-only --strict` が PASS。`tests/replay/` に差分が無く、`python3 -m pytest tests/test_replay_harness.py` と `bash tests/test_hooks.sh` が今までどおり通る。コミット `Phase 4: MCP の実機試験の接続先を閉じ込める`
 - [ ] **Step 3:** 手元で `serve.sh` を起動し、`initialize` から **`tools/list` の応答まで**を 20 回測る。1 秒以内か（Codex が最初のツール一覧を待つ既定の時間、S13）。続けて `run-container.sh selftest` を流し、コンテナの中でも、元のリポジトリなしでスタブと `serve.sh` が動くことを見る。通らなければ、どちらのホストも「未実施」
 - [ ] **Step 4:** Claude Code。`run-container.sh claude` で始め、`check-isolation.sh` が 0 の後に開く端末で、人がログインする。以下もすべてその中で行う。人が原稿 `mcp-read.json` を `mcp.json` に写し、`run-claude.sh --check` が 0 で終わることを見てから、`run-claude.sh` で対話を始める。`/hooks` で動く Hook が 0 件（組織の管理設定を含む）なのも確かめる。これは結果に Hook が混ざっていないかの**事後の確認**で、起動前の確認の代わりにはしない。`!` でコマンドを打たない。どれかを満たせなければ「未実施」と書く。終わったらコンテナとボリュームを消す
 - [ ] **Step 5:** Codex。`run-container.sh codex` で始め、`check-isolation.sh` が 0 の後に開く端末で、人がログインする。一時のプロジェクトの `.codex/config.toml` に `serve.sh` を書いて信頼し、同じ端末で Codex を起動する。U1・U2 は、先に登録を `probe.mjs` に替えて同じ端末で見て、`serve.sh` に戻す。終わったらコンテナとボリュームを消す（ログインと信頼の記録もここで消える）
