@@ -2,7 +2,7 @@
 
 [目次](README.md) · 前提は [Phase 3](03-runtime.md) · [IF-01](interfaces/operations.md) · [実装の計画](../../plans/2026-12-22-agent-runtime-p04.md)
 
-**状態（2026-12-23）**　読み取り（`memory_find`・`memory_read`）を実装し、自動試験で CLI との一致を確かめた。実機は **Claude Code 2.1.355 が合格、Codex CLI 0.178.0 は対象外**（ホストを終えた 1 秒後にサーバーが残った。[記録と調査](verification-p04.md)）。計画の Task 6 の `/code-review` が未完なので、読み取り段階はまだ完了としない。保存（`memory_store`）は未実装で、別の承認を待つ。
+**状態（2026-12-23）**　読み取り（`memory_find`・`memory_read`）を実装し、自動試験で CLI との一致を確かめた。実機は **Claude Code 2.1.355 が合格、Codex CLI 0.178.0 は対象外**（ホストを終えた 1 秒後にサーバーが残った。[記録と調査](verification-p04.md)）。計画の Task 6 の `/code-review` も終わった（必須 0 件）。最終承認を待っているので、読み取り段階はまだ完了としない。保存（`memory_store`）は未実装で、別の承認を待つ。
 
 **目的**　端末上の CLI を直接呼び出さないホストにも同じ検索・読み取りを提供する。最初の対象はローカル stdio。常駐のネットワークサーバー、利用者の自動登録、ホストの Hook の代行は範囲外。Codex の Hook・ターン・利用報告も含めない（3F の計画の「Codex の Hook（Phase 4）」は、この資料の範囲ではない。要るなら別の設計書を作る）。
 
