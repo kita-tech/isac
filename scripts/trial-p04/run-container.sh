@@ -14,7 +14,8 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 command -v docker >/dev/null 2>&1 || fail 'docker がありません。この組は「未実施」です'
 
 # ここから先はコンテナの中で動く。$1 は渡した場所。check-isolation.sh が 0 のときだけ次へ進む
-# 期限は HUP で切る（対話の bash は TERM を無視する）。最初の bash が終わると、残りのプロセスもコンテナごと消える
+# 端末を開いた印 opened を置き、終了値は端末のものをそのまま返す（期限切れは timeout の 124）。期限は HUP で切る（対話の bash は TERM を無視する）。
+# 最初の bash が終わると、残りのプロセスもコンテナごと消える
 # shellcheck disable=SC2016
 terminal='
 "$1/src/scripts/trial-p04/check-isolation.sh" || exit 2
@@ -22,8 +23,8 @@ export TRIAL="$1"
 cd "$1/project" || exit 2
 echo "隔離を確かめました。4 時間で自動で終わります。手順は scripts/trial-p04/README.md"
 echo "2 つ目の端末: docker exec -it ${1##*/} /bin/bash --noprofile --norc"
+: > "$1/opened" || exit 2
 timeout --foreground -s HUP -k 10 4h /bin/bash --noprofile --norc
-exit 0
 '
 # shellcheck disable=SC2016
 selftest='
@@ -71,9 +72,12 @@ print(f"selftest ok: initialize -> tools/list x{len(times)} median {statistics.m
 PY
 
 dir=
-keep=
+# 端末が開く前に終わったら場所を消す。開いた後は、どう終わっても匿名の記録を残し、片付け方を出す
 cleanup() {
-    [ -z "$dir" ] || [ -n "$keep" ] || /bin/bash "$here/setup.sh" --clean "$dir"
+    [ -n "$dir" ] || return 0
+    [ -e "$dir/opened" ] || { /bin/bash "$here/setup.sh" --clean "$dir"; return; }
+    printf '\n匿名の記録は %s にあります。控えたら次で消してください:\n  bash %q --clean %q\n' "$dir" "$here/setup.sh" "$dir"
+    printf 'コンテナが残っていないこと（docker ps -a --filter label=isac-trial-p04）も見て、残っていれば先に消してください:\n  docker rm -f %s\n' "${dir##*/}"
 }
 trap cleanup EXIT
 trap 'exit 2' HUP INT TERM
@@ -85,7 +89,8 @@ docker build --build-arg "TRIAL_UID=$(id -u)" --build-arg "TRIAL_GID=$(id -g)" -
     fail 'イメージを作れません。この組は「未実施」です'
 # 渡すのは作った場所 1 つだけ。環境変数、普段の HOME、Docker のソケットは渡さない
 # --init は使わない（ホストの docker-init が載り、check-isolation.sh の「渡した場所だけ」に合わなくなるため）
-options=(--rm --cap-drop ALL --security-opt no-new-privileges --pids-limit 1024
+# --log-driver none: 端末に出た物（ログインの案内、会話）を Docker の記録に残さない
+options=(--rm --log-driver none --cap-drop ALL --security-opt no-new-privileges --pids-limit 1024
     --label isac-trial-p04 --name "${dir##*/}"
     --tmpfs "/home/trial:rw,exec,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)"
     --mount "type=bind,src=$dir,dst=$dir")
@@ -96,6 +101,10 @@ if [ "$mode" = selftest ]; then
     exit 0
 fi
 docker run "${options[@]}" -it "$image" /bin/bash -c "$terminal" trial "$dir" || status=$?
-[ "$status" = 0 ] || fail '隔離を確かめられないか、端末を開けません。この組は「未実施」です'
-keep=1
-printf '\n匿名の記録は %s にあります。控えたら次で消してください:\n  bash %q --clean %q\n' "$dir" "$here/setup.sh" "$dir"
+[ -e "$dir/opened" ] || fail '隔離を確かめられないか、端末を開けません。この組は「未実施」です'
+case "$status" in
+    0) ;;
+    124) printf '\n4 時間の期限で端末を閉じました（終了値 124）。途中の場面は「未実施」です\n' ;;
+    *) printf '\n端末は終了値 %s で終わりました（最後のコマンドの値のこともあります）\n' "$status" ;;
+esac
+exit "$status"

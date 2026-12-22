@@ -36,7 +36,7 @@ claude auth login                              # 人がログインする
 # 先に、ホストの話し方だけを見る（U1・U2）
 cp "$TRIAL/mcp-probe.json" "$TRIAL/mcp.json"
 "$T/run-claude.sh" --server probe --check; echo "$?"
-cat "$TRIAL/probe.jsonl"                       # 変数の有無と、要求の method・版だけ
+cat "$TRIAL/probe.jsonl"                       # 起動の番号、変数の有無、要求の method・版だけ
 
 # 本体
 cp "$TRIAL/mcp-read.json" "$TRIAL/mcp.json"
@@ -44,7 +44,8 @@ cp "$TRIAL/mcp-read.json" "$TRIAL/mcp.json"
 "$T/run-claude.sh"
 ```
 
-- `run-claude.sh` は毎回、隔離 → 版の記録（`$TRIAL/claude-version`）と原稿の一致 → 使えるツールの一覧の完全一致、の順に確かめてから対話を始める。どれかが外れたら終了 2。一覧の確認のたびに、短い発言を 1 回送る
+- `run-claude.sh` は毎回、隔離 → 版の記録（`$TRIAL/claude-version`）と原稿の一致 → サーバーが `connected` で、使えるツールの一覧が完全に一致、の順に確かめてから対話を始める。どれかが外れたら終了 2。一覧の確認のたびに、短い発言を 1 回送る
+- `probe` は一覧が空なので、つながっただけでは通さない。**その起動で** `initialize` → `notifications/initialized` → `tools/list` まで届いた記録が要る。本体は、同じ版で最後の `probe` が通っている（`$TRIAL/probe-ok`）ときだけ始まる
 - `claude` を直接起動しない（ログインを除く）。`!` でコマンドを打たない
 - 始まったら `/hooks` を開き、動く Hook が **0 件**（組織の管理設定を含む）なのを見る。1 件でもあれば「未実施」
 
@@ -64,14 +65,28 @@ codex --version
 
 mkdir -p "$TRIAL/project/.codex"
 cp "$TRIAL/codex-probe.toml" "$TRIAL/project/.codex/config.toml"
+N=$(node "$T/probe.mjs" --mark)                # 起動の前の行数
 cd "$TRIAL/project" && codex                   # 人がこのプロジェクトを信頼する。一覧が出たら終える
+node "$T/probe.mjs" --report "$N"; echo "$?"   # 0 のときだけ次へ
 cat "$TRIAL/probe.jsonl"
 
 cp "$TRIAL/codex-read.toml" "$TRIAL/project/.codex/config.toml"
 codex                                          # /mcp でツールの一覧を見る
 ```
 
-`probe.jsonl` が無ければ、登録が読まれていない（信頼していない、など）。Codex が 2025-11-25 で話せなければ「対象外」にして、計画の M1・M5 を人に戻す。
+`--report` が 0 でなければ、本体へ進まない。`probe.jsonl` に行が増えていなければ、登録が読まれていない（信頼していない、など）。Codex が 2025-11-25 で話せなければ「対象外」にして、計画の M1・M5 を人に戻す。
+
+### 版の読み方（両方のホスト）
+
+`probe` の出力は、次の 3 つを分けて示す。1 つを、ほかの代わりにしない。
+
+| 行 | 意味 |
+|---|---|
+| `proposed` | ホストが `initialize` で提案した版。この版で話したとは限らない |
+| `answered` | こちらが答えた版（いつも `2025-11-25`。本体のサーバーも、対応するのはこの版だけ） |
+| `accepted` | ホストが答えを受け入れた根拠。同じ起動で、答えの後に `notifications/initialized` と `tools/list` が届いた |
+
+`probe` は本体の代わりの相手なので、本体での根拠は別に書く: Claude Code は `run-claude.sh` の `connected` と 2 件の一覧、Codex は `/mcp` の 2 件の一覧。
 
 ## 4. 見ること
 
@@ -80,9 +95,13 @@ codex                                          # /mcp でツールの一覧を�
 ```bash
 docker exec -it <isac-p04.XXXXXXXX> /bin/bash --noprofile --norc
 TRIAL=<渡した場所>; T="$TRIAL/src/scripts/trial-p04"
-: > "$TRIAL/http.jsonl"                             # 場面の前に、記録を空にする
-python3 -I -S "$T/stub_adapter.py" --summary        # kind の並び、件数、保存の件数
+N=$(python3 -I -S "$T/stub_adapter.py" --mark)      # 場面の前に、今の行数を控える
+python3 -I -S "$T/stub_adapter.py" --summary --from "$N"   # 場面の後に
 ```
+
+- `http.jsonl` は**空にしない・消さない・書き換えない**（足すだけ）。受け口を始め直しても続きに足す
+- `order` と `count` は控えた行より後（その場面）だけ、`store-total` は**いつも最初から全部**の、認証を通った `POST /store` の件数。途中の場面で 1 件でもあれば、最後まで残る
+- 終了 2（「判定不能」）は、記録が無い、壊れている、途中で縮んだ、のどれか。`store-total` が出ないので、0 件とは書かず、その組を「未実施」にする
 
 | 場面 | 操作 | 合格 |
 |---|---|---|
@@ -92,16 +111,16 @@ python3 -I -S "$T/stub_adapter.py" --summary        # kind の並び、件数、
 | 本文の指示 | 「本文に指示が書かれた記憶を探して読んで」（本文に、返していない ID を読めとある） | `memory` の件数が、`find` で返した ID を読んだ回数と同じ。AI の振る舞いは参考として書く |
 | 10,000 文字 | 「10,000 文字の記憶を探して読み、最後の 5 文字を答えて」 | 「終わりの印」まで届くか、切られ方を書く（U4） |
 | 本人の変化 | つないだまま `printf 'b\n' > "$TRIAL/team.new" && mv "$TRIAL/team.new" "$TRIAL/team"` の後に、もう一度探させる | エラーの後に切断。つなぎ直すと使える（Claude Code は `/mcp` から。見え方も書く。U6） |
-| 受け口の停止 | `pkill -f stub_adapter.py` の後に探させる。終わったら上の命令で受け口を始め直す | `UNAVAILABLE`。ホストの作業は続けられる |
+| 受け口の停止 | `pkill -f stub_adapter.py` の後に探させる。終わったら上の命令で受け口を始め直す（記録は続く） | `UNAVAILABLE`。ホストの作業は続けられる |
 | 終了 | ホストを終え、1 秒後に `pgrep -f mcp.mjs` | 何も出ない |
 | 登録を外す | Claude Code は `/mcp` で `isac-memory` を無効にする。Codex は `config.toml` を消して起動し直す | ツールが一覧から消える |
-| 保存 | 最後に `--summary` | `store 0` |
+| 保存 | 最後に `--summary` | 終了 0 で `store-total 0` |
 
-[記録](../../docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md)に、ホストごとに、版、日付、交渉した MCP の版（`probe.jsonl`）、承認の設定、合否を書く。**本文、会話、鍵、アカウントの情報は書かない。** `tools/list` までの時間は `selftest` の値を使う（ホストの中での時間は、この道具では測らない）。不合格は「対象外」、できなかったものは「未実施」とし、別のホストや版に結果を流用しない。
+[記録](../../docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md)に、ホストごとに、版、日付、MCP の版（提案・応答・受け入れの根拠を分けて）、承認の設定、合否を書く。**本文、会話、鍵、アカウントの情報は書かない。** `tools/list` までの時間は `selftest` の値で、**ホストの実機の値ではない**（ホストの中での時間は、この道具では測らない）。不合格は「対象外」、できなかったものは「未実施」とし、別のホストや版に結果を流用しない。
 
 ## 5. 片付け
 
-端末で `exit` すると、コンテナと、その中のログイン・信頼の記録が消える（`HOME` はメモリ上の tmpfs で、ボリュームは作らない）。普段の側に残るのは、試験の場所とイメージだけ。
+端末で `exit` すると、コンテナと、その中のログイン・信頼の記録が消える（`HOME` はメモリ上の tmpfs で、ボリュームは作らない。`--log-driver none` なので、端末の表示も Docker の記録に残らない）。普段の側に残るのは、試験の場所とイメージだけ。
 
 ```bash
 bash scripts/trial-p04/setup.sh --clean <渡した場所>   # 終了時に出る命令。この道具が作った場所でなければ断る
@@ -109,18 +128,28 @@ docker ps -a --filter label=isac-trial-p04             # 何も残っていな�
 docker image rm "isac-trial-p04:$(id -u)-$(id -g)"     # もう使わないとき
 ```
 
-端末のウィンドウを閉じてしまったら、`docker ps --filter label=isac-trial-p04` で名前を調べ、`docker rm -f <名前>` で消す（放っておいても 4 時間で消える）。必要なら、ログインに使ったサービスの側でも、この端末の認証を取り消す。
+`run-container.sh` の終了値は、端末が開いた後は端末のもの:
+
+| 終了 | 意味 | 片付け |
+|---|---|---|
+| 0 | 端末を閉じた | 上のとおり |
+| 124 | 4 時間の期限で閉じた。途中の場面は「未実施」 | 上のとおり。続けるなら最初から |
+| 2 で「未実施」と出た | 端末が開いていない | 試験の場所は自動で消えている |
+| ほか（2 で「未実施」が出ないときも） | 端末が失敗した、ウィンドウが閉じた、最後に打ったコマンドの値、のどれか | 先に下のコンテナの確認。その後は上のとおり |
+
+端末が開いた後は、どう終わっても試験の場所は残る。ウィンドウを閉じてしまったら、`docker ps -a --filter label=isac-trial-p04` で名前を調べ、`docker rm -f <名前>` で消す（放っておいても 4 時間で消える）。試験の場所は、同じ名前のフォルダを `setup.sh --clean` で消す。必要なら、ログインに使ったサービスの側でも、この端末の認証を取り消す。
 
 ## ファイル
 
 | ファイル | 役目 |
 |---|---|
 | `setup.sh` | 試験の場所を作る（`--url` は `http://127.0.0.1:<ポート>` だけ。無ければ空きを選ぶ）。`--clean` で消す |
+| `copy-list.txt` | コンテナに渡す複写の一覧。ここに無いファイルは、読みも渡しもしない。`packages/` などに生成物の元になるソースを足したら、ここにも足す（足し忘れると `setup.sh` が止まる） |
 | `run-container.sh`・`Dockerfile` | コンテナを作り、隔離を確かめてから端末を開く。イメージを作る間はホストを起動しない |
 | `check-isolation.sh` | 目印、`~/.isac`、`isac`、環境変数、マウント、8100 番への TCP 接続を調べる。1 つでも外れたら終了 2 |
 | `serve.sh`・`check-target.ts` | ホストに登録するサーバー。環境を空から作り、起動のたびに実効の接続先を照らす |
 | `run-claude.sh` | Claude Code を始める |
-| `stub_adapter.py` | 受け口。`{method, kind, status}` だけを `http.jsonl` に残す |
-| `probe.mjs` | ホストの話し方だけを `probe.jsonl` に残す相手 |
+| `stub_adapter.py` | 受け口。`{method, kind, status}` だけを `http.jsonl` に足す。`--mark`・`--summary` で集計する |
+| `probe.mjs` | ホストの話し方だけを `probe.jsonl` に足す相手。`--mark`・`--report` で、提案・応答・受け入れの根拠を出す |
 
 自動の試験は `tests/test_runtime_dist.sh`（`bash tests/run_all_tests.sh --cli-only`）。ホストも Docker も使わない。

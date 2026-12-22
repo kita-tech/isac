@@ -1,7 +1,8 @@
 """Phase 4 の実機試験の受け口。複写した場所から `python3 -I -S <絶対パス>` で起動する。
 
 鍵を調べ、固定の合成の記憶だけを返し、`{method, kind, status}` だけを記録する。
-ID・パス・クエリ・本文・鍵は、記録にもメモリにも残さない。`--summary` は記録の件数を出して終わる。
+ID・パス・クエリ・本文・鍵は、記録にもメモリにも残さない。記録は足すだけで、空にしない。
+`--mark` は今の行数を、`--summary [--from <行数>]` は集計を出して終わる（判定できなければ終了 2）。
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ if not Path(stub_server.__file__).resolve().is_relative_to(SRC):
 
 LOG = TRIAL / "http.jsonl"
 KINDS = (("me", r"/me"), ("find", r"/context/[^/]+/find"), ("memory", r"/memory/[^/]+"), ("store", r"/store"))
+STATUSES = (200, 401, 404, 405, 500)
 METHODS = {"me": "GET", "find": "POST", "memory": "GET", "store": "POST"}
 
 # id: (見出し, 本文)。p04-hidden は find では返さない
@@ -75,6 +77,18 @@ class TrialServer(stub_server.StubServer):
         super().__init__([], port=port)
         self._key = key.encode()
         self._log_lock = threading.Lock()
+        self._log_size = LOG.stat().st_size
+
+    def _record(self, row: dict[str, Any]) -> None:
+        """1 行足す。前に書いた後で記録が変わっていれば、集計できない行を足して、失ったことを残す。"""
+        with self._log_lock:
+            kept, self._log_size = self._log_size, -1  # 書けなかったときも、次で失ったと分かる
+            with LOG.open("a", encoding="utf-8") as f:
+                if f.tell() != kept:
+                    print("lost", file=f)
+                print(json.dumps(row), file=f)
+                f.flush()
+                self._log_size = f.tell()
 
     def _serve(self, h: BaseHTTPRequestHandler) -> None:
         self._read_body(h)  # 読み切って捨てる
@@ -86,8 +100,7 @@ class TrialServer(stub_server.StubServer):
         else:
             status, body = 401, {"error": "unauthorized"}
         method = h.command if h.command in ("GET", "POST") else "other"
-        with self._log_lock, LOG.open("a", encoding="utf-8") as f:
-            print(json.dumps(dict(method=method, kind=kind, status=status)), file=f)
+        self._record(dict(method=method, kind=kind, status=status))
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         try:
             h.send_response(status)
@@ -100,21 +113,46 @@ class TrialServer(stub_server.StubServer):
             pass
 
 
-def summary() -> None:
-    """kind の並びと件数、認証を通った POST /store の件数を出す。"""
-    rows = [json.loads(x) for x in LOG.read_text(encoding="utf-8").splitlines()] if LOG.exists() else []
-    print("order", ", ".join(r["kind"] for r in rows))
-    for (kind, status), n in sorted(Counter((r["kind"], r["status"]) for r in rows).items()):
+def read_log() -> list[dict[str, Any]] | None:
+    """記録の全部の行。無い・読めない・途中で切れた・決まった形でない行があるなら None。"""
+    try:
+        text = LOG.read_text(encoding="utf-8")
+        rows = [json.loads(line) for line in text.splitlines()]
+        ok = (text == "" or text.endswith("\n")) and all(
+            type(r) is dict and r.keys() == {"method", "kind", "status"} and r["method"] in ("GET", "POST", "other")
+            and r["kind"] in (*METHODS, "other") and type(r["status"]) is int and r["status"] in STATUSES for r in rows)
+    except (OSError, ValueError, TypeError):
+        return None
+    return rows if ok else None
+
+
+def summary(start: int) -> bool:
+    """start 行より後（場面）の kind の並びと件数、記録の全体で認証を通った POST /store の件数を出す。判定できなければ偽。"""
+    rows = read_log()
+    if not rows or start > len(rows):
+        print("trial-p04 stub: 記録が無いか、壊れているか、開始位置より短いので、判定不能", file=sys.stderr)
+        return False
+    scene = rows[start:]
+    print("order", ", ".join(r["kind"] for r in scene))
+    for (kind, status), n in sorted(Counter((r["kind"], r["status"]) for r in scene).items()):
         print("count", kind, status, n)
-    print("store", sum(r["method"] == "POST" and r["kind"] == "store" and r["status"] != 401 for r in rows))
+    print("store-total", sum(r["method"] == "POST" and r["kind"] == "store" and r["status"] != 401 for r in rows))
+    return True
 
 
 def main() -> int:
     """`<一時の場所>/url` のポートで、SIGTERM か SIGINT まで待ち受ける。"""
-    if sys.argv[1:] == ["--summary"]:
-        summary()
+    args = sys.argv[1:]
+    if args == ["--mark"]:
+        rows = read_log()
+        if rows is None:
+            return 2
+        print(len(rows))
         return 0
-    if sys.argv[1:]:
+    if args[:1] == ["--summary"]:
+        start = args[2] if len(args) == 3 and args[1] == "--from" else "0" if len(args) == 1 else ""
+        return 0 if re.fullmatch(r"[0-9]+", start) and summary(int(start)) else 2
+    if args or not LOG.is_file():  # 記録は setup.sh が作る。無ければ失っている
         return 2
     try:
         url = (TRIAL / "url").read_text(encoding="utf-8").strip()

@@ -46,26 +46,70 @@ trap 'rm -rf -- "$dir"' EXIT
 trap 'exit 2' HUP INT TERM
 # 以降の子には、呼び出し元の環境変数（鍵・接続先・代理接続など）を渡さない
 clean=(/usr/bin/env -i "PATH=${node%/*}:/usr/bin:/bin" "HOME=$dir" LANG=C.UTF-8)
-mkdir "$dir/build"
-bundle=(--bundle --platform=node --format=esm --log-level=warning)
-printf '%s\n' 'import { buildHashFiles, computeBuildHash } from "./packages/cli/src/buildhash";' \
-    'const root = process.argv[2]; const hash = computeBuildHash(root); if (!hash) process.exit(1);' \
-    'console.log(JSON.stringify({ hash, files: buildHashFiles(root) }));' |
-    (cd -- "$root" && "${clean[@]}" "$esbuild" "${bundle[@]}" --outfile="$dir/build/files.mjs") || fail '複写の一覧を作れません'
-"${clean[@]}" "$node" "$dir/build/files.mjs" "$root" > "$dir/build/files.json" || fail 'ISAC のソースのファイルが足りません'
-"${clean[@]}" "$esbuild" "$here/check-target.ts" "${bundle[@]}" --outfile="$dir/build/check-target.mjs" || fail 'check-target.ts を束ねられません'
-
-"${clean[@]}" "$python" -I -S - "$root" "$dir" "$url" "$node" <<'PY' || fail '試験の場所を作れません'
-import json
+mkdir "$dir/src"
+# 複写するのは copy-list.txt にあるファイルだけ。ほかは中身を読まない
+"${clean[@]}" "$python" -I -S - "$root" "$dir/src" "$here/copy-list.txt" <<'PY' || fail '試験の場所を作れません'
 import os
+import stat
+import sys
+from pathlib import Path
+
+root, src, listed = sys.argv[1:]
+FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def read(name: str) -> tuple[bytes, int]:
+    """root の下の普通のファイルの中身と権限。途中のフォルダを含め、リンクはたどらない。"""
+    *parents, last = name.split("/")
+    if not last or {"", ".", ".."} & {*parents, last}:
+        raise OSError
+    at = os.open(root, FOLDER)
+    try:
+        for part in parents:
+            at, old = os.open(part, FOLDER, dir_fd=at), at
+            os.close(old)
+        # O_NONBLOCK: 名前付きパイプで待たない
+        with open(os.open(last, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=at), "rb") as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:  # ハードリンクも外のファイルでありうる
+                raise OSError
+            return f.read(), info.st_mode & 0o700
+    finally:
+        os.close(at)
+
+
+for name in Path(listed).read_text(encoding="utf-8").split():
+    try:
+        data, mode = read(name)
+    except OSError:
+        print(f"trial-p04 setup: 必要なファイルが無いか、リンクか特殊なファイルです: {name}", file=sys.stderr)
+        sys.exit(2)
+    to = Path(src, name)
+    to.parent.mkdir(parents=True, exist_ok=True)
+    to.write_bytes(data)
+    to.chmod(mode)
+PY
+# 束ねるのも照合も複写の中で行う。一覧に無いソースが生成物に入っていれば、ハッシュが合わない
+trial="$dir/src/scripts/trial-p04"
+bundle=(--bundle --platform=node --format=esm --log-level=warning)
+printf '%s\n' 'import { readFileSync } from "node:fs"; import { computeBuildHash } from "./packages/cli/src/buildhash";' \
+    'const hash = computeBuildHash(process.argv[2]);' \
+    'if (!hash || !readFileSync(process.argv[2] + "/packages/dist/mcp.mjs", "utf8").includes(hash)) process.exitCode = 1;' |
+    (cd -- "$dir/src" && "${clean[@]}" "$esbuild" "${bundle[@]}" --outfile="$dir/verify.mjs") || fail '生成物の照合を用意できません'
+"${clean[@]}" "$node" "$dir/verify.mjs" "$dir/src" ||
+    fail '生成物が古いか壊れているか、copy-list.txt に無いソースを含みます。packages で npm ci && npm run build を実行し、追跡しているソースを足したときは一覧にも足してください'
+"${clean[@]}" "$esbuild" "$trial/check-target.ts" "${bundle[@]}" --outfile="$trial/check-target.mjs" || fail 'check-target.ts を束ねられません'
+rm -- "$dir/verify.mjs" "$trial/check-target.ts"
+
+"${clean[@]}" "$python" -I -S - "$dir" "$url" "$node" <<'PY' || fail '試験の場所を作れません'
+import json
 import secrets
-import shutil
 import socket
 import sys
 from pathlib import Path
 
-root, out = Path(sys.argv[1]), Path(sys.argv[2])
-url, node = sys.argv[3:]
+out = Path(sys.argv[1])
+url, node = sys.argv[2:]
 src = out / "src"
 trial = "scripts/trial-p04"
 
@@ -74,38 +118,6 @@ def stop(message: str) -> None:
     print(f"trial-p04 setup: {message}", file=sys.stderr)
     sys.exit(2)
 
-
-def walk(top: str) -> list[str]:
-    """top の下のファイル（root からの相対パス）。node_modules は除き、リンクがあれば止める（外のファイルを持ち込まない）。"""
-    found = []
-    for parent, dirs, files in os.walk(root / top, onerror=lambda e: stop(f"{top} を読めません")):
-        dirs[:] = [d for d in dirs if d not in ("node_modules", "__pycache__")]
-        for name in dirs + files:
-            path = Path(parent, name)
-            if path.is_symlink() or not (path.is_dir() or path.is_file()):
-                stop(f"複写の対象にリンクか特殊なファイルがあります: {path.relative_to(root)}")
-        found += [Path(parent, f).relative_to(root).as_posix() for f in files]
-    return found
-
-
-built = json.loads((out / "build/files.json").read_text())
-needed = [
-    "bin/isac", "packages/dist/mcp.mjs", *built["files"],
-    *(f"{trial}/{name}" for name in ("serve.sh", "run-claude.sh", "check-isolation.sh", "probe.mjs", "stub_adapter.py")),
-    "tests/replay/__init__.py", "tests/replay/stub_server.py",
-]
-for name in needed:
-    if (root / name).is_symlink() or not (root / name).is_file():
-        stop(f"必要なファイルがありません: {name}")
-if built["hash"] not in (root / "packages/dist/mcp.mjs").read_text(encoding="utf-8"):
-    stop("生成物が古いか壊れています。packages で npm ci && npm run build を実行してください")
-for name in sorted({*needed, *walk("bin"), *walk("packages")}):
-    if Path(name).name in (".isac.secrets.yaml", ".git") or Path(name).name.startswith(".env"):
-        continue
-    (src / name).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(root / name, src / name)
-shutil.move(out / "build/check-target.mjs", src / trial / "check-target.mjs")
-shutil.rmtree(out / "build")
 
 if not url:  # 空いているポートを選ぶ（コンテナの中では、ほかに使うものが無い）
     with socket.socket() as s:
@@ -122,6 +134,7 @@ for name in ("home/.isac", "tmp", "tools", "project/.claude"):
 (out / "url").write_text(url + "\n")
 (out / "key").write_text(key + "\n")
 (out / "team").write_text("a\n")
+(out / "http.jsonl").touch()  # 受け口は足すだけ。後で無くなっていれば、記録を失ったと分かる
 (out / "project/.isac.yaml").write_text("project_id: trial-p04\n")
 (out / "project/.claude/settings.json").write_text('{"disableAllHooks": true}\n')
 (out / "expected.json").write_text(json.dumps(
