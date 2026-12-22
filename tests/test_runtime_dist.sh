@@ -1006,7 +1006,8 @@ for source in absent directory self; do
     esac
     for command in status "mcp serve --stdio"; do
         status=0
-        "$link" $command < /dev/null > "$work/out" 2> "$work/err" || status=$?
+        # 自分自身を呼び続けるなどで終わらないときは、時間切れ（124 か 137）で落とす
+        timeout -k 2 10 "$link" $command < /dev/null > "$work/out" 2> "$work/err" || status=$?
         [ "$status" = 2 ]
         [ ! -s "$work/out" ]
         [ "$(wc -l < "$work/err")" -eq 1 ]

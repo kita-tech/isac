@@ -4110,15 +4110,84 @@ echo ""
 echo -e "${BLUE}テスト26: isac mcp serve --stdio${NC}"
 echo "----------------------------------------"
 
-MCP_TMP=$(cd "$(mktemp -d)" && pwd -P)
+# 一時の場所を作り、絶対パスを MCP_TMP に入れて、終わりに消すようにする。
+# この後はこの場所に書き、最後に丸ごと消す。作った空の場所だと確かめられなければ、何も書かず消さずに終わる
+mcp_setup_tmp() {
+    local parent="${TMPDIR:-/tmp}" made dir left
+    made=$(mktemp -d "${parent%/}/isac-mcp-test.XXXXXX") || made=""
+    if [[ "${made##*/}" != isac-mcp-test.?????? ]] || [ -L "$made" ] || [ ! -d "$made" ]; then
+        echo "SETUP FAILED: テスト26 の一時の場所を作れません" >&2
+        exit 1
+    fi
+    dir=$(CDPATH= cd -P -- "$made" && pwd -P) || dir=""
+    left=$(ls -A -- "$made") || left="読めない"
+    if [[ "$dir" != /* ]] || [ ! "$dir" -ef "$made" ] || [ -n "$left" ]; then
+        echo "SETUP FAILED: テスト26 の一時の場所を確かめられません: $made" >&2
+        exit 1
+    fi
+    MCP_TMP="$dir"
+    trap 'rm -rf "$MCP_TMP"; cleanup_test_home' EXIT
+    trap 'rm -rf "$MCP_TMP"; cleanup_test_home; exit 130' INT TERM
+}
+
+# 26.0 一時の場所を用意できなければ、書き込みと削除の前に終わる。
+# 子シェルで rm を記録だけの関数に替えて流すので、作り方が壊れていても何も消さない
+# $1: 試験の名前、$2: 失敗のさせ方（子シェルで評価する）
+mcp_tmp_refuses() {
+    local out status=0
+    out=$(cd "$TEST_HOME/mcp-guard" || exit 99
+        rm() { echo "RM $*"; }
+        eval "$2"
+        mcp_setup_tmp 2>&1
+        echo "REACHED [$MCP_TMP]") || status=$?
+    if [ "$status" = 1 ] && [[ "$out" = "SETUP FAILED: "* ]] && [[ "$out" != *$'\n'* ]]; then
+        test_pass "26.0 $1 → 書き込みも削除もせずに終了 1"
+    else
+        test_fail "26.0 $1" "終了 ${status}: $out"
+    fi
+}
+mkdir -p "$TEST_HOME/mcp-guard/isac-mcp-test.filled/x" "$TEST_HOME/mcp-guard/isac-mcp-test.target" \
+    "$TEST_HOME/mcp-guard/isac-mcp-test.abcdef" "$TEST_HOME/mcp-guard/other" "$TEST_HOME/mcp-guard/cdpath/isac-mcp-test.abcdef"
+ln -s isac-mcp-test.target "$TEST_HOME/mcp-guard/isac-mcp-test.linked"
+mcp_tmp_refuses "mktemp が失敗する" 'mktemp() { return 1; }'
+mcp_tmp_refuses "mktemp がパスを出してから失敗する" 'mktemp() { echo "$PWD/isac-mcp-test.abcdef"; return 1; }'
+mcp_tmp_refuses "mktemp が何も出さずに成功する" 'mktemp() { :; }'
+mcp_tmp_refuses "mktemp がルートを返す" 'mktemp() { echo /; }'
+mcp_tmp_refuses "mktemp が別の名前の場所を返す" 'mktemp() { echo "$PWD/other"; }'
+mcp_tmp_refuses "mktemp が無い場所を返す" 'mktemp() { echo "$PWD/isac-mcp-test.absent"; }'
+mcp_tmp_refuses "mktemp が空でない場所を返す" 'mktemp() { echo "$PWD/isac-mcp-test.filled"; }'
+mcp_tmp_refuses "mktemp がリンクを返す" 'mktemp() { echo "$PWD/isac-mcp-test.linked"; }'
+MCP_MADE='mktemp() { echo isac-mcp-test.abcdef; }'
+mcp_tmp_refuses "絶対パスにする cd が失敗する" "$MCP_MADE; cd() { return 1; }"
+mcp_tmp_refuses "絶対パスにする pwd が失敗する" "$MCP_MADE; pwd() { return 1; }"
+mcp_tmp_refuses "pwd がパスを出してから失敗する" "$MCP_MADE; pwd() { builtin pwd -P; return 1; }"
+mcp_tmp_refuses "pwd が何も出さずに成功する" "$MCP_MADE; pwd() { :; }"
+mcp_tmp_refuses "pwd がルートを返す" "$MCP_MADE; pwd() { echo /; }"
+mcp_tmp_refuses "pwd が同じ名前の別の場所を返す" "$MCP_MADE; pwd() { echo \"\$OLDPWD/cdpath/isac-mcp-test.abcdef\"; }"
+
+# 成功したとき: CDPATH に同じ名前の場所があっても作った場所を使い、終わりにそこと一時 HOME を片付ける
+MCP_GUARD=$(CDPATH= cd -P -- "$TEST_HOME/mcp-guard" && pwd -P)
+MCP_GOT=$(cd "$TEST_HOME/mcp-guard" || exit 99
+    rm() { echo "RM $*"; }
+    eval "$MCP_MADE"
+    CDPATH="$PWD/cdpath"
+    mcp_setup_tmp 2>&1
+    echo "REACHED [$MCP_TMP]")
+if [ "$MCP_GOT" = "REACHED [$MCP_GUARD/isac-mcp-test.abcdef]
+RM -rf $MCP_GUARD/isac-mcp-test.abcdef
+RM -rf $TEST_HOME" ]; then
+    test_pass "26.0 CDPATH があっても作った場所の絶対パスを使い、終わりに一時 HOME と一緒に片付ける"
+else
+    test_fail "26.0 一時の場所の用意" "$MCP_GOT"
+fi
+
+mcp_setup_tmp
 MCP_HOME="$MCP_TMP/家 の 中"
 MCP_SRC="$MCP_TMP/ソース の 写し"
 MCP_BIN="$MCP_TMP/bin"
 MCP_LINKBIN="$MCP_TMP/リンク の 場所"
 MCP_PROJ="$MCP_TMP/空白 と 日本語"
 MCP_OTHER="$MCP_TMP/other"
-trap 'rm -rf "$MCP_TMP"; cleanup_test_home' EXIT
-trap 'rm -rf "$MCP_TMP"; cleanup_test_home; exit 130' INT TERM
 
 mkdir -p "$MCP_HOME/.isac" "$MCP_BIN" "$MCP_LINKBIN" "$MCP_PROJ" "$MCP_OTHER" \
     "$MCP_SRC/.claude" "$MCP_SRC/packages" "$MCP_SRC/memory-service/src" "$MCP_SRC/docs/superpowers/specs"
@@ -4136,6 +4205,7 @@ MCP_PATH="$MCP_BIN:/usr/bin:/bin"
 # SDK を使わない MCP の相手と、127.0.0.1 の受け口。どの待ちにも期限があり、期限を過ぎた子は止める。
 #   serve <HOME> <作業ディレクトリ> <PATH> <期待するプロジェクト> <囮の ISAC_GLOBAL_DIR か -> <コマンド...>
 #   fail  <HOME> <作業ディレクトリ> <PATH> <期待する標準エラー> <囮の ISAC_GLOBAL_DIR か -> <コマンド...>
+# <HOME> の .isac が、つながるべき接続先。環境変数 MCP_LAUNCH_HOME があれば、子の HOME はそちらにし、その .isac も囮にする
 # 期待どおりなら ok だけを出す。違えば理由を出して終了 1
 cat > "$MCP_TMP/probe.py" <<'PROBE'
 import http.server, json, os, re, select, subprocess, sys, threading, time
@@ -4170,7 +4240,9 @@ def configure(directory, key):
     return hits
 
 hits = configure(os.path.join(home, ".isac"), "synth-key")
-env = {"HOME": home, "PATH": path}
+launch_home = os.environ.get("MCP_LAUNCH_HOME", home)
+env = {"HOME": launch_home, "PATH": path}
+launch_hits = configure(os.path.join(launch_home, ".isac"), "synth-launch") if launch_home != home else []
 decoy_hits = []
 if decoy != "-":
     decoy_hits = configure(decoy, "synth-decoy")
@@ -4215,6 +4287,7 @@ try:
         rest, err = child.communicate(timeout=max(0.1, deadline - time.monotonic()))
     err = err.decode()
     check(decoy_hits == [], "囮の受け口に届いた: %r" % decoy_hits)
+    check(launch_hits == [], "起動した HOME の受け口に届いた: %r" % launch_hits)
     if mode == "serve":
         me = ("GET", "/me", "synth-key")
         check(child.returncode == 0 and rest == b"" and out.count(b"\n") == 3 and out.endswith(b"\n"), "終了 %r、余り %r" % (child.returncode, rest))
@@ -4307,14 +4380,16 @@ else
     test_fail "26.4 自動の登録" "$(cat "$MCP_TMP/found"; ls -A "$MCP_HOME" "$MCP_TMP/new-project")"
 fi
 
-# 26.5 配布したリンクから起動する。isac-dispatch が配布先を ISAC_GLOBAL_DIR にするので、囮の設定は使われない
+# 26.5 配布したリンクから起動する。isac-dispatch が配布先を ISAC_GLOBAL_DIR にするので、囮の設定も、起動した HOME の設定も使われない
+# （HOME を配布先と同じにすると、ISAC_GLOBAL_DIR が渡らなくても HOME から同じ場所に決まり、壊れても気づけない）
 MCP_DIST_LINK="$MCP_HOME/.local/bin/isac"
 if [ "$(readlink "$MCP_DIST_LINK")" = "$MCP_HOME/.isac/bin/isac" ] && cmp -s "$MCP_HOME/.isac/bin/isac" "$MCP_SRC/bin/isac-dispatch"; then
     test_pass "26.5 配布したリンクは isac-dispatch を指す"
 else
     test_fail "26.5 配布したリンク" "$(ls -l "$MCP_DIST_LINK" 2>&1)"
 fi
-mcp_probe "26.5 配布したリンクは、別の ISAC_GLOBAL_DIR を渡しても配布先の接続先につながる" \
+MCP_LAUNCH_HOME="$MCP_TMP/起動 の HOME" \
+    mcp_probe "26.5 配布したリンクは、別の HOME と ISAC_GLOBAL_DIR を渡しても配布先の接続先だけにつながる" \
     serve "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" mcp-spaced "$MCP_TMP/decoy" "$MCP_DIST_LINK" mcp serve --stdio
 
 # 26.6 生成物が無い → 再ビルドの案内（写しから mcp.mjs だけを消す。本物の packages/dist には触らない）
