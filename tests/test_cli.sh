@@ -95,7 +95,8 @@ echo ""
 # rm・touch・isac は記録するだけで、isac install は必ず失敗するので、冒頭が壊れていても何も書かず消さず、先にも進まない
 echo -e "${BLUE}テスト0: 一時 HOME の用意${NC}"
 echo "----------------------------------------"
-HG="$TEST_HOME/home-guard"
+# 場所の名前にわざと引用符・ドル・空白を入れる。生成するコードにはパスを埋め込まず、環境変数 HG_DIR から読ませる
+HG="$TEST_HOME/home guard '\" \$HOME \$(true)"
 mkdir -p "$HG/src/tests" "$HG/src/bin" "$HG/bin" "$HG/home" "$HG/tmp/isac-cli-test.filled/x" \
     "$HG/tmp/isac-cli-test.target" "$HG/tmp/isac-cli-test.abcdef" "$HG/tmp/other"
 : > "$HG/tmp/isac-cli-test.isfile"
@@ -103,19 +104,20 @@ ln -s isac-cli-test.target "$HG/tmp/isac-cli-test.linked"
 cp "$SCRIPT_DIR/tests/test_cli.sh" "$SCRIPT_DIR/tests/_isolate.sh" "$HG/src/tests/"
 for _tool in dirname ls; do ln -s "$(command -v "$_tool")" "$HG/bin/$_tool"; done
 for _tool in rm touch; do
-    printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$_tool" "$HG/log" > "$HG/bin/$_tool"
+    printf '#!/bin/sh\nprintf "%%s\\n" "%s $*" >> "$HG_DIR/log"\n' "$_tool" > "$HG/bin/$_tool"
 done
-printf '#!/bin/sh\necho "isac $* HOME=$HOME" >> "%s"\nexit 1\n' "$HG/log" > "$HG/src/bin/isac"
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "isac $* HOME=$HOME" >> "$HG_DIR/log"' 'exit 1' > "$HG/src/bin/isac"
 # 冒頭が自分の trap を張る前に終われば、この trap が残っていて、そのときの HOME を記録する
-printf '%s\n' "trap 'echo \"exit HOME=\$HOME\" >> \"$HG/log\"' EXIT" > "$HG/env.sh"
+echo 'trap '\''printf "%s\n" "exit HOME=$HOME" >> "$HG_DIR/log"'\'' EXIT' > "$HG/env.sh"
 
+# BASH_ENV の値は bash が展開するので、パスではなく変数の名前で渡す（展開した結果は、もう展開されない）
 # $1: 偽の mktemp の中身（sh）。終了の値を HG_STATUS、標準出力と標準エラーを HG_OUT、記録を HG_LOG に入れる
 run_header() {
     : > "$HG/log"
     printf '#!/bin/sh\n%s\n' "$1" > "$HG/bin/mktemp"
     chmod +x "$HG/bin/"{mktemp,rm,touch} "$HG/src/bin/isac"
     HG_STATUS=0
-    HG_OUT=$(cd "$HG/tmp" && timeout 20 env -i HOME="$HG/home" PATH="$HG/bin" TMPDIR="$HG/tmp" BASH_ENV="$HG/env.sh" \
+    HG_OUT=$(cd "$HG/tmp" && timeout 20 env -i HOME="$HG/home" PATH="$HG/bin" TMPDIR="$HG/tmp" HG_DIR="$HG" BASH_ENV='$HG_DIR/env.sh' \
         "$BASH" "$HG/src/tests/test_cli.sh" 2>&1) || HG_STATUS=$?
     HG_LOG=$(cat "$HG/log")
 }
@@ -129,15 +131,15 @@ header_refuses() {
     fi
 }
 header_refuses "mktemp が失敗する" 'exit 1'
-header_refuses "mktemp がパスを出してから失敗する" "echo '$HG/tmp/isac-cli-test.abcdef'; exit 1"
+header_refuses "mktemp がパスを出してから失敗する" 'echo "$HG_DIR/tmp/isac-cli-test.abcdef"; exit 1'
 header_refuses "mktemp が何も出さずに成功する" ':'
 header_refuses "mktemp がルートを返す" 'echo /'
 header_refuses "mktemp が今の HOME を返す" 'echo "$HOME"'
-header_refuses "mktemp が別の名前の場所を返す" "echo '$HG/tmp/other'"
-header_refuses "mktemp が無い場所を返す" "echo '$HG/tmp/isac-cli-test.absent'"
-header_refuses "mktemp がディレクトリでないものを返す" "echo '$HG/tmp/isac-cli-test.isfile'"
-header_refuses "mktemp が空でない場所を返す" "echo '$HG/tmp/isac-cli-test.filled'"
-header_refuses "mktemp がリンクを返す" "echo '$HG/tmp/isac-cli-test.linked'"
+header_refuses "mktemp が別の名前の場所を返す" 'echo "$HG_DIR/tmp/other"'
+header_refuses "mktemp が無い場所を返す" 'echo "$HG_DIR/tmp/isac-cli-test.absent"'
+header_refuses "mktemp がディレクトリでないものを返す" 'echo "$HG_DIR/tmp/isac-cli-test.isfile"'
+header_refuses "mktemp が空でない場所を返す" 'echo "$HG_DIR/tmp/isac-cli-test.filled"'
+header_refuses "mktemp がリンクを返す" 'echo "$HG_DIR/tmp/isac-cli-test.linked"'
 # 成功したとき: 相対パスでも絶対パスにして使い、HOME をそこに変え、終わりにそこだけを消す
 run_header 'echo isac-cli-test.abcdef'
 if [ "$HG_LOG" = "touch $HG/tmp/isac-cli-test.abcdef/.real-home-marker

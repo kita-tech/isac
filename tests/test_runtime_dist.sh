@@ -998,6 +998,8 @@ clean
 run update
 published "$a"
 
+# 親の環境が子に届けば、標準出力に目印が出て落ちる
+echo 'echo 親の環境が届いた' > "$work/parent-env"
 for source in absent directory self; do
     case $source in
         absent) rm "$g/.source_dir" ;;
@@ -1007,7 +1009,8 @@ for source in absent directory self; do
     for command in status "mcp serve --stdio"; do
         status=0
         # 自分自身を呼び続けるなどで終わらないときは、時間切れ（124 か 137）で落とす
-        timeout -k 2 10 "$link" $command < /dev/null > "$work/out" 2> "$work/err" || status=$?
+        BASH_ENV="$work/parent-env" timeout -k 2 10 env -i HOME="$HOME" ISAC_GLOBAL_DIR="$g" PATH=/usr/bin:/bin \
+            "$link" $command < /dev/null > "$work/out" 2> "$work/err" || status=$?
         [ "$status" = 2 ]
         [ ! -s "$work/out" ]
         [ "$(wc -l < "$work/err")" -eq 1 ]
