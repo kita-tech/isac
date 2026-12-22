@@ -564,16 +564,21 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 
 **Interfaces:** Consumes: `packages/dist/mcp.mjs`
 
-- [ ] **Step 1:** 失敗する試験を書く
+- [x] **Step 1:** 失敗する試験を書く
   - Node なし・Node 23 は Node 24 の案内、生成物なしは再ビルドの案内を標準エラーに出し、終了 2、標準出力 0 バイト。`isac init --agent` 向けの説明（AGENTS.md の文）を含まない
   - 空白と日本語を含むパス、PATH のリンク、別の作業ディレクトリ + `--project-dir` の 3 通りで `initialize` に成功する
   - `isac mcp`・`isac mcp add`・`isac mcp serve`（`--stdio` なし）は終了 2、標準出力 0 バイト
   - 通常の配布リンクの回帰: 一時 `HOME` に配布した `bin/isac` のリンクから起動する。`isac-dispatch` は `ISAC_GLOBAL_DIR` を配布先に書き換えるので、別の値を渡しても配布先の `config.yaml` の受け口（`127.0.0.1`）につながる。ソースが無ければ終了 2、標準出力 0 バイト。普段の `~/.isac` は使わない
   - `isac init`・`install`・`update` の後、偽の `claude` と `codex` の記録に `isac-memory` の登録が無い
-- [ ] **Step 2:** `bash tests/run_all_tests.sh --cli-only --strict` を流す。期待: 新しい節だけ FAIL（`mcp` は知らないコマンド）
-- [ ] **Step 3:** `cmd_mcp` を足す。`require_node_runtime` に種類 `mcp` の分岐を足し、固定の案内だけを標準エラーに出す（今の `memory` 以外の分岐は init 専用の説明を付けるため、そのままでは使えない）。最後は `exec node "${ISAC_SOURCE_DIR}/packages/dist/mcp.mjs" "$@"`（引数は `serve` から渡す）。help に 1 行足す
-- [ ] **Step 4:** 同じコマンドで全件 PASS、SKIPPED 0
-- [ ] **Step 5:** コミット `Phase 4: isac mcp serve を足す`
+- [x] **Step 2:** `bash tests/run_all_tests.sh --cli-only --strict` を流す。期待: 新しい節だけ FAIL（`mcp` は知らないコマンド）
+  - 実測（2026-12-22、Linux・WSL2、Node 26.14.0）: 415 件が通り、新しい「テスト26」の 15 件だけが落ちた。同じ節の残り 4 件（自動登録なし 2 件、配布リンクの向き、ソースなし）は、変更の前から成り立つ回帰の確認なので最初から通る
+- [x] **Step 3:** `cmd_mcp` を足す。`require_node_runtime` に種類 `mcp` の分岐を足し、固定の案内だけを標準エラーに出す（今の `memory` 以外の分岐は init 専用の説明を付けるため、そのままでは使えない）。最後は `exec node "${ISAC_SOURCE_DIR}/packages/dist/mcp.mjs" "$@"`（引数は `serve` から渡す）。help に 1 行足す
+  - 記録（2026-12-22）: Node と生成物の不足は、`mcp.mjs` の起動の失敗と同じ `isac mcp start CONFIG` の行と、固定の案内 1 行にした。引数の検査は `mcp.mjs` の `parseServeArgs` に任せ、`bin/isac` では重ねない
+- [x] **Step 4:** 同じコマンドで全件 PASS、SKIPPED 0
+  - 実測（2026-12-22、同じ環境）: 430 件が通り、失敗 0、SKIPPED 0、終了 0（174 秒）。`test_runtime_dist.sh` も `--strict` で同じ実行に含まれる
+  - 記録（2026-12-22）: 配布リンクからの握手は `test_cli.sh` の 26.5 に置き、囮の `ISAC_GLOBAL_DIR` の受け口に 1 件も届かないことも見る。ソースなしは 26.7 と `test_runtime_dist.sh` の両方で見る。試験はソースの写しから動かし、本物の `packages/dist` は退避しない
+  - 変異の確認（2026-12-22、作業場所と別の写しで 1 件ずつ）: 7 件とも落ちた。`mcp` の分岐を消す（26.1・26.6）、案内を標準出力に出す（26.1・26.6）、版の下限を 23 にする（26.1）、引数を渡さない（26.2・26.3）、パスの引用符を外す（26.2・26.3・26.5）、`isac-dispatch` が渡された `ISAC_GLOBAL_DIR` を優先する（26.5）、`init` が登録する（26.4）。戻した後はハッシュが元と一致し、19 件とも通った。Task 6 の横断の変異はまだ
+- [x] **Step 5:** コミット `Phase 4: isac mcp serve を足す`
 
 ### Task 6: CLI との一致・全体の回帰・文書
 

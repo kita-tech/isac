@@ -4103,6 +4103,244 @@ rm -rf "$SKILL_DIR_T"
 echo ""
 
 # ========================================
+# テスト26: isac mcp serve --stdio（Phase 4 の入口）
+# ========================================
+# 設計: docs/superpowers/plans/2026-12-22-agent-runtime-p04.md の Task 5
+# ソースの写し・一時 HOME・127.0.0.1 の受け口だけを使う。子プロセスの環境は env -i で空から作る
+echo -e "${BLUE}テスト26: isac mcp serve --stdio${NC}"
+echo "----------------------------------------"
+
+MCP_TMP=$(cd "$(mktemp -d)" && pwd -P)
+MCP_HOME="$MCP_TMP/家 の 中"
+MCP_SRC="$MCP_TMP/ソース の 写し"
+MCP_BIN="$MCP_TMP/bin"
+MCP_LINKBIN="$MCP_TMP/リンク の 場所"
+MCP_PROJ="$MCP_TMP/空白 と 日本語"
+MCP_OTHER="$MCP_TMP/other"
+trap 'rm -rf "$MCP_TMP"; cleanup_test_home' EXIT
+trap 'rm -rf "$MCP_TMP"; cleanup_test_home; exit 130' INT TERM
+
+mkdir -p "$MCP_HOME/.isac" "$MCP_BIN" "$MCP_LINKBIN" "$MCP_PROJ" "$MCP_OTHER" \
+    "$MCP_SRC/.claude" "$MCP_SRC/packages" "$MCP_SRC/memory-service/src" "$MCP_SRC/docs/superpowers/specs"
+printf 'project_id: mcp-spaced\n' > "$MCP_PROJ/.isac.yaml"
+printf 'project_id: mcp-other\n' > "$MCP_OTHER/.isac.yaml"
+cp -R "$SCRIPT_DIR/bin" "$SCRIPT_DIR/templates" "$MCP_SRC/"
+cp -R "$SCRIPT_DIR/.claude/"{hooks,skills,agents,workflows} "$MCP_SRC/.claude/"
+cp -R "$SCRIPT_DIR/memory-service/src/core" "$MCP_SRC/memory-service/src/"
+cp -R "$SCRIPT_DIR/docs/superpowers/specs/2026-12-14-agent-runtime" "$MCP_SRC/docs/superpowers/specs/"
+cp -R "$SCRIPT_DIR/packages/"{client,runtime,cli,init,adapters,mcp-server,scripts,dist,*.json} "$MCP_SRC/packages/"
+ln -s "$MCP_SRC/bin/isac" "$MCP_LINKBIN/isac"
+ln -s "$(command -v node)" "$MCP_BIN/node"
+MCP_PATH="$MCP_BIN:/usr/bin:/bin"
+
+# SDK を使わない MCP の相手と、127.0.0.1 の受け口。どの待ちにも期限があり、期限を過ぎた子は止める。
+#   serve <HOME> <作業ディレクトリ> <PATH> <期待するプロジェクト> <囮の ISAC_GLOBAL_DIR か -> <コマンド...>
+#   fail  <HOME> <作業ディレクトリ> <PATH> <期待する標準エラー> <囮の ISAC_GLOBAL_DIR か -> <コマンド...>
+# 期待どおりなら ok だけを出す。違えば理由を出して終了 1
+cat > "$MCP_TMP/probe.py" <<'PROBE'
+import http.server, json, os, re, select, subprocess, sys, threading, time
+
+mode, home, cwd, path, expected, decoy, *command = sys.argv[1:]
+
+def stub(hits):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def reply(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            hits.append((self.command, self.path, self.headers.get("X-API-Key")))
+            me = {"user_id": "synth-user", "team_id": None, "is_shared_admin_key": False}
+            body = json.dumps(me if self.path == "/me" else {"scene": [], "extra": []}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        do_GET = do_POST = reply
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return "http://127.0.0.1:%d" % server.server_port
+
+def configure(directory, key):
+    hits = []
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "config.yaml"), "w") as f:
+        f.write("memory_service_url: %s\nmemory_api_key: %s\n" % (stub(hits), key))
+    return hits
+
+hits = configure(os.path.join(home, ".isac"), "synth-key")
+env = {"HOME": home, "PATH": path}
+decoy_hits = []
+if decoy != "-":
+    decoy_hits = configure(decoy, "synth-decoy")
+    env["ISAC_GLOBAL_DIR"] = decoy
+
+child = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+deadline = time.monotonic() + 20
+out = b""
+
+def check(ok, what):
+    if not ok:
+        raise AssertionError(what)
+
+def request(id, method, params):
+    global out
+    child.stdin.write(json.dumps({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).encode() + b"\n")
+    child.stdin.flush()
+    start = out.count(b"\n")
+    while out.count(b"\n") == start:
+        ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
+        check(ready, method + " の応答が期限までに来ない")
+        chunk = os.read(child.stdout.fileno(), 65536)
+        check(chunk, method + " の応答の前に標準出力が閉じた")
+        out += chunk
+    answer = json.loads(out.split(b"\n")[start])
+    check(answer.get("id") == id and "result" in answer, "%s: %r" % (method, answer))
+    return answer["result"]
+
+err = b""
+try:
+    try:
+        if mode == "serve":
+            hello = request(1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+            check(hello["protocolVersion"] == "2025-11-25" and hello["serverInfo"]["name"] == "isac-memory", repr(hello))
+            child.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+            tools = request(2, "tools/list", {})["tools"]
+            check([t["name"] for t in tools] == ["memory_find", "memory_read"], repr(tools))
+            found = request(3, "tools/call", {"name": "memory_find", "arguments": {"scenes": ["build"], "query": "q", "extra": 0}})
+            check(not found.get("isError") and json.loads(found["content"][0]["text"])["ok"] is True, repr(found))
+    finally:
+        # 失敗したときも、残りの出力を読んで理由に添える
+        rest, err = child.communicate(timeout=max(0.1, deadline - time.monotonic()))
+    err = err.decode()
+    check(decoy_hits == [], "囮の受け口に届いた: %r" % decoy_hits)
+    if mode == "serve":
+        me = ("GET", "/me", "synth-key")
+        check(child.returncode == 0 and rest == b"" and out.count(b"\n") == 3 and out.endswith(b"\n"), "終了 %r、余り %r" % (child.returncode, rest))
+        check(re.fullmatch(r"isac mcp find ok \d+ms\n", err), "標準エラー")
+        check(hits == [me, me, ("POST", "/context/%s/find" % expected, "synth-key"), me], repr(hits))
+    else:
+        check(child.returncode == 2, "終了 %r" % child.returncode)
+        check(rest == b"", "標準出力 %r" % rest)
+        check(err == expected + "\n", "標準エラー")
+        check(hits == [], repr(hits))
+    print("ok")
+except Exception as e:
+    child.kill()
+    child.wait()
+    print("%s: %s / 標準エラー: %r" % (type(e).__name__, e, err))
+    sys.exit(1)
+PROBE
+
+# $1: 試験の名前。残りは probe.py の引数
+mcp_probe() {
+    local name="$1" result
+    shift
+    if result=$(timeout 40 python3 "$MCP_TMP/probe.py" "$@" 2>&1) && [ "$result" = ok ]; then
+        test_pass "$name"
+    else
+        test_fail "$name" "$result"
+    fi
+}
+MCP_NODE_ERR=$'isac mcp start CONFIG\nNode 24 以上が必要です'
+MCP_BUILD_ERR=$'isac mcp start CONFIG\nisac mcp の生成物がありません。ISAC のソースの packages で npm ci && npm run build を実行してください'
+
+# 26.1 使える Node が無い → 固定の案内を標準エラーに出し、終了 2、標準出力 0 バイト（init 向けの説明は付けない）
+mkdir -p "$MCP_TMP/no-node"
+for _tool in bash readlink dirname; do ln -s "$(command -v "$_tool")" "$MCP_TMP/no-node/$_tool"; done
+mcp_probe "26.1 node が無い → Node 24 の案内・終了 2・標準出力 0 バイト" \
+    fail "$MCP_HOME" "$MCP_PROJ" "$MCP_TMP/no-node" \
+    $'isac mcp start CONFIG\nnode が見つかりません。Node 24 以上を入れてください' - "$(command -v bash)" "$MCP_SRC/bin/isac" mcp serve --stdio
+for _ver in v23.11.0 vx.y.z; do
+    mkdir -p "$MCP_TMP/node-$_ver"
+    printf '#!/bin/bash\n[ "$*" = --version ] || echo "unexpected: $*"\necho %s\n' "$_ver" > "$MCP_TMP/node-$_ver/node"
+    chmod +x "$MCP_TMP/node-$_ver/node"
+    mcp_probe "26.1 node --version が ${_ver} → Node 24 の案内・終了 2・標準出力 0 バイト" \
+        fail "$MCP_HOME" "$MCP_PROJ" "$MCP_TMP/node-$_ver:$MCP_PATH" "$MCP_NODE_ERR" - "$MCP_SRC/bin/isac" mcp serve --stdio
+done
+
+# 26.2 引数の誤り → 終了 2、標準出力 0 バイト、通信なし
+mcp_bad_args() {
+    mcp_probe "26.2 引数の誤り（mcp${1+$(printf " '%s'" "$@")}）→ 終了 2・標準出力 0 バイト" \
+        fail "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" "isac mcp start INVALID_INPUT" - "$MCP_SRC/bin/isac" mcp "$@"
+}
+mcp_bad_args
+mcp_bad_args add
+mcp_bad_args serve
+mcp_bad_args serve --stdio --allow-store
+mcp_bad_args serve --stdio --project-dir ../other
+mcp_bad_args serve --stdio ""
+
+# 26.3 握手・一覧・検索まで進み、期待したプロジェクトを引いて、stdin を閉じると終了 0
+mcp_probe "26.3 空白と日本語を含むソースとプロジェクトで握手し、検索できる" \
+    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" mcp-spaced - "$MCP_SRC/bin/isac" mcp serve --stdio
+mcp_probe "26.3 PATH のリンクから起動して握手し、検索できる" \
+    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_LINKBIN:$MCP_PATH" mcp-spaced - /usr/bin/env isac mcp serve --stdio
+mcp_probe "26.3 別の作業ディレクトリから、--project-dir のプロジェクトで握手し、検索できる" \
+    serve "$MCP_HOME" "$MCP_OTHER" "$MCP_PATH" mcp-spaced - "$MCP_SRC/bin/isac" mcp serve --stdio --project-dir "$MCP_PROJ"
+
+# 26.4 install・init・update の後、偽の claude と codex の記録に isac-memory の登録が無い
+mkdir -p "$MCP_TMP/hosts" "$MCP_TMP/new-project"
+for _host in claude codex npx curl; do
+    printf '#!/bin/bash\nprintf "%%s\\n" "%s $*" >> %q\n[ "$1 $2" != "mcp get" ]\n' "$_host" "$MCP_TMP/hosts.log" > "$MCP_TMP/hosts/$_host"
+    chmod +x "$MCP_TMP/hosts/$_host"
+done
+: > "$MCP_TMP/hosts.log"
+mcp_isac() {
+    (cd "$MCP_TMP/new-project" && timeout 60 env -i HOME="$MCP_HOME" PATH="$MCP_TMP/hosts:$MCP_PATH" \
+        MEMORY_SERVICE_URL=http://127.0.0.1:1 NOTION_API_TOKEN=synthetic CONTEXT7_API_KEY=synthetic \
+        "$MCP_SRC/bin/isac" "$@" < /dev/null) >> "$MCP_TMP/hosts.out" 2>&1
+}
+if mcp_isac install && mcp_isac init mcp-new --yes && mcp_isac init --agent claude,codex --yes && mcp_isac update \
+    && grep -q '^claude mcp add .* notion ' "$MCP_TMP/hosts.log"; then
+    test_pass "26.4 install・init・init --agent・update が通り、偽の claude に既存の登録（notion）が記録される"
+else
+    test_fail "26.4 install・init・update" "$(cat "$MCP_TMP/hosts.log"; tail -20 "$MCP_TMP/hosts.out")"
+fi
+if ! grep -E 'isac-memory|mcp serve|^codex ' "$MCP_TMP/hosts.log" > "$MCP_TMP/found" \
+    && [ ! -e "$MCP_HOME/.codex" ] && [ ! -e "$MCP_HOME/.claude.json" ] \
+    && [ ! -e "$MCP_TMP/new-project/.mcp.json" ] && [ ! -e "$MCP_TMP/new-project/.codex" ] \
+    && ! grep -rF 'mcp__' "$MCP_TMP/new-project/.claude/settings.json" >> "$MCP_TMP/found"; then
+    test_pass "26.4 install・init・update は isac-memory を MCP に登録しない"
+else
+    test_fail "26.4 自動の登録" "$(cat "$MCP_TMP/found"; ls -A "$MCP_HOME" "$MCP_TMP/new-project")"
+fi
+
+# 26.5 配布したリンクから起動する。isac-dispatch が配布先を ISAC_GLOBAL_DIR にするので、囮の設定は使われない
+MCP_DIST_LINK="$MCP_HOME/.local/bin/isac"
+if [ "$(readlink "$MCP_DIST_LINK")" = "$MCP_HOME/.isac/bin/isac" ] && cmp -s "$MCP_HOME/.isac/bin/isac" "$MCP_SRC/bin/isac-dispatch"; then
+    test_pass "26.5 配布したリンクは isac-dispatch を指す"
+else
+    test_fail "26.5 配布したリンク" "$(ls -l "$MCP_DIST_LINK" 2>&1)"
+fi
+mcp_probe "26.5 配布したリンクは、別の ISAC_GLOBAL_DIR を渡しても配布先の接続先につながる" \
+    serve "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" mcp-spaced "$MCP_TMP/decoy" "$MCP_DIST_LINK" mcp serve --stdio
+
+# 26.6 生成物が無い → 再ビルドの案内（写しから mcp.mjs だけを消す。本物の packages/dist には触らない）
+rm "$MCP_SRC/packages/dist/mcp.mjs"
+mcp_probe "26.6 生成物が無い → 再ビルドの案内・終了 2・標準出力 0 バイト" \
+    fail "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" "$MCP_BUILD_ERR" - "$MCP_SRC/bin/isac" mcp serve --stdio
+
+# 26.7 配布したリンクの先にソースが無い → 終了 2、標準出力 0 バイト
+mv "$MCP_SRC" "$MCP_TMP/moved"
+mcp_probe "26.7 配布したリンクの先にソースが無い → install の案内・終了 2・標準出力 0 バイト" \
+    fail "$MCP_HOME" "$MCP_PROJ" "$MCP_PATH" \
+    'ISAC のソースが見つかりません。ソースのルートで bash bin/isac install を実行してください。' "$MCP_TMP/decoy" "$MCP_DIST_LINK" mcp serve --stdio
+
+# 26.8 isac help に mcp が出る
+if "$ISAC_CMD" help 2>&1 | grep -qE '^[[:space:]]+mcp[[:space:]].*mcp serve --stdio'; then
+    test_pass "26.8 isac help に mcp が出る"
+else
+    test_fail "26.8 isac help" "$("$ISAC_CMD" help 2>&1)"
+fi
+
+trap cleanup_test_home EXIT
+trap - INT TERM
+rm -rf "$MCP_TMP"
+echo ""
+
+# ========================================
 # テスト21: 実 HOME の隔離確認
 # ========================================
 echo -e "${BLUE}テスト21: 実 HOME の隔離確認${NC}"

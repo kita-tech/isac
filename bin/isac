@@ -37,6 +37,7 @@ show_help() {
     echo "  backup        Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧）"
     echo "  web           管理画面を手元で起動（web/dev.sh。local・dev・dev --from-prod からつなぐ先を選ぶ）"
     echo "  memory        記憶の検索・全文取得・保存を JSON で 1 件行う（memory --json [--agent cli|claude-code|codex]。Node 24 以上と packages のビルドが要る）"
+    echo "  mcp           記憶の検索・全文取得を MCP で渡す（mcp serve --stdio [--project-dir <絶対パス>]。Node 24 以上と packages のビルドが要る）"
     echo "  runtime       status で診断、recover で復旧（--session ID、--identity、--principal ID、--salt）"
     echo "  help          このヘルプを表示"
     echo "  version       バージョン表示"
@@ -2561,9 +2562,10 @@ memory_config_error() {
     exit 2
 }
 
-# Node 24 以上と packages の生成物があるかを確かめる（isac memory と isac init --agent が共有する）。
+# Node 24 以上と packages の生成物があるかを確かめる（isac memory・isac mcp・isac init --agent が共有する）。
 # 足りなければ、固定の文で終了 2。memory は cli.mjs と同じ応答の形（CONFIG の JSON）、init は標準エラーに理由を出す。
-# 引数: memory|init 生成物のパス
+# mcp は mcp.mjs の起動の失敗と同じ形で標準エラーにだけ出す（標準出力は MCP のメッセージ専用）。
+# 引数: memory|mcp|init 生成物のパス
 require_node_runtime() {
     local kind="$1" dist="$2"
     local version major reason=""
@@ -2583,6 +2585,10 @@ require_node_runtime() {
     [ -z "${reason}" ] && return 0
     if [ "${kind}" = "memory" ]; then
         memory_config_error "${reason}"
+    fi
+    if [ "${kind}" = "mcp" ]; then
+        printf 'isac mcp start CONFIG\n%s\n' "${reason}" >&2
+        exit 2
     fi
     printf '%s\n' "Error: ${reason}（isac init --agent は、Project ID を isac memory と同じ読み方で読み・確かめ、AGENTS.md を書くのに使います）" >&2
     exit 2
@@ -2629,6 +2635,12 @@ cmd_memory() {
     exec node "${ISAC_SOURCE_DIR}/packages/dist/cli.mjs" "$@"
 }
 
+# 記憶の検索と全文取得を MCP（stdio）で渡す。引数は serve から後ろをそのまま渡し、mcp.mjs が検査する
+cmd_mcp() {
+    require_node_runtime mcp "${ISAC_SOURCE_DIR}/packages/dist/mcp.mjs"
+    exec node "${ISAC_SOURCE_DIR}/packages/dist/mcp.mjs" "$@"
+}
+
 # メイン
 case "${1:-}" in
     runtime) shift; cmd_runtime "$@" ;;
@@ -2665,6 +2677,10 @@ case "${1:-}" in
     memory)
         shift
         cmd_memory "$@"
+        ;;
+    mcp)
+        shift
+        cmd_mcp "$@"
         ;;
     version|--version|-v)
         show_version

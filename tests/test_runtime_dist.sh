@@ -1004,12 +1004,14 @@ for source in absent directory self; do
         directory) mkdir -p "$work/bad/bin/isac"; echo "$work/bad" > "$g/.source_dir" ;;
         self) echo "$g" > "$g/.source_dir" ;;
     esac
-    status=0
-    "$link" status > "$work/out" 2> "$work/err" || status=$?
-    [ "$status" = 2 ]
-    [ ! -s "$work/out" ]
-    [ "$(wc -l < "$work/err")" -eq 1 ]
-    grep -q 'bash bin/isac install' "$work/err"
+    for command in status "mcp serve --stdio"; do
+        status=0
+        "$link" $command < /dev/null > "$work/out" 2> "$work/err" || status=$?
+        [ "$status" = 2 ]
+        [ ! -s "$work/out" ]
+        [ "$(wc -l < "$work/err")" -eq 1 ]
+        grep -q 'bash bin/isac install' "$work/err"
+    done
 done
 
 for signal in INT TERM HUP; do
