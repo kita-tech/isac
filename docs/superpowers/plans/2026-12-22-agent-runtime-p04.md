@@ -431,7 +431,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 
 **Interfaces:** Consumes: Task 2 の型、`validateRequest`、`execute`、`createMask`。Produces: `toolDefinitions`、`createTools`、`PresentedIds`、`Limiter`、`Call`
 
-- [ ] **Step 1:** 失敗する試験を書く。`terminate` は呼ばれた引数を記録する偽物、ID の確定は試験が `writing`・`commit` を直接呼ぶ
+- [x] **Step 1:** 失敗する試験を書く。`terminate` は呼ばれた引数を記録する偽物、ID の確定は試験が `writing`・`commit` を直接呼ぶ
 
 | 名前 | 期待 |
 |---|---|
@@ -465,10 +465,12 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 | 残りの検査の予算を超える検索語 | `FILTER_FAILED`、検索 0 回（D3）。試験用の定義 `{"v":1,"patterns":[{"name":"synthetic","regex":"a+"}]}` と `"a"` 200 文字で起こす |
 | `isac memory --json --agent mcp` | 今までどおり `INVALID_INPUT` |
 
-- [ ] **Step 2:** `T mcp-tools` を流す。期待: モジュールが無く FAIL
-- [ ] **Step 3:** 実装する。`RuntimeContext.agent` に `"mcp"` を足し、`cli/src/main.ts` の `Agent` は 3 つの値を直接書く。MCP の `RuntimeContext` は `writable:false`。マスクは `createMask(<ISAC のソース>/.claude/hooks/sensitive-patterns.json)` で、起動時に空文字を 1 度通して定義を読んでおく
-- [ ] **Step 4:** `T mcp-tools`、`T cli`、`T execute`、`T contract`、`T turnops` が PASS
-- [ ] **Step 5:** コミット `Phase 4: MCP の検索と全文取得を足し、返した ID だけを読めるようにする`
+- [x] **Step 2:** `T mcp-tools` を流す。期待: モジュールが無く FAIL
+- [x] **Step 3:** 実装する。`RuntimeContext.agent` に `"mcp"` を足し、`cli/src/main.ts` の `Agent` は 3 つの値を直接書く。MCP の `RuntimeContext` は `writable:false`。マスクは `createMask(<ISAC のソース>/.claude/hooks/sensitive-patterns.json)` で、起動時に空文字を 1 度通して定義を読んでおく
+  - 記録（2026-12-22）: マスクは `ToolDeps.mask` として受け取る。`createMask` の組み立てと、起動時に空文字を通すところは、起動の順序を持つ `server.ts`（Task 4 の Step 5「マスクの定義」）で行う
+  - 記録（2026-12-22）: 検査の予算の試験は、表の `a+` ではなく `z+` と `"z"` 200 文字で行う。照合は大文字と小文字を区別しないので、`a+` は伏せ字 `[MASKED:…]` の `A` にも当たり、予算と関係なく `FILTER_FAILED` になる
+- [x] **Step 4:** `T mcp-tools`、`T cli`、`T execute`、`T contract`、`T turnops` が PASS
+- [x] **Step 5:** コミット `Phase 4: MCP の検索と全文取得を足し、返した ID だけを読めるようにする`
 
 ### Task 4: 握手・応答・終了
 

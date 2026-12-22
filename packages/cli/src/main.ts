@@ -16,7 +16,8 @@ import { fsReader, readStdin, type CliIo, type CliResult } from "./io";
 
 declare const __ISAC_BUILD_HASH__: string | undefined;
 
-type Agent = RuntimeContext["agent"];
+/** --agent で名乗れる値。Runtime の実行元の型にある mcp は、MCP サーバーだけが使う。 */
+type Agent = "cli" | "claude-code" | "codex";
 const AGENTS: readonly Agent[] = ["cli", "claude-code", "codex"];
 const OPS = ["find", "read", "save", "report"];
 
