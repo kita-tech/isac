@@ -1489,12 +1489,24 @@ for early in ((READY, TOOLS), (READY,), (TOOLS,)):
     t.say(READY, dict(TOOLS, id=4))
     t.end(False, early)
 # 少し遅れて届いても、応答を出す前なら同じ
-t = Talk()
-t.say(START)
-t.rows("initialize")
-t.say(READY)
-t.say(TOOLS)
-t.end(False, "応答の前に続けて")
+for _ in range(20):
+    t = Talk()
+    t.say(dict(id=0, method="ping"))
+    t.out.readline()  # もう動いている
+    begun = time.monotonic()
+    t.say(START)
+    time.sleep(0.01)
+    t.say(READY)
+    if time.monotonic() - begun < 0.03:  # 重い機械で、答える前の 50 ミリ秒に間に合わなかった回は数えない
+        t.say(TOOLS)
+        t.end(False, "応答の前に続けて")
+        break
+    t.p.kill()
+    t.p.wait()
+    t.p.stdin.close()
+    t.out.close()
+else:
+    raise SystemExit("応答の前に続けて送れない")
 # 対照: 出力が止まっていても、応答を読んでから送れば根拠になる
 t = Talk(full=True)
 t.say(START)
