@@ -384,7 +384,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 - [x] **Step 4:** 実装する
   - `main.ts` は、引数を読んだ後に `Server({ name: "isac-memory", version }, { capabilities: { tools: {} }, supportedProtocolVersions: ["2025-11-25"] })` を作り、`StdioServerTransport` に `connect` するところまで書く（ツールは Task 3、関門は Task 4）
   - `build.mjs` では `mcp` を別の `build()` にし、`metafile` の検査を分ける。既存の生成物は今の規則のまま
-  - `mcp` だけは、パスの最後の `node_modules/` の後ろが `@modelcontextprotocol/server`・`@modelcontextprotocol/core`・`zod`・`@opentelemetry/api` のどれかなら許す。`manifest.test.ts` は `node_modules` をリンクで共有するので、入力がソースの外を指すことがある
+  - `mcp` だけは、`packages/node_modules` の直下にある `@modelcontextprotocol/server`・`@modelcontextprotocol/core`・`zod`・`@opentelemetry/api` の 4 つの実体を起点にし、入力の実体パスがそのどれかの内側にあるときだけ許す。別の場所にある同じ名前のパッケージと、実体の中の入れ子の `node_modules` は断る。実体どうしで比べるので、`node_modules` ごと・パッケージごとのリンクは使える（`manifest.test.ts` は `node_modules` をリンクで共有し、入力がソースの外を指すことがある）
   - `buildhash.ts` の `SRC_DIRS` に `packages/mcp-server/src`、`FIXED` に `interfaces/request.schema.json` を足す。版の一致は、すでに対象の `package-lock.json` で見る
   - `buildhash.test.ts` の `FILES` に `packages/mcp-server/src/a.ts` と `docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/request.schema.json` の **2 つ**を足す。`test_runtime_dist.sh` の `cp -R` の一覧に `mcp-server` を足す（Schema は設計のフォルダごと複写済み）。漏れると `computeBuildHash` が `null` になる
   - `tsconfig.json` の `include` に `mcp-server` を足す
@@ -399,7 +399,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 
 **Interfaces:** Consumes: `resolveConfig`、`fsReader`、`createClient`。Produces: 共有の型の `connection.ts` と `http.ts`
 
-- [ ] **Step 1:** 失敗する試験を書く
+- [x] **Step 1:** 失敗する試験を書く
 
 | 名前 | 期待 |
 |---|---|
@@ -420,10 +420,10 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 | 4xx・5xx の本文が終わらない | 状態コードで決まり、本文を待たない |
 | 閉じる信号 | 送信中の要求が 100 ms 以内に失敗し、受け口の接続が閉じる |
 
-- [ ] **Step 2:** `T mcp-connection` を流す。期待: モジュールが無く FAIL
-- [ ] **Step 3:** 実装する。比べる設定は `baseUrl`・`apiKey`・`projectId` の 3 つ。`createMcpFetch` は `AbortSignal.any` で `init.signal` と閉じる信号を合わせ、2xx 以外は本文を取り消して空の応答を返す（600 以上は 599）。401・403 では、返す前に `onAuthFailure` を呼ぶ。上限を超えたら `reason:"INVALID_RESPONSE"` を持つ誤りを投げる（`client.ts` がこの形を見る）。土台は CLI と同じ `globalThis.fetch`
-- [ ] **Step 4:** `T mcp-connection` が PASS
-- [ ] **Step 5:** コミット `Phase 4: MCP の接続先と本人を起動時に固定する`
+- [x] **Step 2:** `T mcp-connection` を流す。期待: モジュールが無く FAIL
+- [x] **Step 3:** 実装する。比べる設定は `baseUrl`・`apiKey`・`projectId` の 3 つ。`createMcpFetch` は `AbortSignal.any` で `init.signal` と閉じる信号を合わせ、2xx 以外は本文を取り消して空の応答を返す（600 以上は 599）。401・403 では、返す前に `onAuthFailure` を呼ぶ。上限を超えたら `reason:"INVALID_RESPONSE"` を持つ誤りを投げる（`client.ts` がこの形を見る）。土台は CLI と同じ `globalThis.fetch`
+- [x] **Step 4:** `T mcp-connection` が PASS
+- [x] **Step 5:** コミット `Phase 4: MCP の接続先と本人を起動時に固定する`
 
 ### Task 3: 2 つのツールと、返した ID の制限
 
