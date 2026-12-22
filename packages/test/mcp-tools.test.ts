@@ -132,10 +132,11 @@ async function rig(t: TestContext, o: RigOptions = {}) {
   const closing = new AbortController();
   /** terminate の引数と、呼び出しが応答を返したこと（"returned"）を起きた順に残す。 */
   const events: unknown[] = [];
-  const clock = { skew: 0 };
+  /** at を入れると、時計はその時刻で止まる。 */
+  const clock: { skew: number; at?: number } = { skew: 0 };
   const tools = createTools({
     fixed, presented, limiter, env, fs: o.fs ? o.fs(inside) : inside,
-    mask: o.mask ?? createMask(DEFS), now: () => Date.now() + clock.skew, fetch: globalThis.fetch, closeSignal: closing.signal,
+    mask: o.mask ?? createMask(DEFS), now: () => clock.at ?? Date.now() + clock.skew, fetch: globalThis.fetch, closeSignal: closing.signal,
     terminate: (reason, cause) => {
       events.push([reason, cause]);
       if (o.closes) { presented.clear(); closing.abort(); }
@@ -653,6 +654,29 @@ test("401・403: 前後の /me でも操作でも、AUTH・DENIED で terminate(
   }
 });
 
+test("操作の 401・403 と設定の変化が重なった: terminate は先に見つけた auth の 1 回、応答は設定の側の DENIED・CONFIG", async (t) => {
+  const changes: Array<[string, (r: Awaited<ReturnType<typeof rig>>) => void, string]> = [
+    ["鍵", (r) => r.setConfig("key-2"), "DENIED"],
+    ["解決できない", (r) => rmSync(join(r.project, ".isac.yaml")), "CONFIG"],
+  ];
+  for (const closes of [false, true]) {
+    for (const status of [401, 403]) {
+      for (const [what, change, want] of changes) {
+        for (const [name, args, op] of OPS) {
+          const r = await rig(t, { closes });
+          r.show("m1");
+          r.svc.routes[op] = () => { change(r); return { status, body: { detail: BODY } }; };
+          const res = await r.call(name, args, { id: 5 });
+          assert.equal(code(res), want, `${name} ${status} ${what}`);
+          noContent(res);
+          assert.deepEqual(r.events, [["auth", 5], "returned"], `${name} ${status} ${what}`);
+          assert.deepEqual(r.svc.count(), { me: 1, find: 0, read: 0, [op]: 1 });
+        }
+      }
+    }
+  }
+});
+
 test("前の /me の一時的な失敗: 操作を送らず、/me の側のコードを返し、閉じない", async (t) => {
   for (const [status, want] of [[500, "UNAVAILABLE"], [429, "RATE_LIMITED"], [404, "UNSUPPORTED"]] as const) {
     const r = await rig(t);
@@ -734,6 +758,24 @@ test("期限は受け取りから 10 秒: 前の /me に 6 秒、find に 6 秒�
   assert.deepEqual(terminated(r.events), []);
 });
 
+test("最後の /me の成功で期限に達したら、結果を捨てて UNAVAILABLE で hold もしない。1 ms 前なら成功する", async (t) => {
+  for (const [name, args, op] of OPS) {
+    for (const [spent, want] of [[9_999, "OK"], [10_000, "UNAVAILABLE"], [10_001, "UNAVAILABLE"]] as const) {
+      const r = await rig(t);
+      if (op === "read") r.show("m1");
+      r.clock.at = 1_000_000;
+      r.svc.routes.me = (n) => { if (n === 2) r.clock.at = 1_000_000 + spent; return { body: ME }; };
+      const res = await r.call(name, args, { id: 1 });
+      const what = `${name} ${spent} ms`;
+      assert.equal(code(res), want, what);
+      if (want !== "OK") noContent(res, what);
+      assert.deepEqual(r.svc.count(), { me: 2, find: 0, read: 0, [op]: 1 }, what);
+      if (op === "find") assert.equal(await r.heldBy(1, "m1"), want === "OK", what);
+      assert.deepEqual(terminated(r.events), [], what);
+    }
+  }
+});
+
 test("期限は枠待ちも含む: 待つ間に 10 秒たった要求は送らず、次が動く", async (t) => {
   const r = await rig(t);
   const gate = latch();
@@ -783,6 +825,75 @@ test("並行: 同時 4・待ち 32 まで受け、37 件目は送らずにすぐ
   assert.deepEqual(r.svc.count(), { me: 72, find: 36, read: 0 });
   assert.equal(r.svc.load.max, 4);
   assert.ok(!r.svc.log.some((l) => l.body.includes("over")));
+});
+
+test("並行: 書き込み中の ID の待ちも同時 4・待ち 32 に数え、37 件目は書き終わりを待たずに RATE_LIMITED", async (t) => {
+  for (const [end, want] of [["commit", "OK"], ["discard", "DENIED"], ["clear", "DENIED"]] as const) {
+    const r = await rig(t);
+    r.presented.hold("w", ["m1"]);
+    r.presented.writing("w");
+    r.presented.hold("h", ["held"]);
+    // 半分は find。枠を取った 4 件はどれも書き込みを待つので、find も含めて何も送られない
+    const reads = Array.from({ length: 20 }, () => r.call("memory_read", { id: "m1" }));
+    const finds = Array.from({ length: 16 }, () => r.call("memory_find", FIND));
+    for (const [name, args] of [["memory_read", { id: "m1" }], ["memory_find", FIND]] as Array<[ToolName, unknown]>) {
+      const over = await within(r.call(name, args), `${end}: 37 件目の ${name}`, 1_000);
+      assert.ok(!over.ok);
+      assert.equal(over.error.code, "RATE_LIMITED");
+      assert.equal(over.error.retryable, true);
+    }
+    for (const id of ["never", "held"]) {
+      assert.equal(code(await within(r.call("memory_read", { id }), id, 1_000)), "DENIED", `${end}: 満員でも ${id} はすぐに断る`);
+    }
+    assert.deepEqual(r.svc.log, [], `${end}: 書き終わるまで 1 件も送らない`);
+    if (end === "clear") r.presented.clear(); else r.presented[end]("w");
+    assert.deepEqual((await Promise.all(reads)).map(code), Array(20).fill(want), end);
+    assert.deepEqual((await Promise.all(finds)).map(code), Array(16).fill("OK"), `${end}: 枠が空いて進む`);
+    assert.equal(r.svc.count().read, want === "OK" ? 20 : 0, end);
+    assert.ok(r.svc.load.max <= 4, end);
+  }
+});
+
+test("並行: 書き込みを待つ read は、取り消しでも期限切れでも枠を返す", async (t) => {
+  const r = await rig(t);
+  r.presented.hold("w", ["m1"]);
+  r.presented.writing("w");
+  const cancel = new AbortController();
+  const cancelled = r.call("memory_read", { id: "m1" }, { signal: cancel.signal });
+  const waiting = Array.from({ length: 3 }, () => r.call("memory_read", { id: "m1" }));
+  const next = r.call("memory_find", FIND);
+  await pending(next, "4 件が枠を持つ");
+  assert.deepEqual(r.svc.log, []);
+  cancel.abort();
+  assert.equal((await within(cancelled, "取り消し", 1_000)).ok, false);
+  assert.equal(code(await within(next, "取り消しで空いた枠", 1_000)), "OK");
+  r.presented.commit("w");
+  assert.deepEqual((await Promise.all(waiting)).map(code), ["OK", "OK", "OK"]);
+
+  r.svc.reset();
+  r.presented.hold("w2", ["m2"]);
+  r.presented.writing("w2");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const late = Array.from({ length: 36 }, () => r.call("memory_read", { id: "m2" }));
+  t.mock.timers.tick(10_000);
+  t.mock.timers.reset();
+  assert.deepEqual((await within(Promise.all(late), "期限", 1_000)).map(code), Array(36).fill("UNAVAILABLE"));
+  assert.deepEqual(r.svc.log, []);
+  assert.equal(code(await within(r.call("memory_find", FIND), "期限切れで空いた枠", 1_000)), "OK");
+});
+
+test("並行: 枠を待つ間に ID が読めなくなったら、枠を取った後に DENIED で送らない", async (t) => {
+  const r = await rig(t);
+  r.show("m1");
+  const gate = latch();
+  const slots = Array.from({ length: 4 }, () => r.limiter.run(() => gate.opened, soon()));
+  const read = r.call("memory_read", { id: "m1" });
+  await pending(read, "枠を待つ");
+  r.presented.clear();
+  gate.open();
+  await Promise.all(slots);
+  assert.equal(code(await read), "DENIED");
+  assert.deepEqual(r.svc.log, []);
 });
 
 test("並行: 待ちの間に取り消した要求は送らず、枠が空けば次が動く", async (t) => {

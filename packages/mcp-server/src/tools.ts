@@ -76,15 +76,22 @@ export function createTools(d: ToolDeps): (name: ToolName, args: unknown, call: 
     const signal = AbortSignal.any([call.signal, d.closeSignal]);
     try {
       const request = validateRequest({ v: 1, op: OPS[name], input: args === undefined ? {} : args });
-      if (request.op === "read") await requirePresented(d, request.input.id, deadline, signal);
-      return await d.limiter.run(() => operate(d, request, call.id, deadline, signal), { deadline, signal, now: d.now });
+      // 待っても読めない ID は、枠が埋まっていてもすぐに断る
+      if (request.op === "read" && !d.presented.known(request.input.id)) throw notPresented();
+      return await d.limiter.run(async () => {
+        // 書き終わりの待ちも枠の中で数える。枠を待つ間に捨てられた ID も、ここで断る
+        if (request.op === "read") await requirePresented(d, request.input.id, deadline, signal);
+        return operate(d, request, call.id, deadline, signal);
+      }, { deadline, signal, now: d.now });
     } catch (e) {
       return failure(e);
     }
   };
 }
 
-/** この接続で返した ID でなければ DENIED。その ID を書いている途中なら、期限まで結果を待つ。 */
+const notPresented = () => new IsacError("DENIED", "この接続の memory_find が返した ID だけを読めます");
+
+/** この接続で返した ID でなければ DENIED。その ID を書いている途中なら結果を待ち、期限が切れたら UNAVAILABLE。 */
 async function requirePresented(d: ToolDeps, id: string, deadline: number, signal: AbortSignal): Promise<void> {
   const expired = new AbortController();
   const timer = setTimeout(() => expired.abort(), deadline - d.now());
@@ -94,7 +101,7 @@ async function requirePresented(d: ToolDeps, id: string, deadline: number, signa
     clearTimeout(timer);
   }
   if (expired.signal.aborted) throw new IsacError("UNAVAILABLE", "ID の確定を待つ間に期限が切れました");
-  throw new IsacError("DENIED", "この接続の memory_find が返した ID だけを読めます");
+  throw notPresented();
 }
 
 /** 枠を取った後の 1 回分。照合 → 操作 → 照合の順に進み、最後まで通った結果だけを返す。 */
@@ -133,7 +140,8 @@ async function operate(d: ToolDeps, request: V1Request, id: RequestId, deadline:
   if (!result.ok) return result;
   pass(await checkPrincipal(d.fixed, client), "principal");
 
-  // 照合の応答と行き違いに取り消された・ほかの要求が接続を閉じた場合も、結果を渡さない
+  // 照合の応答と行き違いに期限が切れた・取り消された・ほかの要求が接続を閉じた場合も、結果を渡さない
+  if (d.now() >= deadline) throw new IsacError("UNAVAILABLE", "照合を終えるまでに期限が切れました");
   if (signal.aborted) throw new IsacError("UNAVAILABLE", "要求が中断されました");
   if (result.op === "find") d.presented.hold(id, [...result.data.scene, ...result.data.extra].map((h) => h.id));
   return result;

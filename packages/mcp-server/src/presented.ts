@@ -55,13 +55,22 @@ export class PresentedIds {
     p.done();
   }
 
+  /** 確定したか、書き込み中か。待たずに今の状態だけを見る。false なら、待っても読めない ID。 */
+  known(id: string): boolean {
+    return this.#confirmed.has(id) || this.#writer(id) !== undefined;
+  }
+
+  #writer(id: string): Pending | undefined {
+    return [...this.#pending.values()].find((x) => x.writing && x.ids.has(id));
+  }
+
   /** 確定した ID なら true。書き込み中なら結果を待つ。ほか（待つ間の signal の中断を含む）は false。 */
   async allows(id: string, signal: AbortSignal): Promise<boolean> {
     // 待ちが解けるたびに今の状態から決め直す（解けた直後に clear された場合や、別の応答も同じ ID を書いている場合のため）
     for (;;) {
       if (this.#confirmed.has(id)) return true;
       if (signal.aborted) return false;
-      const p = [...this.#pending.values()].find((x) => x.writing && x.ids.has(id));
+      const p = this.#writer(id);
       if (!p) return false;
       await settledOrAborted(p.settled, signal);
     }

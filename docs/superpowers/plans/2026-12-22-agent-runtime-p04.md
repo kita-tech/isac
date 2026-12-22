@@ -143,7 +143,7 @@ M1〜M12 のすべてを、下の「推奨」のとおりに進めることを�
 
 エラーの優先順位は、上から順に次のとおり。
 
-1. 接続を閉じる原因: 設定の変化、主体の違い、401、403
+1. 接続を閉じる原因: 設定の変化、主体の違い、401、403。操作の 401・403 と設定の変化が重なったら、`terminate` は先に見つけた `auth` の 1 回だけ（終了値 3）で、応答は後から照らした設定の側の `DENIED`・`CONFIG`
 2. 操作の失敗: CLI と同じコードのまま返す。**失敗した操作の後に、照合のための `/me` を足さない**（本文が無いので守る物がなく、`NOT_FOUND` や `RATE_LIMITED` が `/me` の障害に置き換わるのを防ぐ）。設定の照合だけは通信なしで行う。主体の変化は次の呼び出しの前で見つかる。team の `read` が内部で呼ぶ `/me` で見つけた違いは 1 に当たる
 3. 操作は成功し、後の `/me` が失敗: 結果を捨て、`/me` の側のコード。閉じない
 
@@ -257,6 +257,7 @@ export class PresentedIds {
   writing(req: RequestId): void;               // 標準出力へ書き始めた
   commit(req: RequestId): void;                // 書き終えた。ここで読めるようになる
   discard(req: RequestId): void;               // 取り消し・失敗
+  known(id: string): boolean;                  // 確定か書き込み中なら true。待たない。false なら、待っても読めない
   allows(id: string, signal: AbortSignal): Promise<boolean>; // 確定なら true、書き込み中なら結果を待つ、ほか（signal の中断を含む）は false
   clear(): void;                               // 全部捨て、待っている allows を false で終える。以後の hold と commit は無視
 }
@@ -297,13 +298,13 @@ export async function serve(argv: string[], io: ServeIo): Promise<number>; // �
 ### 1 回の呼び出しの順序
 
 1. `{v:1, op, input: 引数}` を `validateRequest` に通す。引数が無ければ `{}` として扱う
-2. `read` なら `presented.allows` を見る。`false` なら `DENIED`（通信 0 回）
-3. 同時実行の枠を取る。期限は受け取った時点から 10 秒で、以降のすべてで共有する
+2. `read` なら `presented.known` を待たずに見る。`false`（未提示、`hold` だけ）なら、枠が埋まっていても `DENIED`（通信 0 回）
+3. 同時実行の枠を取る。満員なら `RATE_LIMITED`。期限は受け取った時点から 10 秒で、以降のすべてで共有する。`read` は枠の中で `presented.allows` を見る。書き込み中の ID の待ちも同時 4・待ち 32 に入り、待つ間に期限が切れたら `UNAVAILABLE`、`false` なら `DENIED`（どちらも通信 0 回）
 4. `checkLocal`、次に `checkPrincipal`。失敗したら操作を送らない
 5. `execute`。渡す `client` は `watchPrincipal` で包み、`onChange` は `terminate("principal", この要求の ID)`。`onChange` が呼ばれたら、`execute` の成否にかかわらず結果を捨てて `DENIED` を返す（以下は行わない）
 6. 失敗なら `checkLocal` だけを行い、違いが無ければ操作のエラーをそのまま返す
 7. 成功なら `checkLocal` と `checkPrincipal` をもう一度行う。失敗したら結果を捨て、そのエラーを返す
-8. `call.signal` が立っていなければ、`find` の `scene` と `extra` の ID を `hold` して返す
+8. 期限が切れておらず、`call.signal` も `closeSignal` も立っていなければ、`find` の `scene` と `extra` の ID を `hold` して返す。最後の `/me` が成功しても、期限に達していたら（`now() >= deadline`）結果を捨てて `UNAVAILABLE`
 
 主体の違いは `DENIED`、設定を解決できなくなったら `CONFIG` で、どちらも閉じる。本人が同じまま `execute` が出した `DENIED`（別のプロジェクト・別のチームの記憶）では閉じない。
 
@@ -340,7 +341,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 - `gate` は応答を 1 件ずつ書く。前の 1 件を書き終えるまで次を SDK の `StdioServerTransport.send` に渡さない
 - SDK には `ackWritable(process.stdout)` を渡す。素の標準出力では `send` の成功が「溜め込みに入った」だけになる（S17）
 - `find` の ID は、成功の応答を書き始めたら `writing`、`send` が成功したら `commit`、失敗・取り消し・エラー応答なら `discard`
-- **確かめられる限界は「標準出力のパイプに全バイトを渡し終えた」まで**で、ホストや AI が読んだことは分からない。`read` が書き込み中の ID を指したら、書き終わりを待ってから決める（ホストが先に読んで `read` を送る行き違いで断らないため）
+- **確かめられる限界は「標準出力のパイプに全バイトを渡し終えた」まで**で、ホストや AI が読んだことは分からない。`read` が書き込み中の ID を指したら、同時実行の枠の中で書き終わりを待ってから決める（ホストが先に読んで `read` を送る行き違いで断らないため）
 - 待ち行列にある応答は、取り消しが届いたら捨てる。書き始めた後に届いた取り消しでは取り戻せず、書き終えれば ID は確定する
 - 1 件の書き込みが 10 秒終わらなければ `stalled` で閉じる
 
@@ -441,7 +442,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 | `turn`・`project_id`・`url`・`session_id` を足す | `ok:false`、HTTP 0 回 |
 | 返していない ID、返したが別の接続の ID | `DENIED`、HTTP 0 回、`terminate` なし |
 | `hold` しただけの ID | `DENIED`、`GET /memory/` 0 回 |
-| `writing` の ID の `read` | 待つ。`commit` なら読める。`discard` なら `allows` は `false` で、`GET /memory/` 0 回 |
+| `writing` の ID の `read` | 待つ。`commit` なら読める。`discard` なら `allows` は `false` で、`GET /memory/` 0 回。受け取りから 10 秒たてば `UNAVAILABLE` |
 | 確定した `scene` と `extra` の ID | どちらも読める |
 | 100 件を超えて省かれた ID | 読めない |
 | `clear` の後の `commit` | `allows` はどの ID も `false`。`writing` を待っていた `allows` も `false` で終わり、`GET /memory/` 0 回（ホストに何が届くかは `mcp-gate` で見る） |
@@ -451,6 +452,8 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 | 本人は同じで、別のチームの記憶の `read` | `DENIED`、`terminate` なし。`/me` は計 2 回。次の `find` は成功する |
 | 設定が変わった | `DENIED`、`terminate("config", …)` |
 | `find` が 403、`read` が 401 | `DENIED`・`AUTH`、`terminate("auth", …)`。後の `/me` は 0 回 |
+| `find` が 401・403、`read` が 401・403 で、同時に設定も変わった | `terminate("auth", …)` の 1 回だけ。応答は設定の側の `DENIED`（違い）・`CONFIG`（解決の失敗） |
+| `find`・`read` の後の `/me` は成功したが、その間に期限に達した（偽の時計で 9,999・10,000・10,001 ms） | 9,999 は成功。10,000 からは `UNAVAILABLE` で、見出しも本文も返さず、`hold` されず、`terminate` なし |
 | `find` が成功し、後の `/me` が時間切れ・429・500 | `UNAVAILABLE`・`RATE_LIMITED`・`UNAVAILABLE`。結果を返さず、`hold` されず、`terminate` なし |
 | 操作が 404・429・500 で失敗し、`/me` も途中から壊れている | 404 は `find` なら `UNSUPPORTED`、`read` なら `NOT_FOUND`。429 は `RATE_LIMITED`、500 は `UNAVAILABLE`（操作の側のコード）。後の `/me` は 0 回 |
 | `read` が 404 で失敗し、その間に鍵の設定が変わった | `DENIED`、`terminate("config", …)`（閉じる原因が優先） |
@@ -458,6 +461,9 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 | 取り消した `find` | `hold` されない |
 | 10,000 件に 1 件足す | 最も古い 1 件だけが外れる。見せ直した ID は新しい扱いになり、先に外れない |
 | 同時 4、待ち 32、37 件目 | 37 件目は即座に `RATE_LIMITED`、`retryable:true`。HTTP 0 回 |
+| 書き込みを止めたまま、その ID の `read` と `find` を混ぜて 36 件、続けて 37 件目 | `commit` を待たずに 37 件目は `RATE_LIMITED`、`retryable:true`。満員でも、未提示と `hold` だけの ID は即座に `DENIED`。HTTP 0 回。`commit`・`discard`・`clear` の後は全部が終わる |
+| 書き込みを待つ `read` の取り消し・期限切れ | 枠が空き、次が動く。期限切れは `UNAVAILABLE`、HTTP 0 回 |
+| 枠を待つ間に ID が捨てられた | 枠を取った後に `DENIED`、HTTP 0 回 |
 | 待ちの間に期限切れ・取り消し・`closeSignal` | 送らない。枠が空き、次が動く |
 | 確定した ID の `read` がサービスの 404、別プロジェクトの 200 | `NOT_FOUND`・`DENIED`。本文なし。`terminate` なし |
 | 2,000 件で本文が 1 MiB を超える正常な `find`（見出しは 4 バイトの文字 80 個、ID は 128 文字） | 成功。100 件、`truncated:true` で、同じ応答を CLI に渡した結果と一致（D4） |
@@ -469,6 +475,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 - [x] **Step 3:** 実装する。`RuntimeContext.agent` に `"mcp"` を足し、`cli/src/main.ts` の `Agent` は 3 つの値を直接書く。MCP の `RuntimeContext` は `writable:false`。マスクは `createMask(<ISAC のソース>/.claude/hooks/sensitive-patterns.json)` で、起動時に空文字を 1 度通して定義を読んでおく
   - 記録（2026-12-22）: マスクは `ToolDeps.mask` として受け取る。`createMask` の組み立てと、起動時に空文字を通すところは、起動の順序を持つ `server.ts`（Task 4 の Step 5「マスクの定義」）で行う
   - 記録（2026-12-22）: 検査の予算の試験は、表の `a+` ではなく `z+` と `"z"` 200 文字で行う。照合は大文字と小文字を区別しないので、`a+` は伏せ字 `[MASKED:…]` の `A` にも当たり、予算と関係なく `FILTER_FAILED` になる
+  - 記録（2026-12-22、レビューの指摘の反映）: 書き込み中の ID の待ちを同時実行の枠の中へ移し、最後の `/me` の後に期限を見る。401・403 と設定の変化が重なったときの理由と応答、書き込み待ちの期限切れのコードを明記した
 - [x] **Step 4:** `T mcp-tools`、`T cli`、`T execute`、`T contract`、`T turnops` が PASS
 - [x] **Step 5:** コミット `Phase 4: MCP の検索と全文取得を足し、返した ID だけを読めるようにする`
 
@@ -584,7 +591,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 
 | 変異の候補 | 落ちるべき試験 |
 |---|---|
-| `read` の前の `allows` を消す | `mcp-tools` の「返していない ID」 |
+| `read` の前の `known` と `allows` を両方消す | `mcp-tools` の「返していない ID」 |
 | 成功した操作の後の本人の確認を消す | `mcp-tools` の「後の `/me` で本人が違う」 |
 | `watchPrincipal` の `onChange` を呼ばない | `mcp-tools` の「内部の `/me` で `team_id` が変わる」 |
 | 初期化の取り消しを SDK に渡す | `mcp-gate` の「同じ ID の取り消しが来る」 |
