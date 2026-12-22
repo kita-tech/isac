@@ -179,7 +179,7 @@ isac projects           # プロジェクト一覧
 isac backup             # Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧。セッション開始時にも24時間ごとに自動で取る）
 isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh。local＝手元の Docker 版、dev＝練習用の Memory Service（Miniflare・見本入り・使い捨て）、dev --from-prod＝練習用の Memory Service を本番の D1 の写しで起動（本番には書かない）。web/README.md）
 isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
-isac mcp serve --stdio [--project-dir <絶対パス>] # 1 プロジェクトに固定した記憶の検索（memory_find）と全文取得（memory_read）を MCP の標準入出力で渡す（ホストが起動する。実機の確認前。下の「isac mcp」）
+isac mcp serve --stdio [--project-dir <絶対パス>] # 1 プロジェクトに固定した記憶の検索（memory_find）と全文取得（memory_read）を MCP の標準入出力で渡す（ホストが起動する。実機で確かめたホストは Claude Code だけ。下の「isac mcp」）
 ```
 
 `isac runtime` には Node 24 以上と配布済みの版が必要。非常停止中も通信せずに使える。復旧前に対象の会話の操作を止める。元の記録は `state/runtime/v1/quarantine/recovered-<時刻>/` に残す。鍵と本人の無効化の世代、送信の保留印は消さない。会話やキャッシュの退避が途中で失敗したら、移した順の逆に戻す。本人の世代が変わったものや、鍵の競合・元ファイルの再作成などで安全に戻せないものは退避先に残す。
@@ -190,7 +190,7 @@ isac mcp serve --stdio [--project-dir <絶対パス>] # 1 プロジェクトに�
 cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・mcp.mjs・init.mjs・check.mjs・runtime/ を作る（npm test で再ビルド・型検査・テスト）
 ```
 
-`isac mcp`（Phase 4 の読み取り段階）は、自動試験だけで確かめてあり、**実機のホストでは確認前**。登録の例は実機の合格後に README.md に載せる（`isac install`・`update`・`init` は登録しない）。`.isac.yaml` が無ければ起動しない（`default_project` は使わない）。`memory_read` は同じ接続の `memory_find` が返した ID だけを受け、`isac memory` の `read` と同じく Memory Service のアクセス数を増やす。保存（`memory_store`）は別の承認まで作らない。配布版ではなくソースの `packages/dist/mcp.mjs` を起動するので、v1 の非常停止の対象外（止めるときはホストの登録を外す）で、更新後は再ビルドと再接続が要る。決まりと CLI との差は docs/superpowers/specs/2026-12-14-agent-runtime/04-mcp.md・interfaces/operations.md。
+`isac mcp`（Phase 4 の読み取り段階）は、実機では Claude Code 2.1.355 が合格、Codex CLI 0.178.0 は対象外（2026-12-23。docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md）。登録と切戻しの例は README.md に Claude Code の分だけ載せる（`isac install`・`update`・`init` は登録しない）。`.isac.yaml` が無ければ起動しない（`default_project` は使わない）。`memory_read` は同じ接続の `memory_find` が返した ID だけを受け、`isac memory` の `read` と同じく Memory Service のアクセス数を増やす。保存（`memory_store`）は別の承認まで作らない。配布版ではなくソースの `packages/dist/mcp.mjs` を起動するので、v1 の非常停止の対象外（止めるときはホストの登録を外す）で、更新後は再ビルドと再接続が要る。決まりと CLI との差は docs/superpowers/specs/2026-12-14-agent-runtime/04-mcp.md・interfaces/operations.md。
 
 `isac install` と `isac update` は Node 24 以上と新しい生成物があれば、自己検査に通った版を `$ISAC_GLOBAL_DIR/runtime/<manifest の SHA-256>/` に置く。配布先の `bin/isac` と `~/.local/bin/isac` のリンクを用意してから `runtime/current` を切り替える。Node・生成物の不足で配置を見送っても従来の配布は続ける。配布と経路の固定は Python に依存しない。別の配布が実行中なら見送り、配布の鍵の取得障害・Hook の複写失敗は非 0 で終了する。初回だけ `state/runtime/v1-control` を作る（欠落時の復帰は README.md）。Hook は既定で legacy。制御が有効な startup で経路を固定し、試験用の ISAC_RUNTIME=v1 は配布版の入口に渡す。配布版の Hook と送信役は接続済み。試行用の `isac memory --json --session <参照>` は Node 24 以上で、会話に固定した配布版の turn.mjs を使う（find・read・report・none。save は単発のみ）。ソース側の入口もビルド確認前に転送する（README.md）。
 

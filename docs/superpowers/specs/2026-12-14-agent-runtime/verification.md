@@ -210,7 +210,7 @@ PY
 |---|---|---|
 | 1・2 | `bash tests/run_all_tests.sh --cli-only` | packages で build / test、契約例、Codex 実機の往復、初期化を 2 回 |
 | 3 | `bash tests/run_all_tests.sh --hooks-only --strict` | [Phase 3 受け入れ表](verification-p03.md)、新旧 Hook のイベント再生、同時実行、停止回数、印・接続先の分離 |
-| 4 | `bash tests/run_all_tests.sh --cli-only`（`packages/test/mcp-*.test.ts` と `tests/test_cli.sh` のテスト26）、`--pytest-only`（`tests/test_agent_roundtrip.py` の MCP の試験） | stdio のスタブで CLI との一致（`mcp-contract.test.ts`）、公開ツールの一覧、接続をまたぐ ID の拒否。試験用サービスで権限と途中の変更。実ホストは[計画の Task 7](../../plans/2026-12-22-agent-runtime-p04.md)（未実施） |
+| 4 | `bash tests/run_all_tests.sh --cli-only`（`packages/test/mcp-*.test.ts` と `tests/test_cli.sh` のテスト26）、`--pytest-only`（`tests/test_agent_roundtrip.py` の MCP の試験） | stdio のスタブで CLI との一致（`mcp-contract.test.ts`）、公開ツールの一覧、接続をまたぐ ID の拒否。試験用サービスで権限と途中の変更。実ホストは[計画の Task 7](../../plans/2026-12-22-agent-runtime-p04.md)（[結果](verification-p04.md)） |
 | 5 | `bash tests/run_all_tests.sh --pytest-only` | 要約スタブ、会話ログの違い、ロック競合、再開、配布後の起動 |
 | 6 | `bash tests/run_all_tests.sh` | [比較試験](06-evaluation.md)、旧経路への復帰、取りこぼしの点検 |
 

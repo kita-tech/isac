@@ -2,7 +2,7 @@
 
 [目次](README.md) · 前提は [Phase 3](03-runtime.md) · [IF-01](interfaces/operations.md) · [実装の計画](../../plans/2026-12-22-agent-runtime-p04.md)
 
-**状態（2026-12-22）**　読み取り（`memory_find`・`memory_read`）を実装し、自動試験で CLI との一致を確かめた。**ホストの実機は未確認**で、読み取り段階も未完了。実機試験の道具と、ホストを使わない確認は済んだ（[記録](verification-p04.md)）。保存（`memory_store`）は未実装で、別の承認を待つ。
+**状態（2026-12-23）**　読み取り（`memory_find`・`memory_read`）を実装し、自動試験で CLI との一致を確かめた。実機は **Claude Code 2.1.355 が合格、Codex CLI 0.178.0 は対象外**（ホストを終えた 1 秒後にサーバーが残った。[記録と調査](verification-p04.md)）。計画の Task 6 の `/code-review` が未完なので、読み取り段階はまだ完了としない。保存（`memory_store`）は未実装で、別の承認を待つ。
 
 **目的**　端末上の CLI を直接呼び出さないホストにも同じ検索・読み取りを提供する。最初の対象はローカル stdio。常駐のネットワークサーバー、利用者の自動登録、ホストの Hook の代行は範囲外。Codex の Hook・ターン・利用報告も含めない（3F の計画の「Codex の Hook（Phase 4）」は、この資料の範囲ではない。要るなら別の設計書を作る）。
 
@@ -32,7 +32,7 @@
 | M2 | SDK | `@modelcontextprotocol/server` 2.6.0 に固定し、`dist/mcp.mjs` に束ねる |
 | M3 | 保存 | 読み取り段階を先に終える。`memory_store` は別の承認を得るまで作らず、`--allow-store` も知らない引数として断る |
 | M4 | 本人の確認 | `/me` の `user_id`・`team_id`・`is_shared_admin_key` の 3 つを、操作の前と、成功した操作の後に比べる |
-| M5 | 対象ホスト | Claude Code 2.1.355、次に Codex CLI 0.178.0。どちらも読み取り。**実機は未確認** |
+| M5 | 対象ホスト | Claude Code 2.1.355、次に Codex CLI 0.178.0。どちらも読み取り。実機の結果（2026-12-23）: Claude Code は合格、Codex は対象外 |
 | M6 | 返した ID の表 | 接続の終わりまで、最大 10,000 件。古い順に外す |
 | M7 | マスク | `packages/runtime/src/mask.ts`（配布版 v1 と同じ。子プロセスを起こさない） |
 | M8 | 並行の数 | 同時 4、待ち 32。超えたら `RATE_LIMITED`。待ちも 10 秒の期限に入れる |

@@ -1,6 +1,6 @@
 # Phase 4 の実機試験（MCP）
 
-`isac mcp serve` を、Claude Code 2.1.355 と Codex CLI 0.178.0 の実機から試すための道具と手順。**実機の結果はまだ無い**（[記録](../../docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md)）。計画は [Task 7](../../docs/superpowers/plans/2026-12-22-agent-runtime-p04.md#task-7-ホストの実機人が行う手順を含む)。
+`isac mcp serve` を、Claude Code 2.1.355 と Codex CLI 0.178.0 の実機から試すための道具と手順。**2026-12-23 の結果は、Claude Code が合格、Codex が対象外**（[記録](../../docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md)）。計画は [Task 7](../../docs/superpowers/plans/2026-12-22-agent-runtime-p04.md#task-7-ホストの実機人が行う手順を含む)。
 
 - **ホストは、ここで作るコンテナの中だけで起動する。** 普段の環境で代わりに試さない。コンテナが要るのはこの試験だけで、通常の利用には要らない
 - ログイン、信頼、承認、登録の操作は人が行う

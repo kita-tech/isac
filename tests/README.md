@@ -232,7 +232,7 @@ MCP（`mcp-*.test.ts`。Phase 4）も同じく入る。部品ごとの試験（�
 MCP（`isac mcp serve`）は、本物のサービスに対して、find → read が CLI と同じ本文・revision になること、別のプロジェクトの記憶とメンバーでない利用者には本文が出ないこと、途中で利用者のチームが変わると `DENIED` で接続を閉じること、
 途中でプロジェクトのメンバーから外れると、`find` は `DENIED` で閉じ、project の記憶の `read` は `NOT_FOUND` で閉じないことを確かめる。子プロセスの環境は、CLI も MCP も空から作る（`MEMORY_SERVICE_URL`・`ISAC_MEMORY_API_KEY` が設定ファイルより優先されるため）。
 `--pytest-only` は、先に `packages/` をビルドしてから流す（`tests/run_all_tests.sh` の `ensure_packages_built`）ので、このオプション単独でも通る。
-MCP のホスト（Claude Code・Codex）の実機での確認は、このテストの外（[04-mcp.md](../docs/superpowers/specs/2026-12-14-agent-runtime/04-mcp.md) の「完了判定と戻し方」。未実施）。
+MCP のホスト（Claude Code・Codex）の実機での確認は、このテストの外（[04-mcp.md](../docs/superpowers/specs/2026-12-14-agent-runtime/04-mcp.md) の「完了判定と戻し方」。結果は [verification-p04.md](../docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md)）。
 実機の Codex での確認（`AGENTS.md` の自動読み込みなど）は、このテストの外（[02-codex.md](../docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「完了判定」）。
 
 ### 送信役の試験 (`test_agent_drain.py`)

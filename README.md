@@ -101,7 +101,7 @@ claude
 | `isac projects` | 登録済みの全プロジェクト一覧を表示 | どんなプロジェクトがあるか確認 |
 | `isac backup` | Memory Service のデータベースを `~/.isac/backups/` にバックアップ（`--list` で一覧。セッション開始時にも24時間ごとに自動で取る。戻し方は `memory-service/README.md`） | 記憶を守る |
 | `isac memory --json [--agent cli\|claude-code\|codex]` | 標準入力の要求（JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（下の「isac memory」。Node 24 以上と `packages/` のビルドが要る） | Claude の設定・セッションが無い所（Codex・シェル）から記憶を使うとき |
-| `isac mcp serve --stdio [--project-dir <絶対パス>]` | 1 つのプロジェクトの記憶の検索と全文取得を、MCP（標準入出力）で渡す（下の「isac mcp」。**実機のホストでは確認前**。Node 24 以上と `packages/` のビルドが要る） | MCP に対応したホストから記憶を読むとき。人が直接打つものではなく、ホストが起動する |
+| `isac mcp serve --stdio [--project-dir <絶対パス>]` | 1 つのプロジェクトの記憶の検索と全文取得を、MCP（標準入出力）で渡す（下の「isac mcp」。実機で確かめたホストは **Claude Code 2.1.355 だけ**。Node 24 以上と `packages/` のビルドが要る） | MCP に対応したホストから記憶を読むとき。人が直接打つものではなく、ホストが起動する |
 
 ### isac init の動作
 
@@ -258,19 +258,34 @@ printf '%s\n' '{"v":1,"op":"save","input":{"type":"knowledge","content":"…","h
 保存の結果が分からない `WRITE_UNKNOWN` は、検索で確かめるまで送り直さない）。`--agent` は記録用（既定 `cli`）。要求と応答の形は
 [docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md](docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md)。
 
-### isac mcp（MCP で記憶を読む。実機の確認前）
+### isac mcp（MCP で記憶を読む）
 
 `isac mcp serve --stdio` は、記憶の検索 `memory_find` と全文取得 `memory_read` の 2 つのツールを、MCP の標準入出力で渡す。中身は `isac memory` と同じ処理で、結果・権限・エラーの分類も同じ
 （MCP だけの違いは [interfaces/operations.md](docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md) の「実行元 `mcp` と CLI との差」）。
 
-> ⚠️ **確かめたのは自動試験だけで、Claude Code・Codex の実機ではまだ確かめていない**。ホストへの登録の例は、実機で合格してから載せる。`isac install`・`update`・`init` は、このサーバーを登録しない。
+> 実機で合格したホストは **Claude Code 2.1.355 だけ**（2026-12-23、Linux のコンテナの中。[記録](docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md)）。**Codex CLI 0.178.0 は対象外**（Codex を終えた 1 秒後もサーバーが残り、終了の条件を満たさなかったため。Codex からは下の「Codex で使う」の `isac memory` を使う）。
+> `isac install`・`update`・`init` は、このサーバーを登録しない。使う人が、プロジェクトごとに登録する。
+
+**Claude Code への登録**: 先に、下の「準備」のビルドを済ませる。対象のプロジェクトのディレクトリで流す（`--scope local` は、自分の、そのプロジェクトだけに効く）。パスはどちらも絶対パスにし、API キーは書かない。
+
+```bash
+claude mcp add --scope local --transport stdio isac-memory -- <isac の絶対パス> mcp serve --stdio --project-dir <プロジェクトの絶対パス>
+```
+
+**切戻し**: 同じディレクトリで登録を外し、`isac memory` を使う。端末に状態を残さないので、ほかの掃除は要らない。
+
+```bash
+claude mcp remove isac-memory --scope local
+```
+
+> ⚠️ 実機で動かしたのは試験用の起動スクリプトからで、この 2 つのコマンドは公式資料の形に合わせただけ（未検証）。通常の `isac` のリンクからの起動は、自動試験で確かめた。
 
 - **準備**: `isac memory` と同じ（Node 24 以上と、ISAC のソースでのビルド。`packages/dist/mcp.mjs` もここで作られる）。ISAC を更新したらビルドし直し、ホストからつなぎ直す（動いているプロセスは起動したときのコードのまま）。
 - **対象のプロジェクト**: 起動した場所（`--project-dir` があればその絶対パス）から親へたどった `.isac.yaml` の `project_id` に固定する。`.isac.yaml` が無ければ起動しない（`isac memory` と違い、`default_project` は使わない）。別のプロジェクトを引くには、別に起動する。
 - **読める記憶**: `memory_read` は、同じ接続の `memory_find` が返した ID だけを受ける。つなぎ直したら引き直す。
 - **アクセス数**: `memory_read` は記憶を書き換えないが、`isac memory` の `read` と同じく、Memory Service のアクセス数（`access_count`）を増やす。
 - **保存**: できない（`memory_store` は未提供。別に承認を得てから作る）。保存は `isac memory` かスキルで行う。
-- **つながらないとき**: 起動時に Memory Service で本人を確かめるので、届かなければ起動に失敗する。使っている間に設定・鍵の持ち主・チームが変わったときも、接続を閉じる。直した後の再接続は手で行う。
+- **つながらないとき**: 起動時に Memory Service で本人を確かめるので、届かなければ起動に失敗する。使っている間に設定・鍵の持ち主・チームが変わったときも、接続を閉じる。直した後の再接続は手で行う（Claude Code は `/mcp` の Reconnect）。
 - **止め方**: v1 の非常停止（`v1-control`）の対象外。止めるときは、ホストの登録を外す。
 - 対応する MCP の版は 2025-11-25 だけ。標準エラーには、操作名・結果のコード・所要時間だけを出す（検索語・本文・ID・鍵・URL・パスは出さない）。
 
