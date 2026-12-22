@@ -67,11 +67,14 @@ try:
     times = [once() for _ in range(20)]
 finally:
     stub.terminate()
-    stub.wait(10)
+    stopped = stub.wait(10)
+# 受け口が正常に止まり、記録の控えと排他がこの場所でも働くこと
+counts = subprocess.run([sys.executable, "-I", "-S", tools + "stub_adapter.py", "--summary"], env={}, capture_output=True, text=True, timeout=10)
+assert (stopped, counts.returncode) == (0, 0) and counts.stdout.endswith("count me 200 20\nstore-total 0\n")
 slow = sum(t > 1 for t in times)
 print(f"selftest ok: initialize -> tools/list x{len(times)} median {statistics.median(times):.3f}s max {max(times):.3f}s over-1s {slow}/{len(times)}")
 if slow:
-    print(f"警告: {slow}/{len(times)} 回が、Codex が最初の一覧を待つ 1 秒を超えました。Codex に進めるかは README.md の「1 秒を超えたとき」で決めます", file=sys.stderr)
+    print(f"警告: {slow}/{len(times)} 回が、Codex が最初の一覧を待つ既定の 1 秒を超えました。回数を記録して進みます（README.md の「1 秒を超えたとき」）", file=sys.stderr)
 PY
 
 dir= config=

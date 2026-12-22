@@ -3,6 +3,8 @@
 鍵を調べ、固定の合成の記憶だけを返し、`{method, kind, status}` だけを記録する。
 ID・パス・クエリ・本文・鍵は、記録にもメモリにも残さない。記録は足すだけで、空にしない。
 記録の全体のハッシュを `http.state` に控え、1 行でも欠けたら、集計も受け口の起動もしない。
+控えには「動いている」「止まった」も書く。動いている間は `http.jsonl` の排他を持ち続け、正常に止まるときだけ「止まった」に戻す。
+記録できなければ、答えずに終わる。「動いている」のに排他が無ければ、途中で落ちて数えていない要求がありうるので判定不能。
 `--mark` は今の行数を、`--summary [--from <行数>]` は集計を出して終わる（判定できなければ終了 2）。
 """
 
@@ -35,7 +37,7 @@ if not Path(stub_server.__file__).resolve().is_relative_to(SRC):
 
 LOG = TRIAL / "http.jsonl"
 STATE = TRIAL / "http.state"  # 最初の値は setup.sh が書く
-LOST = b"-" * 64 + b"\n"  # digest と同じ長さで、どの digest とも一致しない
+RUNNING, STOPPED, BROKEN = b"running ", b"stopped ", b"broken  "  # 控えの先頭。同じ長さなので、上書きで切り替わる
 KINDS = (("me", r"/me"), ("find", r"/context/[^/]+/find"), ("memory", r"/memory/[^/]+"), ("store", r"/store"))
 STATUSES = (200, 401, 404, 405, 500)
 METHODS = {"me": "GET", "find": "POST", "memory": "GET", "store": "POST"}
@@ -54,27 +56,49 @@ def digest(data: bytes) -> bytes:
     return hashlib.sha256(data).hexdigest().encode() + b"\n"
 
 
-def append(line: bytes, expected: bytes | None) -> bytes | None:
-    """記録に 1 行足し、新しい控えの値を返す。前の記録が expected と違うか書けなければ、判定不能のまま残して None。"""
+def begin() -> int | None:
+    """正常に止まった記録を「動いている」にし、排他を持つ記録のファイルを返す。別の受け口が動いている・欠けた・書けないなら None。"""
+    log = -1
     try:
         with STATE.open("r+b", buffering=0) as state:
-            fcntl.flock(state, fcntl.LOCK_EX)  # 集計が、足している途中を読まないように
-            intact = state.read() == expected
-            os.pwrite(state.fileno(), LOST, 0)  # 書き終わるまでは失った扱い。途中で落ちても分かる
-            data = LOG.read_bytes()
+            fcntl.flock(state, fcntl.LOCK_EX)
             log = os.open(LOG, os.O_WRONLY | os.O_APPEND)
-            try:
-                written = os.write(log, line)
-            finally:
-                os.close(log)
-            if not intact or digest(data) != expected or written != len(line):
-                return None
-            new = digest(data + line)
-            os.pwrite(state.fileno(), new, 0)
-            return new
+            fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)  # 終わるまで持つ。落ちれば OS が外す
+            data = LOG.read_bytes()
+            if state.read() == STOPPED + digest(data) and parse(data) is not None:
+                os.pwrite(state.fileno(), RUNNING, 0)
+                return log
     except OSError:
-        STATE.unlink(missing_ok=True)  # 控えに印を付けられなかったときも、判定不能にする
-        return None
+        pass
+    if log >= 0:
+        os.close(log)
+    return None
+
+
+def advance(log: int, expected: bytes, line: bytes = b"", phase: bytes = RUNNING) -> bytes:
+    """前の記録が expected のままなのを確かめ、1 行足して控えを phase と新しい値にし、その値を返す。できなければ OSError。"""
+    with STATE.open("r+b", buffering=0) as state:
+        fcntl.flock(state, fcntl.LOCK_EX)  # 集計が、足している途中を読まないように
+        before = state.read()
+        os.pwrite(state.fileno(), BROKEN, 0)  # 最後まで済むまでは壊れた扱い。書けなくても「動いている」が残る
+        data = LOG.read_bytes()
+        if (before != RUNNING + expected or digest(data) != expected
+                or not os.path.samestat(os.stat(LOG), os.fstat(log))):  # 同じ中身の別のファイルには足さない
+            raise OSError("記録か控えが、前に書いた物と違う")
+        if os.write(log, line) != len(line):
+            raise OSError("途中までしか書けない")
+        new = phase + digest(data + line)
+        if os.pwrite(state.fileno(), new, 0) != len(new):
+            raise OSError("控えを書けない")
+        return new[len(phase):]
+
+
+def give_up() -> None:
+    """記録できないので、ほかの要求にも答えずにすぐ終わる。控えは「壊れた」か「動いている」のまま残り、ずっと判定不能になる。"""
+    try:
+        os.write(2, "trial-p04 stub: 記録できないので終わります（判定不能）\n".encode())
+    finally:
+        os._exit(2)
 
 
 def respond(kind: str, method: str, path: str) -> tuple[int, dict[str, Any]]:
@@ -107,11 +131,12 @@ def respond(kind: str, method: str, path: str) -> tuple[int, dict[str, Any]]:
 class TrialServer(stub_server.StubServer):
     """StubServer の待ち受けだけを使う。応答と記録は、要求を溜めない形に置き換える。"""
 
-    def __init__(self, key: str, port: int) -> None:
+    def __init__(self, key: str, port: int, log: int) -> None:
         super().__init__([], port=port)
         self._key = key.encode()
         self._log_lock = threading.Lock()
-        self._expected: bytes | None = STATE.read_bytes()
+        self._log = log
+        self._expected = digest(LOG.read_bytes())
 
     def __enter__(self) -> "TrialServer":
         super().__enter__()
@@ -121,21 +146,31 @@ class TrialServer(stub_server.StubServer):
         return self
 
     def _record(self, row: dict[str, Any]) -> None:
-        """1 行足す。一度でも失敗したら、その後もずっと判定不能のままにする。"""
+        """1 行足す。"""
         with self._log_lock:
-            expected, self._expected = self._expected, None
-            self._expected = append((json.dumps(row) + "\n").encode(), expected)
+            self._expected = advance(self._log, self._expected, (json.dumps(row) + "\n").encode())
+
+    def finish(self) -> bool:
+        """受けた要求がもう無いときに、正常に止まったと残す。できなければ偽で、判定不能のまま。"""
+        try:
+            advance(self._log, self._expected, phase=STOPPED)
+        except OSError:
+            return False
+        return True
 
     def _serve(self, h: BaseHTTPRequestHandler) -> None:
-        path = h.path.split("?", 1)[0]
-        kind = next((k for k, pattern in KINDS if re.fullmatch(pattern, path)), "other")
-        given = (h.headers.get("X-API-Key") or "").encode("utf-8", "surrogateescape")
-        if hmac.compare_digest(given, self._key):
-            status, body = respond(kind, h.command, path)
-        else:
-            status, body = 401, {"error": "unauthorized"}
-        method = h.command if h.command in ("GET", "POST") else "other"
-        self._record(dict(method=method, kind=kind, status=status))  # 本文を待つ前に。届き切らない要求も残す
+        try:
+            path = h.path.split("?", 1)[0]
+            kind = next((k for k, pattern in KINDS if re.fullmatch(pattern, path)), "other")
+            given = (h.headers.get("X-API-Key") or "").encode("utf-8", "surrogateescape")
+            if hmac.compare_digest(given, self._key):
+                status, body = respond(kind, h.command, path)
+            else:
+                status, body = 401, {"error": "unauthorized"}
+            method = h.command if h.command in ("GET", "POST") else "other"
+            self._record(dict(method=method, kind=kind, status=status))  # 本文を待つ前に。届き切らない要求も残す
+        except BaseException:  # 何であっても、数えていない要求を抱えたまま動き続けない
+            give_up()
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         try:
             self._read_body(h)  # 読み切って捨てる
@@ -149,22 +184,36 @@ class TrialServer(stub_server.StubServer):
             pass
 
 
-def read_log() -> list[dict[str, Any]] | None:
-    """記録の全部の行。控えと違う・無い・読めない・途中で切れた・決まった形でない行があるなら None。"""
+def parse(data: bytes) -> list[dict[str, Any]] | None:
+    """記録の行。途中で切れた・決まった形でない行があるなら None。"""
     try:
-        with STATE.open("rb") as state:
-            fcntl.flock(state, fcntl.LOCK_SH)
-            data = LOG.read_bytes()
-            if state.read() != digest(data):
-                return None
         text = data.decode("utf-8")
         rows = [json.loads(line) for line in text.splitlines()]
         ok = (text == "" or text.endswith("\n")) and all(
             type(r) is dict and r.keys() == {"method", "kind", "status"} and r["method"] in ("GET", "POST", "other")
             and r["kind"] in (*METHODS, "other") and type(r["status"]) is int and r["status"] in STATUSES for r in rows)
-    except (OSError, ValueError, TypeError):
+    except (ValueError, TypeError):
         return None
     return rows if ok else None
+
+
+def read_log() -> list[dict[str, Any]] | None:
+    """記録の全部の行。控えと違う・無い・読めない・形が違う・受け口が正常に止まらずに終わっているなら None。"""
+    try:
+        with STATE.open("rb") as state:
+            fcntl.flock(state, fcntl.LOCK_SH)
+            with LOG.open("rb") as log:
+                try:
+                    fcntl.flock(log, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    phase = STOPPED
+                except BlockingIOError:  # 受け口が排他を持っている
+                    phase = RUNNING
+                data = log.read()
+            if state.read() != phase + digest(data):
+                return None
+    except OSError:
+        return None
+    return parse(data)
 
 
 def summary(start: int) -> bool:
@@ -195,9 +244,6 @@ def main() -> int:
         return 0 if re.fullmatch(r"[0-9]+", start) and summary(int(start)) else 2
     if args:
         return 2
-    if read_log() is None:  # 記録と控えは setup.sh が作る。欠けた記録に足して、正常に見せない
-        print("trial-p04 stub: 記録が欠けたか壊れているので、始めません（判定不能）", file=sys.stderr)
-        return 2
     try:
         url = (TRIAL / "url").read_text(encoding="utf-8").strip()
         key = (TRIAL / "key").read_text(encoding="utf-8").strip()
@@ -209,10 +255,23 @@ def main() -> int:
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    with TrialServer(key, int(m[1])) as server:
-        print(server.url, flush=True)
-        stop.wait()
-    return 0
+    log = begin()  # 記録と控えは setup.sh が作る。欠けた記録に足して、正常に見せない
+    if log is None:
+        print("trial-p04 stub: 別の受け口が動いているか、記録が欠けたか、書けないので、始めません。--summary も終了 2 なら判定不能", file=sys.stderr)
+        return 2
+    server = TrialServer(key, int(m[1]), log)
+    failed = False
+    try:
+        with server:
+            print(server.url, flush=True)
+            stop.wait()
+    except OSError:  # 待ち受けられない・URL を出せない
+        print("trial-p04 stub: 待ち受けを始められません", file=sys.stderr)
+        failed = True
+    if not server.finish():
+        print("trial-p04 stub: 記録が前に書いた物と違うか、書けません（判定不能）", file=sys.stderr)
+        return 2
+    return 2 if failed else 0
 
 
 if __name__ == "__main__":

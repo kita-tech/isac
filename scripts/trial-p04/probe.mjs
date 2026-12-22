@@ -1,32 +1,44 @@
 #!/usr/bin/env node
 // serve.sh の代わりに登録する小さな stdio の相手（U1・U2）。通信はしない。
-// probe.jsonl に、起動の番号（乱数）、変数の有無、届いた物の method・版・形が正しいか、書き終えた答えの版だけを残す。
+// probe.jsonl に、起動の番号（乱数）、変数の有無、届いた物の method・版・形が正しいか、書き終えた答えの版、
+// 起動から最初の一覧の応答を書き終えるまでのミリ秒だけを残す。届いた物は届いた時点で、答えは書き終えた時点で残すので、
+// 行の順は、ホストが答えを読めるようになる前に送ったかを表す（ホストが実際に読んだかは、こちらからは分からない）。
 // 知らない値は other にして、中身と ID は残さない。
 //   --mark            今の行数を出す
-//   --report <行数>   その行より後の記録から、ホストが提案した版・こちらが答えた版・受け入れた根拠を出す。
-//                     1 つの起動で、正しい initialize に答えを書き、その後に正しい notifications/initialized、
-//                     その後に正しい tools/list の要求、の順に届いていなければ終了 2
+//   --report <行数>   その行より後の記録から、起動ごとに、ホストが提案した版・こちらが答えた版・受け入れた根拠・
+//                     一覧までの時間（測れなければ unknown）を出す。1 つの起動で、正しい initialize に答えを書き終え、
+//                     その後に正しい notifications/initialized、その後に正しい tools/list の要求、の順に届いていなければ終了 2。
+//                     答えを書き終える前に initialized・tools/list・次の initialize が届いた起動は、後で送り直しても認めない
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const log = resolve(import.meta.dirname, "../../../probe.jsonl");
 const run = randomUUID();
 const record = (row) => appendFileSync(log, JSON.stringify({ run, ...row }) + "\n");
 const ANSWERED = "2025-11-25";
+const HOLD_MS = 50; // initialize に答える前に待つ時間。答えを待たずに続けて送るホストの分を、答える前に受け取る
 
-/** 1 つの起動の行から、受け入れまで届いたときの [提案した版, 答えた版]。届いていなければ null。 */
+/** initialize の答えを読んでから送る物。ping だけは先に送ってよい。 */
+const FOLLOWS = new Set(["initialize", "notifications/initialized", "tools/list"]);
+/** 1 つの起動の行から、受け入れまで届いたときの [提案した版, 答えた版, 一覧までのミリ秒]。届いていなければ null。 */
 function accepted(rows) {
   let proposed = null;
   let answered = null;
   let ready = false;
+  let lists = 0;
   for (const row of rows) {
     if (row.answered) answered = row.answered;
+    else if (proposed !== null && answered === null && FOLLOWS.has(row.method)) return null; // 答えを待たずに送った
     else if (!row.valid) continue;
     else if (row.method === "initialize") [proposed, answered, ready] = [row.version, null, false];
     else if (row.method === "notifications/initialized") ready = answered !== null;
-    else if (row.method === "tools/list" && ready) return [proposed, answered];
+    else if (row.method === "tools/list") {
+      lists += 1;
+      // 応答は届いた順に書くので、n 件目の一覧の時間は n 件目の listed
+      if (ready) return [proposed, answered, rows.filter((r) => Number.isInteger(r.listed))[lists - 1]?.listed ?? "unknown"];
+    }
   }
   return null;
 }
@@ -48,13 +60,13 @@ function inspect([mode, from, ...rest]) {
       if (row.env) launches.set(row.run, []);
       else launches.get(row.run)?.push(row);
     }
-    const found = new Set();
+    const found = [];
     for (const launch of launches.values()) {
       const versions = accepted(launch);
-      if (versions) found.add(`proposed ${versions[0]}\nanswered ${versions[1]}\naccepted notifications/initialized tools/list`);
+      if (versions) found.push(`proposed ${versions[0]}\nanswered ${versions[1]}\naccepted notifications/initialized tools/list\ntools-list-ms ${versions[2]}`);
     }
     for (const text of found) console.log(text);
-    if (found.size > 0) return 0;
+    if (found.length > 0) return 0;
     console.error("trial-p04 probe: この起動では、正しい順に tools/list まで届いていません");
   } catch {
     console.error("trial-p04 probe: 記録を読めません");
@@ -100,21 +112,36 @@ const send = (message) => new Promise((done) => {
 });
 process.stdout.on("error", () => {}); // 書けなかったことは send の戻り値で見る
 
-for await (const line of createInterface({ input: process.stdin })) {
+let writing = Promise.resolve(); // 応答は、届いた順に 1 つずつ書く
+/** 1 行を受けた時点で記録し、応答を順番待ちに足す。書き終わりは待たない。 */
+function receive(line) {
   let message;
   try {
     message = JSON.parse(line);
   } catch {
-    continue;
+    return;
   }
-  if (typeof message?.method !== "string") continue;
+  if (typeof message?.method !== "string") return;
   const method = METHODS.has(message.method) ? message.method : "other";
   const kind = kindOf(message);
   const valid = kind !== null && (method !== "initialize" || canInitialize(message.params));
   record({ method, version: versionOf(message.params), valid });
-  if (kind !== "request") continue; // 返す先の ID が無い
+  if (kind !== "request") return; // 返す先の ID が無い
   const answer = !valid ? { error: { code: -32602, message: "Invalid params" } }
     : Object.hasOwn(RESULTS, method) ? { result: RESULTS[method] } : { error: { code: -32601, message: "Method not found" } };
-  if (!(await send({ id: message.id, ...answer }))) process.exit(1);
-  if (valid && method === "initialize") record({ answered: ANSWERED }); // 書き終えた後にだけ残す
+  writing = writing.then(async () => {
+    if (valid && method === "initialize") await sleep(HOLD_MS);
+    if (!(await send({ id: message.id, ...answer }))) process.exit(1);
+    // 書き終えた後にだけ残す
+    if (valid && method === "initialize") record({ answered: ANSWERED });
+    if (valid && method === "tools/list") record({ listed: Math.round(performance.now()) }); // プロセスの起動からの単調な時計
+  });
 }
+
+let rest = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  const lines = (rest + chunk).split("\n");
+  rest = lines.pop(); // 改行の無い終わりは、届き切っていない
+  for (const line of lines) receive(line);
+});

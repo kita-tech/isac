@@ -356,6 +356,7 @@ import pathlib
 import re
 import resource
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -428,10 +429,10 @@ def tool(d, name):
 
 
 class Stub:
-    """<一時の場所> に複写した stub_adapter.py を、作業ディレクトリ / と空の環境で動かす。"""
+    """<一時の場所> に複写した stub_adapter.py を、作業ディレクトリ / と空の環境で動かす。code は終わったときの終了値。"""
 
-    def __init__(self, d):
-        self.d = d
+    def __init__(self, d, code=0):
+        self.d, self.code = d, code
 
     def __enter__(self):
         self.p = subprocess.Popen([sys.executable, "-I", "-S", str(tool(self.d, "stub_adapter.py"))], cwd="/", env={},
@@ -443,9 +444,19 @@ class Stub:
 
     def __exit__(self, *exc):
         self.p.terminate()
-        self.p.wait(10)
+        code = self.p.wait(10)
+        err = self.p.stderr.read()
         self.p.stdout.close()
         self.p.stderr.close()
+        assert exc[0] is not None or code == self.code, (code, err)
+
+    def fails(self, method="POST", path="/store", key=None):
+        """記録できない要求。答えずに、受け口ごと終わる。"""
+        try:
+            got = self.send(method, path, key, "{}" if method == "POST" else None)
+        except (OSError, http.client.HTTPException):
+            got = None
+        assert got is None and self.p.wait(10) == 2, (got, self.p.poll())
 
     def rows(self):
         f = self.d / "http.jsonl"
@@ -605,7 +616,7 @@ def summary(*args):
 def keep(data):
     """記録と控えを、合った組で置く（行の形だけを試すため）。"""
     LOG.write_bytes(data)
-    STATE.write_text(hashlib.sha256(data).hexdigest() + "\n")
+    STATE.write_text(f"stopped {hashlib.sha256(data).hexdigest()}\n")
 
 
 def undecided(why, *args):
@@ -673,7 +684,7 @@ SPOILS = {
 for why, spoil in SPOILS.items():
     for running in (True, False):
         keep(b"")
-        with Stub(trial) as A:
+        with Stub(trial, 2 if running else 0) as A:
             A.send("GET", "/me", TKEY)
             assert A.send("POST", "/store", TKEY, "{}")[0] == 200
             assert summary() == ["order me, store", "count me 200 1", "count store 200 1", "store-total 1"]
@@ -681,38 +692,126 @@ for why, spoil in SPOILS.items():
             if running:
                 spoil()
                 undecided(why)  # 次の要求の前
-                assert A.send("GET", "/me", TKEY)[0] == 200
+                A.fails("GET", "/me", TKEY)
                 undecided(why)
-                LOG.write_bytes(whole[0])  # 要求を受けた後では、元の中身に戻しても直らない
+                LOG.write_bytes(whole[0])  # 要求を受けた後では、動いていたときの組に戻しても直らない
+                STATE.write_bytes(whole[1])
                 undecided(why)
         if not running:
             spoil()
         refused_start(why)
-# 記録と控えを古い組にそろえて戻しても、動いている受け口が次の要求で気づく
+# 記録と控えを古い組にそろえて戻しても、動いている受け口が次の要求か、終わるときに気づく。止まっているときの組は、動いている間は信じない
+for asked in (True, False):
+    for stopped in (True, False):
+        keep(b"")
+        with Stub(trial, 2) as A:
+            A.send("GET", "/me", TKEY)
+            older = LOG.read_bytes(), STATE.read_bytes()
+            A.send("POST", "/store", TKEY, "{}")
+            LOG.write_bytes(older[0])
+            STATE.write_bytes(older[1].replace(b"running", b"stopped") if stopped else older[1])
+            if stopped:
+                undecided("動いている間の、止まっているときの組")
+            if asked:
+                A.fails("GET", "/me", TKEY)
+                undecided("古い組")
+        refused_start("古い組")
+# 同じ中身の別のファイルに差し替えられたら、足す先が違うので止まる
 keep(b"")
-with Stub(trial) as A:
+with Stub(trial, 2) as A:
     A.send("GET", "/me", TKEY)
-    older = LOG.read_bytes(), STATE.read_bytes()
-    A.send("POST", "/store", TKEY, "{}")
-    LOG.write_bytes(older[0])
-    STATE.write_bytes(older[1])
-    A.send("GET", "/me", TKEY)
-    undecided("古い組")
-refused_start("古い組")
+    (trial / "copy").write_bytes(LOG.read_bytes())
+    os.replace(trial / "copy", LOG)
+    undecided("差し替え")
+    A.fails(key=TKEY)
+refused_start("差し替え")
 # 書けなかった・途中までしか書けなかった・控えも書けなかった要求を、無かったことにしない
 if hasattr(resource, "prlimit"):
     for room, why in ((0, "書けない"), (10, "途中まで"), (None, "控えも書けない")):
         keep((ROW * 5).encode())  # 控えより長くして、控えの上書きは上限に掛からないようにする
-        with Stub(trial) as A:
+        with Stub(trial, 2) as A:
             soft = 0 if room is None else LOG.stat().st_size + room
             limits = resource.prlimit(A.p.pid, resource.RLIMIT_FSIZE)
             resource.prlimit(A.p.pid, resource.RLIMIT_FSIZE, (soft, limits[1]))
-            A.send("POST", "/store", TKEY, "{}")
-            undecided(why)
-            resource.prlimit(A.p.pid, resource.RLIMIT_FSIZE, limits)
-            A.send("GET", "/me", TKEY)
+            A.fails(key=TKEY)
             undecided(why)
         refused_start(why)
+# 途中で権限を失い、記録も控えも書けず、消すこともできない。失敗の前の、数の合った組を正常と読まない
+MODES = {STATE: 0o600, LOG: 0o600, trial: 0o700}
+
+
+def lock_out(*paths):
+    for x in paths:
+        x.chmod(0o500 if x.is_dir() else 0o400)
+
+
+def restore():
+    for x in (trial, STATE, LOG):
+        x.chmod(MODES[x])
+
+
+if os.geteuid() != 0:  # root は権限で止まらない
+    for paths in ((STATE, trial), (STATE,), (STATE, LOG, trial)):
+        for how in ("保存", "同時の要求", "停止", "強制終了"):
+            why = f"{[x.name for x in paths]} {how}"
+            keep(b"")
+            with Stub(trial, -signal.SIGKILL if how == "強制終了" else 2) as A:
+                assert A.send("GET", "/me", TKEY)[0] == 200
+                assert summary()[-1] == "store-total 0"
+                before = LOG.read_bytes(), STATE.read_bytes()
+                lock_out(*paths)
+                try:
+                    if how == "保存":
+                        A.fails(key=TKEY)
+                    elif how == "同時の要求":
+                        many = [threading.Thread(target=A.fails, args=("POST", "/store", TKEY)) for _ in range(8)]
+                        for m in many:
+                            m.start()
+                        for m in many:
+                            m.join()
+                    else:
+                        A.p.send_signal(signal.SIGKILL if how == "強制終了" else signal.SIGTERM)
+                        A.p.wait(10)
+                    assert before == (LOG.read_bytes(), STATE.read_bytes()), "失敗の印を残せない、という前提"
+                    undecided(why)
+                    assert adapter("--mark").returncode == 2 and adapter(timeout=10).returncode == 2, why
+                finally:
+                    restore()
+            refused_start(why)  # 権限が戻っても、正常には戻らない
+    # 対照: フォルダに書けないだけなら、記録は続けられる。始める前から書けないなら、受けずに終わり、前の集計は変わらない
+    keep(b"")
+    with Stub(trial) as A:
+        lock_out(trial)
+        try:
+            assert A.send("POST", "/store", TKEY, "{}")[0] == 200 and summary()[-1] == "store-total 1"
+        finally:
+            restore()
+    for paths in ((STATE, trial), (LOG,)):
+        lock_out(*paths)
+        try:
+            p = adapter(timeout=10)
+            assert p.returncode == 2 and p.stdout == "", p.stderr
+            assert summary()[-1] == "store-total 1"
+        finally:
+            restore()
+# 突然終わった受け口は、記録と控えが合っていても判定不能
+keep(b"")
+with Stub(trial, -signal.SIGKILL) as A:
+    A.send("GET", "/me", TKEY)
+    A.p.kill()
+    A.p.wait(10)
+    undecided("強制終了")
+refused_start("強制終了")
+# 2 つ目の受け口と、ポートが使われていて始まらない受け口は、記録を汚さない
+keep(b"")
+with Stub(trial) as A:
+    A.send("GET", "/me", TKEY)
+    assert adapter(timeout=10).returncode == 2
+    assert A.send("GET", "/me", TKEY)[0] == 200 and summary()[-1] == "store-total 0"
+with socket.create_server(("127.0.0.1", int((trial / "url").read_text().rsplit(":", 1)[1]))):
+    p = adapter(timeout=10)
+    assert p.returncode == 2 and p.stdout == "", p.stderr
+assert summary()[0] == "order me, me"
 # 本文が届き終わらない保存も数える
 keep(b"")
 with Stub(trial) as A:
@@ -857,10 +956,16 @@ for server in config["mcpServers"].values():
         assert p.returncode == 0, p.stderr
     elif "-p" in args:
         for sent in json.loads((fake / "talk").read_text()):  # 1 要素が 1 回の起動
-            text = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=dict(protocolVersion="2026-07-28", capabilities={{}}, clientInfo=dict(name="f", version="1")))
-                           if not m.startswith("notifications/") else dict(jsonrpc="2.0", method=m)) + "\\n" for i, m in enumerate(sent))
-            p = subprocess.run([{NODE!r}, *server["args"]], input=text, text=True, capture_output=True)
-            assert p.returncode == 0, p.stderr
+            p = subprocess.Popen([{NODE!r}, *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            for i, m in enumerate(sent):
+                asks = not m.startswith("notifications/")
+                more = dict(id=i, params=dict(protocolVersion="2026-07-28", capabilities={{}}, clientInfo=dict(name="f", version="1"))) if asks else dict()
+                p.stdin.write(json.dumps(dict(jsonrpc="2.0", method=m, **more)) + "\\n")
+                p.stdin.flush()
+                if asks:  # 応答を読んでから次を送る
+                    assert json.loads(p.stdout.readline())["id"] == i
+            p.stdin.close()
+            assert p.wait(30) == 0
 if "--tools" not in args or args[args.index("--tools") + 1] != "":
     leak()
 if "-p" in args:
@@ -961,7 +1066,8 @@ with Stub(d) as A:
     stream([])
     p = claude("probe", "--check")
     assert p.returncode == 0 and runs(), p.stderr
-    assert p.stdout.splitlines()[-3:] == ["proposed 2026-07-28", "answered 2025-11-25", "accepted notifications/initialized tools/list"], p.stdout
+    assert p.stdout.splitlines()[-4:-1] == ["proposed 2026-07-28", "answered 2025-11-25", "accepted notifications/initialized tools/list"], p.stdout
+    assert re.fullmatch(r"tools-list-ms \d+", p.stdout.splitlines()[-1]), p.stdout
     for launches in ([], [[]], [HELLO[:1]], [HELLO[:2]], [HELLO[2:]], [["tools/list", *HELLO[:2]]], [["initialize", "tools/list"]],
                      [["initialize", "tools/list", "notifications/initialized"]], [HELLO[:2], HELLO[2:]]):
         talk(*launches)
@@ -1207,7 +1313,7 @@ serve = (repo / TRIAL / "serve.sh").read_text()
 executable(repo / TRIAL / "serve.sh", serve.replace("set -eu\n", f"set -eu\nif mkdir '{FAKE}/slow' 2>/dev/null; then sleep 1.1; fi\n", 1))
 p, order, calls, left = container(["selftest"], 0)
 n = re.search(r" over-1s (\d+)/20$", p.stdout.strip())
-assert p.returncode == 0 and (FAKE / "slow").is_dir() and n and int(n[1]) >= 1 and "警告" in p.stderr and "Codex" in p.stderr, p.stdout + p.stderr
+assert p.returncode == 0 and (FAKE / "slow").is_dir() and n and int(n[1]) >= 1 and "警告" in p.stderr and "未実施" not in p.stderr, p.stdout + p.stderr
 executable(repo / TRIAL / "serve.sh", serve)
 for bad in ([], ["other"], ["claude", "extra"]):
     p, order, calls, left = container(bad, 0)
@@ -1224,18 +1330,38 @@ START = dict(id="SECRET-04-id", method="initialize", params=PARAMS)
 READY = dict(method="notifications/initialized")
 TOOLS = dict(id=3, method="tools/list")
 PLOG = d / "probe.jsonl"
-ACCEPTED = "proposed 2025-11-25\nanswered 2025-11-25\naccepted notifications/initialized tools/list\n"
+ACCEPTED = r"proposed 2025-11-25\nanswered 2025-11-25\naccepted notifications/initialized tools/list\ntools-list-ms (\d+|unknown)\n"
 
 
-def probe(*sent, **kw):
-    """1 回の起動で送り、(終了値, 応答, その起動の記録) を返す。"""
+def lines(*sent):
+    return "".join((x if isinstance(x, str) else json.dumps({"jsonrpc": "2.0", **x})) + "\n" for x in sent)
+
+
+def probe(*sent, paced=True, **kw):
+    """1 回の起動で送り、(終了値, 応答, その起動の記録) を返す。
+
+    paced なら、initialize の後に ping を足し、その応答まで（initialize の応答も）読んでから続きを送る。足した ping は返り値に入れない。
+    """
     old = PLOG.read_text() if PLOG.exists() else ""
-    text = "".join((x if isinstance(x, str) else json.dumps({"jsonrpc": "2.0", **x})) + "\n" for x in sent)
-    p = subprocess.run([NODE, tool(d, "probe.mjs")], env=dict(PATH="/usr/bin", https_proxy="SECRET-04"), input=text, text=True, timeout=30,
-                       **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **kw})
+    p = subprocess.Popen([NODE, tool(d, "probe.mjs")], env=dict(PATH="/usr/bin", https_proxy="SECRET-04"), text=True,
+                         **{"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **kw})
+    got = []
+    if not paced:
+        rest = lines(*sent)
+    else:
+        rest = ""
+        for i, x in enumerate(sent):
+            p.stdin.write(lines(x))
+            p.stdin.flush()
+            if isinstance(x, dict) and x["method"] == "initialize" or isinstance(x, str) and '"initialize"' in x:
+                p.stdin.write(lines(dict(id=f"wait-04-{i}", method="ping")))
+                p.stdin.flush()
+                while (reply := json.loads(p.stdout.readline()))["id"] != f"wait-04-{i}":
+                    got.append(reply)
+    out, err = p.communicate(rest, timeout=30)
     new = PLOG.read_text()[len(old):]
-    assert "SECRET-04" not in new + (p.stderr or ""), "中身か ID が残った"
-    return p.returncode, [json.loads(x) for x in (p.stdout or "").splitlines()], [json.loads(x) for x in new.splitlines()]
+    assert "SECRET-04" not in new + (err or "") and "wait-04" not in new, "中身か ID が残った"
+    return p.returncode, got + [json.loads(x) for x in (out or "").splitlines()], [json.loads(x) for x in new.splitlines()]
 
 
 def report(*args):
@@ -1249,14 +1375,16 @@ assert code == 0 and [x["id"] for x in got] == [1, "SECRET-04-id", 3, 4]
 assert got[0]["error"]["code"] == got[3]["error"]["code"] == -32601
 assert got[1]["result"]["protocolVersion"] == "2025-11-25" and got[2]["result"] == {"tools": []}
 assert len({r.pop("run") for r in rows}) == 1
+timed = rows.pop(next(i for i, r in enumerate(rows) if "listed" in r))
+assert timed.keys() == {"listed"} and type(timed["listed"]) is int and timed["listed"] > 0, timed
 assert rows == [dict(env=dict(HOME=False, PATH=True, HTTP_PROXY=False, HTTPS_PROXY=True, ALL_PROXY=False, NO_PROXY=False)),
                 dict(method="server/discover", version="2026-07-28", valid=True), dict(method="initialize", version="2025-11-25", valid=True),
-                dict(answered="2025-11-25"), dict(method="notifications/initialized", version=None, valid=True),
+                dict(method="ping", version=None, valid=True), dict(answered="2025-11-25"), dict(method="notifications/initialized", version=None, valid=True),
                 dict(method="tools/list", version=None, valid=True), dict(method="other", version="other", valid=True)], rows
-assert report("--mark").stdout == "7\n"
+assert report("--mark").stdout == "9\n"
 p = report("--report", "0")
-assert p.returncode == 0 and p.stdout == ACCEPTED, p.stdout + p.stderr
-for bad in (["--report", "7"], ["--report", "1"], ["--report", "8"], ["--report", ""], ["--report", "x"], ["--report"], ["--mark", "1"], ["x"]):
+assert p.returncode == 0 and p.stdout.endswith(f"tools-list-ms {timed['listed']}\n") and re.fullmatch(ACCEPTED, p.stdout), p.stdout + p.stderr
+for bad in (["--report", "9"], ["--report", "1"], ["--report", "10"], ["--report", ""], ["--report", "x"], ["--report"], ["--mark", "1"], ["x"]):
     p = report(*bad)
     assert p.returncode == 2 and p.stdout == "", bad
 
@@ -1266,7 +1394,7 @@ def reached(expected, why, *sent, answered=None, **kw):
     at = report("--mark").stdout.strip()
     _, got, rows = probe(*sent, **kw)
     p = report("--report", at)
-    assert (p.returncode, p.stdout) == ((0, ACCEPTED) if expected else (2, "")), (why, rows, p.stdout)
+    assert p.returncode == (0 if expected else 2) and re.fullmatch(ACCEPTED if expected else "", p.stdout), (why, rows, p.stdout)
     if answered is not None:
         assert any("answered" in r for r in rows) == answered, (why, rows)
         assert any("protocolVersion" in x.get("result", {}) for x in got) == answered, (why, got)
@@ -1297,6 +1425,111 @@ for why, sent in {
     "通知が先": (READY, START, TOOLS), "一覧が先": (TOOLS, START, READY), "一覧が通知より先": (START, TOOLS, READY), "通知が無い": (START, TOOLS), "一覧が無い": (START, READY),
 }.items():
     reached(False, why, *sent, answered=True)
+# 応答を読む前に送った通知と一覧は、根拠にしない。応答の後に見えても、後から正しく送り直しても同じ
+PAD = dict(START, params=dict(PARAMS, padding="x" * 300_000))  # パイプに入り切らず、何回にも分かれて届く
+for why, sent in {
+    "一括": (START, READY, TOOLS), "長い initialize と一括": (PAD, READY, TOOLS), "一括の後に送り直し": (START, READY, TOOLS, READY, dict(TOOLS, id=4)),
+    "initialize が 2 つ": (START, dict(START, id=0), READY, TOOLS), "正しくない要求の後の一括": (without(START, "params"), dict(START, id=0), READY, TOOLS),
+}.items():
+    reached(False, why, *sent, paced=False, answered=True)
+
+
+class Talk:
+    """probe.mjs と 1 行ずつ話す。full なら、始める前に応答の行き先を一杯にして、出力を止めておく。"""
+
+    def __init__(self, full=False):
+        self.at = report("--mark").stdout.strip()
+        self.r, w = os.pipe()
+        self.junk = 0
+        if full:
+            os.set_blocking(w, False)
+            try:
+                while True:
+                    self.junk += os.write(w, b"x" * 4096)
+            except BlockingIOError:
+                pass
+            os.set_blocking(w, True)
+        self.p = subprocess.Popen([NODE, tool(d, "probe.mjs")], env={}, stdin=subprocess.PIPE, stdout=w)
+        os.close(w)
+        self.out = os.fdopen(self.r, "rb")
+
+    def say(self, *sent):
+        self.p.stdin.write(lines(*sent).encode())
+        self.p.stdin.flush()
+
+    def rows(self, method, n=1):
+        """method の行が n 件残るまで待つ。"""
+        for _ in range(200):
+            now = [json.loads(x) for x in PLOG.read_text().splitlines()[int(self.at):]]
+            if sum(r.get("method") == method for r in now) >= n:
+                return now
+            time.sleep(0.05)
+        raise AssertionError((method, now))
+
+    def end(self, expected, why, code=0):
+        self.p.stdin.close()
+        if not self.out.closed:
+            self.out.read()
+            self.out.close()
+        assert self.p.wait(30) == code, why
+        p = report("--report", self.at)
+        assert p.returncode == (0 if expected else 2) and re.fullmatch(ACCEPTED if expected else "", p.stdout), (why, p.stdout)
+        return p.stdout
+
+
+# 出力が止まっている間に送った通知と一覧。届いた時点で残り、応答を書き終えた後の扱いにならない
+for early in ((READY, TOOLS), (READY,), (TOOLS,)):
+    t = Talk(full=True)
+    t.say(START)
+    t.rows("initialize")
+    t.say(*early)
+    assert not any("answered" in r for r in t.rows(early[-1]["method"])), "出力が止まっている間に、答えたと残した"
+    t.out.read(t.junk)
+    assert json.loads(t.out.readline())["result"]["protocolVersion"] == "2025-11-25"
+    t.say(READY, dict(TOOLS, id=4))
+    t.end(False, early)
+# 少し遅れて届いても、応答を出す前なら同じ
+t = Talk()
+t.say(START)
+t.rows("initialize")
+t.say(READY)
+t.say(TOOLS)
+t.end(False, "応答の前に続けて")
+# 対照: 出力が止まっていても、応答を読んでから送れば根拠になる
+t = Talk(full=True)
+t.say(START)
+t.rows("initialize")
+t.out.read(t.junk)
+assert json.loads(t.out.readline())["result"]["protocolVersion"] == "2025-11-25"
+t.say(READY)
+time.sleep(0.6)  # ホストが待たせた時間も、起動から一覧までの区間に入る
+t.say(TOOLS)
+assert json.loads(t.out.readline())["result"] == {"tools": []}
+time.sleep(0.6)  # 一覧の応答の後の時間は入らない
+n = int(t.end(True, "読んでから").split()[-1])
+assert n >= 600, n
+again = Talk()
+begun = time.monotonic()
+again.say(START)
+again.out.readline()
+again.say(READY, TOOLS)
+again.out.readline()
+spent = (time.monotonic() - begun) * 1000
+time.sleep(1.5)
+again.say(dict(TOOLS, id=4))  # 2 回目の一覧の時間に置き換えない
+again.out.readline()
+n = int(again.end(True, "最初の一覧の時間").split()[-1])
+assert n < spent + 1400, (n, spent)
+# 一覧の応答を書けなければ、時間は測定不能
+t = Talk()
+t.say(START)
+t.out.readline()
+t.out.close()
+t.say(READY, TOOLS)
+assert t.p.wait(30) == 1
+t.p.stdin.close()
+p = report("--report", t.at)
+assert p.returncode == 0 and p.stdout.endswith("\ntools-list-ms unknown\n"), p.stdout
 # 別々の起動の分を合わせない
 at = report("--mark").stdout.strip()
 probe(START)
@@ -1316,10 +1549,10 @@ assert report("--report", at).returncode == 2
 # 応答を書けなければ、答えたと残さない
 if os.path.exists("/dev/full"):
     with open("/dev/full", "w") as full:
-        reached(False, "書けない出力", START, READY, TOOLS, answered=False, stdout=full)
+        reached(False, "書けない出力", START, READY, TOOLS, answered=False, paced=False, stdout=full)
 r, w = os.pipe()
 os.close(r)
-reached(False, "閉じた出力", START, READY, TOOLS, answered=False, stdout=w)
+reached(False, "閉じた出力", START, READY, TOOLS, answered=False, paced=False, stdout=w)
 os.close(w)
 good = PLOG.read_text()
 for bad in ("broken\n", "null\n", '{"run":', "\n"):  # 途中で切れた最後の行も見逃さない

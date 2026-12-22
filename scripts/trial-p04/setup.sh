@@ -135,9 +135,9 @@ for name in ("home/.isac", "tmp", "tools", "project/.claude"):
 (out / "url").write_text(url + "\n")
 (out / "key").write_text(key + "\n")
 (out / "team").write_text("a\n")
-# 受け口は足すだけ。http.state は記録の全体のハッシュで、欠けたら分かる（形は stub_adapter.py の digest と同じ）
+# 受け口は足すだけ。http.state は「止まった」と記録の全体のハッシュで、欠けたら分かる（形は stub_adapter.py の begin と同じ）
 (out / "http.jsonl").touch()
-(out / "http.state").write_text(hashlib.sha256(b"").hexdigest() + "\n")
+(out / "http.state").write_text(f"stopped {hashlib.sha256(b'').hexdigest()}\n")
 (out / "project/.isac.yaml").write_text("project_id: trial-p04\n")
 (out / "project/.claude/settings.json").write_text('{"disableAllHooks": true}\n')
 (out / "expected.json").write_text(json.dumps(
