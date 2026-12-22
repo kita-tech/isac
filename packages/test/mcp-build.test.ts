@@ -2,11 +2,11 @@
 // 子プロセスの環境は空から作り、本人の設定・接続先・鍵を渡さない。
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import childProcess, { spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { isBuiltin } from "node:module";
+import { isBuiltin, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { IsacError } from "../client/src/errors";
@@ -15,6 +15,24 @@ import { parseServeArgs } from "../mcp-server/src/args";
 
 const MCP = resolve("dist/mcp.mjs");
 
+// 親の環境が漏れたと分かる合成の値。起動の関数を見張り、呼んだ先が起動する子プロセスも含めて全部調べる。
+Object.assign(process.env, {
+  ISAC_MEMORY_API_KEY: "leak-marker", MEMORY_SERVICE_URL: "http://127.0.0.1:1/leak-marker", ISAC_TEST_LEAK: "leak-marker",
+});
+const PARENT_HOME = process.env.HOME;
+for (const name of ["spawn", "spawnSync"] as const) {
+  const original = childProcess[name] as (...args: unknown[]) => unknown;
+  (childProcess as Record<string, unknown>)[name] = (...args: unknown[]) => {
+    const options = args.slice(1).find((a) => typeof a === "object" && a !== null && !Array.isArray(a)) as { env?: NodeJS.ProcessEnv } | undefined;
+    const env = options?.env ?? process.env;
+    assert.deepEqual(Object.keys(env).sort(), ["HOME", "ISAC_GLOBAL_DIR", "PATH"], "子プロセスに親の環境を渡さない");
+    assert.notEqual(env.HOME, PARENT_HOME, "子プロセスに普段の HOME を渡さない");
+    assert.equal(env.ISAC_GLOBAL_DIR, join(env.HOME!, ".isac"));
+    return original(...args);
+  };
+}
+syncBuiltinESMExports();
+
 function temp(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "isac mcp '試験' "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -22,6 +40,16 @@ function temp(t: TestContext) {
 }
 
 const cleanEnv = (home: string) => ({ HOME: home, ISAC_GLOBAL_DIR: join(home, ".isac"), PATH: "/usr/bin:/bin" });
+
+test("子プロセスは親の環境を受け取らず、env の無い起動は見張りが止める", (t) => {
+  assert.throws(() => spawnSync(process.execPath, ["-e", ""]), /子プロセスに親の環境を渡さない/);
+  assert.throws(() => spawn(process.execPath, ["-e", ""]), /子プロセスに親の環境を渡さない/);
+  const home = temp(t);
+  const r = spawnSync(process.execPath, ["-p", "JSON.stringify(process.env)"], { env: cleanEnv(home), encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes("leak-marker"));
+  assert.equal(JSON.parse(r.stdout).HOME, home);
+});
 
 test("parseServeArgs: 受け付ける形", () => {
   for (const [argv, projectDir] of [
@@ -135,7 +163,8 @@ function buildFixture(t: TestContext) {
     mkdirSync(join(modules, name));
     for (const sub of readdirSync(join("node_modules", name))) link(join(name, sub));
   }
-  const build = () => spawnSync(process.execPath, ["scripts/build.mjs"], { cwd, encoding: "utf8", timeout: 30_000 });
+  const env = cleanEnv(temp(t));
+  const build = () => spawnSync(process.execPath, ["scripts/build.mjs"], { cwd, env, encoding: "utf8", timeout: 30_000 });
   const addPackage = (path: string) => {
     mkdirSync(join(modules, path), { recursive: true });
     writeFileSync(join(modules, path, "package.json"), JSON.stringify({ name: "x", version: "1.0.0", main: "index.js" }));
@@ -171,6 +200,13 @@ test("許可していない依存と未登録の入力は、mcp でもほかの�
   cpSync("node_modules/@opentelemetry/api", join(modules, "@opentelemetry/api"), { recursive: true });
   addPackage("@opentelemetry/api/build/node_modules/nested-extra");
   writeFileSync(join(cwd, "omitted.js"), 'console.log("omitted");\n');
+  // src の中の node_modules は ISAC のソースではない。.ts でもハッシュの対象に入れず、依存として断る
+  for (const src of ["mcp-server/src", "cli/src"]) {
+    const dir = join(cwd, src, "node_modules/extra");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "extra", version: "1.0.0", main: "index.ts" }));
+    writeFileSync(join(dir, "index.ts"), 'export const extra: string = "extra";\n');
+  }
 
   const cases: Array<[entry: string, spec: string, reported: string]> = [
     ["mcp-server/src/main.ts", "left-extra", "left-extra/index.js"],
@@ -179,6 +215,8 @@ test("許可していない依存と未登録の入力は、mcp でもほかの�
     ["mcp-server/src/main.ts", "@modelcontextprotocol/server-extra", "@modelcontextprotocol/server-extra/index.js"],
     ["mcp-server/src/main.ts", "../../node_modules/@opentelemetry/api/build/node_modules/nested-extra/index.js", "nested-extra/index.js"],
     ["mcp-server/src/main.ts", "../../omitted.js", "packages/omitted.js"],
+    ["mcp-server/src/main.ts", "extra", "packages/mcp-server/src/node_modules/extra/index.ts"],
+    ["cli/src/main.ts", "extra", "packages/cli/src/node_modules/extra/index.ts"],
     // SDK を許すのは mcp だけ
     ["cli/src/main.ts", "@modelcontextprotocol/server", "@modelcontextprotocol/server/"],
     ["adapters/claude/src/main.ts", "zod", "zod/"],

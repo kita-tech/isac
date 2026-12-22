@@ -5,7 +5,7 @@
 // 取り込む memory-service/src/core/{constants,py,text_match}.ts・
 // 取り込む docs/superpowers/specs/2026-12-14-agent-runtime/examples/operations.json・
 // MCP のツールの入力の元になる同じ設計の interfaces/request.schema.json。
-// mcp.mjs に束ねる SDK などの node_modules は読まず、版を package-lock.json で見る。
+// node_modules はどの階層でも読まない（mcp.mjs に束ねる SDK などの版は package-lock.json で見る）。
 // ISAC のソースからの相対パス（/ 区切り）の順に並べ、各ファイルの「パス + NUL + 中身」を SHA-256 に流す。
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -38,8 +38,9 @@ const FIXED = [
 function walk(isacDir: string, rel: string, ext: string, out: string[]): void {
   for (const e of readdirSync(join(isacDir, rel), { withFileTypes: true })) {
     const r = `${rel}/${e.name}`;
-    if (e.isDirectory()) walk(isacDir, r, ext, out);
-    else if (e.isFile() && e.name.endsWith(ext)) out.push(r);
+    if (e.isDirectory()) {
+      if (e.name !== "node_modules") walk(isacDir, r, ext, out);
+    } else if (e.isFile() && e.name.endsWith(ext)) out.push(r);
   }
 }
 
