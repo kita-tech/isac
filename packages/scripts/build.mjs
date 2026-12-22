@@ -1,11 +1,37 @@
 // 全入口の実際の入力を、CLI と配置前の検査が共用するハッシュの対象と照合する。
 import { build } from "esbuild";
-import { copyFileSync, lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dirname, "../..");
 const dist = resolve(root, "packages/dist");
 const runtime = resolve(dist, "runtime");
+const mcpPackages = ["@modelcontextprotocol/server", "@modelcontextprotocol/core", "zod", "@opentelemetry/api"];
+
+/**
+ * mcp に束ねる依存の実体が package-lock.json の版かを、束ねる前に確かめる。
+ * 生成物のハッシュは lock しか見ないので、npm ci を忘れると、古い SDK 入りの生成物が今の版として扱われるため。
+ */
+function checkMcpPackages() {
+  const read = (path) => {
+    try {
+      return JSON.parse(readFileSync(resolve(root, "packages", path), "utf8"));
+    } catch {
+      return null; // 読めないものは、下で合わないものとして止める
+    }
+  };
+  const locked = read("package-lock.json")?.packages;
+  for (const name of mcpPackages) {
+    const want = locked?.[`node_modules/${name}`];
+    const got = read(`node_modules/${name}/package.json`);
+    // lock の name は、別名で入れたときだけ付く
+    if (!want?.version || (want.name ?? name) !== name || got?.name !== name || got.version !== want.version) {
+      throw new Error(`packages/node_modules が package-lock.json と合いません: ${name}。packages で npm ci を流してから、ビルドし直してください`);
+    }
+  }
+}
+checkMcpPackages();
+
 const common = {
   absWorkingDir: root, bundle: true, platform: "node", format: "esm",
   metafile: true, write: false, logLevel: "warning", loader: { ".md": "text" },
@@ -43,7 +69,6 @@ const result = await build({
 });
 // node_modules を束ねてよいのは mcp だけ。ほかの生成物に SDK が混ざらないよう、別に束ねて別に照合する。
 const mcp = await build({ ...common, entryPoints: { mcp: "packages/mcp-server/src/main.ts" }, ...output });
-const mcpPackages = ["@modelcontextprotocol/server", "@modelcontextprotocol/core", "zod", "@opentelemetry/api"];
 /**
  * 許可したパッケージの実体の中のファイルか。packages/node_modules の直下の実体を起点にし、
  * 別の場所にある同じ名前と、実体の中の入れ子の node_modules は断る（起点は node_modules ごと・パッケージごとのリンクでもよい）。

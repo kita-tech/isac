@@ -1,7 +1,9 @@
 #!/bin/bash -p
 # 実機試験のコンテナの中で、普段の環境が見えないことを確かめる。1 つでも外れたら終了 2。
 # run-container.sh がコンテナの中で最初に、run-claude.sh が毎回動かす。飛ばす引数や環境変数は無い。
-set -u
+set -eu
+# 想定外の失敗や未設定の変数で止まったときも、終了値は 2 にそろえる
+trap '[ "$?" = 0 ] || exit 2' EXIT
 unset CDPATH
 fail() {
     printf 'trial-p04 isolation: %s\n' "$1" >&2
@@ -12,7 +14,8 @@ fail() {
 [[ "${HOME:-}" = /* ]] || fail 'HOME'
 [ ! -e "$HOME/.isac" ] && [ ! -L "$HOME/.isac" ] || fail '~/.isac exists'
 ! type -P isac >/dev/null || fail 'isac is on PATH'
-for name in $(compgen -e); do
+names=$(compgen -e) || fail 'environment'
+for name in $names; do
     # 代理接続は、大文字小文字と種類を問わず名前で断る（値は出さない）。普段の Docker の設定から入ることがある
     case "$name" in
         ISAC_* | MEMORY_SERVICE_URL | DOCKER_HOST | *[Pp][Rr][Oo][Xx][Yy]*) fail "environment: $name" ;;

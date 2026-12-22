@@ -972,6 +972,8 @@ if "-p" in args:
     if os.environ.get("MCP_CONNECTION_NONBLOCKING") != "0":
         sys.exit("MCP の接続を待たない")
     print((fake / "stream").read_text(), end="")
+    if (fake / "vanish").exists():
+        pathlib.Path(__file__).write_text("#!/nonexistent/isac-p04\\n")
     sys.exit(int((fake / "exit").read_text()))
 print("interactive")
 """)
@@ -1090,6 +1092,47 @@ with Stub(d) as A:
     (d / "probe-ok").write_text("2.1.354 (Claude Code)\n")  # 別の版で通った記録
     stream(READ_TOOLS)
     assert claude("read").returncode == 2 and runs() == [["--version"]]
+    # 前の合格を消せなければ、確かめ直さずに止まる。消せずに残った物でも、本体へ進まない
+    probe_ok = d / "probe-ok"
+    marks = lambda: (d / "probe.jsonl").read_bytes()
+    for how in ("fails", "lies", "directory"):
+        stream([])
+        assert claude("probe", "--check").returncode == 0 and runs()
+        assert probe_ok.read_bytes() == (d / "claude-version").read_bytes()
+        before = marks()
+        if how == "directory":  # 本物の rm -f が失敗する形
+            probe_ok.unlink()
+            (probe_ok / "x").mkdir(parents=True)
+        else:
+            executable(FAKE / "bin/rm", f"#!/bin/bash\nexit {1 if how == 'fails' else 0}\n")
+        try:
+            for args in (["--check"], []):
+                p = claude("probe", *args)
+                assert p.returncode == 2 and "probe-ok" in p.stderr and "interactive" not in p.stdout, (how, p)
+                assert runs() == [["--version"]] and marks() == before, how
+        finally:
+            (FAKE / "bin/rm").unlink(missing_ok=True)
+        assert os.path.lexists(probe_ok), how
+        stream(READ_TOOLS)
+        assert claude("read").returncode == 2 and runs() == [["--version"]], how
+        if how == "directory":
+            shutil.rmtree(probe_ok)
+    stream([])
+    assert claude("probe", "--check").returncode == 0 and runs()
+    # 想定外の失敗（調べていない命令、未設定の変数、始められない claude）も、先へ進まず終了 2
+    script = tool(d, "run-claude.sh").read_text()
+    for broken in ("false", ': "$ISAC_P04_NOT_SET"'):
+        executable(tool(d, "run-claude.sh"), script.replace("\nunset CDPATH\n", f"\nunset CDPATH\n{broken}\n", 1))
+        assert broken in tool(d, "run-claude.sh").read_text()
+        p = claude("probe", "--check")
+        assert p.returncode == 2 and runs() == [], (broken, p)
+    executable(tool(d, "run-claude.sh"), script)
+    fake_claude = (FAKE / "bin/claude").read_text()
+    (FAKE / "vanish").touch()  # 一覧を返した後に、実行できなくなる
+    p = claude("probe")
+    assert p.returncode == 2 and "interactive" not in p.stdout and len(runs()) == 2, p
+    (FAKE / "vanish").unlink()
+    executable(FAKE / "bin/claude", fake_claude)
     # 対話は、同じ引数で始まる
     stream([])
     shutil.copy(d / "mcp-probe.json", d / "mcp.json")
@@ -1173,6 +1216,12 @@ def isolated(expected, why, mounts=GOOD, env=ISO_ENV, gateway="0200007F", marker
 isolated(0, "隔離できている")
 assert set((ISO / "hosts").read_text().split()) == {"127.0.0.1", "127.0.0.2", "127.0.0.3"}, "試す相手"
 isolated(2, "目印が無い", marker=False)
+# 想定外の失敗も、通したことにせず終了 2
+for broken in ("false", ': "$ISAC_P04_NOT_SET"'):
+    executable(tool(d, "check-isolation.sh"), swapped.replace("\nunset CDPATH\n", f"\nunset CDPATH\n{broken}\n", 1))
+    assert broken in tool(d, "check-isolation.sh").read_text()
+    isolated(2, broken)
+executable(tool(d, "check-isolation.sh"), swapped)
 for name in ("ISAC_MEMORY_API_KEY", "ISAC_GLOBAL_DIR", "ISAC_X", "MEMORY_SERVICE_URL", "DOCKER_HOST"):
     isolated(2, name, env=dict(ISO_ENV, **{name: ""}))
 for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY", "npm_config_proxy"):

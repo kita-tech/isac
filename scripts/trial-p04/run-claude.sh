@@ -3,7 +3,9 @@
 # 隔離 → 版の記録と原稿の一致 → つながったサーバーとツールの一覧の完全一致 → 対話、の順に毎回進み、外れたら終了 2。
 # read は、同じ版の Claude Code で、最後の probe が通っているときだけ進む。
 # 1 より前に claude を実行しない（--version も）。飛ばす引数や環境変数は作らない。
-set -u
+set -eu
+# 想定外の失敗や未設定の変数で止まったときも、終了値は 2 にそろえる
+trap '[ "$?" = 0 ] || exit 2' EXIT
 unset CDPATH
 fail() {
     printf 'trial-p04 run-claude: %s\n' "$1" >&2
@@ -30,7 +32,11 @@ claude --version > "$dir/claude-version" </dev/null || fail 'claude --version'
     fail "mcp.json is not the $server original"
 from=
 if [ "$server" = probe ]; then
-    rm -f -- "$dir/probe-ok"
+    # 前の合格を消せなければ進まない。残った物は空にして、後の read も通さない
+    if ! rm -f -- "$dir/probe-ok" || [ -e "$dir/probe-ok" ] || [ -L "$dir/probe-ok" ]; then
+        [ ! -f "$dir/probe-ok" ] || [ -L "$dir/probe-ok" ] || : > "$dir/probe-ok" || true
+        fail 'cannot remove the old probe-ok'
+    fi
     from=$(node "$here/probe.mjs" --mark) || fail 'probe.jsonl is broken'
 else
     cmp -s -- "$dir/claude-version" "$dir/probe-ok" || fail 'run --server probe --check first'
@@ -70,4 +76,6 @@ fi
 [ -z "$check" ] || exit 0
 
 # 4. 対話
-exec claude "${args[@]}"
+# exec の失敗では EXIT の trap が働かないので、自分で受ける
+shopt -s execfail
+exec claude "${args[@]}" || fail 'cannot start claude'

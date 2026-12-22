@@ -154,6 +154,8 @@ test("SDK は mcp.mjs だけに入り、ほかの生成物には入らない", (
 /** 生成物の比較に使う。中身をそのまま assert で比べると、違ったときの差分の作成が終わらない。 */
 const digest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
+const MCP_PACKAGES = ["@modelcontextprotocol/server", "@modelcontextprotocol/core", "zod", "@opentelemetry/api"];
+
 /** ソースの写し。node_modules は中身を 1 つずつリンクし、パッケージを足せるようにする。 */
 function buildFixture(t: TestContext) {
   const root = temp(t);
@@ -180,7 +182,7 @@ function buildFixture(t: TestContext) {
   };
   /** SDK をリンクから実体に替え、中や隣に足せるようにする。1 つだけ替えると、残りのリンク先が元の場所の実体を読む。 */
   const copySdk = () => {
-    for (const name of ["@modelcontextprotocol/server", "@modelcontextprotocol/core", "zod", "@opentelemetry/api"]) {
+    for (const name of MCP_PACKAGES) {
       rmSync(join(modules, name));
       cpSync(join("node_modules", name), join(modules, name), { recursive: true });
     }
@@ -291,4 +293,79 @@ test("許可した名前でも、packages/node_modules の直下の実体でな�
   }
   const last = build();
   assert.equal(last.status, 0, last.stderr);
+});
+
+test("mcp に束ねる 4 つの実体が package-lock.json と違う・無いときは、dist に触れる前に止めて npm ci を案内する", async (t) => {
+  const real = () => MCP_PACKAGES.map((name) => digest(join("node_modules", name, "package.json")));
+  const originals = real();
+  const { cwd, modules, build, copySdk } = buildFixture(t);
+  copySdk(); // 書き換えるのは写しだけ
+  const dist = join(cwd, "dist");
+  const snapshot = () => readdirSync(dist, { recursive: true, encoding: "utf8" }).sort()
+    .map((f) => [f, statSync(join(dist, f)).isFile() ? digest(join(dist, f)) : null]);
+  const lock = join(cwd, "package-lock.json");
+  const manifest = (name: string) => join(modules, name, "package.json");
+  const edit = (file: string, change: (json: any) => void) => {
+    const json = JSON.parse(readFileSync(file, "utf8"));
+    change(json);
+    writeFileSync(file, JSON.stringify(json));
+  };
+  const refused = (name: string) => {
+    const r = build();
+    assert.equal(r.status, 1, "ビルドが止まらない");
+    assert.ok(r.stderr.includes(`package-lock.json と合いません: ${name}`), r.stderr);
+    assert.match(r.stderr, /npm ci/);
+  };
+
+  // 初めてのビルドでも、dist を作らない
+  const zod = readFileSync(manifest("zod"));
+  edit(manifest("zod"), (json) => { json.version = "0.0.1"; });
+  refused("zod");
+  assert.ok(!existsSync(dist));
+  writeFileSync(manifest("zod"), zod);
+
+  const first = build();
+  assert.equal(first.status, 0, first.stderr);
+  const before = snapshot();
+  const cases: Array<[label: string, change: (name: string) => void]> = [
+    ["実体が古い", (name) => edit(manifest(name), (json) => { json.version = "0.0.1"; })],
+    ["実体の名前が違う", (name) => edit(manifest(name), (json) => { json.name += "-other"; })],
+    ["実体に版が無い", (name) => edit(manifest(name), (json) => { delete json.version; })],
+    ["lock だけを更新した", (name) => edit(lock, (json) => { json.packages[`node_modules/${name}`].version += "-next"; })],
+    ["lock の名前が違う", (name) => edit(lock, (json) => { json.packages[`node_modules/${name}`].name = "other"; })],
+    ["lock の版と実体の版が両方無い", (name) => {
+      edit(lock, (json) => { delete json.packages[`node_modules/${name}`].version; });
+      edit(manifest(name), (json) => { delete json.version; });
+    }],
+    ["lock に無い", (name) => edit(lock, (json) => { delete json.packages[`node_modules/${name}`]; })],
+    ["package.json が無い", (name) => rmSync(manifest(name))],
+    ["package.json が壊れている", (name) => writeFileSync(manifest(name), "{")],
+    ["実体が無い", (name) => rmSync(join(modules, name), { recursive: true })],
+    ["古い実体へのリンク", (name) => {
+      const old = join(temp(t), "old");
+      cpSync(join(modules, name), old, { recursive: true });
+      edit(join(old, "package.json"), (json) => { json.version = "0.0.1"; });
+      rmSync(join(modules, name), { recursive: true });
+      symlinkSync(old, join(modules, name), "dir");
+    }],
+  ];
+  const lockBytes = readFileSync(lock);
+  for (const name of MCP_PACKAGES) {
+    for (const [label, change] of cases) {
+      change(name);
+      try {
+        refused(name);
+        assert.deepEqual(snapshot(), before, "失敗したビルドは前の生成物を変えない");
+      } catch (e) {
+        throw new Error(`${name}: ${label}`, { cause: e });
+      } finally {
+        writeFileSync(lock, lockBytes);
+        rmSync(join(modules, name), { recursive: true, force: true });
+        cpSync(join("node_modules", name), join(modules, name), { recursive: true });
+      }
+    }
+  }
+  const last = build();
+  assert.equal(last.status, 0, last.stderr);
+  assert.deepEqual(real(), originals, "本物の依存に書かない");
 });
