@@ -3752,7 +3752,11 @@ REPLAY_LOG="$TEST_DIR/replay-check.log"
 if ! command -v python3 > /dev/null 2>&1; then
     echo -e "${RED}✗ FAIL${NC}: 再生試験を流せない（python3 が無い）"
     FAILED=$((FAILED + 1))
-elif python3 "$SCRIPT_DIR/tests/replay/run_replay.py" --check > "$REPLAY_LOG" 2>&1; then
+elif (
+    for option in "" --legacy --runtime-present; do
+        python3 "$SCRIPT_DIR/tests/replay/run_replay.py" --check ${option:+"$option"} || exit 1
+    done
+) > "$REPLAY_LOG" 2>&1; then
     echo -e "${GREEN}✓ PASS${NC}: 再生試験が基準データと一致する（$(grep -c '^OK' "$REPLAY_LOG") 件）"
     PASSED=$((PASSED + 1))
 else

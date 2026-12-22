@@ -1,15 +1,17 @@
-// ターン付き CLI（isac memory --json --session <参照>）の試験用の入口（Phase 3C Task 11）。
-// build.mjs には足さない（dist/cli.mjs は今までどおり --session を INVALID_INPUT で断る。決めること 7）。
+import { controlCheck, controlledFetch } from "../../runtime/src/turn/control";
+// ターン付き CLI（isac memory --json --session <参照>）の入口。
+// 配布版は versionHash で経路と版を照合し、単発の dist/cli.mjs とは分ける。
 // 標準入力の要求 1 件を、Hook が発行したセッションの状態に照らして 3B の executeTurn に渡し、応答 1 件と改行を返す。
 //
 // 解決の順（食い違い 5・決めること 3・9・15）:
-//   引数 → 標準入力 → peekSession（無い・起点が無い → CONFIG。壊れている・未知の版 → 排他の中の readSession が隔離して INTERNAL）
+//   引数 → 標準入力 → peekSession（無い・起点が無い・読めない新しい形式 → CONFIG。壊れている → 排他の中の readSession が隔離して INTERNAL）
 //   → 排他の判定のキャッシュ（readLockSupport。ok 以外は判定をせず CONFIG）→ 今の作業場所の実体パスが起点の下か（違えば DENIED）
 //   → 保存した起点で設定を解決（claudeProject:true。起点の下の別の .isac.yaml で解決し直さない）→ --agent の照合 → executeTurn
 // 本人: localIdentity は本人のキャッシュの fresh・expired だけ（HTTP 0 回）。identity は resolveIdentity（通信失敗の記録を読まず、
 // 401 / 403 では無効にしない: turnops が ctx.revoke を 1 回呼ぶ）。stillValid は設定を起点で解決し直し、開始時の世代・本人と照らす。
 // 設定: binding（鍵の中の照合）と stillValid は、呼ばれるたびに起点で解決し直して開始時の値と比べる（読むだけ。HTTP 0 回・塩に触れない）。
 // 期限は単発と同じ 10 秒。標準エラーは `isac memory <op|-> <ok|CODE> <ms>ms` の 1 行だけ。
+import { requireTurnVersion } from "../../runtime/src/turn/marker";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -20,7 +22,10 @@ import { LIMITS } from "../../runtime/src/limits";
 import { CACHE_LOCK_MAX_WAIT_MS, LockTimeout, newLockBudget, withLocks } from "../../runtime/src/turn/lock";
 import type { SessionBinding, SessionState } from "../../runtime/src/turn/model";
 import { keyFingerprint } from "../../runtime/src/turn/ids";
-import { fingerprintSalt, lockFile, peekSession, readSession, statePaths, type StatePaths } from "../../runtime/src/turn/store";
+import {
+  fingerprintSalt, lockFile, peekSession, readSession, sessionHasUnknownFormat, statePaths, NEWER_STATE_MESSAGE,
+  type StatePaths,
+} from "../../runtime/src/turn/store";
 import { commitShown, executeTurn, type Identity, type TurnContext } from "../../runtime/src/turn/turnops";
 import type { V1Response } from "../../runtime/src/types";
 import { cacheStillValid, identityStore, resolveIdentity } from "../../adapters/claude/src/identity";
@@ -29,7 +34,7 @@ import { readLockSupport } from "../../adapters/claude/src/probe";
 import { fsReader, readStdin, type CliIo, type CliResult } from "./io";
 
 /** clock は期限の時計（省略時 Date.now。試験だけが差し替える）。now は状態に残す時刻。 */
-export type TurnCliIo = CliIo & { mask(text: string): Promise<string>; fetch?: typeof fetch; now?(): number; clock?(): number };
+export type TurnCliIo = CliIo & { versionHash?: string; mask(text: string): Promise<string>; fetch?: typeof fetch; now?(): number; clock?(): number };
 export type TurnCliResult = CliResult & { afterWrite?: () => Promise<void> };
 
 type Agent = "cli" | "claude-code" | "codex";
@@ -93,24 +98,35 @@ function resolveAt(env: TurnCliIo["env"], origin: string, paths: StatePaths): Re
 
 /**
  * 参照のセッションを、排他の外で副作用なしに読む（決めること 9）。無い → CONFIG。判定のキャッシュが合わない → CONFIG（判定しない）。
- * 壊れている・未知の版（peekSession はどちらも corrupt）→ 排他の中の readSession に任せる（隔離して INTERNAL。2 つは区別しない）。
+ * 読めない新しい形式（セッション。読めるセッションでは、その会話の経路・本人の予約も）→ CONFIG（鍵を取らず、何も動かさない。
+ * 鍵が混んでいても CONFLICT にしない。鍵の中でも loadVerified が判定し直す）。壊れている → 排他の中の readSession に任せる（隔離して INTERNAL）。
  */
 async function peekVerified(paths: StatePaths, ref: string, deadline: number, clock: () => number): Promise<SessionState> {
+  requireTurnVersion(paths, ref);
   const p = peekSession(paths, ref);
+  if (p.kind === "ok") requireTurnVersion(paths, ref, p.value);
   if (p.kind === "absent") throw sessionMissing();
+  if (p.kind === "unknown-format" || (p.kind === "ok" && sessionHasUnknownFormat(paths, p.value))) {
+    throw new IsacError("CONFIG", NEWER_STATE_MESSAGE);
+  }
   if (readLockSupport(paths) !== "ok") throw new IsacError("CONFIG", "排他を確かめられていません");
   if (p.kind === "ok") return p.value;
   const r = await withLocks(
     { session: lockFile(paths, "session", ref) }, newLockBudget({ deadline }),
-    { now: clock, sleep, op: "resolve", stage: "before-request" },
-    () => readSession(paths, ref),
+    { allowed: paths.allowed, now: clock, sleep, op: "resolve", stage: "before-request" },
+    () => {
+      requireTurnVersion(paths, ref);
+      return readSession(paths, ref);
+    },
   );
   if (r.kind === "quarantined") throw new IsacError("INTERNAL", "印の状態を読めませんでした");
+  if (r.kind === "unknown-format") throw new IsacError("CONFIG", NEWER_STATE_MESSAGE);
   if (r.kind === "absent") throw sessionMissing();
+  requireTurnVersion(paths, ref, r.value);
   return r.value;
 }
 
-async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => void): Promise<{ ctx: TurnContext; raw: unknown }> {
+async function prepare(argv: string[], io: TurnCliIo, active: () => boolean, setOp: (op: string) => void): Promise<{ ctx: TurnContext; raw: unknown }> {
   const args = parseTurnArgs(argv);
   const text = await readStdin(io.stdin);
   let raw: unknown;
@@ -129,6 +145,8 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
   if (!globalDir) throw new IsacError("CONFIG", "HOME か ISAC_GLOBAL_DIR が必要です");
   const paths = statePaths(globalDir);
 
+  paths.versionHash = io.versionHash;
+  paths.allowed = active;
   const s = await peekVerified(paths, args.session, deadline, clock);
   const origin = s.origin;
   if (origin === undefined || origin === "") throw new IsacError("CONFIG", "参照のセッションの起点が分かりません");
@@ -154,11 +172,15 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
   const store = identityStore(paths, cfg, { clock, deadline: () => Math.min(clock() + CACHE_LOCK_MAX_WAIT_MS, deadline) });
   // 本人を確かめ始めたときの世代と本人（stillValid の相手。強制の /me で同じ本人を取り直しても置き換えない）
   let start: { gen: string; identity: Identity } | null = null;
-  const transport = io.fetch ?? globalThis.fetch;
+  const allowed = () => {
+    if (!active()) return false;
+    try { requireTurnVersion(paths, args.session, s); return true; } catch { return false; }
+  };
+  const transport = controlledFetch(io.fetch ?? globalThis.fetch, allowed);
   // ターン付きの明示の操作は通信失敗の記録を読まない。応答を得たら記録を消す
   const tracked = (async (input: string | URL | Request, init?: RequestInit) => {
     const res = await transport(input, init);
-    store.clearOffline();
+    if (allowed()) store.clearOffline();
     return res;
   }) as typeof fetch;
   const client = createClient({ baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, fetch: tracked, deadline, now: clock, actor: `agent:${agent}` });
@@ -177,7 +199,7 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
     },
     identity: async ({ force }) => {
       const r = await resolveIdentity(store, cfg, {
-        now, clock, deadline, fetch: transport, force, ignoreOffline: true, revokeOnAuth: false,
+        now, clock, deadline, allowed, fetch: transport, force, ignoreOffline: true, revokeOnAuth: false,
       });
       if (r.kind === "auth") return { auth: r.status };
       if (r.kind !== "ok") return "unknown";
@@ -185,7 +207,7 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
       return r.identity;
     },
     stillValid: () => {
-      if (start === null) return false;
+      if (!allowed() || start === null) return false;
       try {
         if (!settingsUnchanged()) return false;
       } catch {
@@ -195,9 +217,9 @@ async function prepare(argv: string[], io: TurnCliIo, setOp: (op: string) => voi
     },
     revoke: async () => {
       // 記録できなくても（REVOKE_FAILED）turnops は受け取った HTTP の AUTH / DENIED を本文なしで返す
-      await store.revoke();
+      if (allowed()) await store.revoke();
     },
-    lock: { now: clock, sleep },
+    lock: { allowed, now: clock, sleep },
     deadline, now, diag: () => { /* 診断の置き場は 3F */ },
   };
   return { ctx, raw };
@@ -211,12 +233,16 @@ export async function runTurnCli(argv: string[], io: TurnCliIo): Promise<TurnCli
   let exit: number;
   let afterWrite: (() => Promise<void>) | undefined;
   try {
-    const p = await prepare(argv, io, (o) => { op = o; });
+    const allowed = controlCheck(io.env, io.versionHash);
+    const check = () => { if (!allowed()) throw new IsacError("CONFIG", "v1 は停止中です"); };
+    check();
+    const p = await prepare(argv, io, allowed, (o) => { op = o; });
     const r = await executeTurn(p.ctx, p.raw);
+    check();
     res = r.response;
     exit = r.exit;
     const shown = r.shown;
-    if (shown !== undefined) afterWrite = () => commitShown(p.ctx, shown);
+    if (shown !== undefined) afterWrite = async () => { if (allowed()) await commitShown(p.ctx, shown); };
   } catch (e) {
     if (e instanceof LockTimeout) {
       res = { v: 1, ok: false, error: { code: "CONFLICT", reason: "LOCK_TIMEOUT", message: "印の状態を確認できませんでした", retryable: false } };

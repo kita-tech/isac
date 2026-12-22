@@ -18,7 +18,7 @@ import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { lockSupportFile } from "../adapters/claude/src/probe";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION as TRIAL } from "./fixtures/trial-fixture";
 import { runTurnCli } from "../cli/src/turn";
 import type { SessionState } from "../runtime/src/turn/model";
 import { statePaths, type StatePaths } from "../runtime/src/turn/store";
@@ -35,7 +35,6 @@ const FIX = join(PKG, "test", "fixtures");
 const HOLDER = join(FIX, "lock-holder.mjs");
 const KEY = "k-a-SYNTH";
 const SID = "sess-reg-1";
-const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 const ORDERS = ["v1-first", "summary-first", "parallel"] as const;
 type Order = (typeof ORDERS)[number];
 const EVENTS = ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse", "PreCompact", "SessionEnd"] as const;
@@ -174,7 +173,7 @@ async function world(t: TestContext, o: { summary?: "env" | "config" | "off"; wo
   for (const f of ["python3", "docker", "claude"]) chmodSync(join(bin, f), 0o700);
   server = await startStubServer({ keys: { [KEY]: { userId: "u1", teamId: "t1", shared: false } }, on: route });
   const config: HookTestConfig = {
-    holder: HOLDER, statusFile: null, trial: TRIAL, stopRegistered: true, entryPresent: true, style: "heredoc", entry: { kind: "path" },
+    holder: HOLDER, statusFile: null, trial: TRIAL, stopRegistered: true, entryPresent: true, entry: { kind: "path" },
     pidFile: join(dir, "child-pids"), timesFile: null, spawnedFile: join(dir, "spawned"), diagFile: join(dir, "diag"),
   };
   const configFile = join(dir, "hook-test.json");

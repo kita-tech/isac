@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { StatusOutcome } from "../../../runtime/src/turn/handle";
 
 /** 状態表示の子に渡す照合済みの値（Adapter の中の名前。受け口には snake_case の JSON で渡す）。 */
-export type StatusRequest = { url: string; projectId: string; auth: "key" | "anonymous"; apiKey: string | null; remainingMs: number };
+export type StatusRequest = { generation?: string; url: string; projectId: string; auth: "key" | "anonymous"; apiKey: string | null; remainingMs: number };
 /** 状態表示の子の結果。output は outcome が ok のときだけ空でありうる。pgid は起動できたときの子のグループ。 */
 export type StatusResult = { outcome: StatusOutcome; output: string; pgid: number | null };
 /** 起動と回収の時間。deadline は呼び出しの期限（now() と同じ時計）。 */
@@ -45,7 +45,7 @@ export function statusEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function requestLine(req: StatusRequest): string {
   return JSON.stringify({
     v: 1, url: req.url, project_id: req.projectId, auth: req.auth, api_key: req.apiKey,
-    remaining_ms: Math.max(0, Math.floor(req.remainingMs)),
+    generation: req.generation, remaining_ms: Math.max(0, Math.floor(req.remainingMs)),
   }) + "\n";
 }
 

@@ -12,7 +12,7 @@ import type { Socket } from "node:net";
  */
 export type TransportError = Error & {
   phase: "connect" | "response";
-  reason: "timeout" | "aborted" | "error" | "redirect";
+  reason: "timeout" | "aborted" | "error" | "redirect" | "INVALID_RESPONSE";
 };
 
 function transportError(
@@ -149,7 +149,12 @@ export function createTransport(o: { connectTimeoutMs: number; connect?: (opts: 
         return;
       }
       const chunks: Buffer[] = [];
-      r.on("data", (c: Buffer) => chunks.push(c));
+      let bytes = 0;
+      r.on("data", (c: Buffer) => {
+        bytes += c.length;
+        if (bytes > 1024 * 1024) return fail(transportError("response", "INVALID_RESPONSE"));
+        chunks.push(c);
+      });
       r.on("end", () => {
         if (done) return;
         done = true;

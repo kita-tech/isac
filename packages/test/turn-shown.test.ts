@@ -151,9 +151,9 @@ test("shown-other-issue: 同じ 8 桁で createdAt だけ・utterance だけ・s
 test("shown-after-finalize: 先に Stop が missing で確定した印にも付き、status・finalizedAt・send・updatedAt は変わらない", async () => {
   const e = await issued();
   const ctx = handleContext(e.paths, ids, { now: () => T0 + 1000 });
+  // 案内を出したと確かめられない（shown も検索も無い）印は止めず、送らないと決めて確定する（Phase 3F）
   const first = await handleDetailed(ctx, simplePorts(["ffffffff"]), event("s1", stopBody()));
-  assert.equal(first.effect.block?.reason, "find");
-  await handleDetailed(ctx, simplePorts(["ffffffff"]), event("s1", stopBody()));
+  assert.equal(first.effect.block, undefined);
   const before = e.state();
   assert.equal(before.turns[e.turn].status, "missing", "試験の前提");
   assert.equal(await recordGuidanceShown(shownCtx(e.paths), e.issued), true);
@@ -162,7 +162,7 @@ test("shown-after-finalize: 先に Stop が missing で確定した印にも付�
   assert.equal(shown, true);
   assert.deepEqual(rest, before.turns[e.turn]);
   assert.equal(after.updatedAt, before.updatedAt);
-  assert.equal(after.turns[e.turn].send, "queued");
+  assert.equal(after.turns[e.turn].send, "none");
 });
 
 // ---- ターン付きの操作は表示の証拠にしない ----

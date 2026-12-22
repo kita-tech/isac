@@ -345,3 +345,12 @@ test("status-no-budget: 待ち時間の残りが 0 以下なら起動しない�
 test("status-kill-restored: どの試験の後も process.kill は元のまま（spyKill の差し替えが残らない）", () => {
   assert.equal(process.kill, ORIGINAL_KILL);
 });
+
+test("状態表示の装飾だけを除き、CLI の行と囲みを維持する", async () => {
+  const { renderStatus } = await import("../adapters/claude/src/render");
+  assert.equal(renderStatus("\x1b[1;32m緑\x1b[0m\n  next\n"), [
+    "## ISAC Status (CLI出力)",
+    "以下は `isac status` コマンドの実際の出力です。この内容をそのまま表示してください。",
+    "```", "緑", "  next", "```",
+  ].join("\n"));
+});

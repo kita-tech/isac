@@ -7,7 +7,7 @@ const { DatabaseSync } = await import("node:sqlite");
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClient, type Client } from "../client/src/client";
@@ -20,6 +20,7 @@ import { lockFile, readSession, statePaths, writeSession, type StatePaths } from
 import {
   applyFind, applyReport, commitShown as commitShownState, issueTurn, onStop, startSession, sweep, EXPIRE_MS,
 } from "../runtime/src/turn/transition";
+import { principalKey, routeIndex } from "../runtime/src/turn/ids";
 import { REISSUED_MESSAGE, commitShown, executeTurn, type Identity, type TurnContext, type TurnResult } from "../runtime/src/turn/turnops";
 import { validateTurnRequest } from "../runtime/src/turn/validate-turn";
 import { checkResponse, operationCases, turnOperationCases } from "./schema-check";
@@ -58,7 +59,7 @@ function stateOf(kind: Kind): SessionState {
   assert.ok("state" in r);
   s = r.state;
   if (kind === "reportedM1") return s;
-  return onStop(s, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: TURN }, T0 + 3).state;
+  return onStop(s, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: TURN, promptGen: null }, T0 + 3).state;
 }
 
 // ---- 偽の fetch と文脈 ----
@@ -449,7 +450,7 @@ test("find-reverse-order: 同じ印の find A・B を B から終わらせても
       let s = env.state()!;
       const rr = applyReport(s, TURN, { use: ["m2"], skip: [], unread: "rest" }, T0 + 5);
       assert.ok("state" in rr);
-      s = onStop({ ...rr.state, latest: TURN }, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: TURN }, T0 + 6).state;
+      s = onStop({ ...rr.state, latest: TURN }, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: TURN, promptGen: null }, T0 + 6).state;
       env.put(s);
     }
     releaseA();
@@ -474,7 +475,7 @@ test("find-after-finalize: 通信中に印が確定・期限切れになる → 
       const rr = applyFind(s, TURN, { scene: [M2], extra: [] }, ["design"], T0 + 2).state;
       const rep = applyReport(rr, TURN, { use: [], skip: [], unread: "rest" }, T0 + 3);
       assert.ok("state" in rep);
-      return onStop({ ...rep.state, latest: TURN }, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: TURN }, T0 + 4).state;
+      return onStop({ ...rep.state, latest: TURN }, { canBlock: true, turnCommands: true, utteranceOk: true, routeStopTurn: TURN, promptGen: null }, T0 + 4).state;
     },
     (s) => sweep(s, T0 + EXPIRE_MS + 1).state,
   ];
@@ -1293,4 +1294,60 @@ test("turnops-valid-before-send: 本人を確かめた後・本体を送る直�
     assert.deepEqual([errOf(r).code, errOf(r).report_required, r.exit], ["DENIED", undefined, 3], op);
     assert.deepEqual([env.log, env.raw(), env.revokes], [["identity false", "stillValid"], before, []], op);
   }
+});
+
+test("turnops-unknown-format-mixed: セッションが版 1 でも、会話の経路か本人の予約が版 2 なら、どの操作も CONFIG で HTTP 0 回、何も書かない", async () => {
+  const files = (env: Env) => [
+    ["経路", join(env.paths.routes, `${routeIndex(BIND.agent, "s1")}.json`)],
+    ["予約", join(env.paths.principals, `${principalKey(BIND)}.json`)],
+  ] as const;
+  for (const i of [0, 1]) {
+    for (const req of [FIND(), READ, REPORT(), NONE]) {
+      const env = mkEnv();
+      const [label, file] = files(env)[i];
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(file, '{"v":2}');
+      const before = env.raw();
+      const e = errOf(await executeTurn(env.ctx, req));
+      assert.equal(e.code, "CONFIG", `${label} ${req.op}`);
+      assert.match(e.message, /新しい版の形式/, `${label} ${req.op}`);
+      assert.deepEqual([env.calls, env.idCalls], [[], []], `${label} ${req.op}: 本人の確認もしない`);
+      assert.deepEqual([env.raw(), readFileSync(file, "utf8")], [before, '{"v":2}'], `${label} ${req.op}`);
+    }
+  }
+  // 検索の間に経路が版 2 になった: 結果を当てない
+  let before = "";
+  const env: Env = mkEnv({
+    handler: () => {
+      const file = files(env)[0][1];
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(file, '{"v":2}');
+      before = env.raw();
+      return json({ scene: [M1], extra: [] });
+    },
+  });
+  assert.equal(errOf(await executeTurn(env.ctx, FIND())).code, "CONFIG");
+  assert.equal(env.raw(), before);
+});
+
+test("turnops-unknown-format: 版が 2 のセッションはどの操作も CONFIG で、通信の前は HTTP 0 回、通信の後の取り直しでも書かない", async () => {
+  const newer = (env: Env) => JSON.stringify({ ...stateOf("open"), v: 2 }) + "\n";
+  const put = (env: Env, text: string) => writeFileSync(join(env.paths.sessions, `${SREF}.json`), text);
+  for (const req of [FIND(), READ, REPORT(), NONE]) {
+    const env = mkEnv();
+    const text = newer(env);
+    put(env, text);
+    const e = errOf(await executeTurn(env.ctx, req));
+    assert.equal(e.code, "CONFIG", req.op);
+    assert.match(e.message, /新しい版の形式/, req.op);
+    assert.deepEqual(env.calls, [], req.op);
+    assert.equal(env.raw(), text, req.op);
+    assert.equal(existsSync(env.paths.quarantine), false, req.op);
+  }
+  // 検索の間に新しい版が書き換えた
+  let text = "";
+  const env: Env = mkEnv({ handler: () => { text = newer(env); put(env, text); return json({ scene: [M1], extra: [] }); } });
+  assert.equal(errOf(await executeTurn(env.ctx, FIND())).code, "CONFIG");
+  assert.equal(env.raw(), text);
+  assert.equal(existsSync(env.paths.quarantine), false);
 });

@@ -23,7 +23,7 @@ import {
   PROBE_STAGE_MS, PROBE_TOTAL_MS, lockSupportFile, lockSupportFor, nodeProbe, readLockSupport,
 } from "../adapters/claude/src/probe";
 import type { StatusResult } from "../adapters/claude/src/status";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION, TEST_COMBO, uniform } from "./fixtures/trial-fixture";
 import { handleDetailed, type HandleOptions } from "../runtime/src/turn/handle";
 import { keyFingerprint, routeIndex, sessionRef } from "../runtime/src/turn/ids";
 import type { ProbeResult } from "../runtime/src/turn/lock";
@@ -46,12 +46,7 @@ const SID = "sess-1";
 const AGENT = "claude-code";
 const RIDX = routeIndex(AGENT, SID);
 const SECRET = "SYNTH-SECRET-0123abcd";
-const TRIAL: TrialRecord = {
-  v: 1, combos: [
-    { permissionMode: "acceptEdits", style: "heredoc", entry: "path" },
-    { permissionMode: "auto", style: "heredoc", entry: "path" },
-  ],
-};
+const TRIAL = { ...TEST_TRIAL_SELECTION, record: { v: 1 as const, combos: [TEST_COMBO, { ...TEST_COMBO, permissionMode: "auto" }] } };
 const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
 const REVIEW_1 = "関連する記憶に要確認が 1 件あります";
 
@@ -167,7 +162,7 @@ function world(o: WorldOptions = {}): World {
         mask: async (s: string) => s.replace(/SYNTH-SECRET-[0-9a-f]{8}/g, "[MASKED:test]"),
         random8: () => (0xa0000000 + ++n).toString(16),
         trial: () => TRIAL, stopRegistered: () => true, entryPresent: () => true,
-        style: "heredoc", entry: { kind: "path" },
+        entry: { kind: "path" },
         statusFile: null,
         gitEmail: async () => null,
         probe: async (locksDir: string): Promise<ProbeResult> => {
@@ -184,6 +179,8 @@ function world(o: WorldOptions = {}): World {
     async run(name, input, over = {}) {
       const r = await runHook(name, { ...w.io(over), stdin: typeof input === "string" ? input : JSON.stringify(input) });
       assert.equal(r.exitCode, 0);
+      // 本物の入口と同じく、標準出力に書けた後に afterWrite を呼ぶ（呼ばない場面は rawRun）
+      if (r.stdout !== "") await r.afterWrite?.();
       return r.stdout;
     },
   };
@@ -678,7 +675,7 @@ test("index-review-unknown: 接続した後に /context だけが時間切れ �
 test("b9-status-index: 入口ありの index は状態表示だけ（/context 0 回・印なし）。一致しない発言は起動 0 回", async () => {
   const w = world();
   const out = await w.run("UserPromptSubmit", ups("  ISAC\tSTATUS "), { statusFile: join(STATUS, "ok.sh") });
-  assert.equal(out.trim(), "ISAC status (synthetic)");
+  assert.match(out.trim(), /^## ISAC Status .*\n.*\n```\nISAC status \(synthetic\)\n```$/);
   assert.equal(posts(w).length, 0);
   assert.equal(routeOf(w)!.stopTurn, null);
   assert.equal(statusSpawns(w), 1);
@@ -756,7 +753,7 @@ test("b9-status-config-rewrite: 本人の取得の後、起動の直前に confi
     const got = res as StatusResult | null;
     assert.equal(got?.outcome, "ok");
     assert.ok(got!.output.includes("CONTRACT-OK"), "受け口が受けたのは照合済みの値");
-    assert.equal(out.trim(), changed ? "" : "CONTRACT-OK");
+    if (changed) assert.equal(out, ""); else assert.match(out, /```\nCONTRACT-OK\n```/);
     statusSpawns(w);
   }
 });
@@ -818,7 +815,7 @@ test("no-turn-conditions: index が使えない条件・summary の明示 → �
     ["Stop 未登録", () => ({ stopRegistered: () => false })],
     ["Stop 不明", () => ({ stopRegistered: () => null })],
     ["確認記録なし", () => ({ trial: () => null })],
-    ["記録に無い書き方", () => ({ style: "pipe" })],
+    ["記録に無い書き方", () => ({ trial: () => ({ ...TRIAL, styles: uniform("pipe") }) })],
     ["summary の明示", (w) => { w.env.ISAC_CONTEXT_MODE = "summary"; return {}; }],
   ];
   for (const [name, setup] of cases) {
@@ -1125,10 +1122,15 @@ test("shown-not-called: afterWrite を呼ばなければ付かない。summary�
   const r = await rawRun(w, "UserPromptSubmit", ups("作業"));
   const t = turnOf(r.stdout)!;
   assert.equal(shownOf(w, t), undefined);
-  const stop = await rawRun(w, "Stop", stopIn());
+  // 案内を出せたと記録していない印では、Stop は止めない
+  const unseen = await rawRun(w, "Stop", stopIn());
+  assert.deepEqual([unseen.stdout, unseen.afterWrite], ["", undefined], "shown の無い印の Stop");
+  assert.equal(shownOf(w, t), undefined);
+  const bw = world();
+  await (await rawRun(bw, "UserPromptSubmit", ups("作業"))).afterWrite!();
+  const stop = await rawRun(bw, "Stop", stopIn());
   assert.equal(JSON.parse(stop.stdout).decision, "block");
   assert.equal(stop.afterWrite, undefined, "Stop の block");
-  assert.equal(shownOf(w, t), undefined);
   const note = await rawRun(w, "UserPromptSubmit", ups("<task-notification>終わりました"));
   assert.deepEqual([note.stdout, note.afterWrite], ["", undefined], "出力なし");
 
@@ -1499,4 +1501,22 @@ test("revoke-failed-no-spawn: /context と状態表示の 401 で世代の置換
     assert.deepEqual(turnState(w, turn), ["reported", "queued"], `${name}: 試験の前提（確定はしている）`);
     assert.deepEqual(w.spawned, [], name);
   }
+});
+
+test("非常停止の世代を status 子に渡し、交代後の認証エラーを捨てる", async () => {
+  const w = world();
+  await w.run("UserPromptSubmit", ups("発言"));
+  const gen = storeOf(w).genNow();
+  let active = true, received: string | undefined;
+  const out = await w.run("UserPromptSubmit", ups("isac status"), {
+    statusFile: "fake", allowed: Object.assign(() => active, { generation: "initial" }),
+    runStatus: async (_, req) => {
+      received = req.generation;
+      active = false;
+      return { outcome: "auth", output: "", pgid: null };
+    },
+  });
+  assert.equal(received, "initial");
+  assert.equal(out, "");
+  assert.equal(storeOf(w).genNow(), gen);
 });

@@ -24,9 +24,9 @@ import {
 import type { ClaudeHookName } from "../adapters/claude/src/input";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import type { StatusResult } from "../adapters/claude/src/status";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION as TRIAL } from "./fixtures/trial-fixture";
 import { runTurnCli, type TurnCliResult } from "../cli/src/turn";
-import { keyFingerprint, routeIndex, sessionRef } from "../runtime/src/turn/ids";
+import { keyFingerprint, principalKey, routeIndex, sessionRef } from "../runtime/src/turn/ids";
 import type { RouteState, SessionState } from "../runtime/src/turn/model";
 import { fingerprintSalt, lockFile, statePaths, type StatePaths } from "../runtime/src/turn/store";
 import type { V1Response } from "../runtime/src/types";
@@ -45,7 +45,6 @@ const KEY_C = "k-c-SYNTH";
 const SID = "sess-1";
 const AGENT = "claude-code";
 const RIDX = routeIndex(AGENT, SID);
-const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
 const M1 = { id: "m1", headline: "接続先は端末の設定から決める", review_flag: null, scenes: ["design"] };
 const FIND_PATH = "/context/demo/find";
@@ -117,12 +116,14 @@ function world(mode: "index" | "summary" = "index"): World {
         now: () => w.t, clock: Date.now, fetch: w.stub.fetch, mask: async (s) => s,
         random8: () => w.ids.shift() ?? (0xa0000000 + ++n).toString(16),
         trial: () => TRIAL, stopRegistered: () => true, entryPresent: () => true,
-        style: "heredoc", entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
+        entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
         probe: async () => ({ ok: true }), spawnBackground: () => {}, diag: () => {},
         ...over,
       };
       const r = await runHook(name, io);
       assert.equal(r.exitCode, 0);
+      // 本物の入口と同じく、標準出力に書けた後に afterWrite を呼ぶ
+      if (r.stdout !== "") await r.afterWrite?.();
       return r.stdout;
     },
     async cli(req, o) {
@@ -1147,12 +1148,12 @@ const quiet = (r: Awaited<ReturnType<typeof observed>>) => ({
     : r.spawned.length === 1 && r.spawned[0] === "usage" ? [] : ["SessionStart の起動が usage 1 回でない", ...r.spawned],
 });
 /** O1 の次の発言が通常どおり: 案内が出て、m1 を除き、前の印を 1 回だけ確定し、経路は O1 に確定している。 */
-async function o1Prompts(w: World, turn = T_NEW): Promise<void> {
+async function o1Prompts(w: World, turn = T_NEW, excluded: string[] | null = ["m1"]): Promise<void> {
   w.ids.push(turn);
   const n = w.stub.requests.length;
   const r = await observed(w, "UserPromptSubmit", ups("O1 の次の発言"));
   assert.equal(turnOf(r.out), turn, "O1 の案内が出る");
-  assert.deepEqual((contextLog(w, n)[0].body as { exclude_ids?: string[] }).exclude_ids, ["m1"], "O1 の m1 を除く");
+  assert.deepEqual((contextLog(w, n)[0].body as { exclude_ids?: string[] }).exclude_ids ?? null, excluded, "O1 の除外する ID");
   assert.deepEqual([sessionOf(w)!.turns[T_OLD].status, r.spawned], ["reported", ["usage"]], "前の印を 1 回だけ確定する");
   const route = routeOf(w)!;
   assert.deepEqual([route.provisional, route.stopTurn, route.sessionRef], [undefined, turn, REF_A], "経路は確定している");
@@ -1279,7 +1280,8 @@ for (const [outer, oe] of Object.entries({
       assert.equal(existsSync(routeFile(w)), true, "後の発言の経路を消さない");
       assert.deepEqual([rawSession(w), rawRoute(w)], after);
       if (le.by === "O1") assert.match(await w.hook("Stop", stopIn()), new RegExp(T_NEW), "O1 の印は Stop の対象のまま");
-      else await o1Prompts(w);
+      // O1 の startup は、後の O2 に経路を取られても O1 の発言の世代の記録に残り、次の O1 の発言で当たる（m1 を除かない）
+      else await o1Prompts(w, T_NEW, outer === "o1-startup" ? null : ["m1"]);
     });
   }
 }
@@ -1526,9 +1528,11 @@ for (const [damage, breakIt] of Object.entries(DAMAGES)) {
         const sessionFile = join(w.paths.sessions, `${REF_A}.json`);
         breakIt(sessionFile, session);
         const record = rawRecord(w);
+        // 同じ参照のセッションが版 2 なら、起点の照合より先に「読めない新しい形式」で終える（Phase 3F D4。起点違いの診断は出ない）
+        const newerFirst = damage === "unknown" && what === "same";
         for (const nth of [1, 2]) {
           const r = await observed(w, e.name, e.input, { env: env2 });
-          assert.deepEqual([quiet(r), r.mismatch], [NOTHING, 1], `${nth} 回目`);
+          assert.deepEqual([quiet(r), r.mismatch], [NOTHING, newerFirst ? 0 : 1], `${nth} 回目`);
           assert.equal(existsSync(routeFile(w)), false, `${nth} 回目: 経路を書かない`);
         }
         assert.equal(rawRecord(w), record);
@@ -1615,7 +1619,8 @@ for (const [name, breakIt] of Object.entries(UNUSABLE)) {
         if (name === "directory") rmSync(recordFile(w), { recursive: true });
         else unlinkSync(recordFile(w));   // Node 24.0 の rmSync は、先の無いリンクを消さずに戻る
         writeFileSync(recordFile(w), record);
-        await continues(w, resets(event) && half === "written");
+        // startup / clear のリセットは、経路に書けなくても発言の世代の記録に残り、続きの発言で 1 回当たる
+        await continues(w, resets(event));
       });
     }
   }
@@ -1640,7 +1645,7 @@ for (const [event, e] of Object.entries(O2_EVENTS)) {
       const f = await withWriteFaults(half === "written" ? ["pass", "efbig"] : ["efbig", "efbig"], () => observed(w, e.name, e.input, { env }));
       assert.deepEqual([f.log.steps.length, quiet(f.value!)], [2, NOTHING], "記録に失敗したら後は何も書かない");
       assert.deepEqual([rawSession(w), rawRecord(w), routeOf(w)?.provisional], [session, null, half === "written" ? true : undefined]);
-      await continues(w, resets(event) && half === "written");
+      await continues(w, resets(event));
       assert.notEqual(rawRecord(w), null);
     });
   }
@@ -2473,4 +2478,52 @@ test("identity-hold-human-paths: 呼び出し側を変えずに、Hook の発言
   const r = await w.cli(FIND("aaaa0003"), { ref: REF_A });
   assert.ok(r.http.includes("GET /me"), `試験の前提: ${r.http}`);
   assert.deepEqual(markers(w), [], "ターン付き CLI の /me");
+});
+
+// ---- 読めない新しい形式の状態（Phase 3F Task 2・D4） ----
+
+test("newer-format-before-me: 版 2 の経路・セッション・予約のある会話は、本人のキャッシュが期限切れ・無効でも /me・/health を含めて通信せず、何も書かない", async () => {
+  // pinned は経路が指すセッションから辿れる場合。false は経路が無く、キャッシュの本人から参照を求める場合（無効なキャッシュからは求められない）
+  for (const [kind, cache, pinned] of [
+    ["route", "expired", true], ["route", "revoked", true],
+    ["session", "expired", true], ["session", "revoked", true], ["session", "expired", false],
+    ["principal", "expired", true], ["principal", "revoked", true], ["principal", "expired", false],
+  ] as const) {
+    const label = `${kind}/${cache}/${pinned}`;
+    const w = world();
+    await issue(w, "aaaa0001");
+    const routeFile = join(w.paths.routes, `${RIDX}.json`);
+    const file = kind === "route" ? routeFile
+      : kind === "session" ? join(w.paths.sessions, `${REF_A}.json`)
+        : join(w.paths.principals, `${principalKey({ url: URL_, principal: U1 })}.json`);
+    const original = readFileSync(file, "utf8");
+    const newer = JSON.stringify({ ...JSON.parse(original), v: 2 });
+    writeFileSync(file, newer);
+    if (!pinned) unlinkSync(routeFile);
+    w.t += IDENTITY_TTL_MS;
+    if (cache === "revoked") assert.equal(await storeOf(w).revoke(), "revoked");
+    else assert.equal(storeOf(w).read(w.t).state, "expired", `${label}: 試験の前提`);
+    const boundaryDir = join(w.paths.root, "boundaries");
+    const boundaries = () => readdirSync(boundaryDir).sort().map(f => [f, readFileSync(join(boundaryDir, f), "utf8")]);
+    const before = boundaries();
+    const route = pinned ? readFileSync(routeFile, "utf8") : null;
+    const n = w.stub.requests.length;
+    const diags: string[] = [];
+    for (const [name, input] of [
+      ["UserPromptSubmit", ups("次の発言")], ["Stop", stopIn()], ["SessionStart", ssIn("clear")], ["UserPromptSubmit", ups("isac status")],
+    ] as const) {
+      assert.equal(await w.hook(name, input, { diag: (d) => { diags.push(d.reason); } }), "", `${label} ${name}`);
+    }
+    assert.deepEqual(w.stub.requests.slice(n), [], `${label}: 通信しない`);
+    assert.equal(readFileSync(file, "utf8"), newer, `${label}: 中身`);
+    if (route === null) assert.equal(existsSync(routeFile), false, `${label}: 経路を作らない`);
+    else assert.equal(readFileSync(routeFile, "utf8"), route, `${label}: 経路`);
+    assert.equal(existsSync(w.paths.quarantine), false, `${label}: 隔離しない`);
+    assert.deepEqual(boundaries(), before, label);
+    assert.ok(diags.includes("UNKNOWN_FORMAT"), label);
+    // 対照: 読める形に戻せば通信する
+    writeFileSync(file, original);
+    await w.hook("UserPromptSubmit", ups("戻した後の発言"));
+    assert.ok(w.stub.requests.length > n, `${label}: 戻した後`);
+  }
 });

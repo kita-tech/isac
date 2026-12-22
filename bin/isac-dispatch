@@ -1,0 +1,138 @@
+#!/bin/bash
+set -e
+# PATH のリンクは各段で論理絶対パスに直す。配布先自身のリンクは
+# その場所に留め、resolve_turn / resolve_runtime の検査で拒否する。
+entry=${BASH_SOURCE[0]}
+hops=0
+while :; do
+    dir=$(CDPATH= cd -L -- "$(dirname "$entry")" && pwd -L) || exit 2
+    entry="$dir/${entry##*/}"
+    [ -L "$entry" ] || break
+    if [[ "$entry" = */bin/isac ]]; then
+        base=${entry%/bin/isac}
+        for marker in "$base/.source_dir" "$base/runtime" "$base/state/runtime" "$base/hooks/_runtime_route.sh"; do
+            if [ -e "$marker" ] || [ -L "$marker" ]; then break 2; fi
+        done
+    fi
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || exit 2
+    target=$(readlink "$entry") || exit 2
+    case "$target" in /*) entry=$target ;; *) entry="$dir/$target" ;; esac
+done
+global=$(CDPATH= cd -L -- "$dir/.." && pwd -L) || exit 2
+export ISAC_GLOBAL_DIR="$global"
+
+memory_error() {
+    printf '{"v":1,"ok":false,"error":{"code":"%s","message":"%s","retryable":false}}\n' "$1" "$2"
+    printf 'isac memory - %s 0ms\n' "$1" >&2
+    exit 2
+}
+
+invalid() { memory_error INVALID_INPUT 'ターン付きの引数を確認してください'; }
+unavailable() { memory_error CONFIG '固定した経路か配布版を確認できません'; }
+
+# 引数を消費するのはこの関数だけ。標準入力と呼び出し時の並びはそのまま渡す。
+turn_args() {
+    local json= agent=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --json) [ -z "$json" ] || invalid; json=1 ;;
+            --session|--session=*)
+                [ -z "$ref" ] || invalid
+                if [ "$1" = --session ]; then shift; ref=${1:-}; else ref=${1#*=}; fi
+                [[ "$ref" =~ ^[0-9a-f]{64}$ ]] || invalid ;;
+            --agent|--agent=*)
+                [ -z "$agent" ] || invalid
+                if [ "$1" = --agent ]; then shift; agent=${1:-}; else agent=${1#*=}; fi
+                case "$agent" in cli|claude-code|codex) ;; *) invalid ;; esac ;;
+            *) invalid ;;
+        esac
+        shift
+    done
+    [ -n "$json" ] && [ -n "$ref" ] || invalid
+}
+
+# 共通スクリプトの exit や診断を子シェルに閉じ込め、版だけを受け取る。
+resolve_turn() {
+    local index record origin route version generation reason path fn
+    local ISAC_GLOBAL_DIR="$global" runtime="$global/runtime" state="$global/state/runtime"
+    local common="$global/hooks/_runtime_route.sh"
+    [[ "$global" = /* ]] || return 1
+    for path in "$global" "$global/bin" "$global/hooks" "$runtime" "$global/state" "$state" "$state/refs" "$state/routes"; do
+        [ ! -L "$path" ] && [ -d "$path" ] || return 1
+    done
+    [ ! -L "$global/bin/isac" ] && [ -f "$global/bin/isac" ] && [ -x "$global/bin/isac" ] && [ ! -L "$common" ] && [ -f "$common" ] && [ -r "$common" ] || return 1
+    source "$common" >/dev/null || return 1
+    for fn in isac_route_line isac_route_read isac_v1_control isac_route_ready isac_route_hash; do
+        declare -F "$fn" >/dev/null || return 1
+    done
+    index=$(isac_route_line "$state/refs/$ref") || return 1
+    [[ "$index" =~ ^index=[0-9a-f]{64}$ ]] || return 1
+    record="$state/routes/${index#index=}"
+    [ -f "$record" ] && [ ! -L "$record" ] || return 1
+    # ここでは起点の形式だけを検査する。作業場所と本人は配布版が照合する。
+    origin=$(sed -n '3s/^origin=//p' "$record") || return 1
+    [[ "$origin" =~ ^[0-9a-f]{64}$ ]] && isac_route_read && [ "$route" = v1 ] &&
+        grep -Fxq "ref=$ref" "$record" || return 1
+    [ "$(isac_v1_control)" = "on $generation" ] || return 1
+    isac_route_ready startup || return 1
+    printf '%s' "$version"
+}
+
+dispatch_turn() {
+    local ref= version runtime="$global/runtime"
+    turn_args "$@"
+    version=$(resolve_turn </dev/null 2>/dev/null) || unavailable
+    [[ "$version" =~ ^[0-9a-f]{64}$ ]] || unavailable
+    exec node "$runtime/$version/turn.mjs" "$@"
+}
+
+# 診断と復旧は current の検証済みの版で行う。制御を切ったままでも利用できる。
+resolve_runtime() {
+    local runtime="$global/runtime" common="$global/hooks/_runtime_route.sh" version reason path fn
+    [[ "$global" = /* ]] || return 1
+    for path in "$global" "$global/bin" "$global/hooks" "$runtime"; do
+        [ ! -L "$path" ] && [ -d "$path" ] || return 1
+    done
+    [ ! -L "$global/bin/isac" ] && [ -f "$global/bin/isac" ] && [ -x "$global/bin/isac" ] || return 1
+    [ ! -L "$common" ] && [ -f "$common" ] && [ -r "$common" ] || return 1
+    source "$common" >/dev/null || return 1
+    for fn in isac_route_line isac_route_ready isac_route_hash; do
+        declare -F "$fn" >/dev/null || return 1
+    done
+    version=$(isac_route_line "$runtime/current") && [[ "$version" =~ ^[0-9a-f]{64}$ ]] &&
+        isac_route_ready startup && printf '%s' "$version"
+}
+
+if [ "${1:-}" = runtime ]; then
+    if ! version=$(resolve_runtime </dev/null 2>/dev/null) || [[ ! "$version" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "配布版を確認できません" >&2
+        exit 2
+    fi
+    shift
+    case "${1:-}" in
+        status) shift; set -- diagnose "$@" ;;
+        recover) ;;
+        *) echo "runtime status または runtime recover を指定してください" >&2; exit 2 ;;
+    esac
+    exec node "$global/runtime/$version/hook.mjs" "$@"
+fi
+
+if [ "${1:-}" = memory ]; then
+    for arg in "${@:2}"; do
+        case "$arg" in --session|--session=*) shift; dispatch_turn "$@" ;; esac
+    done
+fi
+if [ -n "$global" ] && [ -f "$global/.source_dir" ] && IFS= read -r source_dir 2>/dev/null < "$global/.source_dir" &&
+    [[ "$source_dir" = /* ]] && [ -f "$source_dir/bin/isac" ] && [ -x "$source_dir/bin/isac" ] &&
+    [ ! "$source_dir/bin/isac" -ef "$0" ]; then
+    if [ "${1:-}" = status ] && [ ! -t 0 ]; then
+        grep -Fxq '# isac-status-intake: 1' "$source_dir/bin/isac" 2>/dev/null || exit 2
+    fi
+    exec "$source_dir/bin/isac" "$@"
+fi
+if [ "${1:-}" = memory ]; then
+    memory_error CONFIG 'ソースのルートで bash bin/isac install を実行してください'
+fi
+echo 'ISAC のソースが見つかりません。ソースのルートで bash bin/isac install を実行してください。' >&2
+exit 2

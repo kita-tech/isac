@@ -44,6 +44,8 @@ export type TurnRecord = {
    * Claude が読んだことは表さない。無いか true。
    */
   shown?: true;
+  /** 発行した発言の世代（Phase 3F。boundary.ts）。無い印は Stop で止めない。 */
+  promptGen?: string;
 };
 
 /** 同一の発行を表す内部の参照（本文・引数・診断に出さない）。4 項目すべてが一致する印だけが同じ発行。 */
@@ -64,6 +66,8 @@ export type SessionState = {
   resetApplied?: string;
   /** 起点の実体パス（Phase 3C 決めること 9。ターン付き CLI の解決に使う）。無ければ undefined（3B の形）。 */
   origin?: string;
+  /** 最後に当てた、発言の世代の記録の表示のリセットの値（resetGen。Phase 3F）。同じリセットを 2 回当てないため。 */
+  boundaryResetApplied?: string;
 };
 
 /**

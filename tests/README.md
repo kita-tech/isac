@@ -122,6 +122,7 @@ bash tests/test_web.sh
 Hook を TypeScript に移す（Phase 3）前に、今の動作を固めておくためのもの。Docker も Memory Service も要らない（ループバックの HTTP スタブだけを使う）。
 記録と差の一覧は [docs/superpowers/specs/2026-12-14-agent-runtime/replay-p03a.md](../docs/superpowers/specs/2026-12-14-agent-runtime/replay-p03a.md)。
 
+- `python3 tests/replay/run_replay.py --check` は未導入の状態で再生する。`test_hooks.sh` は CI でも通常・`--legacy`・`--runtime-present` の 3 条件を順に実行する。`--legacy` で従来の経路を明示できる。`--runtime-present` では配布先に共通スクリプトと current を置き、登録に一致しない手順も含め、制御ファイルと期待する会話の記録だけを内容まで照合してから、残りの全状態を同じ基準データと比べる
 - 毎回、一時 HOME・一時の `ISAC_GLOBAL_DIR`・一時のプロジェクトを作る。環境変数は引き継がず、本人の `~/.isac`・`~/.claude`・`~/.local/bin` を読まない
 - 配置は 2 通り。`direct` はリポジトリの `.claude/hooks/` をそのまま、`linked` は `isac init` と同じく `*.sh` だけをプロジェクトにリンクする
 - 印・時刻・ポート・絶対パスは記号（`<TURN1>`・`<TIME>`・`<STUB>`・`<PROJECT>` など）に置き換える。時間は基準データに入れない。Edit / Write の `file_path` は砂場の下ではなく、分類の語を含まない固定の場所（`$FIXED_PROJECT`、基準データでは `<FIXED_PROJECT>`。ファイルは作らない）に置く（`post-edit.sh` は親を含むパス全体でカテゴリを決めるので、一時領域の名前で分類が変わるため）
@@ -150,6 +151,33 @@ python3 -m pytest tests/test_replay_harness.py -q              # 道具自体の
 - `NG … 期限切れ`: 裏の起動が待ちの時間内に終わらなかった（Hook ごとに、Hook のプロセスグループが空になるまで 2 秒まで待つ。`nohup` の差し替えは記録して終わるだけなので、普段はすぐ空になる）。マシンが重いときにも出るので、もう一度流して確かめる
 - root で流すと、理由を出して終了 2（再生しない）。root は `chmod` で書けなくした場所にも書けるので、`failures` の書き込み不能の手順が基準データと違ってしまうため。一般の利用者で流す
 - `NG … 基準データが無い`: 台本を足した後に `--update` を流していない
+
+### 限定試行の道具
+
+下の配布試験で [3F の道具](../scripts/trial-p03f/README.md)も確認する。外部コマンドを差し替えた拒否試験、合成の発言・秘密の非表示、独立した印の発行、配布版での 4 操作、限定許可、配布物への試行コードの混入を検査する。Hook の直接起動と並行要求の未知パスの秘匿も調べる。Claude の代役は起動引数、再開、一時 HOME、環境変数を確認し、生成された合成のコマンドだけを実行する。Bash の実体と拒否理由の分類、既存の確認記録があるときの事前確認の拒否も検査する。実機の承認待ちや信頼の確認は含まない。
+
+### 配布用ビルドのテスト (`test_runtime_dist.sh`)
+
+通常の実行と `--cli-only` で、ビルド後に一時 HOME へ複写し、旧 Node での読み込み抑止、本体の読み込み失敗時に通常の Hook が無出力で終了 0 になること、通信・状態保存なしの自己検査、試験用の値の混入を確かめる。
+一時 HOME で install / update を実行し、初回判定、停止の維持、版の検証と再利用、各段階の失敗と復元、同時更新も確かめる。root では権限の試験を省略し、`--strict` では失敗にする。
+単独で流すときはリポジトリのルートで次を実行する。
+
+```bash
+(cd packages && npm ci && npm run build)
+node packages/dist/check.mjs "$PWD"
+bash tests/test_runtime_dist.sh
+```
+
+`check.mjs` は現在のソースと生成物が一致すれば 0（`current`）、古い場合は 3（`stale`）、読めない場合や空のパス、引数の過不足は 2（`unreadable`）を返す。標準出力は括弧内の語と改行だけ。
+`dist/runtime/manifest.json` の改行込みの SHA-256 が版の名前になる。
+配置前には Node 24 以上を確認してから、複写先で `node hook.mjs --self-test` を流す。古い Node では検査せずに 0 を返すため、終了値だけで版の条件を判断できない。
+install・update からの配置と公開、並行更新と中断時の復元を検査する。
+配布の鍵では、所有者の点検開始時・PID ファイルの種類確認時・読み込み直前に解放されても標準エラーを出さず再試行することと、回収者ごとの印の公開直後に失敗した場合、旧版の固定名の印と PID が両方残った場合、同時に回収を試みた場合、生存中の所有者や回収者がいる場合を確かめる。
+`runtime_route.py` は偽の配布版で経路の固定、競合、停止、破損時の出力・通信・状態を検査する。配布先自体または直下の hooks がリンクなら末尾の / の数によらず共通スクリプトを読まず、runtime がリンクなら v1 の startup で v1-paused を記録することも確かめる。通常の記憶処理とターン付き CLI の転送は別途、配布版で検査する。
+Python のない配布と経路の固定、旧 .pin の残留、JSON の置換失敗、リンクを含む起点と HOME、ref の追記、ログ、余分な隠しファイル、発言時の Node 起動回数も検査する。
+
+Task 5 では新規の v1 固定時に Node の版を調べる。固定済みの発言では Bash が `command -v node`、manifest と全ファイル、制御を確認してから記録を touch し、入口を 1 回だけ起動する。Node 23 以下を入口が拒んでも touch は済んでいる。AutoSummary は入口を起動せず touch もしないため、固定済み v1 では Bash が Node の版も確認する。Task 6 で本体に検証を集約するときは起動前の入口の安全確認を残し、本文処理前の版・世代・配布物の再検証と touch の順序を合わせる。AutoSummary の判定と v1-paused での要約継続も維持する。
+再ビルドの再現性、入力漏れ、一覧の改変・欠落・余分なファイル、再ビルドでの復旧とリンク先の保護は `packages/test/manifest.test.ts` が確かめる。
 
 ### CLIテスト (`test_cli.sh`)
 
@@ -509,7 +537,7 @@ bash tests/run_all_tests.sh --help
 --worker-only  # Cloudflare 版（workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要）
 --web-only     # 管理画面（web/）の単体テストと通しのテスト（Playwright）のみ（Docker と node 必要）
 --workflows-only  # Workflowスタブ実走テストのみ（node必要。無ければ SKIPPED と表示。Docker は起動しない）
---cli-only     # CLIテストのみ（isac memory の packages の npm ci・build・test を含む。Node 24 以上が要る）
+--cli-only     # test_cli.sh と test_runtime_dist.sh（packages/ の npm ci・build・test を含む。Node 24 以上が要る）
 --strict       # SKIPPED（道具が無くて流せなかったテスト）が 1 つでもあれば失敗にする（CI で使う。ほかのオプションと一緒に付ける）
 --coverage     # Memory Service のカバレッジを出す（HTTP ごしのテスト + 単体テスト。--unit-only と一緒なら単体テストだけ）
 ```

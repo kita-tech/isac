@@ -1,3 +1,4 @@
+import { uniform } from "./fixtures/trial-fixture";
 // 案内と Stop の出力の文（packages/adapters/claude/src/render.ts）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -23,7 +24,7 @@ function fences(text: string): string[] {
 
 test("render-index-heredoc: 定数どおりの文。見出し・本文は含めない", () => {
   const g = idx();
-  const out = renderIndex(g, "heredoc", PATH);
+  const out = renderIndex(g, uniform("heredoc"), PATH);
   assert.ok(out.includes(RENDER.indexLead(g.turn)));
   assert.ok(out.includes(`isac memory --json --session ${REF} --agent claude-code <<'EOF'`));
   assert.ok(out.includes('{"v":1,"op":"find","input":{"turn":"abcd1234",'));
@@ -36,34 +37,34 @@ test("render-index-heredoc: 定数どおりの文。見出し・本文は含め�
 });
 
 test("render-index-pipe: パイプの書き方。ヒアドキュメントは出さない", () => {
-  const out = renderIndex(idx(), "pipe", PATH);
+  const out = renderIndex(idx(), uniform("pipe"), PATH);
   assert.ok(out.includes(`printf '%s\\n' '{"v":1,"op":"find","input":{"turn":"abcd1234",`));
   assert.ok(out.includes(`| isac memory --json --session ${REF} --agent claude-code`));
   assert.ok(!out.includes("<<'EOF'"));
   assert.equal(fences(out).length, 4);
-  assert.notEqual(out, renderIndex(idx(), "heredoc", PATH));
+  assert.notEqual(out, renderIndex(idx(), uniform("heredoc"), PATH));
 });
 
 test("render-index-review: reviewCount null と 0 は要確認の文なし、1 は GUIDANCE_TEXT の文、3 は件数を入れる", () => {
-  for (const c of [null, 0]) assert.ok(!renderIndex(idx({ reviewCount: c }), "heredoc", PATH).includes("要確認"), String(c));
-  const one = renderIndex(idx({ reviewCount: 1 }), "heredoc", PATH);
+  for (const c of [null, 0]) assert.ok(!renderIndex(idx({ reviewCount: c }), uniform("heredoc"), PATH).includes("要確認"), String(c));
+  const one = renderIndex(idx({ reviewCount: 1 }), uniform("heredoc"), PATH);
   assert.ok(one.includes("関連する記憶に要確認が 1 件あります"));
   assert.ok(one.includes(GUIDANCE_TEXT.reviewNotice(1)));
-  assert.ok(renderIndex(idx({ reviewCount: 3 }), "pipe", PATH).includes("関連する記憶に要確認が 3 件あります"));
+  assert.ok(renderIndex(idx({ reviewCount: 3 }), uniform("pipe"), PATH).includes("関連する記憶に要確認が 3 件あります"));
 });
 
 test("render-index-todos: index に添える todo は全文で、要確認の印を付ける", () => {
-  const out = renderIndex(idx({ todos: [{ id: "t1", content: "API を直す", review_flag: null }, { id: "t2", content: "文書", review_flag: "needs_review" }] }), "heredoc", PATH);
+  const out = renderIndex(idx({ todos: [{ id: "t1", content: "API を直す", review_flag: null }, { id: "t2", content: "文書", review_flag: "needs_review" }] }), uniform("heredoc"), PATH);
   assert.ok(out.includes("- API を直す\n"));
   assert.ok(/- 文書 .*要確認/.test(out));
 });
 
 test("render-index-entry-kinds: path は isac、absolute は引用した入口を、4 つのコマンドすべてに入れる", () => {
   for (const style of ["heredoc", "pipe"] as const) {
-    const p = fences(renderIndex(idx(), style, PATH));
+    const p = fences(renderIndex(idx(), uniform(style), PATH));
     assert.equal(p.length, 4);
     assert.ok(p.every((f) => f.includes(`isac memory --json --session ${REF}`)));
-    const a = fences(renderIndex(idx(), style, { kind: "absolute", file: "/opt/isac/bin/isac" }));
+    const a = fences(renderIndex(idx(), uniform(style), { kind: "absolute", file: "/opt/isac/bin/isac" }));
     assert.equal(a.length, 4);
     assert.ok(a.every((f) => f.includes(`'/opt/isac/bin/isac' memory --json --session ${REF} --agent claude-code`)), style);
     assert.ok(a.every((f) => !f.includes("isac memory --json")), style);
@@ -80,7 +81,7 @@ test("render-absolute-space: 空白・引用符入りのパスでも bash -n を
       writeFileSync(file, '#!/bin/sh\nprintf "ENTRY=%s\\n" "$0"\nfor a; do printf "[%s]\\n" "$a"; done\ncat\n');
       chmodSync(file, 0o755);
       for (const style of ["heredoc", "pipe"] as const) {
-        const cmds = fences(renderIndex(idx(), style, { kind: "absolute", file }));
+        const cmds = fences(renderIndex(idx(), uniform(style), { kind: "absolute", file }));
         assert.equal(cmds.length, 4);
         for (const cmd of cmds) {
           assert.equal(spawnSync("bash", ["-n"], { input: cmd + "\n", encoding: "utf8" }).status, 0, `${style}: ${cmd}`);
@@ -137,7 +138,7 @@ test("render-summary-review: 要約は見出しと本文を同じ行に出し（
 
 test("render-block: 1 行の JSON で decision:block。reason に --session と印。特殊な値でも読める", () => {
   for (const reason of ["find", "report"] as const) {
-    const s = renderBlock({ turn: "abcd1234", reason }, REF, "heredoc", PATH);
+    const s = renderBlock({ turn: "abcd1234", reason }, REF, uniform("heredoc"), PATH);
     assert.ok(!s.includes("\n"));
     const o = JSON.parse(s);
     assert.deepEqual(Object.keys(o).sort(), ["decision", "reason"]);
@@ -147,9 +148,9 @@ test("render-block: 1 行の JSON で decision:block。reason に --session と�
     assert.ok(o.reason.includes(`"op":"${reason === "find" ? "find" : "report"}"`));
     assert.ok(o.reason.includes(reason === "find" ? RENDER.blockFind("abcd1234") : RENDER.blockReport("abcd1234")));
   }
-  assert.ok(JSON.parse(renderBlock({ turn: "abcd1234", reason: "find" }, REF, "heredoc", PATH)).reason.includes('"op":"none"'));
-  assert.ok(!JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, REF, "heredoc", PATH)).reason.includes('"op":"none"'));
-  const odd = JSON.parse(renderBlock({ turn: "abcd1234", reason: "find" }, REF, "pipe", { kind: "absolute", file: "/t m/\"q\"\n'x" }));
+  assert.ok(JSON.parse(renderBlock({ turn: "abcd1234", reason: "find" }, REF, uniform("heredoc"), PATH)).reason.includes('"op":"none"'));
+  assert.ok(!JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, REF, uniform("heredoc"), PATH)).reason.includes('"op":"none"'));
+  const odd = JSON.parse(renderBlock({ turn: "abcd1234", reason: "find" }, REF, uniform("pipe"), { kind: "absolute", file: "/t m/\"q\"\n'x" }));
   assert.equal(odd.decision, "block");
   assert.ok(odd.reason.includes(`--session ${REF}`));
   assert.ok(odd.reason.includes("| '/t m/\"q\"\n'\\''x' memory --json") || odd.reason.includes("'/t m/\"q\"\n'\\''x' memory --json"));
@@ -160,21 +161,21 @@ test("render-session-ref-shape: sessionRef が 64 桁の小文字 16 進でな�
     'r"e\nf\\', `${"a".repeat(64)}\n`, ` ${"a".repeat(64)}`];
   for (const ref of bad) {
     for (const style of ["heredoc", "pipe"] as const) {
-      assert.throws(() => renderIndex(idx({ sessionRef: ref }), style, PATH), /sessionRef/, `index ${JSON.stringify(ref)} ${style}`);
+      assert.throws(() => renderIndex(idx({ sessionRef: ref }), uniform(style), PATH), /sessionRef/, `index ${JSON.stringify(ref)} ${style}`);
       for (const reason of ["find", "report"] as const) {
-        assert.throws(() => renderBlock({ turn: "abcd1234", reason }, ref, style, PATH), /sessionRef/, `block ${JSON.stringify(ref)} ${reason} ${style}`);
+        assert.throws(() => renderBlock({ turn: "abcd1234", reason }, ref, uniform(style), PATH), /sessionRef/, `block ${JSON.stringify(ref)} ${reason} ${style}`);
       }
     }
   }
   // 正しい形は通る（0〜9・a〜f の 64 桁）
   const ok = "0123456789abcdef".repeat(4);
-  assert.ok(renderIndex(idx({ sessionRef: ok }), "heredoc", PATH).includes(`--session ${ok} `));
-  assert.ok(JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, ok, "pipe", PATH)).reason.includes(`--session ${ok} `));
+  assert.ok(renderIndex(idx({ sessionRef: ok }), uniform("heredoc"), PATH).includes(`--session ${ok} `));
+  assert.ok(JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, ok, uniform("pipe"), PATH)).reason.includes(`--session ${ok} `));
 });
 
 test("render-block-style: block の reason も style の書き方に従う", () => {
-  assert.ok(JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, REF, "heredoc", PATH)).reason.includes("<<'EOF'"));
-  const p = JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, REF, "pipe", PATH)).reason;
+  assert.ok(JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, REF, uniform("heredoc"), PATH)).reason.includes("<<'EOF'"));
+  const p = JSON.parse(renderBlock({ turn: "abcd1234", reason: "report" }, REF, uniform("pipe"), PATH)).reason;
   assert.ok(p.includes("printf") && !p.includes("<<'EOF'"));
 });
 
@@ -192,4 +193,14 @@ test("compose-order: 状態表示が先、案内が後。片方が null・空な
 
 test("render-no-duplicate: 要確認の文は GUIDANCE_TEXT から取り、RENDER に同じ文を持たない", () => {
   assert.ok(!JSON.stringify(Object.values(RENDER).map((v) => (typeof v === "function" ? (v as (a: string, b: string) => string)("1", "1") : v))).includes("件あります"));
+});
+
+test("Stop は find・none・report の書式を個別に選ぶ", () => {
+  const styles = { find: "pipe", none: "heredoc", report: "heredoc", read: "pipe" } as const;
+  const block = (reason: "find" | "report") =>
+    JSON.parse(renderBlock({ reason, turn: "abcd1234" }, REF, styles, PATH)).reason as string;
+  const find = block("find");
+  assert.match(find, /printf .*"op":"find"/);
+  assert.match(find, /<<'EOF'\n.*"op":"none"/);
+  assert.match(block("report"), /<<'EOF'\n.*"op":"report"/);
 });

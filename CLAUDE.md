@@ -108,11 +108,13 @@ claude doctor
 isac/
 ├── bin/
 │   ├── isac               # メインCLI
+│   ├── isac-dispatch      # 配布先の bin/isac。ターン付きは固定版、それ以外は記録したソースの CLI に渡す
 │   ├── isac-curl          # Memory Service を呼ぶ curl（API キーがあれば X-API-Key を付ける）
 │   ├── isac-memory-url    # Memory Service の URL を出す（環境変数 MEMORY_SERVICE_URL → ~/.isac/config.yaml の memory_service_url → http://localhost:8100）
 │   └── isac-memory-report # 記憶を場面で引く（find --turn <印> --scene <場面,…> '<作業>'。見出しと ID を出す）・どれを使った（use）・読んで使わなかった（skip）・見出しだけで外した（unread）かを Claude が報告するコマンド（--turn <印> を検査して手元に残す。確定した後にフックが Memory Service に送る）
 ├── .claude/               # Claude Code CLI 設定
 │   ├── hooks/
+│   │   ├── _runtime_route.sh        # 会話の経路と版を固定し、非常停止とプロジェクトの起点を確認する。SessionStart では未送信・未確定の目印を版ごとにまとめ、送信役を起動する。current を確認できないときも自版の分は送り、他版の分はそのまま残す（配布先から読み込む）
 │   │   ├── _log.sh                  # 共有ログ関数
 │   │   ├── _memory.sh               # Memory Service を呼ぶ共通関数（isac_curl。API キーを付ける）
 │   │   ├── _injected.sh             # 注入した記憶の ID をセッションごとに手元のファイルへ覚える関数（on-prompt.sh が同じ記憶を繰り返さないため。~/.isac/state/context-injected/）
@@ -133,7 +135,7 @@ isac/
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-pr-review-issues.js）
 ├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
 ├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）・dev.sh（手元での起動。isac web から呼ばれる）・envs/（local のつなぐ先の値。git の管理外）・scripts/（練習用の Memory Service に見本を入れる seed-dev.ts）。起動・デプロイは web/README.md
-├── packages/              # Claude 以外からも記憶を使う共通の部品（TypeScript。isac memory --json の中身）。client/（HTTP と失敗の変換）・runtime/（要求の検証・接続設定・マスク（単発の CLI は filter.ts が sensitive-filter.sh を呼ぶ。v1 の経路は子プロセスを起こさない mask.ts で、試験だけで使い配布は 3F）・execute。turn/ は印付きの操作と状態: 状態遷移・保存（$ISAC_GLOBAL_DIR/state/runtime/v1/）・node:sqlite の鍵・find/read/report/none・利用報告の本文・イベントの処理 handle・送信役の巡回と送信の順序。編集の記録の本文の組み立ては turn/ の外の edit.ts）・cli/（標準入出力と終了値。turn.ts は印付きの操作の CLI の入口 runTurnCli）・adapters/claude/（Claude の Hook の入口 runHook。入力の読み取り・設定・/me と /context の通信・本人のキャッシュ・試行条件・状態表示の子の起動・案内の文・編集の記録の保存・利用報告の送信役・送信役とバックアップの裏の起動。Phase 3D の時点でも試験だけで使い、配布物に入れない）・init/（isac init --agent codex の中身。AGENTS.md の管理区画の生成・判定・書き込み・取り除き）・test/（node:test）。依存とロックファイルは packages/ の中で閉じ、esbuild で dist/cli.mjs と dist/init.mjs にまとめる（dist/ は git の管理外。Node 24 以上。設計は docs/superpowers/specs/2026-12-14-agent-runtime/）
+├── packages/              # Claude 以外からも記憶を使う共通の部品（TypeScript。isac memory --json の中身）。client/（HTTP と失敗の変換）・runtime/（要求の検証・接続設定・マスク（単発の CLI は filter.ts が sensitive-filter.sh を呼ぶ。v1 の経路は子プロセスを起こさない mask.ts で、3F の配布用ビルドにも含める）・execute。turn/ は印付きの操作と状態: 状態遷移・保存（$ISAC_GLOBAL_DIR/state/runtime/v1/）・node:sqlite の鍵・find/read/report/none・利用報告の本文・イベントの処理 handle・送信役の巡回と送信の順序。編集の記録の本文の組み立ては turn/ の外の edit.ts）・cli/（標準入出力と終了値。turn.ts は印付きの操作の CLI の入口 runTurnCli）・adapters/claude/（Claude の Hook の入口 runHook。入力の読み取り・設定・/me と /context の通信・本人のキャッシュ・試行条件・状態表示の子の起動・案内の文・編集の記録の保存・利用報告の送信役・送信役とバックアップの裏の起動。配布版の入口 main.ts は毎回 manifest を検証し、io.ts・trial-file.ts で確認記録と実行環境を照らす。turn/marker.ts は固定経路の逆引きと未送信・未確定の目印を管理する）・init/（isac init --agent codex の中身。AGENTS.md の管理区画の生成・判定・書き込み・取り除き）・test/（node:test）。依存とロックファイルは packages/ の中で閉じ、esbuild で dist/cli.mjs・dist/init.mjs・dist/check.mjs・dist/runtime/ にまとめる（dist/ は git の管理外。Node 24 以上。設計は docs/superpowers/specs/2026-12-14-agent-runtime/）
 ├── .github/workflows/     # GitHub Actions（test.yml: PR と main への push でテストを流す。deploy.yml: v* のタグで Cloudflare に本番をデプロイ。docs/TEAM_SHARING.md 6.8）
 ├── templates/             # プロジェクトテンプレート。agents/（AGENTS.md の管理区画に入れる指示の雛形。memory-common.md・codex.md。場面・分類の一覧と保存の例はビルド時に差し込む）
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
@@ -149,11 +151,13 @@ isac/
 ├── config.yaml
 ├── .source_dir            # ISAC のソースの場所（isac install / update が書く。セッション開始フックの更新の確認が使う）
 ├── hooks/
-├── logs/                  # Hooks実行ログ（ISAC開発時のみ記録）
+├── logs/                  # 開発用 Hook ログ、配布版 v1 の runtime-hook.log・runtime-usage.log
 ├── skills/
 ├── agents/
 └── workflows/             # 配布された Workflow スクリプト
 ```
+
+3F の限定試行は [scripts/trial-p03f/](scripts/trial-p03f/README.md)。setup.sh が一時 HOME に配置し、試験用の seed-turn.ts だけを別に束ねる。run-claude.sh と hook-entry.sh は専用プロジェクトとループバックの受け口を使う。summarize.py は固定の分類と件数だけを出す。
 
 ## コマンド
 
@@ -162,6 +166,11 @@ isac install            # グローバルインストール
 isac update             # グローバル設定を更新（~/.local/bin に isac・isac-curl・isac-memory-url・isac-memory-report へのリンクも置く。Claude Code の Bash ツールから見えるように。プロジェクトの settings は変えないので、記憶を場面で引く形を使うには各プロジェクトで isac init を流し直すよう知らせる）
 isac init               # プロジェクト初期化（既存プロジェクトで再実行すると、増えたスキル等のリンク追加と許可設定のマージだけを非破壊で行う）
 isac init [project_id] --agent claude|codex|claude,codex [--dry-run] [--yes]  # 対象を選んで初期化（既存の .isac.yaml は書き直さない。codex は AGENTS.md の管理区画だけを入れ、Claude の設定・~/.codex には触れない。--dry-run は何も書かず外部と通信せず、パスと差分だけを出す。--agent の値によらず（claude だけでも、--dry-run でも）Node 24 以上とビルド済みの packages/dist/init.mjs が要り（無い・古いときは何も書かずに終了 2）、新しい ID は isac memory と同じ検査に通す。書く前に、作るディレクトリ・書くファイルの種類と書けるかを確かめ、通らなければ何も書かない。--force とは一緒に使えない）
+isac runtime status     # 配布版で手元の v1 の状態を読むだけ。鍵の件数と、問題ごとにコード・識別子の先頭 12 桁・次の手順を出す
+isac runtime recover --session ID  # 同じ会話の全セッション・経路・起点をまとめて退避。ID は一意な先頭 12 桁か全 64 桁
+isac runtime recover --principal ID  # 本人ごとの印の予約をセッションから再構築
+isac runtime recover --identity  # 本人と通信失敗のキャッシュを退避。次の発言で本人を再確認
+isac runtime recover --salt  # 塩を退避して再生成。既存の会話は DENIED になる
 isac status             # 状態表示（バージョン情報含む）
 isac status --no-cache  # キャッシュを使わず最新情報を取得
 isac projects           # プロジェクト一覧
@@ -170,13 +179,27 @@ isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh
 isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
 ```
 
-`isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` とほかのコマンドは Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
+`isac runtime` には Node 24 以上と配布済みの版が必要。非常停止中も通信せずに使える。復旧前に対象の会話の操作を止める。元の記録は `state/runtime/v1/quarantine/recovered-<時刻>/` に残す。鍵と本人の無効化の世代、送信の保留印は消さない。会話やキャッシュの退避が途中で失敗したら、移した順の逆に戻す。本人の世代が変わったものや、鍵の競合・元ファイルの再作成などで安全に戻せないものは退避先に残す。
+
+単発の `isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` は Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
 
 ```bash
-cd packages && npm ci && npm run build   # packages/dist/cli.mjs と init.mjs を作る（npm test で型検査とテスト）
+cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・init.mjs・check.mjs・runtime/ を作る（npm test で再ビルド・型検査・テスト）
 ```
 
+`isac install` と `isac update` は Node 24 以上と新しい生成物があれば、自己検査に通った版を `$ISAC_GLOBAL_DIR/runtime/<manifest の SHA-256>/` に置く。配布先の `bin/isac` と `~/.local/bin/isac` のリンクを用意してから `runtime/current` を切り替える。Node・生成物の不足で配置を見送っても従来の配布は続ける。配布と経路の固定は Python に依存しない。別の配布が実行中なら見送り、配布の鍵の取得障害・Hook の複写失敗は非 0 で終了する。初回だけ `state/runtime/v1-control` を作る（欠落時の復帰は README.md）。Hook は既定で legacy。制御が有効な startup で経路を固定し、試験用の ISAC_RUNTIME=v1 は配布版の入口に渡す。配布版の Hook と送信役は接続済み。試行用の `isac memory --json --session <参照>` は Node 24 以上で、会話に固定した配布版の turn.mjs を使う（find・read・report・none。save は単発のみ）。ソース側の入口もビルド確認前に転送する（README.md）。
+
+配布版の Hook と送信役は `ISAC_GLOBAL_DIR` または `HOME` から絶対パスを決められないと何もしない。`hook.mjs --self-test` はこの設定が無くても manifest・マスク定義・メモリ上の SQLite を検査する。SessionStart の更新通知は `.source_dir` の Git 履歴と `.version_cache` を使い、未取得の版も知らせる。通信はしない。診断は `logs/runtime-hook.log` に時刻・操作名・理由・件数だけ、送れず期限切れになった利用報告は `logs/runtime-usage.log` に時刻・理由・件数だけを残す（ディレクトリ 0700、ファイル 0600）。ログを書けなくても処理は続ける。
+
+配布先自身がシンボリックリンクなら install と update は書き込まずに終了する。配置に成功すると、配置の鍵を持ったまま古い版を掃除する。current、最後の利用から 30 日以内の経路、未送信・未確定の目印、実行中の送信役やターン付き CLI が使う版は残す。非常停止中、記録を確かめられないとき、Node が無いときは掃除しない。会話の経路の記録と逆引きは版が消えても残り、再開しても legacy に切り替わらない。
+
+送信役は経路と全セッションの鍵の中で状態を読み直し、最後の操作から 8 日以上たった会話の内部状態を起点と一緒に片付ける。経路を失った古いセッションを消しても起点だけは残す。鍵と本人の無効化の世代は消さない。利用報告のログは 1 MiB を超えるときに前の 1 世代を `runtime-usage.log.1` に残す。
+
+ビルドのたびに配布専用の `packages/dist/runtime/` は中身ごと作り直す。`packages/dist` がシンボリックリンクの場合はビルドを中止する。
+
 `isac init --agent codex` は、プロジェクトの `AGENTS.md` の行頭の `<!-- isac:memory:start v1 -->` から `<!-- isac:memory:end -->` までだけを管理する（区画の外は 1 バイトも変えない）。手で編集された区画・片側だけの印・区画が複数・シンボリックリンク・ハードリンクでは、書かずに理由を出して終了 1。取り除くときは `node <ISAC のソース>/packages/dist/init.mjs agents-md --root <プロジェクト> --remove`（後ろに何も足されていなければ元のバイト列に戻る）。`~/.codex/config.toml` は書き換えず、接続の設定を案内するだけ（使い方は README.md の「Codex で使う」）。
+
+限定試行では `bash scripts/trial-p03f/setup.sh` が返した場所の手順に従う。信頼・承認の観察と確認記録の作成は人が行う。専用の settings.json だけに許可を書き、通常の init には配らない。切戻しは新規の会話に ISAC_RUNTIME=legacy、固定済みの会話の停止と復帰は README.md を参照。
 
 ### バージョン確認
 
@@ -193,6 +216,8 @@ Recent Changes:
   d63b568 Merge pull request #5...
   0d4c93d Add beginner-friendly...
 ```
+
+配布先に `runtime/` または `state/runtime/pending/` があれば、通常の `isac status` は Node なしで v1 の版・非常停止・経路スクリプトの有無・未送信・保留・直近の破棄件数も表示する。旧経路の on-prompt.sh は子の `isac status` にだけ `ISAC_INTERNAL_LEGACY_STATUS=1` を渡し、会話に注入する本文から v1 の節を省く。配布の入口は配置場所から `ISAC_GLOBAL_DIR` を決める。v1 の Hook は照合済みの接続情報を標準入力の 1 行の JSON で渡す。この場合は Node を使い、Git は手元の履歴だけを読み、v1 の節は表示しない。受け口のない古いソースでは、配布の入口は端末以外からの `status` を終了 2 で断る。
 
 **キャッシュ**: リモートチェックは24時間キャッシュされる。開発中は以下で無効化：
 
@@ -229,7 +254,7 @@ export ISAC_NO_CACHE=1
 
 ### TypeScript（`packages/`）
 
-- `strict` で型検査を通す。`cd packages && npm ci && npm run build && npm test` で、ビルド（`dist/cli.mjs`）・型検査（`tsc --noEmit`）・テスト（`node --test`）をまとめて流す（Node 24 以上）
+- `strict` で型検査を通す。`cd packages && npm ci && npm run build && npm test` で、ビルド（`dist/cli.mjs`・`dist/init.mjs`・`dist/check.mjs`・`dist/runtime/`）・型検査（`tsc --noEmit`）・テスト（`node --test`）をまとめて流す（Node 24 以上）
 - 依存とロックファイルは `packages/` の中で閉じる（`memory-service/` のファイルは import して取り込むだけ）
 
 ### Bash
@@ -604,7 +629,7 @@ bash tests/run_all_tests.sh --unit-only
 # Cloudflare 版（Cloudflare のローカル実行環境 workerd + D1）に向けた API テスト・権限テストのみ（Docker と pytest 必要。アカウントは不要）
 bash tests/run_all_tests.sh --worker-only
 
-# CLI のテストのみ（tests/test_cli.sh。packages/ の npm ci・build・test と isac memory の確認を含むので Node 24 以上が要る。無い・古いときは SKIP ではなく失敗）
+# CLI のテストのみ（tests/test_cli.sh と tests/test_runtime_dist.sh。packages/ の npm ci・build・test と isac memory の確認を含むので Node 24 以上が要る。無い・古いときは SKIP ではなく失敗）
 bash tests/run_all_tests.sh --cli-only
 
 # Workflow スクリプトのスタブ実走テストのみ（node 必要・LLM も Docker も不要）

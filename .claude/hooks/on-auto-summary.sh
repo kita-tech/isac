@@ -26,6 +26,46 @@ INPUT=$(cat 2>/dev/null || echo "")
 [ "${ISAC_AUTO_SUMMARY_WORKER:-}" = "1" ] && exit 0
 
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
+_isac_event=AutoSummary
+# >>> isac-route
+ISAC_ENTRY_ROUTE_FORMAT=1
+# 末尾の / があると -L がリンク先を調べる。読み込み前に起点自身を確かめる。
+while [ "$ISAC_GLOBAL_DIR" != / ] && [[ "$ISAC_GLOBAL_DIR" = */ ]]; do
+    ISAC_GLOBAL_DIR=${ISAC_GLOBAL_DIR%/}
+done
+[ ! -L "$ISAC_GLOBAL_DIR" ] && [ ! -L "$ISAC_GLOBAL_DIR/hooks" ] || exit 0
+_isac_lib="$ISAC_GLOBAL_DIR/hooks/_runtime_route.sh"
+if [ -f "$_isac_lib" ] && [ ! -L "$_isac_lib" ] && [ -r "$_isac_lib" ] &&
+    source "$_isac_lib" >/dev/null 2>&1 && declare -F isac_route_dispatch >/dev/null; then
+    # 関数に直接 2> を付けると、Bash が退避した stderr が裏の子にも残る。
+    if (exec 2>/dev/null && isac_route_dispatch "$_isac_event" "$INPUT"); then exit 0; fi
+else
+    # 未導入を確かめられる旧経路だけ続行する。検索不能やリンク切れを欠落と見なさない。
+    _isac_absent() {
+        local path=$1
+        [ ! -e "$path" ] && [ ! -L "$path" ] || return 1
+        while [ "$path" != / ]; do
+            path=${path%/*}
+            path=${path:-/}
+            # 信頼起点より上は HOME などの有効なリンクを許す。
+            if [ "$path" = "$ISAC_GLOBAL_DIR" ] || [[ "$path" = "$ISAC_GLOBAL_DIR/"* ]]; then
+                [ ! -L "$path" ] || return 1
+            elif [ -L "$path" ] && [ ! -d "$path" ]; then
+                return 1
+            fi
+            if [ -e "$path" ]; then [ -d "$path" ] && [ -x "$path" ] || return 1; fi
+        done
+    }
+    if [ "${ISAC_RUNTIME:-legacy}" != legacy ] || [[ "$ISAC_GLOBAL_DIR" != /* ]] ||
+        ! _isac_absent "$ISAC_GLOBAL_DIR/runtime" ||
+        ! _isac_absent "$ISAC_GLOBAL_DIR/state/runtime/v1-control" ||
+        ! _isac_absent "$ISAC_GLOBAL_DIR/state/runtime/routes"; then
+        (source "$ISAC_GLOBAL_DIR/hooks/_log.sh" && isac_log route ROUTE_LIB_UNAVAILABLE) >/dev/null 2>&1 || :
+        exit 0
+    fi
+fi
+# <<< isac-route
+
 CONFIG="${ISAC_GLOBAL_DIR}/config.yaml"
 config_value() {
     grep -E "^$1:" "$CONFIG" 2>/dev/null | head -1 | sed "s/^$1:[[:space:]]*//; s/[[:space:]]\\{1,\\}#.*\$//; s/[[:space:]]*\$//" | tr -d '"'"'"
@@ -62,6 +102,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 command -v python3 > /dev/null 2>&1 || exit 0
 
 # 裏で起動して、すぐ戻る（標準入出力を切り離さないと、フックが終わるまで待たされる）
+# 入力や設定を読んでいる間に停止した会話では、要約を起動しない。
+if declare -F isac_route_dispatch >/dev/null && isac_route_dispatch AutoSummary "$INPUT" 2>/dev/null; then exit 0; fi
 nohup python3 "$WORKER" --event "$EVENT" --session-id "$SESSION_ID" \
     --transcript "$TRANSCRIPT" --project-dir "$PROJECT_DIR" < /dev/null > /dev/null 2>&1 &
 exit 0

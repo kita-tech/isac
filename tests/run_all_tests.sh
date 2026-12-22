@@ -650,6 +650,12 @@ if [ "$RUN_CLI" = true ]; then
     echo "========================================"
     echo ""
 
+    if ensure_packages_built && STRICT="$STRICT" bash "$SCRIPT_DIR/test_runtime_dist.sh"; then
+        RESULTS+=("Runtime Dist: ${GREEN}PASSED${NC}")
+    else
+        RESULTS+=("Runtime Dist: ${RED}FAILED${NC}")
+        EXIT_CODE=1
+    fi
     if bash "$SCRIPT_DIR/test_cli.sh"; then
         RESULTS+=("CLI Tests: ${GREEN}PASSED${NC}")
     else

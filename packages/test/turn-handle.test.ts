@@ -7,11 +7,11 @@ const { DatabaseSync } = await import("node:sqlite");
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  GUIDANCE_TEXT, beginBoundary, handle, handleDetailed, pruneReservations, type Boundary, type ContextResult, type HandleContext,
+  GUIDANCE_TEXT, beginBoundary, handle, handleDetailed, pruneReservations, recordGuidanceShown, type Boundary, type ContextResult, type HandleContext,
   type HandlePorts, type RouteContext, type StatusOutcome,
 } from "../runtime/src/turn/handle";
 import type { Capabilities, Effect, EnqueuedTurn, EventBody, EventV1, SessionBinding, SessionState } from "../runtime/src/turn/model";
@@ -20,7 +20,8 @@ import {
   StoreCrash, lockFile, readPrincipal, readRoute, readSession, statePaths, writeRoute, writeSession, type StatePaths,
 } from "../runtime/src/turn/store";
 import { applyFind, applyReport } from "../runtime/src/turn/transition";
-import { withWriteFaults } from "./fixtures/write-faults";
+import { withBoundary } from "./fixtures/scenario-world";
+import { boundaryJson, withWriteFaults } from "./fixtures/write-faults";
 import { createClient } from "../client/src/client";
 import { executeTurn, type TurnContext, type TurnResult } from "../runtime/src/turn/turnops";
 
@@ -110,7 +111,7 @@ function mkEnv(o: { dir?: string; sessionId?: string; ports?: PortsOpts; caps?: 
     paths, capabilities: { ...ALL_CAPS, ...o.caps }, mode: o.mode ?? "index", routeIndex: routeIndex("claude-code", sessionId),
     session: { ref, principalKey: pk, httpSessionId: sessionId, projectId: "demo" }, origin: ORIGIN, originHash: BIND.originHash,
     combo: "c1", gen: { start: "g1", now: () => gen.v }, stillValid: () => true,
-    skipUsage: false, now: () => T0, deadline: Date.now() + 60_000,
+    skipUsage: false, promptGen: null, now: () => T0, deadline: Date.now() + 60_000,
     lock: {
       now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), pollMs: 2,
       trace: (e) => {
@@ -127,7 +128,10 @@ function mkEnv(o: { dir?: string; sessionId?: string; ports?: PortsOpts; caps?: 
   const env: Env = {
     dir, paths, calls, held, trace, ctx, ports, sessionId, ref, pk, diags, gen,
     send: async (body, so) => {
-      const { effect, queued } = await handleDetailed({ ...ctx, ...so?.ctx }, ports, ev(sessionId, body), so?.boundary ? { boundary: so.boundary } : undefined);
+      // Claude の入口の役: 区切りの発言で世代を記録してから handle に渡し、index の案内は出力できたとみなして shown を記録する
+      const c = withBoundary({ ...ctx, ...so?.ctx }, body);
+      const { effect, queued, issued: guided } = await handleDetailed(c, ports, ev(sessionId, body), so?.boundary ? { boundary: so.boundary } : undefined);
+      if (guided) await recordGuidanceShown(c, guided);
       // IF-02 の Effect: 送信待ちに入った印があれば "usage" だけ、無ければ空。summary は返さない
       assert.deepEqual(effect.enqueue, queued.length > 0 ? ["usage"] : []);
       return { ...effect, enqueue: queued };
@@ -643,13 +647,6 @@ test("handle-corrupt-state: セッションが壊れていると隔離して印�
   assert.equal((await env.send(human())).guidance?.mode, "index", "次の発言は新しい状態で発行");
   assert.deepEqual(Object.keys(env.state()!.turns), ["bbbb0002"]);
 
-  // 未知の版も同じ
-  const env2 = mkEnv();
-  await issued(env2);
-  writeFileSync(join(env2.paths.sessions, `${env2.ref}.json`), '{"v":2}', { mode: 0o600 });
-  assert.deepEqual(await env2.send(stop), { enqueue: [] });
-  assert.ok(readdirSync(env2.paths.quarantine).length === 1);
-
   // 経路が壊れていても、その発言では印を案内しない
   const env3 = mkEnv();
   mkdirSync(env3.paths.routes, { recursive: true, mode: 0o700 });
@@ -663,9 +660,9 @@ test("handle-corrupt-state: セッションが壊れていると隔離して印�
   assert.equal((await env3.send(human())).guidance?.mode, "index");
 });
 
-test("both-unwritable-then-recover（既知の限界・検証済みにしない）: 経路にもセッションにも書けない発言の後に両方が直ると、前の発言の古い印で Stop が止まる", async () => {
-  // events.md「Stop が対象にできる印」: 経路とセッションの両方に一切書けず、次の Stop までに復旧した場合は、
-  // 以前の値だけでは発言の入れ替わりを検出できない。ここでは観測した結果（古い印での block）を固定して記録する。
+test("both-unwritable-then-recover: 経路にもセッションにも書けない発言の後に両方が直っても、発言の世代が進んでいるので古い印で止めない", async () => {
+  // Phase 3F: 発言の世代は経路・セッションの外（boundaries/）に記録するので、両方に書けなくても入れ替わりが分かる。
+  // 世代のファイルも書けない場合の限界は turn-boundary.test.ts の D15
   const env = mkEnv();
   const turn = await issued(env, "前の発言");
   chmodSync(env.paths.routes, 0o500);
@@ -677,8 +674,8 @@ test("both-unwritable-then-recover（既知の限界・検証済みにしない�
     chmodSync(env.paths.routes, 0o700);
     chmodSync(env.paths.sessions, 0o700);
   }
-  const r = await env.send(stop);
-  assert.deepEqual(r, { block: { turn, reason: "find" }, enqueue: [] }, "観測: 前の発言の印で止まる（既知の限界）");
+  assert.deepEqual(await env.send(stop), { enqueue: [{ sessionRef: env.ref, turn }] }, "止めずに missing で確定する");
+  assert.equal(env.state()!.turns[turn].status, "missing");
 });
 
 test("lock-timeout-stop: Stop が経路かセッションの鍵を取れなければ {enqueue:[]} だけを返し、鍵が戻った次の Stop はその時点の印を検査する", async () => {
@@ -730,6 +727,40 @@ test("session_started: 知らない理由は状態も経路も変えず、ports 
   assert.deepEqual(readRoute(env.paths, env.ctx.routeIndex), route);
   assert.equal(JSON.stringify(env.state()), before);
   assert.deepEqual((await env.send(stop)).block, { turn, reason: "find" }, "前の印はそのまま Stop の対象");
+});
+
+for (const lost of [false, true]) test("compact-reset-interrupted-" + lost + ": 世代を記録した後に別の発言がリセットを当てて保存した履歴を消さない", async () => {
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"] } });
+  await env.send(human());
+  const before = env.state()!;
+  const body = started("compact");
+  const delayed = withBoundary(env.ctx, body);
+  assert.ok(delayed.promptGen);
+  await env.send(human());
+  shownOnly(env, "bbbb0002");
+  const saved = env.state()!;
+  assert.ok(saved.boundaryResetApplied);
+  assert.equal(saved.displayGen, before.displayGen + 1);
+  assert.deepEqual([saved.latest, saved.seen, saved.injected], ["bbbb0002", ["m1"], ["t1"]]);
+  // 入口で記録済みなので、ここでは世代を書き直さず後半だけを実行する。
+  if (lost) rmSync(join(env.paths.root, "boundaries"), { recursive: true });
+  await handle(delayed, env.ports, ev(env.sessionId, body));
+  assert.deepEqual(env.state(), saved);
+});
+
+test("compact-reset-write-failure: 記録できなければ退避した世代が適用済みでも表示をリセットする", async () => {
+  const env = mkEnv();
+  await env.send(started("compact"));
+  await env.send(human());
+  shownOnly(env, "abcd1234");
+  const before = env.state()!;
+  assert.ok(before.boundaryResetApplied);
+  assert.deepEqual([before.seen, before.injected], [["m1"], ["t1"]]);
+  const f = await withWriteFaults(["efbig"], () => env.send(started("compact")), boundaryJson);
+  assert.deepEqual([f.error, f.log.steps, f.value], [undefined, ["efbig"], { enqueue: [] }]);
+  const after = env.state()!;
+  assert.deepEqual([after.latest, after.seen, after.injected], ["abcd1234", [], []]);
+  assert.equal(after.displayGen, before.displayGen + 1);
 });
 
 test("session_started: startup/clear の後の Stop は止めず、報告済みは確定する。compact/resume は前の印で止める", async () => {
@@ -2399,4 +2430,216 @@ test("leftover-scan-bound-unwritable: 前半が経路に書けず、残ったセ
   assert.deepEqual([f.error, f.log.steps, f.value], [undefined, ["efbig"], { enqueue: [] }]);
   assert.deepEqual([env.calls.context, env.calls.status, env.diags], [0, 0, []]);
   assert.equal(readRoute(env.paths, env.ctx.routeIndex).kind, "absent");
+});
+
+// ---- 読めない新しい形式の状態（3F D4） ----
+
+type Kind3 = "route" | "session" | "principal";
+const KINDS3: Kind3[] = ["route", "session", "principal"];
+
+function stateFile(env: Env, kind: Kind3): string {
+  if (kind === "route") return join(env.paths.routes, `${env.ctx.routeIndex}.json`);
+  if (kind === "session") return join(env.paths.sessions, `${env.ref}.json`);
+  return join(env.paths.principals, `${env.pk}.json`);
+}
+
+/** 版だけを 2 にする（無ければ版だけのファイルを置く）。書いた中身を返す。 */
+function makeNewer(env: Env, kind: Kind3): string {
+  const file = stateFile(env, kind);
+  const now = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown> : {};
+  const text = JSON.stringify({ ...now, v: 2, added: "newer" });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, text, { mode: 0o600 });
+  return text;
+}
+
+const reasonsOf = (env: Env): (string | undefined)[] => env.diags.map((d) => (d as { reason?: string }).reason);
+const startedBy = (reason: "startup" | "clear" | "compact" | "resume"): EventBody => ({ kind: "session_started", reason });
+
+test("handle-unknown-format: v が 2 の経路・セッション・予約は、中身も場所も更新時刻も変えず、送らず止めない", async () => {
+  for (const mode of ["index", "summary"] as const) {
+    for (const kind of KINDS3) {
+      const label = `${mode}/${kind}`;
+      const env = mkEnv({ mode, ports: { random: ["aaaa0001", "bbbb0002"] } });
+      await env.send(human());
+      const file = stateFile(env, kind);
+      const original = existsSync(file) ? readFileSync(file, "utf8") : null;
+      const text = makeNewer(env, kind);
+      const old = new Date(T0 - 86_400_000);
+      utimesSync(file, old, old);
+      const calls = { ...env.calls };
+      const bodies: EventBody[] = [startedBy("startup"), startedBy("clear"), startedBy("compact"), startedBy("resume"), human(), human("状態を見せて", true), stop];
+      for (const body of bodies) assert.deepEqual(await env.send(body), { enqueue: [] }, `${label} ${JSON.stringify(body)}`);
+      // Adapter の流れ（前半を先に行う）でも同じ
+      for (const body of [startedBy("startup"), startedBy("clear"), human()]) {
+        const r = await viaBoundary(env, body);
+        // index は経路からセッションと本人の予約も辿れる。summary は後半で本人が分かる。
+        if (kind === "route" || mode === "index") assert.equal(r, "origin-mismatch", `${label}: 前半で終える`);
+        else assert.deepEqual(r, { enqueue: [] }, `${label}: 後半は何もしない`);
+      }
+      assert.deepEqual([env.calls.context, env.calls.compat, env.calls.status], [calls.context, calls.compat, calls.status], `${label}: 通信しない`);
+      assert.equal(readFileSync(file, "utf8"), text, `${label}: 中身`);
+      assert.equal(statSync(file).mtimeMs, old.getTime(), `${label}: 更新時刻`);
+      assert.equal(existsSync(env.paths.quarantine), false, `${label}: 隔離しない`);
+      assert.ok(reasonsOf(env).includes("UNKNOWN_FORMAT"), label);
+      // 対照: 読める形に戻せば、次の発言から処理する（壊れた状態のように作り直さない）
+      if (original === null) unlinkSync(file);
+      else writeFileSync(file, original);
+      assert.equal((await env.send(human())).guidance?.mode, mode, `${label}: 戻した後`);
+    }
+  }
+});
+
+test("handle-unknown-format-race: /context の間に新しい版が書いた状態は、発行も summary の記録も上書きせず、何も案内しない", async () => {
+  const cases = [
+    ["index", "route"], ["index", "session"], ["index", "principal"], ["summary", "session"], ["summary", "route"], ["summary", "principal"],
+  ] as const;
+  for (const [mode, kind] of cases) {
+    const label = `${mode}/${kind}`;
+    let text: string | null = null;
+    let session = "";
+    let arm = false;
+    const env: Env = mkEnv({
+      mode, ports: {
+        random: ["aaaa0001", "bbbb0002"],
+        context: () => {
+          if (arm) {
+            text = makeNewer(env, kind);
+            session = readFileSync(stateFile(env, "session"), "utf8");
+          }
+          return OK;
+        },
+      },
+    });
+    await env.send(human());
+    arm = true;
+    assert.deepEqual(await env.send(human()), { enqueue: [] }, label);
+    assert.ok(text !== null, `${label}: 試験の前提（/context まで進んだ）`);
+    assert.equal(readFileSync(stateFile(env, kind), "utf8"), text, `${label}: 上書きしない`);
+    assert.equal(readFileSync(stateFile(env, "session"), "utf8"), session, `${label}: 通信の後はセッションを書かない`);
+    assert.equal(existsSync(env.paths.quarantine), false, label);
+  }
+});
+
+/** 指定の鍵を取った直後に 1 回だけ fn を呼ぶ ctx（鍵の中の読み取りの前に、状態が書き換わる場合の模擬）。 */
+function onLock(env: Env, name: "route" | "session", fn: () => void): Partial<HandleContext> {
+  let done = false;
+  return {
+    lock: {
+      ...env.ctx.lock,
+      trace: (e) => {
+        env.ctx.lock.trace?.(e);
+        if (!done && e.kind === "acquire" && e.name === name) { done = true; fn(); }
+      },
+    },
+  };
+}
+const onSessionLock = (env: Env, fn: () => void): Partial<HandleContext> => onLock(env, "session", fn);
+
+test("handle-unknown-format-in-lock: 鍵の中で新しい形式に変わっていたら、人の発言は通信せず、Stop は残るリセットも書かない", async () => {
+  const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"] } });
+  await issued(env);
+  const calls = env.calls.context;
+  let text = "";
+  assert.deepEqual(await env.send(human(), { ctx: onSessionLock(env, () => { text = makeNewer(env, "session"); }) }), { enqueue: [] });
+  assert.notEqual(text, "", "試験の前提");
+  assert.equal(env.calls.context, calls, "セッションが読めない新しい形式なら送らない");
+  assert.equal(readFileSync(stateFile(env, "session"), "utf8"), text);
+
+  const env2 = mkEnv();
+  await issued(env2);
+  // まだ当てていない compact のリセットを残す（Stop が経路を読めれば、当ててセッションを書く）
+  withBoundary(env2.ctx, startedBy("compact"));
+  const session = readFileSync(stateFile(env2, "session"), "utf8");
+  let route = "";
+  assert.deepEqual(await env2.send(stop, { ctx: onSessionLock(env2, () => { route = makeNewer(env2, "route"); }) }), { enqueue: [] });
+  assert.notEqual(route, "", "試験の前提");
+  assert.equal(readFileSync(stateFile(env2, "session"), "utf8"), session, "セッションも書かない");
+  assert.equal(readFileSync(stateFile(env2, "route"), "utf8"), route);
+});
+
+test("handle-unknown-format-in-lock-principal: 鍵の中で本人の予約だけが新しい形式に変わっていても、Stop は止めず、区切りは書かず通信しない", async () => {
+  const events: [label: string, mode: "index" | "summary", body: EventBody][] = [
+    ["stop", "index", stop], ["human/index", "index", human()], ["human/summary", "summary", human()],
+    ["startup", "index", startedBy("startup")], ["clear", "index", startedBy("clear")],
+    ["compact", "index", startedBy("compact")], ["resume", "index", startedBy("resume")],
+  ];
+  for (const [label, mode, body] of events) {
+    const env = mkEnv({ mode, ports: { random: ["aaaa0001", "bbbb0002"] } });
+    await env.send(human());
+    const session = readFileSync(stateFile(env, "session"), "utf8");
+    const original = existsSync(stateFile(env, "principal")) ? readFileSync(stateFile(env, "principal"), "utf8") : null;
+    const calls = env.calls.context;
+    let text = "";
+    assert.deepEqual(await env.send(body, { ctx: onSessionLock(env, () => { text = makeNewer(env, "principal"); }) }), { enqueue: [] }, label);
+    assert.notEqual(text, "", `${label}: 試験の前提（セッションの鍵まで進んだ）`);
+    assert.equal(env.calls.context, calls, `${label}: 通信しない`);
+    assert.equal(readFileSync(stateFile(env, "session"), "utf8"), session, `${label}: セッション`);
+    assert.equal(readFileSync(stateFile(env, "principal"), "utf8"), text, `${label}: 予約`);
+    assert.ok(reasonsOf(env).includes("UNKNOWN_FORMAT"), label);
+    // 対照: 読める形に戻せば、同じ Stop はこの印で止める
+    if (label === "stop") {
+      assert.ok(original !== null, "試験の前提（index は予約を書く）");
+      writeFileSync(stateFile(env, "principal"), original);
+      assert.ok((await env.send(stop)).block !== undefined, "戻した後は止める");
+    }
+  }
+});
+
+test("handle-unknown-format-first-half: 経路の鍵の中で本人の予約だけが新しい形式に変わっていたら、区切りの前半は経路を書かない", async () => {
+  for (const body of [human(), startedBy("startup"), startedBy("clear")]) {
+    const label = JSON.stringify(body);
+    const env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"] } });
+    await issued(env);
+    const route = readFileSync(stateFile(env, "route"), "utf8");
+    const calls = env.calls.context;
+    let text = "";
+    assert.deepEqual(await env.send(body, { ctx: onLock(env, "route", () => { text = makeNewer(env, "principal"); }) }), { enqueue: [] }, label);
+    assert.notEqual(text, "", `${label}: 試験の前提`);
+    assert.equal(env.calls.context, calls, `${label}: 通信しない`);
+    assert.equal(readFileSync(stateFile(env, "route"), "utf8"), route, `${label}: 経路`);
+  }
+});
+
+test("handle-newer-pinned: 通信中に経路が別参照の未知版を指せば発行しない", async () => {
+  let arm = false;
+  const env: Env = mkEnv({ ports: { random: ["aaaa0001", "bbbb0002"], context: () => {
+    if (arm) {
+      const file = stateFile(env, "route");
+      const other = "b".repeat(64);
+      writeFileSync(join(env.paths.sessions, other + ".json"), '{"v":2}');
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), sessionRef: other }));
+    }
+    return OK;
+  } } });
+  await issued(env);
+  arm = true;
+  assert.deepEqual(await env.send(human()), { enqueue: [] });
+  assert.deepEqual(env.diags.at(-1), { op: "user_message", stage: "issue", reason: "UNKNOWN_FORMAT", count: 1 });
+  assert.equal(env.state()!.turns.bbbb0002, undefined);
+});
+
+test("handle-newer-mixed: 後半の鍵の取得時に予約が未知版なら壊れたセッションも隔離しない", async () => {
+  const env = mkEnv();
+  await issued(env);
+  const ctx = onSessionLock(env, () => {
+    makeNewer(env, "principal");
+    writeFileSync(stateFile(env, "session"), "{broken");
+  });
+  assert.deepEqual(await env.send(human(), { ctx }), { enqueue: [] });
+  assert.equal(readFileSync(stateFile(env, "session"), "utf8"), "{broken");
+  assert.equal(existsSync(env.paths.quarantine), false);
+  assert.deepEqual(env.diags.at(-1), { op: "user_message", stage: "before-request", reason: "UNKNOWN_FORMAT", count: 1 });
+});
+
+test("shown-newer-lock: 案内の記録時に未知の経路を診断し、破損しても隔離しない", async () => {
+  const env = mkEnv();
+  const r = await handleDetailed(withBoundary(env.ctx, human()), env.ports, ev(env.sessionId, human()));
+  assert.ok(r.issued);
+  makeNewer(env, "route");
+  assert.equal(await recordGuidanceShown(env.ctx, r.issued), false);
+  assert.deepEqual(env.diags.at(-1), { op: "guidance_shown", stage: "write", reason: "UNKNOWN_FORMAT", count: 1 });
+  writeFileSync(stateFile(env, "session"), "{broken");
+  assert.equal(await recordGuidanceShown(env.ctx, r.issued), false);
+  assert.equal(readFileSync(stateFile(env, "session"), "utf8"), "{broken");
 });

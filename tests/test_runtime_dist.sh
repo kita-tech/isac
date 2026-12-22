@@ -1,0 +1,1513 @@
+#!/bin/bash
+set -Eeuo pipefail
+ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
+work="$(mktemp -d)"
+work="$(CDPATH= cd -- "$work" && pwd)"
+trap 'rm -rf "$work"' EXIT
+export HOME="$work/家 'の' 中"
+export ISAC_LOCAL_BIN_DIR="$HOME/.local/bin"
+source "$ROOT/tests/_isolate.sh"
+isac_test_isolate "$HOME"
+export MEMORY_SERVICE_URL=http://127.0.0.1:1
+cd "$HOME"
+# 3F の道具。拒否試験は子コマンドを一切使えない PATH で行う。
+(
+    export TMPDIR="$HOME"
+    trial="$ROOT/scripts/trial-p03f"
+    mkdir "$work/trial-guard" "$work/trial-bin"
+    for tool in mkdir mktemp python3 node claude curl; do
+        printf '#!/bin/bash\n: > "$work/started"\nexit 91\n' > "$work/trial-guard/$tool"
+        chmod +x "$work/trial-guard/$tool"
+    done
+    export work
+    cp "$work/trial-guard/claude" "$work/trial-bin/claude"
+    export PATH="$work/trial-bin:$PATH"
+    for bad in http://192.0.2.1:8100 http://127.0.0.1:80@invalid http://127.0.0.1:65536; do
+        status=0
+        PATH="$work/trial-guard" MEMORY_SERVICE_URL="$bad" /bin/bash "$trial/setup.sh" 2>"$work/error" || status=$?
+        [ "$status" = 1 ] && [ ! -e "$work/started" ] && grep -q 'loopback' "$work/error" || {
+            echo '3F: ループバック以外を起動前に拒否できない' >&2
+            exit 1
+        }
+    done
+    mkdir "$work/unsafe"
+    ln -s missing "$work/unsafe/.claude"
+    if TMPDIR="$work/unsafe" bash "$trial/setup.sh" 2>"$work/error"; then exit 1; fi
+    grep -q 'unsafe trial parent' "$work/error"
+    export ISAC_AUTO_SUMMARY_WORKER=1 ISAC_SKIP_USAGE_SEND=1 MEMORY_MAX_TOKENS=100
+    export NOTION_API_TOKEN=synthetic CONTEXT7_API_KEY=synthetic ANTHROPIC_API_KEY=synthetic
+    export XDG_CONFIG_HOME="$work" HTTPS_PROXY=http://127.0.0.1:1 CDPATH="$work"
+    dir=$(bash "$trial/setup.sh")
+    test -f "$dir/observe.py"
+    python3 "$ROOT/tests/trial_observe.py"
+    [ -d "$dir/project/.git" ]
+    [[ "$dir" = "$HOME/"* ]]
+    printf '%s\n' '{"op":"read","result":"denied","prompt":"合成の発言","secret":"SECRET-13"}' \
+        '{"op":"SECRET-13","result":"pending"}' > "$dir/events.jsonl"
+    printf '%s\n' '{"path":"/memory/SECRET-13","method":"GET"}' > "$dir/http.jsonl"
+    python3 "$trial/summarize.py" "$dir" > "$work/table" 2>&1
+    grep -Eq '^read +0 +1 ' "$work/table"
+    ! grep -E 'SECRET-13|合成の発言' "$work/table" || exit 1
+    for port in 65536 65535; do
+        url="http://127.0.0.1:$port"
+        printf '%s\n' "$url" > "$dir/url"
+        status=0
+        env -i HOME="$dir/home" ISAC_GLOBAL_DIR="$dir/home/.isac" CLAUDE_PROJECT_DIR="$dir/project" \
+            MEMORY_SERVICE_URL="$url" "$(command -v node)" "$dir/seed-turn.mjs" invalid pipe auto -p \
+            2>"$work/error" || status=$?
+        [ "$status" = 1 ]
+        if [ "$port" = 65536 ]; then grep -q 'Error: trial only' "$work/error"
+        else grep -q 'Error: invalid trial arguments' "$work/error"; fi
+    done
+    unlink "$dir/url"
+    bash "$dir/setup.sh" --serve &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :' EXIT
+    for ((i=0; i<100; i++)); do [ ! -s "$dir/url" ] || break; sleep .05; done
+    [ -s "$dir/url" ]
+    old_url=$(<"$dir/url")
+    python3 - "$dir/setup.sh" <<'DUPLICATE'
+import subprocess
+import sys
+assert subprocess.run([sys.argv[1], "--serve"], stderr=subprocess.DEVNULL, timeout=5).returncode != 0
+DUPLICATE
+    [ "$(<"$dir/url")" = "$old_url" ]
+    : > "$dir/http.jsonl"
+    python3 - "$dir" <<'HTTP'
+import concurrent.futures
+import http.client
+import json
+import pathlib
+import sys
+root = pathlib.Path(sys.argv[1])
+port = int((root / "url").read_text().split(":")[-1])
+def send(i):
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    client.request("GET", "/synthetic-unknown?trial=13")
+    assert client.getresponse().status == 404
+    client.close()
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    list(pool.map(send, range(20)))
+assert [json.loads(x) for x in (root / "http.jsonl").read_text().splitlines()] == [{"path":"other"}]*20
+HTTP
+    export ISAC_TRIAL_CLAUDE_BIN="$work/trial-guard/fake"
+    for opt in --entry --mode --permission --style --resume; do
+        status=0
+        "$dir/run-claude.sh" "$opt" 2>"$work/error" || status=$?
+        [ "$status" = 2 ] && [ ! -s "$work/error" ] || exit 1
+    done
+    printf '%s\n' '{"session_id":"probe-hook","source":"startup"}' |
+        "$dir/hook-entry.sh" on-session-start.sh > "$work/hook"
+    grep -q '^route=v1$' "$dir"/home/.isac/state/runtime/routes/*
+    cat > "$work/trial-guard/fake" <<'FAKE'
+#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+env = os.environ
+root = pathlib.Path.cwd().parent
+assert pathlib.Path.cwd() == root / "project" and env["HOME"] == str(root / "home")
+assert env["ISAC_GLOBAL_DIR"] == str(root / "home/.isac")
+assert env["MEMORY_SERVICE_URL"] == (root / "url").read_text().strip()
+assert env["PATH"].split(":")[:2] == [env["ISAC_GLOBAL_DIR"]+"/bin", env["HOME"]+"/.local/bin"]
+assert not set(env).intersection({
+    "ISAC_AUTO_SUMMARY_WORKER", "ISAC_SKIP_USAGE_SEND", "MEMORY_MAX_TOKENS", "NOTION_API_TOKEN",
+    "CONTEXT7_API_KEY", "ANTHROPIC_API_KEY", "XDG_CONFIG_HOME", "HTTPS_PROXY", "CDPATH", "ISAC_MEMORY_API_KEY",
+})
+assert sys.argv[1:4] == ["--setting-sources", "project", "--permission-mode"]
+if "--resume" in sys.argv:
+    assert sys.argv[4:] == ["auto", "--resume", "session-13"]
+    assert env["ISAC_V1_TRIAL_PROFILE"] == "synthetic"
+    print("resumed")
+    sys.exit()
+allow = json.loads(pathlib.Path(".claude/settings.json").read_text())["permissions"].get("allow")
+assert sys.argv[4] == ("auto" if allow else "acceptEdits")
+assert sys.argv[5:] == ["-p","--permission-prompts","none","--output-format","stream-json","--verbose"]
+assert "ISAC_V1_TRIAL_PROFILE" not in env
+lines = sys.stdin.read().splitlines()
+assert lines[1] == "command -v isac"
+step = 3 if len(lines) == 14 else 1
+commands = [lines[1]] + ["\n".join(lines[i:i+step]) for i in range(2,len(lines),step)]
+for i, cmd in enumerate(commands):
+    if i and allow:
+        head = cmd.split(" | ", 1)[-1] if cmd.startswith("printf ") else cmd
+        rule = re.sub(r"--session [0-9a-f]{64}", "--session *", head)
+        rule = re.sub(r"\n.*\nEOF$", "\n*\nEOF", rule)
+        assert allow == ["Bash("+rule+")"]
+    run = subprocess.run(["bash","-eo","pipefail","-c",cmd],text=True,capture_output=True,check=True)
+    out = run.stdout
+    if i:
+        op = ("find", "read", "report", "none")[i-1]
+        assert re.fullmatch(rf"isac memory {op} ok [0-9]+ms\n", run.stderr)
+        parts = [run.stderr, out] if i % 2 else [out, run.stderr]
+        out = [dict(type="text", text=x) for x in parts] if step == 3 else "".join(parts)
+    print(json.dumps(dict(type="assistant",message=dict(content=[dict(type="tool_use",name="Bash",id=str(i),input=dict(command=cmd))]))))
+    print(json.dumps(dict(type="user",message=dict(content=[dict(type="tool_result",tool_use_id=str(i),content=out)]))))
+if not allow:
+    print(json.dumps(dict(type="result",is_error=False,permission_denials=[])))
+    sys.exit()
+print(json.dumps(dict(type="system",subtype="permission_denied",tool_use_id="extra",decision_reason_type="asyncAgent",message="SECRET-13")))
+print(json.dumps(dict(type="result",is_error=False,permission_denials=[dict(tool_use_id="extra",tool_name="Bash",tool_input=dict(command=commands[2]))])))
+FAKE
+    chmod +x "$work/trial-guard/fake"
+    touch "$dir/project/.claude/settings.tmp"
+    expected=0
+    for args in 'path none pipe' 'absolute limited heredoc' 'absolute limited pipe' 'path limited heredoc'; do
+        set -- $args
+        mode=auto
+        if [ "$2" = none ]; then mode=acceptEdits; fi
+        ISAC_MEMORY_API_KEY=synthetic ISAC_V1_TRIAL_PROFILE=unknown \
+            "$dir/run-claude.sh" --mode "$mode" --entry "$1" --permission "$2" --style "$3" --probe -p > "$work/result"
+        if [ "$2" = none ]; then
+            printf '%s\n' 'denials 0' > "$work/expected"
+        else
+            printf '%s\n' 'denials 1' 'read denied asyncAgent' > "$work/expected"
+        fi
+        printf '%s\n' 'path match' 'find ok' 'read ok' 'report ok' 'none ok' >> "$work/expected"
+        diff -u "$work/expected" "$work/result"
+        expected=$((expected + 2))
+        [ "$(find "$dir/home/.isac/state/runtime/refs" -type f | wc -l)" -eq "$expected" ]
+        jq -e --arg entry "$1" --arg style "$3" '
+            .profiles[0] | .entry == $entry and .trusted == false and .interactive == false
+              and .styles.find == $style and (.permissionDigest | length == 64)
+        ' "$dir/trial-record.example.json" >/dev/null
+        settings="$dir/project/.claude/settings.json"
+        if [ "$2" = none ]; then jq -e '.permissions | has("allow") | not' "$settings" >/dev/null
+        else jq -e '.permissions.allow | length == 1' "$settings" >/dev/null
+        fi
+    done
+    # 既存の binding と同じ URL で再開する。使用中・範囲外なら起動しない。
+    port=${old_url##*:}
+    for bad in 0 65536 127.0.0.1:80 -1 01; do
+        status=0
+        "$dir/setup.sh" --serve "$bad" 2>/dev/null || status=$?
+        [ "$status" = 2 ]
+    done
+    python3 - "$dir/setup.sh" "$port" <<'BUSY'
+import errno
+import subprocess
+import sys
+run = subprocess.run([sys.argv[1], "--serve", sys.argv[2]], capture_output=True, timeout=5)
+assert run.returncode and f"[Errno {errno.EADDRINUSE}]".encode() in run.stderr
+BUSY
+    [ "$(<"$dir/url")" = "$old_url" ]
+    kill "$pid"
+    wait "$pid"
+    trap - EXIT
+    [ ! -e "$dir/url" ]
+    "$dir/setup.sh" --serve "$port" &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :' EXIT
+    for ((i=0; i<100; i++)); do [ ! -s "$dir/url" ] || break; sleep .05; done
+    [ "$(<"$dir/url")" = "$old_url" ]
+    # 発行済みの合成会話を配布版の Stop で確定し、送信役だけを同期実行する。
+    (
+        source "$dir/hook-entry.sh"
+        cd "$project"
+        state="$global/state/runtime"
+        version=$(<"$global/runtime/current")
+        hook="$global/runtime/$version/hook.mjs"
+        ref=$(jq -r 'select(any(.turns[]; .report.use == ["m1"])) | .sessionRef' \
+            "$state"/v1/sessions/*.json | sed -n '1p')
+        [[ "$ref" =~ ^[a-f0-9]{64}$ ]]
+        session="$state/v1/sessions/$ref.json"
+        marker="$state/pending/v1/$ref"
+        jq '{session_id:.httpSessionId, permission_mode:"auto"}' "$session" |
+            "${clean[@]}" ISAC_SKIP_USAGE_SEND=1 "$global/hooks/on-stop-memory-report.sh" >/dev/null
+        jq -e 'any(.turns[]; .status == "reported" and .send == "queued")' "$session" >/dev/null
+        grep -qx unsent=1 "$marker"
+        "${clean[@]}" node "$hook" drain
+        if ! jq -e 'any(.turns[]; .send == "sent")' "$session" >/dev/null; then
+            grep -q HELD "$global/logs/runtime-hook.log" && echo '3F: HELD' >&2
+            exit 1
+        fi
+        [ ! -e "$marker" ]
+        [ "$(grep -c '/usage/report' "$dir/http.jsonl")" = 1 ]
+    )
+    python3 - "$dir" "$port" <<'PAIRS'
+import http.client
+import json
+import pathlib
+import sys
+root = pathlib.Path(sys.argv[1])
+turns = [{"session_id": sid, "turn": turn} for sid, turn in
+         [("a", "1234abcd"), ("b-_", "1234abcd"), ("a", "87654321")]]
+client = http.client.HTTPConnection("127.0.0.1", int(sys.argv[2]), timeout=5)
+client.request("POST", "/usage/report", json.dumps({"turns": turns}))
+response = client.getresponse()
+assert response.status == 200
+assert json.load(response) == {"results": [dict(t, result="accepted") for t in turns]}
+client.close()
+# 同じスタブでも、明示しない従来の再生は turn だけを返す。
+sys.path.insert(0, str(root))
+from stub_server import StubServer
+with StubServer([dict(path_prefix="/usage/report", echo_turns="accepted")]) as legacy:
+    client = http.client.HTTPConnection("127.0.0.1", int(legacy.url.split(":")[-1]), timeout=5)
+    client.request("POST", "/usage/report", json.dumps({"turns": turns}))
+    assert json.load(client.getresponse()) == {"results": [
+        dict(turn=t["turn"], result="accepted") for t in turns]}
+    client.close()
+rows = [json.loads(x) for x in (root / "http.jsonl").read_text().splitlines()]
+assert [r for r in rows if r["path"] == "/usage/report"] == [{"path": "/usage/report"}] * 2
+PAIRS
+    python3 - "$trial/summarize.py" <<'PROBE'
+import json
+import subprocess
+import sys
+
+script = sys.argv[1]
+prompt = "合成の発言\ncommand -v isac\nfind\nread\nreport\nnone\n"
+for args in ([], ["--probe"]):
+    p = subprocess.run([sys.executable, script, *args], capture_output=True, input=b"")
+    assert p.returncode == 2 and not p.stdout and not p.stderr
+
+def check(events, expected):
+    stream = "".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in events)
+    # 生のイベントは引数にもファイルにも残さない。
+    p = subprocess.run([sys.executable, script, "--probe", sys.executable, "-c",
+                        "import os,sys; sys.stdout.write(os.environ['STREAM']); print('SECRET-13',file=sys.stderr)"],
+                       env={"STREAM":stream}, input=prompt, text=True, capture_output=True, timeout=5)
+    assert p.returncode == 0 and not p.stderr and p.stdout == expected, expected
+
+def message(kind, **block):
+    return dict(type=kind, message=dict(content=[block]))
+
+def result(value, **extra):
+    return message("user", type="tool_result", tool_use_id="a", content=value, **extra)
+
+call = message("assistant", type="tool_use", name="Bash", id="a", input=dict(command="find"))
+end = dict(type="result", is_error=False, permission_denials=[])
+ok = '{"v":1,"ok":true,"op":"find","body":"SECRET-13"}'
+diag = "isac memory find ok 12ms"
+for command, state in (("command -v isac", "path mismatch"), ("SECRET-13", "other unknown")):
+    use = message("assistant", type="tool_use", name="Bash", id="a", input=dict(command=command))
+    check([use, result(ok), end], "denials 0\n"+state+"\n")
+check([call, result(ok), end], "denials 0\nfind ok\n")
+for value in (diag, ok+"\n"+ok, diag+"\n"+ok+"\n"+diag, "合成の発言\n"+ok,
+              ok+"\nisac memory read ok 12ms", ok+"\nisac memory find CONFIG 12ms",
+              ok.replace("find","read"), ok.replace("true","false"), ok.replace("1,", "true,"),
+              ok.replace('"v":1', '"v":2,"v":1'), "SECRET-13", None,
+              [dict(type="text", text=ok), dict(type="image", text="SECRET-13")]):
+    check([call, result(value), end], "denials 0\nfind unknown\n")
+check([call, result(ok, is_error=True), end], "denials 0\nfind unknown\n")
+check([call, end], "denials 0\nfind unknown\n")
+for events in ([call, result(ok)], [call, result(ok), end, end], [call, result(ok), result(ok), end],
+               [call, call, result(ok), end], [call, result(ok), "SECRET-13", end],
+               [call, result(ok), dict(end, is_error=True)], [call, result(ok), dict(type="result")],
+               [call, message("user", type="tool_result", content=ok), end]):
+    check(events, "denials unknown\nfind unknown\n")
+check([dict(type="assistant"), end], "denials unknown\n")
+check([message("assistant", type="tool_use", name="Bash", id="a"), end],
+      "denials unknown\nother unknown\n")
+check([message("assistant", type="tool_use", name="Bash", input=dict(command="find")), end],
+      "denials unknown\nfind unknown\n")
+second = message("assistant", type="tool_use", name="Bash", id="b", input=dict(command="find"))
+check([call, result(ok), second, end], "denials unknown\nfind unknown\nfind unknown\n")
+denial = dict(type="system", subtype="permission_denied", decision_reason_type="rule")
+item = dict(tool_name="Bash", tool_input=dict(command="find"))
+check([call, result(ok), dict(denial, tool_use_id="a"),
+       dict(end, permission_denials=[dict(item, tool_use_id="a")])],
+      "denials 1\nfind denied rule\n")
+check([denial, denial, end], "denials unknown\nother denied rule\nother denied rule\n")
+for bad in ({}, {"tool_use_id":""}, {"tool_use_id":[]}, {"tool_use_id":42}):
+    check([dict(end, permission_denials=[dict(item, **bad), item])],
+          "denials unknown\nfind denied unknown\nfind denied unknown\n")
+PROBE
+    mkdir "$work/a(b)"
+    unsafe=$(TMPDIR="$work/a(b)" bash "$trial/setup.sh")
+    printf '%s\n' "$old_url" > "$unsafe/url"
+    status=0
+    "$unsafe/run-claude.sh" --mode auto --entry absolute --permission limited --style pipe 2>"$work/error" || status=$?
+    [ "$status" = 1 ] && grep -qx 'unsafe permission path' "$work/error" || exit 1
+    [ ! -e "$unsafe/project/.claude/settings.json" ]
+    args=(--mode auto --entry path --permission none --style pipe)
+    ISAC_V1_TRIAL_PROFILE=synthetic "$dir/run-claude.sh" "${args[@]}" --resume session-13 2>/dev/null | grep -qx resumed
+    record="$dir/home/.isac/state/runtime/trial-record.json"
+    [ ! -e "$record" ]
+    ln -s missing "$record"
+    for kind in dangling existing; do
+        if [ "$kind" = existing ]; then unlink "$record"; touch "$record"; fi
+        status=0
+        "$dir/run-claude.sh" "${args[@]}" --probe -p || status=$?
+        [ "$status" = 1 ]
+        [ "$(find "$dir/home/.isac/state/runtime/refs" -type f | wc -l)" -eq "$expected" ]
+    done
+    [ "$(grep -c '/context/demo/find' "$dir/http.jsonl")" = 4 ]
+    [ "$(grep -c '/memory/m1' "$dir/http.jsonl")" = 4 ]
+    [ -z "$(find "$ROOT/packages/dist/runtime" -iname '*seed-turn*')" ]
+    unlink "$dir/url"
+    kill "$pid"
+    wait "$pid"
+    trap - EXIT
+    ! grep -rE 'seed-turn|p03f-probe' "$ROOT/packages/dist/runtime" || exit 1
+)
+if [ "${1:-}" = --strict ]; then export STRICT=true; fi
+(
+    cd "$ROOT/packages"
+    node_modules/.bin/esbuild test/turn-drain.test.ts --bundle --platform=node --format=esm \
+        --outdir=dist-test --loader:.md=text --out-extension:.js=.mjs --log-level=warning
+    node --test --test-concurrency=1 --test-name-pattern='rollback-dist' dist-test/turn-drain.test.mjs
+)
+# 配布済みでも旧 Hook が注入する本文と HTTP は index・summary とも従来どおり。
+python3 "$ROOT/tests/replay/run_replay.py" --check --runtime-present --legacy --scenario isac-status-direct
+python3 "$ROOT/tests/runtime_route.py"
+cp -R "$ROOT/packages/dist/runtime" runtime
+cmp runtime/sensitive-patterns.json "$ROOT/.claude/hooks/sensitive-patterns.json"
+if grep -E 'SYNTH-SECRET|ISAC_HOOK_TEST_CONFIG|fixtures/' runtime/* "$ROOT/packages/dist/check.mjs" >/dev/null; then
+    echo "配布物に試験用の値が混入" >&2
+    exit 1
+else
+    # 不一致（1）だけが成功。ファイル欠落などの読み取りエラーは失敗。
+    [ "$?" = 1 ] || exit 1
+fi
+# 通信を試みた場合は、呼び出し側が失敗を握りつぶしても検出する。
+cat > "$work/offline.cjs" <<'JS'
+require("node:net").Socket.prototype.connect = global.fetch = () => process.exit(99);
+JS
+silent() {
+    node "$@" >"$work/out" 2>"$work/err"
+    [ ! -s "$work/out" ] && [ ! -s "$work/err" ] || exit 1
+}
+silent --require "$work/offline.cjs" runtime/hook.mjs --self-test
+status=0
+node --no-experimental-sqlite runtime/hook.mjs --self-test || status=$?
+[ "$status" = 1 ]
+[ -z "$(find "$ISAC_GLOBAL_DIR" -mindepth 1 -print)" ]
+printf ' ' >> runtime/turn.mjs
+status=0
+node runtime/hook.mjs --self-test || status=$?
+[ "$status" = 1 ]
+# 本体を読み込めないときも通常の Hook は会話を止めない。
+echo 'throw new Error("broken")' > runtime/hook-body.mjs
+silent runtime/hook.mjs SessionStart
+status=0
+node runtime/hook.mjs --self-test || status=$?
+[ "$status" = 1 ]
+# 版を確かめる前に本体を読むと、終了値が 0 でも出力で分かる。
+echo 'console.log("loaded")' > runtime/hook-body.mjs
+echo 'Object.defineProperty(process.versions, "node", {value:"23.99.0"})' > "$work/old.cjs"
+silent --require "$work/old.cjs" runtime/hook.mjs --self-test
+
+# ソースも複写し、配布元だけを A から B に変える。
+src="$HOME/source"
+mkdir -p "$src/packages" "$src/memory-service/src" "$src/docs/superpowers/specs"
+cp -R "$ROOT/bin" "$ROOT/.claude" "$ROOT/templates" "$src/"
+cp -R "$ROOT/memory-service/src/core" "$src/memory-service/src/"
+cp -R "$ROOT/docs/superpowers/specs/2026-12-14-agent-runtime" "$src/docs/superpowers/specs/"
+cp -R "$ROOT/packages/"{client,runtime,cli,init,adapters,scripts,dist,*.json} "$src/packages/"
+dist="$src/packages/dist/runtime"
+unset fault old_link interrupt signal
+export real_node="$(command -v node)" real_path="$PATH" work
+mkdir "$work/tools" "$work/no-node"
+for tool in bash sleep cmp dirname readlink mkdir rmdir cp rm chmod ls ln mv sed grep cat jq basename mktemp uname tr head cut awk date sort find; do
+    ln -s "$(command -v "$tool")" "$work/no-node/$tool"
+done
+# 状態表示は配布先の配置で決める。古いソースには入力を一切渡さない。
+(
+    dir="$work/status"
+    mkdir -p "$dir/bin" "$dir/source/bin" "$dir/tools" "$dir/source/.git"
+    cd "$dir"
+    cp "$ROOT/bin/isac-dispatch" bin/isac
+    printf '%s\n' "$dir/source" > .source_dir
+    printf '#!/bin/bash\ntouch called\n' > source/bin/isac
+    chmod +x source/bin/isac
+    code=0
+    ISAC_GLOBAL_DIR="$dir" bin/isac status <<< '{}' || code=$?
+    [ "$code" = 2 ] && [ ! -e called ] || exit 1
+    printf '#!/bin/bash\necho private-path >&2\nexit 2\n' > tools/grep
+    chmod +x tools/grep
+    code=0
+    PATH="$dir/tools:$PATH" bin/isac status <<< '{}' 2>err || code=$?
+    [ "$code" = 2 ] && [ ! -s err ] && [ ! -e called ] || exit 1
+    rm tools/grep
+    cp "$ROOT/bin/isac" source/bin/isac
+    export PATH="$dir/tools:$PATH"
+    mkdir -p state/runtime
+    echo 'on initial' > state/runtime/v1-control
+    cat > tools/git <<'SH'
+#!/bin/bash
+if env | grep -q synthetic-F9 || [[ "$*" = *synthetic-F9* ]]; then touch leaked; fi
+if [ -f flip_git ]; then
+    echo off > state/runtime/v1-control
+    echo 'on aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > state/runtime/v1-control
+fi
+echo test
+SH
+    cat > tools/curl <<'SH'
+#!/bin/bash
+if env | grep -q synthetic-F9 || [[ "$*" = *synthetic-F9* ]]; then touch leaked; fi
+if [ -r /proc/$$/cmdline ] && grep -aq synthetic-F9 /proc/{$$,$PPID}/{cmdline,environ}; then touch leaked; fi
+if [ -f flip_git ]; then touch attempted; exit 9; fi
+echo "${!#}" >> calls
+if [ -f stop_after_health ]; then echo off > state/runtime/v1-control; fi
+[[ "$*" = *"--config -"* ]] && grep -q "X-API-Key: synthetic-F9" || exit 9
+if [ -f failure ]; then read -r failure http < failure; fi
+if [[ "${!#}" = *"$failure" ]] && [ -n "$failure" ]; then
+    printf '{}\n%s' "$http"
+else
+    printf '{"memories":[]}\n200'
+fi
+SH
+    chmod +x tools/*
+    printf 'project_id: wrong\n' > .isac.yaml
+    printf 'memory_api_key: wrong\nmemory_service_url: http://127.0.0.1:2\n' > config.yaml
+    request='{"v":1,"url":"http://127.0.0.1:3","project_id":"right","auth":"key","api_key":"synthetic-F9","remaining_ms":3500}'
+    for bad in '{' "${request/1,/2,}" "${request/\"synthetic-F9\"/null}" "${request/3500/0}" "${request/3500/0.5}" "${request/key\"/anonymous\"}" "${request/http:/file:}" "${request/right/..}"; do
+        code=0
+        bin/isac status <<< "$bad" >out 2>err || code=$?
+        [ "$code" = 1 ] && [ ! -e calls ] && [ ! -s out ] || exit 1
+    done
+    bin/isac status <<< "$request" >out 2>err
+    grep -q right out
+    grep -Fxq 'http://127.0.0.1:3/stats/right' calls
+    [ "$(wc -l < calls)" -eq 3 ]
+    [ ! -e leaked ]
+    if grep -q 'synthetic-F9' out err; then exit 1; fi
+    for spec in 'health 401 1 3' 'stats/right 403 2 3' 'decision 500 3 1'; do
+        read -r failure http n expected <<< "$spec"
+        : > calls
+        code=0
+        echo "$failure $http" > failure
+        bin/isac status <<< "$request" >out || code=$?
+        [ "$code" = "$expected" ] && [ "$(wc -l < calls)" -eq "$n" ] || exit 1
+    done
+    pinned_request=${request/3500/3500,\"generation\":\"initial\"}
+    echo 'on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' > state/runtime/v1-control
+    : > calls
+    code=0
+    bin/isac status <<< "$pinned_request" >out || code=$?
+    [ "$code" = 1 ] && [ ! -s calls ] && [ ! -s out ] || exit 1
+    echo 'on initial' > state/runtime/v1-control
+    touch flip_git
+    code=0
+    bin/isac status <<< "$pinned_request" >out || code=$?
+    [ "$code" = 1 ] && [ ! -e attempted ] && [ ! -s out ] || exit 1
+    rm flip_git
+    echo 'on initial' > state/runtime/v1-control
+    touch stop_after_health
+    for http in 200 401 403; do
+        echo 'on initial' > state/runtime/v1-control
+        echo "health $http" > failure
+        : > calls
+        code=0
+        bin/isac status <<< "$pinned_request" >out || code=$?
+        [ "$code" = 1 ] && [ "$(wc -l < calls)" -eq 1 ] && [ ! -s out ] || exit 1
+    done
+    echo 'on initial' > state/runtime/v1-control
+    rmdir source/.git
+    # 時間切れの子を残さず、次の要求へ進まない。
+    printf '#!/bin/bash\necho start >> slow\nexec sleep 10\n' > tools/curl
+    python3 - <<'PY'
+import json, subprocess
+req = dict(v=1, url="http://127.0.0.1:3", project_id="right", auth="anonymous", api_key=None, remaining_ms=800)
+p = subprocess.run(["bin/isac", "status"], input=json.dumps(req), text=True, capture_output=True, timeout=2)
+assert p.returncode == 1 and not p.stdout and open("slow").read() == "start\n"
+PY
+    python=$(command -v python3)
+    ln -s "$(command -v wc)" "$work/no-node/wc"
+    export PATH="$work/no-node"
+    bin/isac status </dev/null >plain
+    echo '' | bin/isac status >empty
+    cmp plain empty
+    grep -q 'ISAC Status' plain
+    if grep -q 'Runtime v1' plain; then exit 1; fi
+    ln -s "$dir" "$work/legacy-link"
+    ISAC_GLOBAL_DIR="$work/legacy-link" bin/isac status </dev/null >linked
+    if grep -q 'Runtime v1' linked; then exit 1; fi
+    "$python" - <<'PY'
+import pty, subprocess
+master, slave = pty.openpty()
+assert subprocess.check_output(["bin/isac", "status"], stdin=slave, timeout=5) == open("plain","rb").read()
+PY
+    echo off > state/runtime/v1-control
+    mkdir -p state/runtime/pending/v1 logs runtime
+    printf '%064d\n' 1 > runtime/current
+    for i in 1 2; do
+        printf 'version=%064d\nupdated=1\nunsent=1\nopen=2\n' 1 > "state/runtime/pending/v1/$(printf '%064d' "$i")"
+    done
+    printf '{"reason":"expired","count":9}\n{"reason":"expired","count":3}\n' > logs/runtime-usage.log
+    bin/isac status </dev/null >out
+    printf '\n' | bin/isac status >empty
+    cmp out empty
+    "$python" - <<'PYTHON'
+import pty, subprocess
+master, slave = pty.openpty()
+assert subprocess.check_output(["bin/isac", "status"], stdin=slave, timeout=5) == open("out","rb").read()
+PYTHON
+    for expected in 'Runtime v1' '000000000000' '非常停止: 有効' '共通スクリプト: 欠落' '未送信: 2' '保留: 4' '直近の破棄: 3'; do
+        grep -Fq "$expected" out
+    done
+    printf '%s\n' '{' '[]' '"text"' '{"reason":"expired","count":-1}' '{"reason":"expired","count":1.5}' >> logs/runtime-usage.log
+    mkdir hooks
+    route_script=hooks/_runtime_route.sh
+    : > "$route_script"
+    bin/isac status </dev/null >out
+    grep -Fxq '  共通スクリプト: あり' out
+    grep -Fxq '  直近の破棄: 3' out
+    mv runtime/current runtime/version
+    ln -s version runtime/current
+    mv "$route_script" hooks/common
+    ln -s common "$route_script"
+    bin/isac status </dev/null >out
+    grep -Fxq '  版: 不明' out
+    grep -Fxq '  共通スクリプト: 欠落' out
+    rm runtime/current
+    printf '%064d\n\n' 1 > runtime/current
+    bin/isac status </dev/null | grep -Fx '  版: 不明' >/dev/null
+    echo 'on initial' > state/runtime/v1-control
+    bin/isac status </dev/null | grep '非常停止: 無効' >/dev/null
+    ln -s "$dir" "$work/status-link"
+    ISAC_GLOBAL_DIR="$work/status-link/" source/bin/isac status </dev/null >out
+    grep -Fxq '  非常停止: 有効' out
+    for parent in state state/runtime state/runtime/pending state/runtime/pending/v1 logs; do
+        mv "$parent" saved
+        ln -s "$dir/saved" "$parent"
+        bin/isac status </dev/null >out
+        case "$parent" in
+            logs) grep -Fxq '  直近の破棄: 0' out ;;
+            *)
+                grep -Fxq '  未送信: 0' out
+                grep -Fxq '  保留: 0' out
+                case "$parent" in state|state/runtime) grep -Fxq '  非常停止: 有効' out ;; esac ;;
+        esac
+        rm "$parent"
+        mv saved "$parent"
+    done
+    echo >> state/runtime/v1-control
+    bin/isac status </dev/null | grep '非常停止: 有効' >/dev/null
+)
+for tool in curl claude git npm; do
+    printf '#!/bin/bash\nexit 1\n' > "$work/tools/$tool"
+done
+cat > "$work/tools/node" <<'EOF'
+#!/bin/bash
+echo "$1" >> "$work/node.log"
+if [ "$1" = --version ] && [ -n "${old_link:-}" ]; then
+    ln -sfn "$old_link" "$ISAC_LOCAL_BIN_DIR/isac" || exit 1
+fi
+if [ "$1" = --version ]; then echo "v${major:-24}.0.0"; exit 0; fi
+if [ "${2:-}" = --self-test ]; then
+    case "${fault:-}" in
+        self) touch "$work/hit"; exit 1 ;;
+        stop) echo off > "$ISAC_GLOBAL_DIR/state/runtime/v1-control" ;;
+    esac
+fi
+exec "$real_node" "$@"
+EOF
+cat > "$work/tools/inject" <<'EOF'
+#!/bin/bash
+tool=${0##*/}
+dest=${!#}
+g=$ISAC_GLOBAL_DIR
+case "$tool:$dest" in
+    ln:"$g/.commands.lock/recover"*)
+        step=recovery
+        if [ "${fault:-}" = recover ]; then
+            PATH=$real_path ln "$@" || exit 1
+            touch "$work/hit"
+            exit 1
+        fi ;;
+    ln:"$g/.commands.lock/pid") step=claim ;;
+    mv:"$g/hooks/sensitive-patterns.json") step=json ;;
+    mv:"$g/hooks/"*) step=hooks; echo "${dest##*/}" >> "$work/order" ;;
+    cp:"$g/bin/.tmp."*) step=copy ;;
+    mv:"$g/bin/isac") step=entry ;;
+    ln:"$ISAC_LOCAL_BIN_DIR/"*/old) step=backup ;;
+    ln:"$ISAC_LOCAL_BIN_DIR/"*) [ "${1:-}" = -s ] || step=legacy; step=${step:-link} ;;
+    mv:"$ISAC_LOCAL_BIN_DIR/isac") step=switch ;;
+    mv:"$g/runtime/current") step=current ;;
+    mv:"$g/runtime/"*) step=version ;;
+    *) step=other ;;
+esac
+# 実際の改名が済み、呼び出し元の Bash にまだ制御が戻っていない時点。
+if [ "$step" = "${interrupt:-}" ] && [ ! -f "$work/hit" ]; then
+    if [ "$step" != claim ]; then
+        [ "$PPID" -gt 1 ] && [ "$PPID" = "$(cat "$g/runtime/.lock/pid")" ] || exit 1
+    fi
+    PATH=$real_path "$tool" "$@" || exit 1
+    kill -s "$signal" "$PPID" || exit 1
+    touch "$work/hit"
+    exit
+fi
+if [ "$dest" = "$ISAC_LOCAL_BIN_DIR/isac" ] && [ "$step" = legacy ] && [ "${fault:-}" = race ]; then
+    touch "$work/hit"
+    fault= major=24 "$cli" update > "$work/nested" 2>&1 || exit 1
+fi
+if [ "$step" = "${fault:-}" ] && [ ! -f "$work/hit" ]; then
+    touch "$work/hit"
+    exit 1
+fi
+PATH=$real_path exec "$tool" "$@"
+EOF
+chmod +x "$work/tools/"*
+for tool in cp mv ln; do ln -s inject "$work/tools/$tool"; done
+export PATH="$work/tools:$PATH"
+g=$ISAC_GLOBAL_DIR
+r=$g/runtime
+c=$g/state/runtime/v1-control
+entry=$g/bin/isac
+link=$ISAC_LOCAL_BIN_DIR/isac
+export cli=$src/bin/isac
+trap 'echo "runtime dist failed at $LINENO (${fault:-normal})" >&2; tail "$work/log" >&2' ERR
+run() {
+    "$cli" "$@" > "$work/log" 2>&1
+}
+fresh() {
+    rm -rf "$g" "$ISAC_LOCAL_BIN_DIR" "$work/hit"
+    mkdir -p "$g/hooks" "$g/skills" "$g/state/runtime" "$ISAC_LOCAL_BIN_DIR"
+}
+clean() {
+    local path
+    for path in "$r" "$g/bin" "$ISAC_LOCAL_BIN_DIR"; do
+        [ -d "$path" ] || continue
+        [ -z "$(find "$path" -name '.tmp.*' -o -name '.old.*' -o -name .lock)" ] || return 1
+    done
+    [ ! -e "$g/.commands.lock" ]
+}
+published() {
+    [ "$(cat "$r/current")" = "$1" ]
+    diff -r "$dist" "$r/$1"
+    cmp "$entry" "$src/bin/isac-dispatch"
+    [ "$(readlink "$link")" = "$entry" ]
+    clean
+}
+hash_manifest() {
+    "$real_node" -e 'console.log(require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$dist/manifest.json"
+}
+(
+    fresh
+    # 配布先自身がリンクなら、mkdir・鍵の一時ファイル作成の前に断る。
+    mkdir "$work/outside-root" "$work/write-guard"
+    ln -s "$work/outside-root" "$work/root-link"
+    printf '%s\n' '#!/bin/bash' 'touch "$work/write-attempt"; exit 99' > "$work/write-guard/mktemp"
+    chmod +x "$work/write-guard/mktemp"
+    ln -s mktemp "$work/write-guard/mkdir"
+    for action in install update; do
+        for suffix in "" / //./.// /.; do
+            if ISAC_GLOBAL_DIR="$work/root-link$suffix" PATH="$work/write-guard:$PATH" run "$action"; then exit 1; fi
+            [ ! -e "$work/write-attempt" ]
+        done
+    done
+    [ -z "$(ls -A "$work/outside-root")" ]
+    ln -s "$HOME" "$work/parent-link"
+    ISAC_GLOBAL_DIR="$work/parent-link/normal/./" run install
+    [ -f "$HOME/normal/runtime/current" ]
+    fresh
+    # 鍵の確認時に親リンクの向きが変わっても別の配布先は消さない。
+    (
+        source "$cli" help >/dev/null
+        for parent in one two; do
+            root="$work/$parent/global"
+            mkdir -p "$root/state/runtime" "$root/runtime/$(printf '%064d' 1)"
+            echo 'on initial' > "$root/state/runtime/v1-control"
+            printf '%064d\n' 2 > "$root/runtime/current"
+        done
+        ln -s "$work/one" "$work/cleanup-parent"
+        ISAC_GLOBAL_DIR="$work/cleanup-parent/global"
+        runtime="$ISAC_GLOBAL_DIR/runtime"
+        state="$ISAC_GLOBAL_DIR/state/runtime"
+        lock="$runtime/.lock"
+        rm() { touch "$work/delete-attempt"; }
+        isac_runtime_owned() {
+            /bin/rm "$work/cleanup-parent"
+            ln -s "$work/two" "$work/cleanup-parent"
+        }
+        isac_runtime_cleanup
+        [ "$work/two" = "$(readlink "$work/cleanup-parent")" ]
+        [ ! -e "$work/delete-attempt" ]
+        # 最後の確認を通った後も、削除先は最初に開いたディレクトリの中。
+        isac_runtime_owned() { return 0; }
+        rm() {
+            /bin/rm "$work/cleanup-parent"
+            ln -s "$work/one" "$work/cleanup-parent"
+            [ "${!#}" -ef "$work/two/global/runtime/$(printf '%064d' 1)" ] && touch "$work/anchored"
+        }
+        isac_runtime_cleanup
+        [ -e "$work/anchored" ]
+    )
+    # 保護対象は削除要求だけを記録し、実行しない。
+    mkdir "$work/guard"
+    cat > "$work/guard/rm" <<'GUARD'
+#!/bin/bash
+for path in "$@"; do
+    if [ "${path%/*}" = . ] && [ . -ef "$ISAC_GLOBAL_DIR/runtime" ]; then
+        path="$ISAC_GLOBAL_DIR/runtime/${path##*/}"
+    fi
+    if [ "${path%/*}" = "$ISAC_GLOBAL_DIR/runtime" ]; then
+        case "${path##*/}" in .tmp.*|.lock.tmp.*) continue;; esac
+        if [ "$path" != "$permitted" ]; then echo "$path" >> "$work/blocked"; exit 1; fi
+    fi
+done
+exec /bin/rm "$@"
+GUARD
+    chmod +x "$work/guard/rm"
+    export PATH="$work/guard:$PATH" permitted=
+    run install
+    state="$g/state/runtime"
+    mkdir -p "$state/routes" "$state/jobs" "$state/pending/v1"
+    current=$(cat "$r/current")
+    recent=$(printf '%064d' 1)
+    pending=$(printf '%064d' 2)
+    busy=$(printf '%064d' 3)
+    unused=$(printf '%064d' 4)
+    outside="$work/外 'の' 置き場"
+    mkdir "$outside" "$r/other" "$r/$recent" "$r/$pending" "$r/$busy" "$r/$unused"
+    echo sentinel > "$outside/file"
+    ln -s "$outside" "$r/$(printf '%064d' 5)"
+    for v in "$recent" "$unused"; do
+        printf 'format=1\nroute=v1\norigin=%s\nversion=%s\ngeneration=initial\n' "$v" "$v" > "$state/routes/$v"
+    done
+    touch -t 200101010101 "$state/routes/$unused"
+    printf 'version=%s\nupdated=1\nunsent=1\nopen=0\n' "$pending" > "$state/pending/v1/$pending"
+    echo "$busy" > "$state/jobs/$$"
+    echo "$unused" > "$state/jobs/99999999"
+    cp -Rp "$state" "$work/saved"
+    for action in install update; do
+        PATH="$work/no-node" run "$action"
+        diff -r "$work/saved" "$state"
+    done
+    echo broken > "$state/jobs/99999999"
+    run update
+    [ ! -e "$work/blocked" ]
+    echo "$unused" > "$state/jobs/99999999"
+    sed 's/^format=1$/format=2/' "$state/routes/$recent" > "$state/routes/$busy"
+    run update
+    [ ! -e "$work/blocked" ]
+    echo broken > "$state/routes/$busy"
+    run update
+    [ ! -e "$work/blocked" ]
+    rm "$state/routes/$busy"
+    ln -s "$outside/file" "$state/routes/$busy"
+    run update
+    [ ! -e "$work/blocked" ]
+    rm "$state/routes/$busy"
+    echo broken > "$state/pending/v1/$busy"
+    run update
+    [ ! -e "$work/blocked" ]
+    rm "$state/pending/v1/$busy"
+    # 全記録を調べている間に非常停止。直前の制御確認が必要。
+    cat > "$work/guard/stat" <<'STOP'
+#!/bin/bash
+echo off > "$ISAC_GLOBAL_DIR/state/runtime/v1-control"
+exec /usr/bin/stat "$@"
+STOP
+    chmod +x "$work/guard/stat"
+    run update
+    [ "$(cat "$c")" = off ]
+    [ ! -e "$work/blocked" ]
+    rm "$work/guard/stat"
+    echo 'on initial' > "$c"
+    if [ "$(id -u)" != 0 ]; then
+        chmod 000 "$state/routes/$recent"
+        run update
+        chmod 600 "$state/routes/$recent"
+        [ ! -e "$work/blocked" ]
+    fi
+    # 経路の最終利用から 30 日ちょうどと 1 秒超を固定時計で区別する。
+    cat > "$work/guard/stat" <<'STAT'
+#!/bin/bash
+case "${!#}" in
+    */routes/*1) echo 1000000000 ;;
+    */routes/*4) echo 999999999 ;;
+    *) exec /usr/bin/stat "$@" ;;
+esac
+STAT
+    cat > "$work/guard/date" <<'DATE'
+#!/bin/bash
+if [ "$1" = +%s ]; then echo 1002592000; else exec /bin/date "$@"; fi
+DATE
+    chmod +x "$work/guard/stat" "$work/guard/date"
+    export permitted="$r/$unused"
+    run install
+    [ ! -e "$work/blocked" ]
+    [ ! -e "$r/$unused" ]
+    diff -r "$work/saved" "$state"
+    for v in "$current" "$recent" "$pending" "$busy" other; do [ -d "$r/$v" ]; done
+    [ "$(cat "$outside/file")" = sentinel ]
+    [ -L "$r/$(printf '%064d' 5)" ]
+    # 消えた版の会話を再開しても legacy に戻さない。
+    source "$g/hooks/_runtime_route.sh"
+    export CLAUDE_PROJECT_DIR="$HOME" ISAC_ENTRY_ROUTE_FORMAT=1 ISAC_RUNTIME=legacy
+    idx=$(printf 'claude-code\nresume' | isac_route_hash)
+    origin=$(printf '%s' "$HOME" | isac_route_hash)
+    sed "s/^origin=.*/origin=$origin/" "$state/routes/$unused" > "$state/routes/$idx"
+    isac_route_dispatch SessionStart '{"session_id":"resume","source":"resume"}'
+    grep -qx 'route=v1' "$state/routes/$idx"
+)
+# 新しい共通関数だけを表示件数から外す。ほかの共通関数も従来どおり数える。
+fresh
+touch "$g/hooks/_runtime_route.sh"
+run status
+grep -qx '  Hooks: 0' "$work/log"
+touch "$g/hooks/_log.sh" "$g/hooks/extra.sh"
+run status
+grep -qx '  Hooks: 2' "$work/log"
+
+# 旧コマンドの配布失敗は install/update 自体の失敗。権限は呼び出し元に従う。
+for action in install update; do
+    fresh
+    echo old > "$g/hooks/sensitive-patterns.json"
+    if fault=json run "$action"; then exit 1; fi
+    [ -f "$work/hit" ]
+    [ "$(cat "$g/hooks/sensitive-patterns.json")" = old ]
+    [ -z "$(find "$g/hooks" -name '.tmp.*')" ]
+    fresh
+    if fault=hooks run "$action"; then exit 1; fi
+    [ -f "$work/hit" ] && [ ! -e "$r" ] && [ ! -e "$g/hooks/on-prompt.sh" ] || exit 1
+    fresh
+    if fault=legacy run "$action"; then exit 1; fi
+    [ -f "$work/hit" ]
+    fresh
+    mkdir "$g/.source_dir"
+    if run "$action"; then exit 1; fi
+    fresh
+    : > "$work/order"
+    (umask 022; run "$action")
+    [ "$(head -1 "$work/order")" = _runtime_route.sh ]
+    grep -qx on-prompt.sh "$work/order"
+    [ "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 511))' "$g/.source_dir")" = 0o644 ]
+done
+mkdir -p "$HOME/managed/.claude/hooks"
+(
+    cd "$HOME/managed"
+    PATH="$real_path" git init -q
+    cp "$ROOT/.claude/hooks/"*.sh .claude/hooks/
+    PATH="$real_path" git add .claude/hooks
+    run init managed --yes --force
+    PATH="$real_path" git diff --exit-code -- .claude/hooks
+)
+a=$(hash_manifest)
+# 所有者の点検中に別の配布が正常に解放する。実行時刻や sleep に依存させない。
+cat > "$work/release" <<'EOF'
+unset BASH_ENV
+set -T
+release_lock() {
+    [ "${FUNCNAME[1]:-}" = isac_runtime_check_owners ] || return 0
+    case "$point:$BASH_COMMAND" in
+        start:*) ;;
+        file:*'-f "$path"'*|read:*'read -r owner'*) [ "${path:-}" = "$held/pid" ] || return 0 ;;
+        *) return 0 ;;
+    esac
+    trap - DEBUG
+    rm "$held/pid" && rmdir "$held" && touch "$work/hit"
+}
+trap release_lock DEBUG
+EOF
+for point in start file read; do
+    fresh
+    held="$g/.commands.lock"
+    mkdir "$held"
+    echo $$ > "$held/pid"
+    BASH_ENV="$work/release" point="$point" held="$held" "$cli" update > "$work/log" 2>"$work/err"
+    [ -f "$work/hit" ]
+    [ ! -s "$work/err" ] || { cat "$work/err" >&2; exit 1; }
+    published "$a"
+done
+for invalid in link unreadable; do
+    fresh
+    mkdir "$held"
+    if [ "$invalid" = link ]; then
+        ln -s "$work/missing" "$held/pid"
+    else
+        echo $$ > "$held/pid"
+        chmod 000 "$held/pid"
+        if [ -r "$held/pid" ]; then continue; fi
+    fi
+    if run update; then exit 1; fi
+    grep -q '配布の鍵' "$work/log"
+done
+fresh
+mkdir "$g/.commands.lock"
+echo malformed > "$g/.commands.lock/pid"
+if run update; then exit 1; fi
+grep -q '配布の鍵' "$work/log"
+[ "$(cat "$g/.commands.lock/pid")" = malformed ]
+fresh
+mkdir "$g/.commands.lock"
+run update
+[ -f "$g/hooks/sensitive-patterns.json" ]
+clean
+fresh
+if interrupt=claim signal=TERM run update; then exit 1; fi
+[ -f "$work/hit" ]
+grep -q 配布 "$work/log"
+clean
+fresh
+: > "$work/node.log"
+PATH="$work/no-node" run install
+[ -f "$g/hooks/on-prompt.sh" ]
+PATH="$work/no-node" run update
+[ ! -e "$r" ] && [ "$(readlink "$link")" = "$cli" ] || exit 1
+major=23 run update
+[ ! -e "$r" ]
+[ "$(cat "$work/node.log")" = --version ]
+mkdir "$HOME/project"
+cd "$HOME/project"
+run init sample --agent codex --dry-run
+: > "$work/node.log"
+run init sample --yes
+[ ! -s "$work/node.log" ]
+[ ! -e "$r" ]
+cd "$HOME"
+
+# 旧 Node の更新がリンクを決めた直後に別の更新を最後まで走らせる。
+fresh
+fault=race major=23 run update
+[ -f "$work/hit" ]
+if [ -f "$r/current" ]; then published "$a"; else
+    [ "$(readlink "$link")" = "$cli" ]
+    clean
+    run update
+    published "$a"
+fi
+
+# 退避前に相対リンクを置く。リンク切れでも文字列はそのまま戻す。
+for old_link in ../../target ../../missing; do
+    fresh
+    echo protected > "$HOME/target"
+    old_link="$old_link" fault=current run update
+    [ -f "$work/hit" ]
+    [ "$(readlink "$link")" = "$old_link" ]
+    [ "$(cat "$HOME/target")" = protected ]
+    [ ! -e "$HOME/missing" ]
+    clean
+done
+unset old_link
+
+# リダイレクトが作った空ファイルを残して printf だけ失敗させる。
+fresh
+cat > "$work/env" <<'EOF'
+printf() {
+    local candidate
+    for candidate in "$ISAC_GLOBAL_DIR/runtime/".lock.tmp.*; do
+        if [ /dev/fd/1 -ef "$candidate" ]; then
+            touch "$work/hit"
+            return 1
+        fi
+    done
+    builtin printf "$@"
+}
+EOF
+BASH_ENV="$work/env" run update
+[ -f "$work/hit" ]
+clean
+run update
+published "$a"
+
+for source in absent directory self; do
+    case $source in
+        absent) rm "$g/.source_dir" ;;
+        directory) mkdir -p "$work/bad/bin/isac"; echo "$work/bad" > "$g/.source_dir" ;;
+        self) echo "$g" > "$g/.source_dir" ;;
+    esac
+    status=0
+    "$link" status > "$work/out" 2> "$work/err" || status=$?
+    [ "$status" = 2 ]
+    [ ! -s "$work/out" ]
+    [ "$(wc -l < "$work/err")" -eq 1 ]
+    grep -q 'bash bin/isac install' "$work/err"
+done
+
+for signal in INT TERM HUP; do
+    for interrupt in entry switch current; do
+        fresh
+        mkdir -p "$g/bin"
+        echo previous > "$entry"
+        signal="$signal" interrupt="$interrupt" run update
+        [ -f "$work/hit" ]
+        clean
+        if [ "$interrupt" = current ]; then
+            published "$a"
+        else
+            [ ! -e "$r/current" ]
+            [ "$(cat "$entry")" = previous ]
+            [ "$(readlink "$link")" = "$cli" ]
+        fi
+    done
+done
+unset signal interrupt
+
+initial_faults="self version copy entry link switch current"
+if [ "$(id -u)" != 0 ]; then
+    initial_faults="$initial_faults control"
+else
+    echo 'SKIP root では control 作成失敗・readonly 配置失敗・state/runtime 検索不可を検査できません'
+    [ "${STRICT:-false}" != true ]
+fi
+for fault in $initial_faults; do
+    fresh
+    if [ "$fault" = control ]; then chmod 500 "$g/state/runtime"; fi
+    export fault
+    run update
+    chmod 700 "$g/state/runtime"
+    clean
+    [ -x "$g/hooks/on-prompt.sh" ]
+    [ -f "$g/skills/isac-save-memory/SKILL.md" ]
+    [ "$fault" = control ] || [ -f "$work/hit" ]
+    [ ! -e "$r/current" ]
+    [ ! -e "$entry" ]
+    [ "$(readlink "$link")" = "$cli" ]
+    case "$fault" in
+        self|control) [ ! -e "$c" ]; [ ! -e "$r/$a" ] ;;
+        *) [ "$(cat "$c")" = 'on initial' ]; touch -t 200101010101 "$c"; touch -r "$c" "$work/time" ;;
+    esac
+    fault= run update
+    published "$a"
+    [ "$(cat "$c")" = 'on initial' ]
+    case "$fault" in self|control) ;; *) [ ! "$c" -nt "$work/time" ] ;; esac
+done
+unset fault
+# 別の版だけが残った場合は、新しい版の配置でも初回に戻さない。
+other=$(printf '%064d' 1)
+for mark in "runtime/$other" "runtime/$a" runtime/current bin/isac state/runtime/{routes,refs,pending,jobs,v1,v1-control.old}; do
+    for action in install update; do
+        fresh
+        mkdir -p "$r" "$g/bin"
+        case "$mark" in runtime/current|bin/isac) touch "$g/$mark" ;; *) mkdir "$g/$mark" ;; esac
+        # 既存版だけを残すケースも検査に通る版にする。
+        if [ "$mark" = "runtime/$a" ]; then cp -R "$dist/." "$r/$a/"; fi
+        run "$action"
+        [ ! -e "$c" ]
+        grep -q '停止.*README' "$work/log"
+        published "$a"
+        if [ "$mark" = "runtime/$a" ]; then
+            : > "$work/node.log"
+            for event in on-session-start on-prompt on-stop-memory-report; do
+                ISAC_RUNTIME=v1 CLAUDE_PROJECT_DIR="$HOME" bash "$g/hooks/$event.sh" \
+                    <<< '{"session_id":"absent","source":"startup","prompt":"test"}' > "$work/out" 2> "$work/err"
+                [ ! -s "$work/out" ] && [ ! -s "$work/err" ] && [ ! -s "$work/node.log" ] || exit 1
+            done
+            [ ! -e "$g/state/runtime/routes" ]
+        fi
+    done
+done
+fresh
+if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$g/state/runtime"
+    run install
+    chmod 700 "$g/state/runtime"
+    [ ! -e "$c" ]
+fi
+fresh
+fault=stop run install
+[ "$(cat "$c")" = off ]
+published "$a"
+# 期限を過ぎた状態・目印と未参照の版も、停止中の配布では保全する。
+(
+    state="$g/state/runtime"
+    mkdir -p "$state/pending/v1" "$state/v1/sessions"
+    cp -R "$r/$a" "$work/unused"
+    # 生成物が同じでも入力の異なる版を作る。
+    "$real_node" -e '
+        const fs = require("fs"), file = process.argv[1];
+        const m = JSON.parse(fs.readFileSync(file));
+        m.inputDigest = "0".repeat(64);
+        fs.writeFileSync(file, JSON.stringify(m) + "\n");
+    ' "$work/unused/manifest.json"
+    other=$(dist="$work/unused" hash_manifest)
+    cp -R "$work/unused" "$r/$other"
+    "$real_node" "$r/$other/hook.mjs" --self-test
+    printf 'version=%s\nupdated=1\nunsent=1\nopen=1\n' "$a" > "$state/pending/v1/$other"
+    printf '{"turns":{"12345678":{"send":"queued"}}}\n' > "$state/v1/sessions/$other.json"
+    touch -t 200101010101 "$r/$other" "$state/pending/v1/$other" "$state/v1/sessions/$other.json"
+    cp -Rp "$state" "$work/preserved"
+    for action in install update; do
+        run "$action"
+        diff -r "$work/preserved" "$state"
+        diff -r "$work/unused" "$r/$other"
+        [ ! -e "$g/logs/runtime-usage.log" ]
+    done
+    rm -r "$r/$other" "$state/pending" "$state/v1"
+)
+rm "$c"
+ln -s "$work/absent" "$c"
+run update
+[ -L "$c" ]
+[ ! -e "$work/absent" ]
+rm "$c"
+run update
+[ ! -e "$c" ]
+PATH="$work/no-node" run update
+[ "$(readlink "$link")" = "$entry" ]
+chmod 751 "$entry"
+cp -R "$r/$a" "$work/A"
+cp "$entry" "$work/old"
+printf '\n# version B\n' >> "$src/bin/isac-dispatch"
+printf '\n' >> "$dist/turn.mjs"
+"$real_node" - "$dist" <<'JS'
+const fs = require("fs"), dir = process.argv[2], path = dir + "/manifest.json";
+const m = JSON.parse(fs.readFileSync(path));
+m.files.find(f => f.path === "turn.mjs").sha256 =
+  require("crypto").createHash("sha256").update(fs.readFileSync(dir + "/turn.mjs")).digest("hex");
+fs.writeFileSync(path, JSON.stringify(m) + "\n");
+JS
+b=$(hash_manifest)
+[ "$a" != "$b" ]
+echo ' ' >> "$src/packages/package.json"
+run update
+grep -Fq 'cd packages && npm ci && npm run build' "$work/log"
+[ "$(cat "$r/current")" = "$a" ]
+cp "$ROOT/packages/package.json" "$src/packages/"
+# セッション本体がない場合も、どの版が標準入力を処理したかを起動記録で区別する。
+state="$g/state/runtime"
+ref=$(printf 'a%.0s' {1..64})
+index=$(printf 'b%.0s' {1..64})
+record="$state/routes/$index"
+reverse="$state/refs/$ref"
+mkdir -p "$state/routes" "$state/refs"
+echo "index=$index" > "$reverse"
+printf 'format=1\nroute=v1\norigin=%s\nversion=%s\ngeneration=initial\nref=%s\n' "$index" "$a" "$ref" > "$record"
+echo 'on initial' > "$c"
+memory_error() {
+    local code=$1 status=0
+    shift
+    : > "$work/node.log"
+    NODE_OPTIONS="--require=$work/offline.cjs" "$@" > "$work/out" 2> "$work/err" <<< '{"v":1,"op":"none"}' || status=$?
+    [ "$status" = 2 ]
+    [ "$(wc -l < "$work/out")" -eq 1 ]
+    [ "$(wc -l < "$work/err")" -eq 1 ]
+    printf '%s\n' "$(cat "$work/err")" | cmp -s - "$work/err"
+    grep -Exq "isac memory (-|none) $code [0-9]+ms" "$work/err"
+    jq -es --arg code "$code" 'length == 1 and .[0].error.code == $code and .[0].ok == false' "$work/out" >/dev/null
+}
+pinned_a() {
+    memory_error CONFIG "$@"
+    grep -Fxq "$r/$a/turn.mjs" "$work/node.log"
+    if grep -q '/cli.mjs' "$work/node.log"; then exit 1; fi
+}
+blocked() {
+    memory_error "$1" "$link" memory --json "${@:2}"
+    if grep -q '\.mjs' "$work/node.log"; then exit 1; fi
+}
+for first in "$ISAC_LOCAL_BIN_DIR:$src/bin" "$src/bin:$ISAC_LOCAL_BIN_DIR"; do
+    PATH="$first:$PATH" pinned_a isac memory --session="$ref" --agent claude-code --json
+    PATH="$first:$PATH" pinned_a isac memory --json --agent=claude-code --session="$ref"
+    PATH="$first:$PATH" pinned_a isac memory --session "$ref" --json
+done
+for bad in "" "${ref:1}" "${ref}a" "A${ref:1}" "../$ref"; do
+    blocked INVALID_INPUT --session="$bad"
+done
+blocked INVALID_INPUT --session
+blocked INVALID_INPUT --session --agent claude-code
+blocked INVALID_INPUT --session "$ref" --agent
+blocked INVALID_INPUT --session "$ref" --json
+blocked INVALID_INPUT --session "$ref" --agent cli --agent=cli
+blocked INVALID_INPUT --session "$ref" --session="$ref"
+blocked CONFIG --session "$index"
+echo "index=$index" > "$state/refs/$index"
+blocked CONFIG --session "$index"
+mv "$reverse" "$work/reverse"
+blocked CONFIG --session "$ref"
+mv "$work/reverse" "$reverse"
+for value in off "on ${ref:0:32}"; do
+    echo "$value" > "$c"
+    blocked CONFIG --session "$ref"
+done
+echo 'on initial' > "$c"
+major=23 blocked CONFIG --session "$ref"
+memory_error CONFIG env PATH="$work/no-node" "$link" memory --json --session "$ref"
+memory_error INVALID_INPUT "$link" memory --session "$ref"
+HOME= ISAC_GLOBAL_DIR= memory_error CONFIG "$cli" memory --json --session "$ref"
+common="$g/hooks/_runtime_route.sh"
+mv "$common" "$work/common"
+blocked CONFIG --session "$ref"
+for body in 'echo noisy; echo noisy >&2; exit 0' '() {' 'true'; do
+    echo "$body" > "$common"
+    blocked CONFIG --session "$ref"
+done
+rm "$common"
+mv "$work/common" "$common"
+if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$common"
+    blocked CONFIG --session "$ref"
+    chmod 700 "$common"
+fi
+mkdir "$work/noisy"
+for tool in sed jq; do
+    printf '#!/bin/bash\necho noisy >&2\nexit 1\n' > "$work/noisy/$tool"
+    chmod +x "$work/noisy/$tool"
+    memory_error CONFIG env PATH="$work/noisy:$PATH" "$link" memory --json --session "$ref"
+    rm "$work/noisy/$tool"
+done
+cp "$entry" "$work/dispatch"
+sed '2i\
+touch "$work/dispatched"
+' "$work/dispatch" > "$entry"
+cp "$common" "$work/original"
+echo 'touch "$work/sourced"' >> "$common"
+for path in "$g" "$g/bin" "$entry" "$g/hooks" "$common" "$r" "$g/state" "$state" "$state/refs" "$state/routes"; do
+    mv "$path" "$work/real"
+    ln -s "$work/real" "$path"
+    for via in "$cli" "$link"; do
+        for suffix in /// //././//.; do
+            rm -f "$work/dispatched"
+            ISAC_GLOBAL_DIR="$g$suffix" memory_error CONFIG "$via" memory --json --session "$ref"
+            [ ! -s "$work/node.log" ]
+            [ ! -e "$work/sourced" ]
+            case "$path" in
+                "$g"|"$g/bin"|"$entry")
+                    if [ "$via" = "$cli" ]; then [ ! -e "$work/dispatched" ]; else [ -e "$work/dispatched" ]; fi ;;
+            esac
+        done
+    done
+    rm "$path"
+    mv "$work/real" "$path"
+done
+# コピーした入口から呼んでも配布先の入口が無ければ共通スクリプトを読まない。
+rm "$entry"
+memory_error CONFIG "$work/dispatch" memory --json --session "$ref"
+[ ! -e "$work/sourced" ] && [ ! -s "$work/node.log" ] || exit 1
+mv "$work/original" "$common"
+mv "$work/dispatch" "$entry"
+# 復旧は実際の配布入口とソースの両方から、使い捨ての状態だけで試す。
+echo off > "$c"
+cp "$common" "$work/common-full"
+echo 'unset -f isac_route_ready' >> "$common"
+printf '#!/bin/bash\ntouch "$work/fallback"\n' > "$work/isac_route_ready"
+chmod +x "$work/isac_route_ready"
+status=0
+work="$work" PATH="$work:$PATH" "$link" runtime status > "$work/out" 2> "$work/err" || status=$?
+[ "$status" = 2 ] && [ ! -e "$work/fallback" ] || exit 1
+mv "$work/common-full" "$common"
+v1="$state/v1"
+mkdir -p "$v1/origins" "$v1/secret" "$v1/principals"
+printf 'private-principal' > "$v1/principals/$ref.json"
+printf 'private-origin' > "$v1/origins/$index.json"
+printf 'private-salt' > "$v1/secret/fingerprint-salt"
+for via in "$cli" "$link"; do
+    NODE_OPTIONS="--require=$work/offline.cjs" "$via" runtime status > "$work/out" 2> "$work/err"
+    [ ! -s "$work/err" ]
+    grep -Fxq "origin-unusable bbbbbbbbbbbb isac runtime recover --session bbbbbbbbbbbb" "$work/out"
+    grep -Fxq "principal-corrupt aaaaaaaaaaaa isac runtime recover --principal aaaaaaaaaaaa" "$work/out"
+    grep -Eq '^salt-invalid [0-9a-f]{12} isac runtime recover --salt' "$work/out"
+    if grep -E 'private|/|[a-f0-9]{13}' "$work/out"; then exit 1; fi
+done
+other_id="${index%?}a"
+touch "$v1/origins/$other_id.json"
+for args in 'recover --session bbbbbbbbbbbb' 'recover --salt more' 'recover --session ../' 'status more'; do
+    status=0
+    "$link" runtime $args > "$work/out" 2> "$work/err" || status=$?
+    [ "$status" = 2 ] && [ ! -s "$work/out" ] && [ -s "$work/err" ] || exit 1
+    if grep -E 'private|/' "$work/err"; then exit 1; fi
+done
+rm "$v1/origins/$other_id.json"
+"$link" runtime recover --session bbbbbbbbbbbb
+[ ! -e "$v1/origins/$index.json" ]
+"$cli" runtime recover --salt > "$work/out" 2>&1
+grep -q DENIED "$work/out"
+[ "$(wc -c < "$v1/secret/fingerprint-salt")" -eq 32 ]
+"$link" runtime recover --identity
+"$cli" runtime recover --principal aaaaaaaaaaaa
+jq -e '.v == 1 and .reserved == {}' "$v1/principals/$ref.json" >/dev/null
+"$link" runtime status > "$work/out"
+grep -Fxq "locks $(find "$v1/locks" -type f -name '*.sqlite' | wc -l | tr -d ' ')" "$work/out"
+[ "$(cat "$c")" = off ]
+echo 'on initial' > "$c"
+rm -rf "$v1"
+ln -s "$HOME" "$work/parent"
+parent_global="$work/parent/isac-global"
+r="$parent_global/runtime" pinned_a "$parent_global/bin/isac" memory --json --session "$ref"
+ISAC_GLOBAL_DIR="$parent_global///" r="$parent_global/runtime" pinned_a "$cli" memory --json --session "$ref"
+# 正常な配布先をリンク先にする。別の配布入口で選んだ版を起動してはならない。
+(
+    mkdir -p "$work/other/bin" "$work/path"
+    cd "$work/other"
+    ln -s "$entry" bin/isac
+    ln -s ../other/bin/./isac "$work/path/isac"
+    for marker in .source_dir runtime state/runtime; do
+        if [ "$marker" = .source_dir ]; then echo "$src" > "$marker"; else mkdir -p "$marker"; fi
+        for via in bin/isac "$PWD/bin/isac" "$work/path/isac"; do
+            memory_error CONFIG "$via" memory --json --session "$ref"
+            [ ! -s "$work/node.log" ]
+            status=0
+            "$via" runtime status > "$work/out" 2> "$work/err" || status=$?
+            [ "$status" = 2 ] && [ ! -s "$work/node.log" ] && [ ! -s "$work/out" ] || exit 1
+            grep -Fxq '配布版を確認できません' "$work/err"
+        done
+        if [ "$marker" = .source_dir ]; then rm "$marker"; else rmdir "$marker"; fi
+    done
+)
+mv "$r/$a" "$work/away"
+blocked CONFIG --session "$ref"
+mv "$work/away" "$r/$a"
+mv "$src/packages/dist" "$work/build"
+pinned_a "$cli" memory --json --session "$ref"
+mv "$work/build" "$src/packages/dist"
+mv "$entry" "$work/entry"
+printf '#!/bin/bash\nexit 91\n' > "$work/foreign"
+chmod +x "$work/foreign"
+ln -s "$work/foreign" "$entry"
+memory_error CONFIG "$cli" memory --json --session "$ref"
+rm "$entry"
+ln -s "$cli" "$entry"
+memory_error CONFIG python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], timeout=10))' "$cli" memory --json --session "$ref"
+grep -q "ターン付きの配布入口を確認できません" "$work/out"
+rm "$entry"
+ln "$cli" "$entry"
+memory_error CONFIG "$cli" memory --json --session "$ref"
+grep -q "ターン付きの配布入口を確認できません" "$work/out"
+rm "$entry"
+cp "$cli" "$entry"
+memory_error CONFIG python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], timeout=10))' "$cli" memory --json --session "$ref"
+grep -q "循環" "$work/out"
+rm "$entry"
+mv "$work/entry" "$entry"
+for fault in self readonly copy entry link switch current; do
+    if [ "$fault" = readonly ] && [ "$(id -u)" = 0 ]; then continue; fi
+    export fault
+    rm -f "$work/hit"
+    if [ "$fault" = readonly ]; then chmod 500 "$r"; fi
+    run update
+    chmod 700 "$r"
+    [ "$fault" = readonly ] || [ -f "$work/hit" ]
+    [ "$(cat "$r/current")" = "$a" ]
+    clean
+    cmp "$entry" "$work/old"
+    [ "$(find "$entry" -perm 0751)" = "$entry" ]
+    [ "$(readlink "$link")" = "$entry" ]
+    "$link" status > /dev/null
+    pinned_a "$link" memory --json --session "$ref"
+done
+unset fault
+echo broken >> "$r/$b/turn.mjs"
+run update
+[ "$(cat "$r/current")" = "$a" ]
+grep -q broken "$r/$b/turn.mjs"
+rm -rf "$r/$b"
+mkdir "$r/.lock"
+echo $$ > "$r/.lock/pid"
+run update
+[ "$(cat "$r/current")" = "$a" ]
+echo 99999999 > "$r/.lock/pid"
+run update
+published "$b"
+# 31 日前に固定した A の経路。停止中は進めず、再開した今日から 30 日保護する。
+(
+    source "$g/hooks/_runtime_route.sh"
+    export CLAUDE_PROJECT_DIR="$HOME" ISAC_ENTRY_ROUTE_FORMAT=1 ISAC_RUNTIME=legacy
+    idx=$(printf 'claude-code\nold' | isac_route_hash)
+    origin=$(printf '%s' "$HOME" | isac_route_hash)
+    old="$state/routes/$idx"
+    printf 'format=1\nroute=v1\norigin=%s\nversion=%s\ngeneration=initial\n' "$origin" "$a" > "$old"
+    python3 - "$old" <<'PYTIME'
+import os, sys, time
+past = time.time() - 31 * 86400
+os.utime(sys.argv[1], (past, past))
+PYTIME
+    touch -r "$old" "$work/oldtime"
+    echo off > "$c"
+    isac_route_dispatch UserPromptSubmit '{"session_id":"old"}'
+    [ ! "$old" -nt "$work/oldtime" ]
+    echo 'on initial' > "$c"
+    NODE_OPTIONS="--require=$work/offline.cjs" isac_route_dispatch UserPromptSubmit '{"session_id":"old"}'
+    [ "$old" -nt "$work/oldtime" ]
+    touch -r "$work/oldtime" "$record"
+    run update
+    diff -r "$work/A" "$r/$a"
+)
+pinned_a "$link" memory --json --session "$ref"
+echo off > "$c"
+memory_error UNSUPPORTED "$link" memory --json
+echo "on initial" > "$c"
+grep -Fxq "$src/packages/dist/cli.mjs" "$work/node.log"
+mv "$src" "$work/gone"
+pinned_a "$link" memory --json --session "$ref"
+memory_error CONFIG "$link" memory --json
+status=0
+"$link" update > "$work/out" 2> "$work/err" || status=$?
+[ "$status" = 2 ]
+grep -q 'bash bin/isac install' "$work/err"
+mv "$work/gone" "$src"
+diff -r "$work/A" "$r/$a"
+rm "$link"
+echo mine > "$link"
+run update
+[ "$(cat "$link")" = mine ]
+fresh
+echo protected > "$work/target"
+ln -s "$work/target" "$r-link"
+mkdir -p "$r" "$g/bin"
+mv "$r-link" "$r/current"
+run update
+[ -L "$r/current" ]
+[ "$(cat "$work/target")" = protected ]
+rm "$r/current"
+ln -s "$work/target" "$entry"
+run update
+[ -L "$entry" ]
+[ "$(cat "$work/target")" = protected ]
+[ ! -e "$r/current" ]
+# mkdir が既存のロックにも成功を返す環境を再現する。
+cat > "$work/tools/mkdir" <<'EOF'
+#!/bin/bash
+case "${1:-}" in
+    */.commands.lock|*/.lock|*/recover) PATH=$real_path exec mkdir -p "$@" ;;
+esac
+PATH=$real_path exec mkdir "$@"
+EOF
+chmod +x "$work/tools/mkdir"
+for held in "$g/.commands.lock" "$r/.lock"; do
+    fresh
+    mkdir -p "$held"
+    echo $$ > "$held/pid"
+    run update
+    [ "$(cat "$held/pid")" = "$$" ]
+    [ ! -e "$r/current" ]
+done
+# 回収の公開後に ln が失敗しても、次の配布が進める。
+fresh
+held="$g/.commands.lock"
+mkdir "$held"
+echo 99999999 > "$held/pid"
+if fault=recover run update; then exit 1; fi
+[ -f "$work/hit" ]
+[ -z "$(find "$held" -name 'recover*')" ]
+run update
+published "$b"
+for recovery in recover recover.abandoned; do
+    fresh
+    mkdir "$held"
+    echo 99999999 > "$held/pid"
+    echo $$ > "$held/$recovery"
+    run update
+    [ "$(cat "$held/pid")" = 99999999 ]
+    [ "$(cat "$held/$recovery")" = "$$" ]
+    [ ! -e "$r/current" ]
+    echo 99999998 > "$held/$recovery"
+    run update
+    published "$b"
+done
+for initial in empty stale stopped; do
+    fresh
+    if [ "$initial" != empty ]; then
+        mkdir -p "$g/.commands.lock" "$r/.lock"
+        echo 99999999 > "$g/.commands.lock/pid"
+        echo 99999999 > "$r/.lock/pid"
+        echo 99999998 > "$g/.commands.lock/recover"
+        echo 99999998 > "$r/.lock/recover.abandoned"
+    fi
+    if [ "$initial" = stopped ]; then
+        echo off > "$c"
+        touch -t 200101010101 "$c"
+        touch -r "$c" "$work/time"
+    fi
+    pids=()
+    for i in 1 2 3 4 5 6 7 8; do
+        "$cli" update > "$work/update.$i" 2>&1 &
+        pids+=("$!")
+    done
+    failed=0
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    if [ "$failed" = 1 ]; then cat "$work"/update.* >&2; exit 1; fi
+    diff -r "$src/.claude/skills/isac-pr-review" "$g/skills/isac-pr-review"
+    published "$b"
+    if [ "$initial" = stopped ]; then
+        [ "$(cat "$c")" = off ]
+        [ ! "$c" -nt "$work/time" ]
+    fi
+done
+echo "runtime dist PASS"

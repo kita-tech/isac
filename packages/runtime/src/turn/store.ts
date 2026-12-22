@@ -1,3 +1,4 @@
+import { belongsToVersion, writePendingMarker } from "./marker";
 // 状態（セッション・経路・本人ごとの印の予約）の永続化。JSON を同じディレクトリの一時ファイルから置換する。
 // 壊れた状態は上書きも削除もせず quarantine/ に移す。鍵（lock）のファイルはここでは作らない（パスだけ決める）。
 import {
@@ -7,18 +8,27 @@ import {
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { IsacError } from "../../../client/src/errors";
-import { sessionRef as sessionRefOf } from "./ids";
+import { principalKey as principalKeyOf, routeIndex as routeIndexOf, sessionRef as sessionRefOf } from "./ids";
 import type { OriginRecord, PrincipalTurns, RouteState, SessionState, TurnRecord } from "./model";
 
 export type StatePaths = {
+  versionHash?: string;
+  allowed?(): boolean;
+  /** 復帰後の送信役だけ、会話開始時に代えて巡回開始時の制御世代を照合する。 */
+  drainGeneration?: string;
   root: string; sessions: string; routes: string; principals: string; locks: string; quarantine: string; secret: string;
   /** 会話ごとの起点の記録（OriginRecord） */
   origins: string;
 };
+/**
+ * unknown-format は読めない新しい形式（版が 1 でない数）。移しも書き換えもせず、そのファイルはそのまま残す（決めること D4）。
+ * 呼び出し側は「無い」と同じに扱わない（作り直すと上書きになる）。
+ */
 export type ReadResult<T> =
   | { kind: "ok"; value: T }
   | { kind: "absent" }
-  | { kind: "quarantined"; reason: "corrupt" | "unknown-format" };
+  | { kind: "unknown-format" }
+  | { kind: "quarantined"; reason: "corrupt" };
 /** 試験用の差し込み口。crash* はそこで StoreCrash を投げ、プロセスの異常終了を模す。 */
 export type StoreFaults = { failWrite?: boolean; crashBeforeRename?: boolean; crashAfterRename?: boolean };
 
@@ -28,6 +38,10 @@ export class StoreCrash extends Error {
     super(`store crash: ${where}`);
     this.name = "StoreCrash";
   }
+}
+
+function checkControl(p: StatePaths): void {
+  if (p.allowed?.() === false) throw new IsacError("CONFIG", "v1 は停止中です");
 }
 
 const DIR_MODE = 0o700;
@@ -48,9 +62,14 @@ export function statePaths(globalDir: string): StatePaths {
  * 鍵のファイルのパス。鍵のパスはここだけで作る（別のパスだと別々の鍵が取れてしまう）。
  * "cache" は本人のキャッシュ専用の鍵（lock.ts の withCacheLock だけが取る。withLocks の種類には入れない）。
  */
-export function lockFile(p: StatePaths, kind: "route" | "principal" | "session" | "cache", id: string): string {
+export function lockFile(p: StatePaths, kind: "route" | "principal" | "session" | "cache" | "boundary", id: string): string {
   checkId(id);
   return join(p.locks, kind === "session" ? `${id}.sqlite` : `${kind}-${id}.sqlite`);
+}
+
+/** 鍵の補助ファイルは件数に入れない。 */
+export function isLockName(name: string): boolean {
+  return name.endsWith(".sqlite");
 }
 
 function checkId(id: string): void {
@@ -140,7 +159,7 @@ function writeJson(dir: string, name: string, value: unknown, f?: StoreFaults): 
  * 失敗したら自分の一時ファイルだけを消して IsacError(INTERNAL) を投げる。他の書き手の一時ファイルは消さない（sweepTemp を呼ばない。
  * Phase 3C 決めること 4。異常終了で残った一時ファイルの掃除は 3F）。
  */
-export function writeFileAtomic(path: string, text: string): void {
+export function writeFileAtomic(path: string, text: string | Uint8Array): void {
   const dir = dirname(path);
   let tmp: string | undefined;
   try {
@@ -168,6 +187,7 @@ function fchmodSafe(path: string): void {
 
 /** 壊れたファイルを quarantine/<kind>-<id>.<epochms>.json に移す（既存の隔離ファイルは消さない）。 */
 function quarantineFile(p: StatePaths, kind: string, id: string, from: string): void {
+  checkControl(p);
   ensureDir(p.quarantine);
   let ms = Date.now();
   let to = join(p.quarantine, `${kind}-${id}.${ms}.json`);
@@ -176,6 +196,7 @@ function quarantineFile(p: StatePaths, kind: string, id: string, from: string): 
 }
 
 function readJson<T>(p: StatePaths, dir: string, kind: string, id: string, validate: (v: unknown) => "ok" | "corrupt" | "unknown-format"): ReadResult<T> {
+  checkControl(p);
   checkId(id);
   const file = join(dir, `${id}.json`);
   let text: string;
@@ -185,15 +206,15 @@ function readJson<T>(p: StatePaths, dir: string, kind: string, id: string, valid
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return { kind: "absent" };
     throw internal("読み込み", e);
   }
-  let reason: "corrupt" | "unknown-format" = "corrupt";
   try {
     const parsed: unknown = JSON.parse(text);
     const r = validate(parsed);
     if (r === "ok") return { kind: "ok", value: parsed as T };
-    reason = r;
+    // 読めない新しい形式は動かさない
+    if (r === "unknown-format") return { kind: "unknown-format" };
   } catch { /* 途中で切れた JSON など */ }
   try { quarantineFile(p, kind, id, file); } catch (e) { throw internal("隔離", e); }
-  return { kind: "quarantined", reason };
+  return { kind: "quarantined", reason: "corrupt" };
 }
 
 // ---- 構造の検査 ----
@@ -203,8 +224,9 @@ const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(isSt
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const strOrNull = (v: unknown): boolean => v === null || isStr(v);
 
+/** 版が 1 でない数のものだけを新しい形式とする。版が無い・数でないものは壊れた形（隔離して作り直せる）。 */
 function versioned(v: unknown): "unknown-format" | Record<string, unknown> | "corrupt" {
-  if (!isObj(v)) return "corrupt";
+  if (!isObj(v) || typeof v.v !== "number") return "corrupt";
   return v.v === 1 ? v : "unknown-format";
 }
 
@@ -224,6 +246,7 @@ function isTurn(v: unknown): v is TurnRecord {
     && repOk && strOrNull(v.finalizedAt)
     && (v.combo === undefined || strOrNull(v.combo)) && (v.team === undefined || strOrNull(v.team))
     && (v.shown === undefined || v.shown === true)
+    && (v.promptGen === undefined || isStr(v.promptGen))
     && ["open", "reported", "forced", "missing", "interrupted", "exempt"].includes(v.status as string)
     && ["none", "queued", "skip", "sent", "rejected"].includes(v.send as string);
 }
@@ -236,6 +259,7 @@ export function checkSession(v: unknown): "ok" | "corrupt" | "unknown-format" {
     && isNum(o.displayGen) && isStrArr(o.seen) && isStrArr(o.injected) && isStr(o.updatedAt)
     && (o.resetApplied === undefined || isStr(o.resetApplied))
     && (o.origin === undefined || isStr(o.origin))
+    && (o.boundaryResetApplied === undefined || isStr(o.boundaryResetApplied))
     && isObj(o.turns) && Object.values(o.turns).every(isTurn);
   return ok ? "ok" : "corrupt";
 }
@@ -263,15 +287,62 @@ export function checkPrincipal(v: unknown): "ok" | "corrupt" | "unknown-format" 
   return isObj(r) && Object.values(r).every((e) => isObj(e) && isStr(e.sessionRef) && isStr(e.at)) ? "ok" : "corrupt";
 }
 
+/** CLI が、読めない新しい形式の状態を断るときの文。 */
+export const NEWER_STATE_MESSAGE = "印の状態が新しい版の形式です。ISAC を更新してください";
+
+/** 読むだけで、版が 1 でなければ "unknown-format"、版 1 ならその中身。無い・読めない・壊れたものは null（鍵の中の読み取りが扱う）。 */
+function peekVersioned(dir: string, id: string): "unknown-format" | Record<string, unknown> | null {
+  checkId(id);
+  const r = readRegular(join(dir, `${id}.json`));
+  if (r.kind !== "ok") return null;
+  try {
+    const o = versioned(JSON.parse(r.text));
+    return o === "corrupt" ? null : o;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * この会話の状態に、読めない新しい形式があるか（決めること D4。あれば、この会話では v1 の処理をしない）。
+ * 読むだけで何も動かさず、通信もしない。見るのは、会話の経路、与えた参照と経路が指す参照のセッション、
+ * 与えた本人とそれらのセッションの本人の予約。
+ */
+export function conversationHasUnknownFormat(
+  p: StatePaths, q: { routeIndex: string; sessionRef?: string; principalKey?: string },
+): boolean {
+  const route = peekVersioned(p.routes, q.routeIndex);
+  if (route === "unknown-format") return true;
+  const pinned = isStr(route?.sessionRef) && SAFE_ID.test(route.sessionRef) ? route.sessionRef : undefined;
+  const principals = new Set(q.principalKey === undefined ? [] : [q.principalKey]);
+  for (const ref of new Set([q.sessionRef, pinned])) {
+    if (ref === undefined) continue;
+    const s = peekVersioned(p.sessions, ref);
+    if (s === "unknown-format") return true;
+    const b = s?.binding;
+    if (isObj(b) && isStr(b.url) && isStr(b.principal)) principals.add(principalKeyOf({ url: b.url, principal: b.principal }));
+  }
+  return [...principals].some((key) => peekVersioned(p.principals, key) === "unknown-format");
+}
+
+/** 読めたセッションの会話（その経路と本人の予約を含む）に、読めない新しい形式があるか。ターン付き CLI と送信役が使う。 */
+export function sessionHasUnknownFormat(p: StatePaths, s: SessionState): boolean {
+  return conversationHasUnknownFormat(p, {
+    routeIndex: routeIndexOf(s.binding.agent, s.httpSessionId), sessionRef: s.sessionRef, principalKey: principalKeyOf(s.binding),
+  });
+}
+
 /** セッション状態を読む。壊れていれば隔離して quarantined を返す。 */
 export function readSession(p: StatePaths, ref: string): ReadResult<SessionState> {
   return readJson<SessionState>(p, p.sessions, "session", ref, checkSession);
 }
 /**
  * セッション状態を読むだけ（排他の外で使う。ファイルを動かさず、隔離もディレクトリの作成もしない）。
- * 壊れている・形式が違う（未知の版を含む）は corrupt。読めない（ENOENT 以外）は IsacError("INTERNAL")。
+ * 読めない新しい形式は unknown-format、壊れている・形が違うは corrupt。読めない（ENOENT 以外）は IsacError("INTERNAL")。
  */
-export function peekSession(p: StatePaths, ref: string): { kind: "ok"; value: SessionState } | { kind: "absent" } | { kind: "corrupt" } {
+export function peekSession(
+  p: StatePaths, ref: string,
+): { kind: "ok"; value: SessionState } | { kind: "absent" } | { kind: "unknown-format" } | { kind: "corrupt" } {
   checkId(ref);
   let text: string;
   try {
@@ -282,14 +353,16 @@ export function peekSession(p: StatePaths, ref: string): { kind: "ok"; value: Se
   }
   try {
     const parsed: unknown = JSON.parse(text);
-    if (checkSession(parsed) === "ok") return { kind: "ok", value: parsed as SessionState };
+    const r = checkSession(parsed);
+    if (r === "ok") return { kind: "ok", value: parsed as SessionState };
+    if (r === "unknown-format") return { kind: "unknown-format" };
   } catch { /* 途中で切れた JSON など */ }
   return { kind: "corrupt" };
 }
 // ---- 送信役と予約の掃除の読み取り（Phase 3D）。動かさず、隔離もディレクトリの作成もしない ----
 
 /** 通常ファイルだけを、リンクをたどらず、開くのを待たずに読む。無い以外の失敗は unusable（例外は投げない）。 */
-function readRegular(file: string): { kind: "ok"; text: string } | { kind: "absent" } | { kind: "unusable" } {
+export function readRegular(file: string): { kind: "ok"; text: string } | { kind: "absent" } | { kind: "unusable" } {
   let fd: number | undefined;
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -305,7 +378,7 @@ function readRegular(file: string): { kind: "ok"; text: string } | { kind: "abse
 const TURN_ID = /^[0-9a-f]{8}$/;
 
 /** toISOString() と往復で同じ形の、now より未来でない時刻。違えば null。 */
-function pastTime(v: string, now: number): number | null {
+export function pastTime(v: string, now: number): number | null {
   const ms = Date.parse(v);
   return Number.isFinite(ms) && ms <= now && new Date(ms).toISOString() === v ? ms : null;
 }
@@ -323,7 +396,10 @@ function consistent(s: SessionState, ref: string, now: number): boolean {
     if (t.status === "open" || t.status === "exempt") return t.finalizedAt === null && t.send === "none";
     const finalized = t.finalizedAt === null ? null : pastTime(t.finalizedAt, now);
     if (finalized === null || updated > finalized) return false;
-    return t.skipUsage ? t.send === "skip" : t.send === "queued" || t.send === "sent" || t.send === "rejected";
+    if (t.skipUsage) return t.send === "skip";
+    // Stop が、Claude が見たと確かめられない（検索もしていない）印を確定したものは送らない（onStop）
+    if (t.send === "none") return t.status === "missing" && !t.searched;
+    return t.send === "queued" || t.send === "sent" || t.send === "rejected";
   });
 }
 
@@ -339,7 +415,8 @@ export function readForDrain(
   if (r.kind !== "ok") return r;
   try {
     const parsed: unknown = JSON.parse(r.text);
-    if (checkSession(parsed) === "ok" && consistent(parsed as SessionState, ref, now)) return { kind: "ok", value: parsed as SessionState };
+    if (checkSession(parsed) === "ok" && consistent(parsed as SessionState, ref, now)
+      && (!p.versionHash || belongsToVersion(p, parsed as SessionState, p.versionHash))) return { kind: "ok", value: parsed as SessionState };
   } catch { /* 途中で切れた JSON など */ }
   return { kind: "unusable" };
 }
@@ -422,9 +499,22 @@ export function findOtherOriginSession(
   return "none";
 }
 /** セッション状態を書く。失敗は IsacError("INTERNAL")。 */
-export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults): void {
+export function writeSession(p: StatePaths, ref: string, s: SessionState, f?: StoreFaults, deferMarkerRemoval = false): void {
   checkId(ref);
+  checkControl(p);
+  let done: (() => void) | undefined;
+  if (p.versionHash) {
+    if (ref !== s.sessionRef || !belongsToVersion(p, s, p.versionHash)) throw internal("経路確認", null);
+    try {
+      done = writePendingMarker(p, ref, s, p.versionHash);
+    } catch (e) {
+      if (e instanceof StoreCrash || e instanceof IsacError) throw e;
+      throw internal("目印の書き込み", e);
+    }
+  }
+  checkControl(p);
   writeJson(p.sessions, `${ref}.json`, s, f);
+  if (!deferMarkerRemoval && p.allowed?.() !== false) done?.();
 }
 /** 経路状態を読む。 */
 export function readRoute(p: StatePaths, index: string): ReadResult<RouteState> {
@@ -451,10 +541,12 @@ export function peekRoute(p: StatePaths, index: string): { kind: "ok"; value: Ro
 /** 経路状態を書く。 */
 export function writeRoute(p: StatePaths, index: string, r: RouteState, f?: StoreFaults): void {
   checkId(index);
+  checkControl(p);
   writeJson(p.routes, `${index}.json`, r, f);
 }
 /** 経路状態を消す（無ければ何もしない）。消せなければ IsacError("INTERNAL")。経路の鍵を持ち、消してよい経路だと読んで確かめてから呼ぶ。 */
 export function removeRoute(p: StatePaths, index: string): void {
+  checkControl(p);
   checkId(index);
   try {
     unlinkSync(join(p.routes, `${index}.json`));
@@ -493,6 +585,7 @@ export function readOriginRecord(p: StatePaths, index: string): OriginRead {
 /** 会話の起点の記録を書く。経路の鍵を持ち、読んで absent だと確かめてから呼ぶ（使えない記録を上書きしない）。失敗は IsacError("INTERNAL")。 */
 export function writeOriginRecord(p: StatePaths, index: string, r: OriginRecord, f?: StoreFaults): void {
   checkId(index);
+  checkControl(p);
   writeJson(p.origins, `${index}.json`, r, f);
 }
 /** 本人ごとの印の予約を読む。 */
@@ -513,11 +606,13 @@ export function hasQuarantined(p: StatePaths, kind: "session" | "route" | "princ
 /** 本人ごとの印の予約を書く。 */
 export function writePrincipal(p: StatePaths, key: string, v: PrincipalTurns, f?: StoreFaults): void {
   checkId(key);
+  checkControl(p);
   writeJson(p.principals, `${key}.json`, v, f);
 }
 
 /** 鍵の指紋の塩（32 バイト）。無ければ作り、先に置かれていればそれを読む。常にディスク上の値を返す。 */
 export function fingerprintSalt(p: StatePaths): Buffer {
+  checkControl(p);
   const file = join(p.secret, "fingerprint-salt");
   const readIt = (): Buffer | null => {
     try {
@@ -531,6 +626,7 @@ export function fingerprintSalt(p: StatePaths): Buffer {
   try {
     const have = readIt();
     if (have) return have;
+    checkControl(p);
     ensureDir(p.secret);
     const tmp = join(p.secret, `.fingerprint-salt.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
     const fd = openSync(tmp, "wx", FILE_MODE);
@@ -546,6 +642,7 @@ export function fingerprintSalt(p: StatePaths): Buffer {
       throw e;
     }
     try {
+      checkControl(p);
       linkSync(tmp, file);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;

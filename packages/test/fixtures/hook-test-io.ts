@@ -15,7 +15,7 @@ import { nodeProbe } from "../../adapters/claude/src/probe";
 import type { EntryText } from "../../adapters/claude/src/render";
 import { launchBackground } from "../../adapters/claude/src/spawn";
 import { createTransport } from "../../adapters/claude/src/transport";
-import type { CommandStyle, TrialRecord } from "../../adapters/claude/src/trial";
+import type { TrialSelection } from "../../adapters/claude/src/trial";
 
 /** 試験用の値（JSON のファイル）。記録先が null なら記録しない。 */
 export type HookTestConfig = {
@@ -23,10 +23,9 @@ export type HookTestConfig = {
   holder: string;
   /** 状態表示の受け口（無ければ状態表示を省く） */
   statusFile: string | null;
-  trial: TrialRecord | null;
+  trial: TrialSelection | null;
   stopRegistered: boolean | null;
   entryPresent: boolean;
-  style: CommandStyle;
   entry: EntryText;
   /** 入口が起動した子（判定の保持者・git）の「役 PID」を 1 行ずつ追記する */
   pidFile: string | null;
@@ -91,7 +90,6 @@ export function createTestHookIo(o: {
     trial: () => c.trial,
     stopRegistered: () => c.stopRegistered,
     entryPresent: () => c.entryPresent,
-    style: c.style,
     entry: c.entry,
     statusFile: c.statusFile,
     gitEmail: (cwd: string) => gitEmail(cwd, o.env, (pid) => note(c.pidFile, `git ${pid}`)),

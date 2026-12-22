@@ -20,14 +20,14 @@ import {
 } from "../adapters/claude/src/identity";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import { handleDetailed, recordGuidanceShown } from "../runtime/src/turn/handle";
-import { keyFingerprint, principalKey, sessionRef } from "../runtime/src/turn/ids";
+import { routeIndex, keyFingerprint, principalKey, sessionRef } from "../runtime/src/turn/ids";
 import { DELAY_MS, EXPIRE_MS, type SessionBinding, type SessionState, type TurnRecord } from "../runtime/src/turn/model";
 import { fingerprintSalt, lockFile, statePaths, writePrincipal, writeSession, type StatePaths } from "../runtime/src/turn/store";
 import type { UsageTurnBody } from "../runtime/src/turn/usage";
 import { drainTestMain } from "./fixtures/drain-test-main";
 import { json, memoryStub, type StubAction, type StubRequest, type StubUser } from "./fixtures/memory-stub";
 import { eachCase, settles } from "./fixtures/cases";
-import { T0, URL_, World, event, handleContext, humanBody, idsOf, simplePorts, startChild } from "./fixtures/scenario-world";
+import { T0, URL_, World, event, handleContext, humanBody, idsOf, simplePorts, startChild, withBoundary } from "./fixtures/scenario-world";
 
 const KEY = "k-drain-SYNTH";
 const NOW = Date.parse("2026-12-20T00:00:00.000Z");
@@ -239,6 +239,43 @@ if (process.env.ISAC_SENDER_CHILD) {
   await drainTestMain(c.env, [], { now: () => c.t, fetch: stub.fetch, faults });
   process.exit(0);
 }
+
+test("配布版の巡回・/me・POST の直前に停止すると送信待ちを保つ", async () => {
+  for (const when of ["sweep", "me", "post", "on"]) {
+    const w = world();
+    await w.seed(P.a);
+    const originHash = "c".repeat(64), versionHash = "d".repeat(64);
+    const ref = put(w, P.a, "demo", [queued(w, id8(1))], { originHash });
+    const root = join(w.global, "state/runtime");
+    const index = routeIndex(AGENT, "demo");
+    for (const name of ["refs", "routes"]) mkdirSync(join(root, name));
+    writeFileSync(join(root, "refs", ref), "index=" + index + "\n");
+    writeFileSync(join(root, "routes", index),
+      `format=1\nroute=v1\norigin=${originHash}\nversion=${versionHash}\ngeneration=initial\nref=${ref}\n`);
+    const control = join(root, "v1-control");
+    writeFileSync(control, "on initial\n");
+    let stopped = false, attempts = 0;
+    const stop = () => { stopped = true; writeFileSync(control, "off\n"); };
+    if (when === "sweep") stop();
+    const before = sessionText(w, ref);
+    await w.run(P.a, {
+      versionHash,
+      faults: {
+        beforeResolve() { if (when === "me") stop(); },
+        beforePost() { if (when === "post") stop(); },
+      },
+      fetch: (input, init) => {
+        if (stopped) { attempts++; throw Error("停止中の通信を送信前に遮断"); }
+        return w.stub.fetch(input, init);
+      },
+    });
+    assert.equal(stopped, when !== "on", when);
+    assert.equal(attempts, 0, when);
+    assert.equal(meCount(w), Number(when === "post" || when === "on"));
+    assert.equal(posts(w).length, Number(when === "on"));
+    if (stopped) assert.equal(sessionText(w, ref), before);
+  }
+});
 
 // ---- 正常系と本人 ----
 
@@ -1234,16 +1271,21 @@ test("drain-skip-matrix: 作成時の禁止と送信時の禁止の 4 通り。�
   }
 });
 
-test("drain-unshown-stop-none: 見せていない印は Stop → none → Stop で forced・queued になっても送らない", async () => {
+test("drain-unshown-stop-none: 案内の表示を記録していない印は、検索して Stop → 報告 → Stop で forced・queued になっても送らない", async () => {
   const w = world();
   const sim = new World(w.global);
   const ids = idsOf("s1");
   // 発行だけする（World は案内の表示を記録するので使わない）。recordGuidanceShown は呼ばない
-  const issued = await handleDetailed(handleContext(w.paths, ids), simplePorts(["abcd1234"]), event(ids.sessionId, humanBody(), T0));
+  const hctx = withBoundary(handleContext(w.paths, ids), humanBody());
+  const issued = await handleDetailed(hctx, simplePorts(["abcd1234"]), event(ids.sessionId, humanBody(), T0));
   assert.equal(issued.issued?.turn, "abcd1234", "試験の前提: 案内は出る");
   assert.equal(sim.state()!.turns.abcd1234.shown, undefined, "発行の時点では shown を付けない");
-  await sim.run([{ event: "turn_ended" }, { op: "none", turn: "abcd1234" }, { event: "turn_ended" }]);
-  assert.equal(sim.obs.blocks.length, 1, "試験の前提: 最初の Stop は find を促す");
+  // 検索した印は shown が無くても止める。報告の後の Stop で確定する
+  await sim.run([
+    { op: "find", turn: "abcd1234", scene: ["m1"], extra: [] }, { event: "turn_ended" },
+    { op: "report", turn: "abcd1234", use: ["m1"], skip: [], unread: "rest" }, { event: "turn_ended" },
+  ]);
+  assert.equal(sim.obs.blocks.length, 1, "試験の前提: 最初の Stop は報告を促す");
   const t = sim.state()!.turns.abcd1234;
   assert.deepEqual([t.status, t.send, t.shown], ["forced", "queued", undefined]);
   w.t = T0 + 60_000;
@@ -1340,3 +1382,118 @@ test("drain-worker / drain-lock-unsupported: 要約のワーカーの中・排�
     assert.deepEqual(w.stub.log(), []);
   }
 });
+
+test("旧世代の確定・期限・禁止分と再送は元の版の drain に限る", async () => {
+  const w = world();
+  await w.seed(P.a);
+  const originHash = "c".repeat(64), versionHash = "d".repeat(64);
+  const ref = put(w, P.a, "demo", [
+    queued(w, id8(1)), queued(w, id8(2), EXPIRE_MS),
+    queued(w, id8(3), DELAY_MS + 1, { status: "open", send: "none", finalizedAt: null, report: null }),
+    queued(w, id8(4), 1000, { send: "skip", skipUsage: true }),
+  ], { originHash });
+  const root = join(w.global, "state/runtime"), index = routeIndex(AGENT, "demo");
+  for (const name of ["refs", "routes"]) mkdirSync(join(root, name));
+  writeFileSync(join(root, "refs", ref), "index=" + index + "\n");
+  writeFileSync(join(root, "routes", index),
+    `format=1\nroute=v1\norigin=${originHash}\nversion=${versionHash}\ngeneration=initial\nref=${ref}\n`);
+  writeFileSync(join(root, "v1-control"), "on " + "a".repeat(32) + "\n");
+  const before = sessionText(w, ref);
+  await w.run(P.a, { versionHash: "b".repeat(64), sweepOnly: true });
+  assert.equal(sessionText(w, ref), before);
+  await w.run(P.a, { versionHash, sweepOnly: true });
+  assert.deepEqual(sends(w, ref), { [id8(1)]: "queued", [id8(3)]: "queued", [id8(4)]: "skip" });
+  assert.equal(w.stub.requests.length, 0);
+  await w.run(P.a, { versionHash });
+  assert.deepEqual(posts(w).flat().map(t => t.turn).sort(), [id8(1), id8(3)]);
+  assert.deepEqual(sends(w, ref), { [id8(1)]: "sent", [id8(3)]: "sent", [id8(4)]: "skip" });
+});
+
+test("非常停止を挟む /me・報告の応答で本人・保留印・送信待ちを変えない", async () => {
+  for (const path of ["/me", "/usage/report"]) for (const code of [401, 403, 200]) {
+    const w = world();
+    await w.seed(P.a);
+    const ref = put(w, P.a, "demo", [queued(w, id8(1))]);
+    const before = sessionText(w, ref), gen = storeOf(w, P.a).genNow();
+    let active = true;
+    w.on = q => {
+      if (q.path !== path) return;
+      active = false;
+      return code === 200 ? undefined : json({}, code);
+    };
+    await w.run(P.a, { allowed: () => active });
+    assert.equal(active, false);
+    assert.equal(storeOf(w, P.a).genNow(), gen);
+    assert.deepEqual(kinds(w), ["sending"]);
+    assert.equal(sessionText(w, ref), before);
+  }
+});
+
+test("非常停止が本人の保存の鍵待ちと重なるとキャッシュも保留印も残す", async () => {
+  const w = world();
+  await w.seed(P.a);
+  const files = filesOf(w, P.a);
+  const old = readFileSync(files.body);
+  const h = await storeOf(w, P.a).hold(w.t + 100);
+  assert.ok(h);
+  const db = new DatabaseSync(lockFile(w.paths, "cache", files.lockKey));
+  db.exec("BEGIN IMMEDIATE");
+  let active = true;
+  const store = identityStore({ ...w.paths, allowed: () => active }, storeCfg(w, P.a), {
+    deadline: () => Date.now() + 3000,
+    clock: () => {
+      // deadline は固定。時刻を最初に求めるのは競合を検出したとき。
+      if (active) { active = false; db.exec("ROLLBACK"); }
+      return Date.now();
+    },
+  });
+  try {
+    const r = store.read(w.t);
+    assert.equal(await store.save(r.identity!, w.t, r.stamp), "rejected");
+    assert.equal(active, false);
+    store.dropHolds([h.name]);
+    assert.deepEqual(kinds(w), ["sending"]);
+    assert.deepEqual(readFileSync(files.body), old);
+  } finally { db.close(); }
+});
+
+for (const missing of ["runtime", "current", "unreadable"]) test(
+  "送信直前に他版へ替わり " + missing + " を確認できなくても自版の次のバッチを送る", async () => {
+    const w = world();
+    await w.seed(P.a);
+    const root = join(w.global, "state/runtime"), runtime = join(w.global, "runtime");
+    const versionHash = "a".repeat(64), originHash = "c".repeat(64);
+    for (const name of ["refs", "routes"]) mkdirSync(join(root, name));
+    writeFileSync(join(root, "v1-control"), "on initial\n");
+    if (missing !== "runtime") mkdirSync(runtime);
+    if (missing === "unreadable") writeFileSync(join(runtime, "current"), versionHash + "\n", { mode: 0 });
+    function pin(sid: string, turns: TurnRecord[]) {
+      const ref = put(w, P.a, sid, turns, { originHash });
+      const index = routeIndex(AGENT, sid);
+      writeFileSync(join(root, "refs", ref), "index=" + index + "\n");
+      const route = (version: string) => writeFileSync(join(root, "routes", index),
+        `format=1\nroute=v1\norigin=${originHash}\nversion=${version}\ngeneration=initial\nref=${ref}\n`);
+      route(versionHash);
+      return { ref, route };
+    }
+    const first = pin("first", Array.from({ length: 20 }, (_, i) => queued(w, id8(i), 2000)));
+    const next = pin("next", [queued(w, id8(21))]);
+    const before = sessionText(w, first.ref);
+    let changed = false, blocked = false;
+    await w.run(P.a, { versionHash, faults: { afterIdentity() {
+      first.route("b".repeat(64));
+      changed = true;
+    } }, fetch: async (url, init) => {
+      if (String(url).endsWith("/usage/report") &&
+          JSON.parse(String(init?.body)).turns.some((t: UsageTurnBody) => t.session_id !== "next")) {
+        blocked = true;
+        throw Error("他版の送信を遮断");
+      }
+      return w.stub.fetch(url, init);
+    } });
+    assert.ok(changed && !blocked);
+    assert.deepEqual(w.diags.filter(d => d.endsWith(":ERROR")), []);
+    assert.deepEqual(posts(w).map(sids), [["next"]]);
+    assert.equal(sends(w, next.ref)[id8(21)], "sent");
+    assert.equal(sessionText(w, first.ref), before);
+  });

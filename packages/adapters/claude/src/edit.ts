@@ -25,6 +25,7 @@ export async function recordEdit(io: HookIo, cfg: HookConfig, event: EventV1, de
   const body = event.body;
   if (body.kind !== "file_changed" || cfg.autoSummary) return;
   const paths = statePaths(cfg.globalDir);
+  paths.allowed = io.allowed;
   if (!(await lockSupportFor("PostToolUse", null, paths, io, deadline))) return;
 
   const diag = (op: string, reason: string): void => {
@@ -67,15 +68,16 @@ export async function recordEdit(io: HookIo, cfg: HookConfig, event: EventV1, de
     return;
   }
 
+  if (io.allowed?.() === false) return;
   const origin = await checkEditOrigin({
     paths, routeIndex: routeIndex(CLAUDE_AGENT, event.sessionId), deadline, now: io.now, originHash: cfg.originHash,
-    lock: { now: io.clock, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) },
+    lock: { allowed: io.allowed, now: io.clock, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) },
     diag: (d) => diag(d.op, d.reason),
   });
   if (origin !== "ok") return;
 
   // 直前の照合。この後、POST の開始までに待ちを挟まない
-  if (!unchanged(io, cfg, store, gen)) return;
+  if (!unchanged(io, cfg, store, gen) || io.allowed?.() === false) return;
   const client = createClient({
     baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, fetch: io.fetch, now: io.clock, actor: CLAUDE_AGENT,
     deadline: Math.min(deadline, io.clock() + EDIT_STORE_MS),
@@ -83,6 +85,7 @@ export async function recordEdit(io: HookIo, cfg: HookConfig, event: EventV1, de
   try {
     await client.storeEdit(built.ok);
   } catch (e) {
+    if (io.allowed?.() === false) return;
     const code = e instanceof IsacError ? e.code : "INTERNAL";
     diag("edit", code);
     if (code !== "AUTH" && code !== "DENIED") return;
@@ -94,7 +97,11 @@ export async function recordEdit(io: HookIo, cfg: HookConfig, event: EventV1, de
 
 /** 設定（接続先・鍵・起点・プロジェクト・自動要約）・無効化の世代・通信失敗の記録が、控えたときのままか。 */
 function unchanged(io: HookIo, cfg: HookConfig, store: IdentityStore, gen: string): boolean {
-  const again = resolveHookConfig(io.env, io.fs, io.salt ?? fingerprintSalt, io.originFs);
+  const again = resolveHookConfig(io.env, io.fs, p => {
+    if (io.allowed?.() === false) throw Error("v1 stopped");
+    p.allowed = io.allowed;
+    return (io.salt ?? fingerprintSalt)(p);
+  }, io.originFs);
   return !("skip" in again) && again.originHash === cfg.originHash && again.baseUrl === cfg.baseUrl
     && again.keyFingerprint === cfg.keyFingerprint && again.projectId === cfg.projectId && !again.autoSummary
     && !store.offline(io.now()) && (store.genNow() ?? "") === gen; // 世代は POST に最も近い最後に照らす

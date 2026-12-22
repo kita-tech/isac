@@ -8,8 +8,14 @@ import { syncBuiltinESMExports } from "node:module";
 export type WriteStep = "short" | "pass" | "zero" | "efbig";
 export type WriteFaultLog = { targeted: number; steps: WriteStep[] };
 
-/** 状態の JSON（{"v":1 で始まる）への書き込みだけを狙う。 */
-export const stateJson = (b: Buffer): boolean => b.subarray(0, 6).toString() === '{"v":1';
+/** 発言の世代の記録（boundary.ts）への書き込みだけを狙う。 */
+export const boundaryJson = (b: Buffer): boolean => b.subarray(0, 19).toString() === '{"v":1,"promptGen":';
+
+/**
+ * 状態の JSON（{"v":1 で始まる）への書き込みだけを狙う。発言の世代の記録は、どの発言でも最初に書くので含めない
+ * （含めると、狙いの経路・セッション・記録の書き込みより先に障害を使ってしまう）。
+ */
+export const stateJson = (b: Buffer): boolean => b.subarray(0, 6).toString() === '{"v":1' && !boundaryJson(b);
 
 export async function withWriteFaults<T>(
   steps: WriteStep[], fn: () => T | Promise<T>, isTarget: (b: Buffer) => boolean = stateJson,

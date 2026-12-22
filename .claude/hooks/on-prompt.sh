@@ -13,10 +13,50 @@ set -e
 
 # stdin JSON から prompt を取得（公式 hooks 仕様）
 INPUT=$(cat)
+ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
+_isac_event=UserPromptSubmit
+# >>> isac-route
+ISAC_ENTRY_ROUTE_FORMAT=1
+# 末尾の / があると -L がリンク先を調べる。読み込み前に起点自身を確かめる。
+while [ "$ISAC_GLOBAL_DIR" != / ] && [[ "$ISAC_GLOBAL_DIR" = */ ]]; do
+    ISAC_GLOBAL_DIR=${ISAC_GLOBAL_DIR%/}
+done
+[ ! -L "$ISAC_GLOBAL_DIR" ] && [ ! -L "$ISAC_GLOBAL_DIR/hooks" ] || exit 0
+_isac_lib="$ISAC_GLOBAL_DIR/hooks/_runtime_route.sh"
+if [ -f "$_isac_lib" ] && [ ! -L "$_isac_lib" ] && [ -r "$_isac_lib" ] &&
+    source "$_isac_lib" >/dev/null 2>&1 && declare -F isac_route_dispatch >/dev/null; then
+    # 関数に直接 2> を付けると、Bash が退避した stderr が裏の子にも残る。
+    if (exec 2>/dev/null && isac_route_dispatch "$_isac_event" "$INPUT"); then exit 0; fi
+else
+    # 未導入を確かめられる旧経路だけ続行する。検索不能やリンク切れを欠落と見なさない。
+    _isac_absent() {
+        local path=$1
+        [ ! -e "$path" ] && [ ! -L "$path" ] || return 1
+        while [ "$path" != / ]; do
+            path=${path%/*}
+            path=${path:-/}
+            # 信頼起点より上は HOME などの有効なリンクを許す。
+            if [ "$path" = "$ISAC_GLOBAL_DIR" ] || [[ "$path" = "$ISAC_GLOBAL_DIR/"* ]]; then
+                [ ! -L "$path" ] || return 1
+            elif [ -L "$path" ] && [ ! -d "$path" ]; then
+                return 1
+            fi
+            if [ -e "$path" ]; then [ -d "$path" ] && [ -x "$path" ] || return 1; fi
+        done
+    }
+    if [ "${ISAC_RUNTIME:-legacy}" != legacy ] || [[ "$ISAC_GLOBAL_DIR" != /* ]] ||
+        ! _isac_absent "$ISAC_GLOBAL_DIR/runtime" ||
+        ! _isac_absent "$ISAC_GLOBAL_DIR/state/runtime/v1-control" ||
+        ! _isac_absent "$ISAC_GLOBAL_DIR/state/runtime/routes"; then
+        (source "$ISAC_GLOBAL_DIR/hooks/_log.sh" && isac_log route ROUTE_LIB_UNAVAILABLE) >/dev/null 2>&1 || :
+        exit 0
+    fi
+fi
+# <<< isac-route
+
 QUERY=$(echo "$INPUT" | jq -r '.prompt // ""' 2>/dev/null || echo "")
 
 # 環境変数
-ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
 MEMORY_URL="${MEMORY_SERVICE_URL:-http://localhost:8100}"
 MAX_TOKENS="${MEMORY_MAX_TOKENS:-2000}"
 # Memory Service は max_tokens を 1〜100000 で受ける（範囲の外は 422 で、何も注入されない）。範囲に丸める
@@ -130,7 +170,7 @@ if echo "$QUERY" | grep -qiE '^isac[[:space:]]+status'; then
         echo "## ISAC Status (CLI出力)"
         echo "以下は \`isac status\` コマンドの実際の出力です。この内容をそのまま表示してください。"
         echo '```'
-        "$ISAC_BIN" status 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
+        ISAC_INTERNAL_LEGACY_STATUS=1 "$ISAC_BIN" status 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
         echo '```'
         echo ""
     fi

@@ -15,7 +15,7 @@ import { runHook, type HookIo } from "../adapters/claude/src/hook";
 import type { ClaudeHookName } from "../adapters/claude/src/input";
 import { compatUrl } from "../adapters/claude/src/context";
 import { lockSupportFile } from "../adapters/claude/src/probe";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION as TRIAL } from "./fixtures/trial-fixture";
 import { createMask, maskDetailed, parsePatterns } from "../runtime/src/mask";
 import { sessionRef } from "../runtime/src/turn/ids";
 import type { SessionState } from "../runtime/src/turn/model";
@@ -34,7 +34,6 @@ const URL_ = "http://stub.test";
 const KEY = "k-mask-SYNTH";
 const SID = "sess-mask-1";
 const AGENT = "claude-code";
-const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
 const FIND_PATH = "/context/demo/find";
 
@@ -120,7 +119,7 @@ function world(o: { mode?: "index" | "summary"; defs?: string } = {}): World {
     async run(name, input) {
       const config: HookTestConfig = {
         holder: join(PKG, "test", "fixtures", "lock-holder.mjs"), statusFile: null, trial: TRIAL, stopRegistered: true,
-        entryPresent: true, style: "heredoc", entry: { kind: "path" }, pidFile: null, timesFile: null, spawnedFile: null,
+        entryPresent: true, entry: { kind: "path" }, pidFile: null, timesFile: null, spawnedFile: null,
         diagFile: null, maskDefinitions: w.maskDefinitions,
       };
       const base = createTestHookIo({ config, env: w.env, stdin: JSON.stringify(input), clock: w.clock });

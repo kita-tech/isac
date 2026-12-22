@@ -1,3 +1,8 @@
+import { createServer } from "node:http";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { routeIndex } from "../runtime/src/turn/ids";
+import { addRouteRef } from "../runtime/src/turn/marker";
 // ターン付き CLI の試験用の入口（packages/cli/src/turn.ts。Phase 3C Task 11）。
 // 印とセッションは本物の Hook（runHook）で発行し、ターン付きの操作は runTurnCli に標準入力で渡す。
 // 一時の HOME と ISAC_GLOBAL_DIR、偽の Memory Service（fixtures/memory-stub.ts）、試験用のマスクだけを使い、本物のサービスには接続しない。
@@ -20,7 +25,7 @@ import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook"
 import { cacheFiles, identityStore, resolveIdentity, type IdentityStore } from "../adapters/claude/src/identity";
 import type { ClaudeHookName } from "../adapters/claude/src/input";
 import { lockSupportFile } from "../adapters/claude/src/probe";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION as TRIAL } from "./fixtures/trial-fixture";
 import { parseTurnArgs, runTurnCli, type TurnCliResult } from "../cli/src/turn";
 import { keyFingerprint, sessionRef } from "../runtime/src/turn/ids";
 import type { SessionState } from "../runtime/src/turn/model";
@@ -40,7 +45,6 @@ const KEY_A = "k-a-SYNTH";
 const SID = "sess-1";
 const AGENT = "claude-code";
 const TURN = "abcd1234";
-const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
 const M1 = { id: "m1", headline: "接続先は端末の設定から決める", review_flag: null, scenes: ["design"] };
 const M2 = { id: "m2", headline: "鍵は端末の設定から読む", review_flag: null, scenes: ["design"] };
@@ -127,11 +131,13 @@ function world(): World {
         now: () => w.t, clock: Date.now, fetch: w.stub.fetch, mask: async (s) => s,
         random8: () => w.ids.shift() ?? (0xa0000000 + ++n).toString(16),
         trial: () => TRIAL, stopRegistered: () => true, entryPresent: () => true,
-        style: "heredoc", entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
+        entry: { kind: "path" }, statusFile: null, gitEmail: async () => null,
         probe: async () => ({ ok: true }), spawnBackground: () => {}, diag: () => {},
       };
       const r = await runHook(name, io);
       assert.equal(r.exitCode, 0);
+      // 本物の入口と同じく、標準出力に書けた後に afterWrite を呼ぶ
+      if (r.stdout !== "") await r.afterWrite?.();
       return r.stdout;
     },
     async cli(req, o = {}) {
@@ -367,25 +373,73 @@ test("turn-cli-resolve-errors: 無い参照・起点の無いセッション・�
   assert.deepEqual(noOrigin.http, []);
 });
 
-test("turn-cli-resolve-errors: 壊れたセッション・未知の版 → INTERNAL（排他の中の readSession が隔離）。peekSession の段階ではファイルを動かさない", async () => {
-  for (const body of ["{", JSON.stringify({ v: 2 })]) {
+test("turn-cli-resolve-errors: 読めない新しい形式のセッションは CONFIG で、鍵の判定の有無を問わず動かさない（HTTP 0 回）", async () => {
+  const w = world();
+  await issue(w);
+  const body = JSON.stringify({ v: 2 });
+  writeFileSync(sessionFile(w), body);
+  const check = async (label: string) => {
+    const r = await w.cli(FIND());
+    assert.equal(errOf(r).code, "CONFIG", label);
+    assert.match(errOf(r).message, /新しい版の形式/, label);
+    assert.equal(r.exitCode, 2, label);
+    assert.deepEqual(r.http, [], label);
+    assert.equal(readFileSync(sessionFile(w), "utf8"), body, label);
+    assert.equal(existsSync(w.paths.quarantine), false, label);
+  };
+  await check("鍵の判定のキャッシュあり");
+  unlinkSync(lockSupportFile(w.paths));
+  await check("鍵の判定のキャッシュなし");
+});
+
+test("turn-cli-resolve-errors: 読めるセッションでも経路か予約が新しい形式なら、セッションの鍵が混んでいても CONFIG（CONFLICT にしない）で何も動かさない（HTTP 0 回）", async () => {
+  for (const kind of ["route", "principal"] as const) {
     const w = world();
     await issue(w);
-    writeFileSync(sessionFile(w), body);
-    // 判定のキャッシュが無いと排他に入らないので、壊れたファイルはそのまま
-    const lsf = lockSupportFile(w.paths);
-    const cache = readFileSync(lsf, "utf8");
-    unlinkSync(lsf);
-    assert.equal(errOf(await w.cli(FIND())).code, "CONFIG");
-    assert.equal(readFileSync(sessionFile(w), "utf8"), body, "peek の段階では動かさない");
-    writeFileSync(lsf, cache);
-    const r = await w.cli(FIND());
-    assert.deepEqual(errOf(r), { code: "INTERNAL", message: "印の状態を読めませんでした", retryable: false });
-    assert.equal(r.exitCode, 5);
-    assert.deepEqual(r.http, []);
-    assert.equal(existsSync(sessionFile(w)), false, "排他の中で隔離した");
-    assert.equal(readdirSync(w.paths.quarantine).length, 1);
+    const dir = kind === "route" ? w.paths.routes : w.paths.principals;
+    const [name, ...rest] = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    assert.ok(name !== undefined && rest.length === 0, `${kind}: 試験の前提（状態が 1 つ）`);
+    const file = join(dir, name);
+    const body = JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), v: 2 });
+    writeFileSync(file, body);
+    const session = readFileSync(sessionFile(w), "utf8");
+    const held = hold(lockFile(w.paths, "session", w.ref));
+    try {
+      for (const req of [FIND(), READ(), REPORT(), NONE]) {
+        const label = `${kind}/${req.op}`;
+        const r = await w.cli(req);
+        assert.equal(errOf(r).code, "CONFIG", label);
+        assert.match(errOf(r).message, /新しい版の形式/, label);
+        assert.equal(r.exitCode, 2, label);
+        assert.deepEqual(r.http, [], label);
+      }
+    } finally {
+      held.release();
+    }
+    assert.equal(readFileSync(file, "utf8"), body, kind);
+    assert.equal(readFileSync(sessionFile(w), "utf8"), session, kind);
+    assert.equal(existsSync(w.paths.quarantine), false, kind);
   }
+});
+
+test("turn-cli-resolve-errors: 壊れたセッション → INTERNAL（排他の中の readSession が隔離）。peekSession の段階ではファイルを動かさない", async () => {
+  const body = "{";
+  const w = world();
+  await issue(w);
+  writeFileSync(sessionFile(w), body);
+  // 判定のキャッシュが無いと排他に入らないので、壊れたファイルはそのまま
+  const lsf = lockSupportFile(w.paths);
+  const cache = readFileSync(lsf, "utf8");
+  unlinkSync(lsf);
+  assert.equal(errOf(await w.cli(FIND())).code, "CONFIG");
+  assert.equal(readFileSync(sessionFile(w), "utf8"), body, "peek の段階では動かさない");
+  writeFileSync(lsf, cache);
+  const r = await w.cli(FIND());
+  assert.deepEqual(errOf(r), { code: "INTERNAL", message: "印の状態を読めませんでした", retryable: false });
+  assert.equal(r.exitCode, 5);
+  assert.deepEqual(r.http, []);
+  assert.equal(existsSync(sessionFile(w)), false, "排他の中で隔離した");
+  assert.equal(readdirSync(w.paths.quarantine).length, 1);
 });
 
 // ---- 起点 ----
@@ -557,7 +611,7 @@ test("key-rotated-stop: 発言の途中で同じ本人・所属の鍵に替え�
   assert.deepEqual(dataOf(await w.cli(REPORT())), { turn: TURN, recorded: true });
 });
 
-test("route-unreadable-boundary: 経路のファイルを読めない（EACCES）間の人の発言は、起点を確かめられないので経路もセッションも変えない（HTTP 0 回）。前の印は開いたまま残り、読めるように戻った後の発言で切り離す。既知の限界: 戻った直後の Stop は前の印で 1 回止まる", { skip: ROOT_SKIP }, async () => {
+test("route-unreadable-boundary: 経路のファイルを読めない（EACCES）間の人の発言は、起点を確かめられないので経路もセッションも変えない（HTTP 0 回）。前の印は開いたまま残り、読めるように戻った直後の Stop も前の印で止めずに確定する（発言の世代が進むため）", { skip: ROOT_SKIP }, async () => {
   const w = world();
   await reach(w, "shownM1");
   const [routeName] = readdirSync(w.paths.routes);
@@ -574,15 +628,14 @@ test("route-unreadable-boundary: 経路のファイルを読めない（EACCES�
   assert.equal(w.stub.requests.length, http, "HTTP 0 回");
   assert.equal(readFileSync(sessionFile(w), "utf8"), sessionBefore, "セッションを変えない（前の印は latest・open のまま）");
   assert.equal(sessionOf(w).latest, TURN);
-  // 既知の限界（events.md「既知の限界」の 1 段目で区切れない場合と同じ）: 区切れなかった発言の Stop が、経路が読めるように
-  // 戻った後に来ると、前の印（同じ会話・同じ起点の、まだ報告できる印）で 1 回止まる
-  assert.match(await w.hook("Stop", stopIn()), new RegExp(`"decision":"block".*印 ${TURN}`));
-  assert.equal(sessionOf(w).turns[TURN].blocked, true);
-  // 読めるように戻った後の人の発言は、通常どおり前の印を切り離して新しい印を出す
+  // 経路で区切れなかった発言でも、発言の世代は経路の外に記録する（Phase 3F）。戻った後の Stop は前の印で止めず、missing で確定する
+  assert.equal(await w.hook("Stop", stopIn()), "");
+  assert.deepEqual([sessionOf(w).turns[TURN].blocked, sessionOf(w).turns[TURN].status, sessionOf(w).latest], [false, "missing", null]);
+  // 読めるように戻った後の人の発言は、通常どおり新しい印を出す
   w.ids.push("bbbb0002");
   assert.equal(TURN_RE.exec(await w.hook("UserPromptSubmit", ups("その次の作業")))?.[1], "bbbb0002");
   const s = sessionOf(w);
-  assert.deepEqual([s.latest, s.turns[TURN].status], ["bbbb0002", "open"]);
+  assert.deepEqual([s.latest, s.turns[TURN].status], ["bbbb0002", "missing"]);
 });
 
 // ---- 401 / 403 ----
@@ -1131,4 +1184,250 @@ test("turn-cli-stderr: 標準エラーは操作名と結果と時間の 1 行だ
   const bad = await w.cli(FIND(), { args: ["--json"] });
   assert.match(bad.stderr, /^isac memory - INVALID_INPUT \d+ms\n$/);
   assert.ok(!r.stderr.includes(w.ref) && !r.stderr.includes(TURN));
+});
+
+function deploy(w: World) {
+  const root = join(w.gd, "state/runtime");
+  const index = routeIndex(AGENT, SID);
+  const hash = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+  const version = hash(readFileSync("dist/runtime/manifest.json"));
+  const dir = join(w.gd, "runtime", version);
+  fs.cpSync("dist/runtime", dir, { recursive: true });
+  fs.cpSync("../bin/isac-dispatch", join(w.gd, "bin/isac"));
+  fs.cpSync("../.claude/hooks/_runtime_route.sh", join(w.gd, "hooks/_runtime_route.sh"));
+  mkdirSync(join(root, "routes"), { recursive: true });
+  writeFileSync(join(root, "v1-control"), "on initial\n");
+  writeFileSync(join(root, "routes", index),
+    `format=1\nroute=v1\norigin=${hash(w.origin)}\nversion=${version}\ngeneration=initial\n`);
+  assert.ok(addRouteRef(w.gd, index, w.ref));
+  assert.ok(addRouteRef(w.gd, index, "a".repeat(64)));
+  return { root, index, version, dir };
+}
+
+test("配布入口は旧参照の起点・本人・接続先を照合し、拒否と none は通信せず終了後に jobs を消す", async () => {
+  const w = world();
+  w.t = Date.now();
+  await issue(w);
+  const { root, version } = deploy(w);
+  const offline = join(w.dir, "offline.cjs");
+  writeFileSync(offline, `
+    require("node:net").Socket.prototype.connect = global.fetch = () => process.exit(99);
+    if (process.argv[1]?.endsWith("/turn.mjs")) {
+      const write = process.stdout.write;
+      process.stdout.write = function (...args) {
+        const file = require("node:path").join(process.env.ISAC_GLOBAL_DIR, "state/runtime/jobs", String(process.pid));
+        if (require("node:fs").readFileSync(file, "utf8") !== "${version}\\n") process.exit(98);
+        return write.apply(this, args);
+      };
+    }
+  `);
+  const run = (body: unknown, code: string, cwd = w.origin) => {
+    const r = spawnSync(join(w.gd, "bin/isac"), ["memory", "--session", w.ref, "--json"], {
+      cwd, env: { ...w.env, NODE_OPTIONS: `--require="${offline}"` }, input: JSON.stringify(body), encoding: "utf8", timeout: 10000,
+    });
+    assert.equal(r.status, code === "ok" ? 0 : code === "DENIED" ? 3 : 2, r.stderr + r.stdout);
+    const res = JSON.parse(r.stdout);
+    assert.equal(res.ok ? "ok" : res.error.code, code);
+    assert.deepEqual(readdirSync(join(root, "jobs")), []);
+  };
+  run(FIND(), "DENIED", w.dir);
+  run(turnOperationCases.find(c => c.name === "turn-save")!.request, "UNSUPPORTED");
+  w.env.MEMORY_SERVICE_URL = "http://127.0.0.1:1";
+  run(FIND(), "DENIED");
+  w.env.MEMORY_SERVICE_URL = URL_;
+  run(NONE, "ok");
+  const store = storeOf(w);
+  assert.equal(await store.save({ principal: "user:u9", userId: "u9", teamId: "t1", sharedAdmin: false },
+    w.t, store.read(w.t).stamp), "saved");
+  run(REPORT(), "DENIED");
+});
+
+test("固定版の直接起動はリンク・制御異常で jobs を作らない", async () => {
+  const w = world();
+  await issue(w);
+  const { root, dir } = deploy(w);
+  const jobs = join(root, "jobs");
+  const run = (args = ["--json", "--session", w.ref]) => {
+    const r = spawnSync(process.execPath, [join(dir, "turn.mjs"), ...args], {
+      cwd: w.origin, env: w.env, input: JSON.stringify(NONE), encoding: "utf8", timeout: 5000,
+    });
+    assert.equal(r.status, 2);
+    assert.equal(JSON.parse(r.stdout).error.code, "CONFIG");
+    assert.equal(r.stderr, "isac memory - CONFIG 0ms\n");
+    if (fs.lstatSync(jobs, { throwIfNoEntry: false })?.isSymbolicLink()) assert.deepEqual(readdirSync(jobs), []);
+    else assert.equal(existsSync(jobs), false);
+  };
+  for (const value of ["off\n", "on initial"]) {
+    writeFileSync(join(root, "v1-control"), value);
+    run();
+  }
+  writeFileSync(join(root, "v1-control"), "on initial\n");
+  for (const path of [w.gd, join(w.gd, "state"), root, jobs]) {
+    const target = join(w.dir, "outside");
+    if (path !== jobs) fs.renameSync(path, target);
+    else mkdirSync(target);
+    fs.symlinkSync(target, path);
+    w.env.ISAC_GLOBAL_DIR = w.gd + "///";
+    run();
+    // 引数を解決できなくても jobs に触れる前にリンクを拒否する。
+    run([]);
+    unlinkSync(path);
+    if (path !== jobs) fs.renameSync(target, path);
+    else assert.deepEqual(readdirSync(target), []);
+  }
+});
+
+test("固定版は別版・片側・停止・内部参照違いなら隔離も塩の作成もしない", async () => {
+  const w = world();
+  await issue(w);
+  const { root, index, version, dir } = deploy(w);
+  const record = join(root, "routes", index);
+  const original = readFileSync(record, "utf8");
+  const salt = join(w.paths.secret, "fingerprint-salt");
+  unlinkSync(salt);
+  const other = "a".repeat(64);
+  const swapped = JSON.stringify({ ...sessionOf(w), sessionRef: other });
+  const reverse = join(root, "refs", w.ref);
+  for (const fault of ["version", "ref", "reverse", "generation", "off", "broken", "internal"]) {
+    const body = fault === "internal" ? swapped : "{";
+    writeFileSync(sessionFile(w), body);
+    writeFileSync(record, fault === "version" ? original.replace(version, other)
+      : fault === "ref" ? original.replace("ref=" + w.ref + "\n", "")
+      : fault === "generation" ? original.replace("initial", other.slice(0, 32)) : original);
+    if (fault === "reverse") unlinkSync(reverse);
+    else writeFileSync(reverse, "index=" + index + "\n");
+    writeFileSync(join(root, "v1-control"), fault === "off" ? "off\n" : fault === "broken" ? "?" : "on initial\n");
+    const r = spawnSync(process.execPath, [join(dir, "turn.mjs"), "--json", "--session", w.ref], {
+      cwd: w.origin, env: w.env, input: JSON.stringify(NONE), encoding: "utf8", timeout: 5000,
+    });
+    const before = w.stub.requests.length;
+    const direct = await runTurnCli(["--json", "--session", w.ref], {
+      versionHash: version, cwd: w.origin, env: w.env, now: () => w.t,
+      stdin: Readable.from([Buffer.from(JSON.stringify(FIND()))]), mask: async s => s, fetch: w.stub.fetch,
+    });
+    assert.equal(direct.exitCode, 2, fault);
+    assert.equal(JSON.parse(direct.stdout).error.code, "CONFIG", fault);
+    assert.equal(w.stub.requests.length, before);
+    assert.equal(r.status, 2, fault);
+    assert.equal(JSON.parse(r.stdout).error.code, "CONFIG");
+    assert.match(r.stderr, /^isac memory (-|none) CONFIG \d+ms\n$/);
+    assert.equal(readFileSync(sessionFile(w), "utf8"), body);
+    assert.equal(existsSync(w.paths.quarantine), false);
+    assert.equal(existsSync(salt), false);
+    assert.equal(existsSync(join(root, "jobs")), false);
+  }
+});
+
+test("固定版は鍵待ち後の停止・版変更を隔離と操作の前に再確認する", async () => {
+  for (const corrupt of [false, true]) {
+    const w = world();
+    await issue(w);
+    const { root, index, version } = deploy(w);
+    let ticks = 0;
+    const call = () => runTurnCli(["--json", "--session", w.ref], {
+      clock: () => { ticks++; return Date.now(); },
+      versionHash: version, cwd: w.origin, env: w.env, now: () => w.t,
+      stdin: Readable.from([Buffer.from(JSON.stringify(FIND()))]), mask: async s => s, fetch: w.stub.fetch,
+    });
+    if (corrupt) writeFileSync(sessionFile(w), "{");
+    const before = readFileSync(sessionFile(w));
+    const count = w.stub.requests.length;
+    const lock = hold(lockFile(w.paths, "session", w.ref));
+    const result = call();
+    // 最初の期限計算と、競合後の残り予算・待ち開始の時計を待つ。
+    await until(() => ticks >= 3);
+    const record = join(root, "routes", index);
+    if (corrupt) writeFileSync(join(root, "v1-control"), "off\n");
+    else writeFileSync(record, readFileSync(record, "utf8").replace(version, "a".repeat(64)));
+    lock.release();
+    const r = await result;
+    assert.equal(r.exitCode, 2);
+    assert.equal(JSON.parse(r.stdout).error.code, "CONFIG");
+    assert.deepEqual(readFileSync(sessionFile(w)), before);
+    assert.equal(existsSync(w.paths.quarantine), false);
+    assert.equal(w.stub.requests.length, count);
+    if (corrupt) {
+      writeFileSync(join(root, "v1-control"), "on initial\n");
+      assert.equal((await call()).exitCode, 5);
+      assert.equal(readdirSync(w.paths.quarantine).length, 1);
+    }
+  }
+});
+
+test("配布版の find・read はマスクしてループバックへ送り、出力後に seen と pending を更新する", async t => {
+  const w = world();
+  const requests: string[] = [];
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    requests.push(req.method + " " + req.url);
+    res.setHeader("content-type", "application/json");
+    if (req.url === FIND_PATH && JSON.parse(text).query === "確認 [MASKED:password]") {
+      res.end(JSON.stringify({ scene: [M1], extra: [] }));
+    } else if (req.url === "/memory/m1?turn=" + TURN) res.end(JSON.stringify(row()));
+    else { res.statusCode = 400; res.end(); }
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const url = w.env.MEMORY_SERVICE_URL = "http://127.0.0.1:" + addr.port;
+  w.ref = sessionRef({ url, principal: "user:u1", projectId: "demo", agent: AGENT, sessionId: SID });
+  w.t = Date.now();
+  await issue(w);
+  const { root, version } = deploy(w);
+  const guard = join(w.dir, "guard.cjs");
+  // マスクを外す変異でも、未処理の値をソケットに渡さない。
+  writeFileSync(guard, `
+    const proto = require("node:http").ClientRequest.prototype;
+    const end = proto.end;
+    proto.end = function(body, ...args) {
+      if (body && String(body).includes("SYNTHETIC")) process.exit(97);
+      return end.call(this, body, ...args);
+    };
+  `);
+  const run = async (body: { op: string }) => {
+    const child = spawn(join(w.gd, "bin/isac"), ["memory", "--json", "--session", w.ref], {
+      cwd: w.origin, env: { ...w.env, NODE_OPTIONS: `--require="${guard}"` }, timeout: 10000,
+    });
+    let out = "", err = "";
+    child.stdout.on("data", b => { out += b; });
+    child.stderr.on("data", b => { err += b; });
+    child.stdin.end(JSON.stringify(body));
+    const status = await new Promise<number | null>((resolve, reject) => child.on("error", reject).on("close", resolve));
+    assert.equal(status, 0, err);
+    assert.match(err, new RegExp("^isac memory " + body.op + " ok [0-9]+ms\\n$"));
+    assert.deepEqual(readdirSync(join(root, "jobs")), []);
+    return JSON.parse(out).data;
+  };
+  const pending = join(root, "pending/v1", w.ref);
+  assert.equal(existsSync(pending), false);
+  assert.deepEqual((await run(FIND({ query: "確認 password=SYNTHETIC" }))).scene, [M1]);
+  assert.deepEqual(sessionOf(w).seen, ["m1"]);
+  assert.match(readFileSync(pending, "utf8"), new RegExp(`^version=${version}\\nupdated=[0-9]+\\nunsent=0\\nopen=1\\n$`));
+  assert.equal((await run(READ())).content, row().content);
+  assert.deepEqual(requests, ["POST " + FIND_PATH, "GET /memory/m1?turn=" + TURN]);
+});
+
+test("非常停止・世代交代後の find の認証エラーで本人を無効にしない", async () => {
+  for (const value of ["off", "on " + "a".repeat(32)]) {
+    const w = world();
+    await reach(w, "open");
+    const { root, version: versionHash } = deploy(w);
+    const control = join(root, "v1-control");
+    const before = sessionOf(w);
+    w.on = q => {
+      if (q.path !== FIND_PATH) return;
+      writeFileSync(control, value + "\n");
+      return json({}, value === "off" ? 401 : 403);
+    };
+    const { revokes, value: result } = await countRevokes(w, () => runTurnCli(["--json", "--session", w.ref], {
+      stdin: Readable.from([Buffer.from(JSON.stringify(FIND()))]), env: w.env, cwd: w.origin,
+      mask: async s => s, fetch: w.stub.fetch, now: () => w.t, versionHash,
+    }));
+    assert.equal(readFileSync(control, "utf8"), value + "\n");
+    assert.equal(revokes, 0);
+    assert.equal(JSON.parse(result.stdout).error.code, "CONFIG");
+    assert.deepEqual(sessionOf(w), before);
+  }
 });

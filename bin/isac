@@ -1,10 +1,13 @@
 #!/bin/bash
+# isac-session-forward: 1
+# isac-status-intake: 1
 # ISAC CLI - Intelligent System with Augmented Context
 # メインエントリーポイント
 
 set -e
 
 VERSION="1.0.0"
+session_global="${ISAC_GLOBAL_DIR:-${HOME:+$HOME/.isac}}"
 ISAC_GLOBAL_DIR="${ISAC_GLOBAL_DIR:-$HOME/.isac}"
 ISAC_SOURCE_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")/.." && pwd)"
 ISAC_CACHE_FILE="${ISAC_GLOBAL_DIR}/.version_cache"
@@ -34,6 +37,7 @@ show_help() {
     echo "  backup        Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧）"
     echo "  web           管理画面を手元で起動（web/dev.sh。local・dev・dev --from-prod からつなぐ先を選ぶ）"
     echo "  memory        記憶の検索・全文取得・保存を JSON で 1 件行う（memory --json [--agent cli|claude-code|codex]。Node 24 以上と packages のビルドが要る）"
+    echo "  runtime       status で診断、recover で復旧（--session ID、--identity、--principal ID、--salt）"
     echo "  help          このヘルプを表示"
     echo "  version       バージョン表示"
     echo ""
@@ -156,7 +160,7 @@ get_remote_version() {
 # Bash ツールの PATH に入っている。既にある実ファイル（リンクではないもの）は上書きしない
 link_commands_to_local_bin() {
     local dir="${ISAC_LOCAL_BIN_DIR:-$HOME/.local/bin}" name target
-    mkdir -p "${dir}"
+    mkdir -p "${dir}" || return 1
     for name in isac isac-curl isac-memory-url isac-memory-report; do
         target="${ISAC_SOURCE_DIR}/bin/${name}"
         [ -f "${target}" ] || continue
@@ -164,7 +168,13 @@ link_commands_to_local_bin() {
             echo -e "  ${YELLOW}⚠${NC} ${dir}/${name} is not a symlink (left unchanged)"
             continue
         fi
-        ln -sfn "${target}" "${dir}/${name}"
+        if [ "$name" = isac ] && [ -f "$ISAC_GLOBAL_DIR/bin/isac" ] &&
+            [ "$(readlink "$dir/isac" 2>/dev/null)" = "$ISAC_GLOBAL_DIR/bin/isac" ]; then
+            continue
+        fi
+        # 並行更新で相手が同じリンクを先に作った場合だけ成功とする。
+        ln -sfn "${target}" "${dir}/${name}" ||
+            [ "$(readlink "$dir/$name" 2>/dev/null)" = "$target" ] || return 1
     done
     echo -e "  Linked isac, isac-curl, isac-memory-url and isac-memory-report into ${dir}"
 }
@@ -177,6 +187,415 @@ record_source_dir() {
     mkdir -p "${ISAC_GLOBAL_DIR}"
     printf '%s\n' "${ISAC_SOURCE_DIR}" > "${ISAC_GLOBAL_DIR}/.source_dir"
 }
+
+# 検索できない親やリンクの先を「未導入」と扱わない。
+isac_runtime_first() {
+    local path
+    for path in "$ISAC_GLOBAL_DIR/state" "$state" "$bin" "$runtime"; do
+        [ ! -L "$path" ] || return 1
+        if [ -e "$path" ]; then
+            [ -d "$path" ] && [ -x "$path" ] && [ -r "$path" ] || return 1
+        fi
+    done
+    for path in "$control" "$control".* "$runtime/current" "$entry" "$state"/{v1,routes,refs,pending,jobs}; do
+        [ ! -e "$path" ] && [ ! -L "$path" ] || return 1
+    done
+    for path in "$runtime"/*; do
+        if [[ "${path##*/}" =~ ^[0-9a-f]{64}$ ]]; then return 1; fi
+    done
+}
+
+# 回収者はそれぞれ固有の名前で名乗ってから他の印を見る。
+# 先に点検を終えた人がまだ作業中なら、後から来た人には必ずその印が見える。
+# 同時に名乗った両者が譲った場合は、時間をずらしてやり直す。
+isac_runtime_check_owners() {
+    local lock=$1 mine=$2 path owner
+    # 名乗る前は、点検の途中でも所有者が鍵を解放できる。
+    [ ! -L "$lock" ] || return 1
+    if [ ! -r "$lock" ] || [ ! -x "$lock" ]; then
+        [ -z "$mine" ] && [ ! -L "$lock" ] || return 1
+        # 再確認までに別の配布が作り直した場合も取り直す。
+        if [ -e "$lock" ]; then
+            [ -d "$lock" ] && [ -r "$lock" ] && [ -x "$lock" ] || return 1
+        fi
+        return 3
+    fi
+    # 固定名 recover は旧版の残り。新しい印は同名で置き換えない。
+    for path in "$lock/recover" "$lock"/recover.* "$lock/pid"; do
+        [ "$path" != "$mine" ] || continue
+        [ ! -L "$path" ] || return 1
+        [ -e "$path" ] || continue
+        if [ ! -f "$path" ] || [ ! -r "$path" ] ||
+            ! IFS= read -r owner 2>/dev/null < "$path"; then
+            [ ! -L "$path" ] || return 1
+            if [ -e "$path" ]; then
+                [ -f "$path" ] && [ -r "$path" ] || return 1
+            fi
+            return 3
+        fi
+        [[ "$owner" =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+        printf '%s\n' "$owner" | cmp -s - "$path" || return 3
+        if kill -0 "$owner" 2>/dev/null; then
+            [ -n "$mine" ] && [ "$path" != "$lock/pid" ] || return 2
+            return 3
+        fi
+        # pid は全回収者を点検した後、最後に消す。
+        if [ -n "$mine" ]; then rm -f "$path" || return 1; fi
+    done
+    return 0
+}
+
+# mkdir の成否では所有権を決めない。完成した PID のハードリンクを先に置いた側だけが進む。
+# 2 は生存する所有者との競合、1 は取得障害。
+isac_runtime_claim() {
+    local lock=$1 candidate=$2 count=0 mine status
+    mine="$lock/recover.$holder.${candidate##*.}"
+    while [ "$count" -lt 12 ]; do
+        count=$((count + 1))
+        [ ! -L "$lock" ] && mkdir -p -m 700 "$lock" || return 1
+        [ ! -L "$lock/pid" ] && [ ! -d "$lock/pid" ] || return 1
+        set -- "$lock"/recover.*
+        if [ ! -e "$lock/recover" ] && [ ! -L "$lock/recover" ] &&
+            [ ! -e "$1" ] && [ ! -L "$1" ]; then
+            if ln "$candidate" "$lock/pid" 2>/dev/null; then return 0; fi
+            if [ "$candidate" -ef "$lock/pid" ]; then
+                interrupted=yes
+                return 0
+            fi
+            [ -f "$lock/pid" ] || continue
+        fi
+        # 名乗る前は点検だけ。生存中の回収者にも配布を譲る。
+        status=0
+        isac_runtime_check_owners "$lock" "" || status=$?
+        [ "$status" != 3 ] || continue
+        [ "$status" = 0 ] || return "$status"
+        if ! ln "$candidate" "$mine" 2>/dev/null; then
+            if [ "$candidate" -ef "$mine" ]; then
+                rm -f "$mine"
+                return 1
+            fi
+            [ ! -d "$lock" ] || return 1
+            continue
+        fi
+        status=0
+        isac_runtime_check_owners "$lock" "$mine" || status=$?
+        [ "$candidate" -ef "$mine" ] && rm -f "$mine" || return 1
+        case "$status" in
+            0) ;;
+            3) sleep "0.0$((RANDOM % 8 + 1))" ;;
+            *) return "$status" ;;
+        esac
+    done
+    return 1
+}
+
+isac_runtime_lock() {
+    local lock=$1 candidate status=0
+    candidate=$(mktemp "$lock.tmp.XXXXXXXX") || return 1
+    if printf '%s\n' "$holder" > "$candidate"; then
+        isac_runtime_claim "$lock" "$candidate" || status=$?
+    else
+        status=1
+    fi
+    rm -f "$candidate"
+    if [ "$status" = 1 ]; then rmdir "$lock" 2>/dev/null || :; fi
+    return "$status"
+}
+
+# 作業中に鍵が置き換わっていたら別の所有者の pid を消さない。
+isac_runtime_owned() {
+    local owner
+    [ ! -L "$1" ] && [ -f "$1/pid" ] && [ ! -L "$1/pid" ] &&
+        IFS= read -r owner < "$1/pid" && [ "$owner" = "$holder" ]
+}
+
+isac_runtime_hash() {
+    local sum
+    if command -v sha256sum >/dev/null; then
+        sum=$(sha256sum < "$1") || return 1
+    else
+        sum=$(shasum -a 256 < "$1") || return 1
+    fi
+    printf '%s\n' "${sum%% *}"
+}
+
+# check.mjs が検査した一覧と同じ版だけを実行する。既存版には書き込まない。
+isac_runtime_verify() {
+    local path
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    for path in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ ! -L "$path" ] || return 1
+        [ ! -e "$path" ] || [ -f "$path" ] || return 1
+    done
+    [ "$(isac_runtime_hash "$1/manifest.json")" = "$version" ] &&
+        diff -r "$dist/runtime" "$1" >/dev/null &&
+        node "$1/hook.mjs" --self-test
+}
+
+# 変数は isac_runtime_place のサブシェル内だけで共有する。
+isac_runtime_release() {
+    trap '' INT TERM HUP
+    # mv が成功してから次の代入までにも割り込み得る。改名前の名前で判定する。
+    if [ -z "$pointer" ] || [ -e "$pointer" ]; then
+        if [ "$switching" = yes ] && [ ! -L "$links/new" ]; then
+            if [ -L "$links/old" ]; then mv -f "$links/old" "$link"; else rm -f "$link"; fi
+        fi
+        if [ "$installing" = yes ] && [ ! -e "$candidate" ]; then
+            if [ -f "$backup" ]; then mv -f "$backup" "$entry"; else rm -f "$entry"; fi
+        fi
+    fi
+    [ -z "$links" ] || rm -rf "$links"
+    [ -z "$stage" ] || rm -rf "$stage"
+    [ -z "$candidate" ] || rm -f "$candidate"
+    [ -z "$backup" ] || rm -f "$backup"
+    [ -z "$pointer" ] || rm -f "$pointer"
+    if [ "$locked" = yes ] && isac_runtime_owned "$lock"; then
+        rm -f "$lock/pid"
+        rmdir "$lock" 2>/dev/null || :
+    fi
+}
+
+# 版を消す前に全記録を読む。1 件でも判定できなければ掃除全体を見送る。
+isac_runtime_references() {
+    local dir record origin route version generation line updated unsent open pid mtime
+    local now
+    now=$(date +%s) && [[ "$now" =~ ^[0-9]+$ ]] || return 1
+    version=$(isac_route_line "$runtime/current") && [[ "$version" =~ ^[0-9a-f]{64}$ ]] || return 1
+    keep=" $version "
+    for dir in "$ISAC_GLOBAL_DIR" "$runtime" "$ISAC_GLOBAL_DIR/state" "$state" "$state/routes" "$state/pending" "$state/pending/v1" "$state/jobs"; do
+        [ ! -L "$dir" ] || return 1
+        [ -e "$dir" ] || continue
+        [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] && ls -A "$dir" >/dev/null || return 1
+    done
+    for record in "$state/routes/"*; do
+        [[ "${record##*/}" =~ ^[0-9a-f]{64}$ ]] && [ -f "$record" ] && [ ! -L "$record" ] || return 1
+        origin=$(sed -n '3s/^origin=//p' "$record") && [[ "$origin" =~ ^[0-9a-f]{64}$ ]] &&
+            isac_route_read || return 1
+        [ "$route" = v1 ] || continue
+        mtime=$(stat -c %Y "$record" 2>/dev/null || stat -f %m "$record") &&
+            [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+        if (( now - mtime <= 30 * 86400 )); then keep="$keep$version "; fi
+    done
+    for record in "$state/pending/v1/"*; do
+        [[ "${record##*/}" =~ ^[0-9a-f]{64}$ ]] && [ -f "$record" ] && [ ! -L "$record" ] || return 1
+        {
+            IFS= read -r line && IFS= read -r updated && IFS= read -r unsent && IFS= read -r open
+        } < "$record" || return 1
+        [[ "$line" =~ ^version=[0-9a-f]{64}$ && "$updated" =~ ^updated=[0-9]+$ &&
+            "$unsent" =~ ^unsent=[0-9]+$ && "$open" =~ ^open=[0-9]+$ ]] &&
+            printf '%s\n' "$line" "$updated" "$unsent" "$open" | cmp -s - "$record" || return 1
+        keep="$keep${line#version=} "
+    done
+    for record in "$state/jobs/"*; do
+        pid=${record##*/}
+        [[ "$pid" =~ ^[1-9][0-9]{0,8}$ ]] && version=$(isac_route_line "$record") &&
+            [[ "$version" =~ ^[0-9a-f]{64}$ ]] || return 1
+        if kill -0 "$pid" 2>/dev/null; then keep="$keep$version "; fi
+    done
+}
+
+# 親のリンクは許す。末尾の / や /. で配布先自身のリンクをたどらない。
+isac_distribution_root() {
+    while :; do
+        case "$ISAC_GLOBAL_DIR" in
+            /|'') return 1 ;;
+            */) ISAC_GLOBAL_DIR=${ISAC_GLOBAL_DIR%/} ;;
+            */.) ISAC_GLOBAL_DIR=${ISAC_GLOBAL_DIR%/.} ;;
+            *) break ;;
+        esac
+    done
+    [ ! -L "$ISAC_GLOBAL_DIR" ]
+}
+
+isac_cleanup_paths_safe() {
+    isac_distribution_root && [[ "$ISAC_GLOBAL_DIR" = /* ]] &&
+        [ "$runtime" = "$ISAC_GLOBAL_DIR/runtime" ] && [ "$state" = "$ISAC_GLOBAL_DIR/state/runtime" ] &&
+        [ "$lock" = "$runtime/.lock" ] && [ ! -L "$runtime" ] &&
+        [ ! -L "$ISAC_GLOBAL_DIR/state" ] && [ ! -L "$state" ]
+}
+
+# 配置の鍵を持ったまま、公開が済んだ後だけ呼ぶ。state 以下には書かない。
+isac_runtime_cleanup() (
+    local keep path name initial
+    export LC_ALL=C
+    # 親がリンクでも、掃除を開始した runtime と同じ実体か削除直前に照合する。
+    isac_cleanup_paths_safe && cd -P -- "$runtime" || return 0
+    source "$ISAC_SOURCE_DIR/.claude/hooks/_runtime_route.sh" || return 0
+    initial=$(isac_v1_control) && [ "$initial" != stopped ] || return 0
+    shopt -s nullglob dotglob
+    for path in "$runtime/"*; do
+        name=${path##*/}
+        [[ "$name" =~ ^[0-9a-f]{64}$ ]] || continue
+        [ -d "$path" ] && [ ! -L "$path" ] || continue
+        isac_runtime_references || return 0
+        case "$keep" in *" $name "*) continue ;; esac
+        isac_runtime_owned "$lock" && [ "$(isac_v1_control)" = "$initial" ] &&
+            isac_cleanup_paths_safe && [ "$runtime" -ef . ] && [ -d "$path" ] && [ ! -L "$path" ] || return 0
+        rm -rf -- "./$name" || return 0
+    done
+)
+
+isac_runtime_publish() {
+    local first=no target="$runtime/$version"
+    isac_runtime_first && first=yes
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        isac_runtime_verify "$target" || return 1
+    else
+        stage=$(mktemp -d "$runtime/.tmp.XXXXXXXX") || return 1
+        cp -R "$dist/runtime/." "$stage/" || return 1
+        isac_runtime_verify "$stage" || return 1
+        if [ "$first" = yes ]; then
+            mkdir -p "$state" || return 1
+            if [ ! -e "$control" ] && [ ! -L "$control" ]; then
+                # 作成競合と、開いた後の書き込み失敗を区別する。
+                local rc=0
+                (set -C; { printf 'on initial\n' || exit 2; } > "$control") || rc=$?
+                if [ "$rc" != 0 ]; then
+                    [ "$rc" = 1 ] && { [ -e "$control" ] || [ -L "$control" ]; } || return 1
+                fi
+            fi
+        fi
+        mv "$stage" "$target" || return 1
+        stage=
+    fi
+    if [ ! -f "$control" ] || [ -L "$control" ] || [ ! -r "$control" ]; then
+        echo 'v1 は停止したままです。README の復帰手順を確認してください。' >&2
+    fi
+
+    [ ! -L "$bin" ] && mkdir -p "$bin" || return 1
+    [ ! -L "$entry" ] && [ ! -L "$runtime/current" ] || return 1
+    [ ! -e "$runtime/current" ] || [ -f "$runtime/current" ] || return 1
+    if [ -e "$entry" ]; then
+        [ -f "$entry" ] || return 1
+        backup=$(mktemp "$bin/.old.XXXXXXXX") || return 1
+        cp -p "$entry" "$backup" || return 1
+    fi
+    if [ -L "$link" ] || [ ! -e "$link" ]; then
+        [ ! -d "$link" ] || return 1
+        links=$(mktemp -d "$local_bin/.tmp.XXXXXXXX") || return 1
+        if [ -L "$link" ]; then
+            # readlink 自身の改行だけを除き、相対パスやリンク切れもそのまま控える。
+            local old
+            old=$(readlink "$link" && printf .) || return 1
+            ln -s -- "${old%??}" "$links/old" || return 1
+        fi
+    fi
+    candidate=$(mktemp "$bin/.tmp.XXXXXXXX") || return 1
+    cp "$ISAC_SOURCE_DIR/bin/isac-dispatch" "$candidate" || return 1
+    chmod 700 "$candidate" || return 1
+    installing=yes
+    mv -f "$candidate" "$entry" || return 1
+    if [ -n "$links" ]; then
+        ln -s "$entry" "$links/new" || return 1
+        switching=yes
+        mv -f "$links/new" "$link" || return 1
+    fi
+    pointer=$(mktemp "$runtime/.tmp.XXXXXXXX") || return 1
+    printf '%s\n' "$version" > "$pointer" || return 1
+    mv -f "$pointer" "$runtime/current" || return 1
+}
+
+isac_install_commands() {
+    local status=0
+    isac_runtime_place || status=$?
+    case "$status" in
+        0) ;;
+        2) echo "コマンドのリンクまたはソースの場所を記録できません。" >&2; return 1 ;;
+        *) echo "v1 の配置に失敗しました。前の版を維持します。" >&2 ;;
+    esac
+}
+
+# 共通スクリプトを先に公開し、並行更新中も読みかけの入口を見せない。
+isac_install_hooks() {
+    local src="$ISAC_SOURCE_DIR/.claude/hooks" dst="$ISAC_GLOBAL_DIR/hooks" file tmp name
+    mkdir -p "$dst"
+    [ -f "$src/_runtime_route.sh" ] || return 1
+    local mode
+    [ -f "$src/sensitive-patterns.json" ] || return 1
+    for file in "$src/./_runtime_route.sh" "$src/"*.json "$src/"*.sh "$src/"*.py; do
+        name=${file##*/}
+        [ "$file" != "$src/_runtime_route.sh" ] || continue
+        [ -f "$file" ] || continue
+        case "$name" in *.json) mode=644 ;; *) mode=755 ;; esac
+        [ ! -d "$dst/$name" ] || return 1
+        tmp=$(mktemp "$dst/.tmp.XXXXXXXX")
+        if ! cp "$file" "$tmp" || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$dst/$name"; then
+            rm -f "$tmp"
+            return 1
+        fi
+    done
+}
+
+isac_runtime_place() (
+    local dist="$ISAC_SOURCE_DIR/packages/dist" runtime="$ISAC_GLOBAL_DIR/runtime"
+    local state="$ISAC_GLOBAL_DIR/state/runtime" bin="$ISAC_GLOBAL_DIR/bin"
+    local local_bin="${ISAC_LOCAL_BIN_DIR:-$HOME/.local/bin}"
+    local lock="$runtime/.lock" control="$state/v1-control" entry="$bin/isac" link="$local_bin/isac"
+    local stage= candidate= pointer= backup= links= installing=no switching=no
+    local locked=no holder interrupted=no
+    # Node がなくても、旧リンクの判定から公開まで同じ排他に参加する。
+    # Bash 3.2 の $$ はサブシェルの親を指すので、子から実際の PID を取る。
+    holder=$(bash -c 'echo "$PPID"') || return 1
+    trap isac_runtime_release EXIT
+    trap 'exit 1' INT TERM HUP
+    link_commands_to_local_bin || return 2
+    record_source_dir || return 2
+    umask 077
+    local version node_version status=0
+    if ! node_version=$(node --version 2>/dev/null) ||
+        ! [[ "$node_version" =~ ^v([0-9]+)\. ]] || [ "${BASH_REMATCH[1]}" -lt 24 ]; then
+        echo 'Node 24 以上がないため v1 の配置を見送ります。' >&2
+        return 0
+    fi
+    if [ -f "$dist/check.mjs" ]; then
+        version=$(isac_runtime_hash "$dist/runtime/manifest.json" 2>/dev/null) || version=
+        node "$dist/check.mjs" "$ISAC_SOURCE_DIR" >/dev/null || status=$?
+    else
+        status=2
+    fi
+    if [ "$status" = 3 ]; then
+        echo 'isac memory・isac init --agent・v1 のビルドが古いため再ビルドしてください。cd packages && npm ci && npm run build' >&2
+        return 0
+    fi
+    if [ "$status" != 0 ] || ! [[ "$version" =~ ^[0-9a-f]{64}$ ]]; then
+        echo '生成物を確認できないため v1 の配置を見送ります。' >&2
+        return 0
+    fi
+    [ ! -L "$runtime" ] && mkdir -p "$runtime" || return 1
+    trap 'interrupted=yes' INT TERM HUP
+    isac_runtime_lock "$lock" || return 1
+    locked=yes
+    trap 'exit 1' INT TERM HUP
+    [ "$interrupted" = no ] || return 1
+    isac_runtime_publish || return 1
+    isac_runtime_cleanup 2>/dev/null || :
+)
+
+# スキルの削除と複写も同じ配布同士で競合する。入口の更新まで一人で行う。
+isac_distribute() (
+    isac_distribution_root || { echo "配布先のディレクトリを確認できません。" >&2; return 1; }
+    local commands_lock="$ISAC_GLOBAL_DIR/.commands.lock" holder interrupted=no
+    if [ "$1" = cmd_install ]; then mkdir -p "$ISAC_GLOBAL_DIR"; fi
+    holder=$(bash -c 'echo "$PPID"')
+    trap 'interrupted=yes' INT TERM HUP
+    local status=0
+    isac_runtime_lock "$commands_lock" || status=$?
+    if [ "$status" != 0 ]; then
+        if [ "$status" = 2 ] && [ "$interrupted" = no ]; then
+            echo "別の配布が実行中のため、更新を見送ります。" >&2
+            return 0
+        fi
+        echo "配布の鍵を取得できません。" >&2
+        return 1
+    fi
+    trap 'if isac_runtime_owned "$commands_lock"; then rm -f "$commands_lock/pid"; rmdir "$commands_lock" 2>/dev/null || :; fi' EXIT
+    trap 'echo "配布を中断しました。" >&2; exit 1' INT TERM HUP
+    if [ "$interrupted" != no ]; then
+        echo "配布の鍵の取得中に中断しました。" >&2
+        return 1
+    fi
+    "$1"
+)
 
 cmd_install() {
     echo -e "${BLUE}=== ISAC Global Install ===${NC}"
@@ -193,9 +612,7 @@ cmd_install() {
     mkdir -p "${ISAC_GLOBAL_DIR}/hooks"
     if [ -d "${ISAC_SOURCE_DIR}/.claude/hooks" ]; then
         # 検出の定義は sensitive-filter.sh より先に置く（定義の無い sh は保存を中止する）
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.json "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_SOURCE_DIR}/.claude/hooks/"*.py "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/"*.py 2>/dev/null || true
+        isac_install_hooks
         # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた。
         # save-memory.sh: on-stop.sh の後に流す前提で、ほかに呼ぶ所が無かった）
         rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh" "${ISAC_GLOBAL_DIR}/hooks/save-memory.sh"
@@ -267,8 +684,7 @@ CLAUDEMD_EOF
     # Statusline セットアップ
     echo -e "${GREEN}[6/7] Setting up statusline...${NC}"
     setup_statusline
-    link_commands_to_local_bin
-    record_source_dir
+    isac_install_commands
 
     # 設定ファイル作成
     echo -e "${GREEN}[7/7] Creating config.yaml...${NC}"
@@ -311,18 +727,11 @@ cmd_update() {
     echo -e "${BLUE}=== ISAC Update ===${NC}"
     echo ""
 
-    if [ ! -d "${ISAC_GLOBAL_DIR}" ]; then
-        echo -e "${RED}Error: ISAC not installed. Run 'isac install' first.${NC}"
-        exit 1
-    fi
-
     # Hooks 更新
     echo -e "${GREEN}[1/5] Updating hooks...${NC}"
     if [ -d "${ISAC_SOURCE_DIR}/.claude/hooks" ]; then
         # 検出の定義は sensitive-filter.sh より先に置く（定義の無い sh は保存を中止する）
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.json "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        cp -f "${ISAC_SOURCE_DIR}/.claude/hooks/"*.sh "${ISAC_SOURCE_DIR}/.claude/hooks/"*.py "${ISAC_GLOBAL_DIR}/hooks/" 2>/dev/null || true
-        chmod +x "${ISAC_GLOBAL_DIR}/hooks/"*.sh "${ISAC_GLOBAL_DIR}/hooks/"*.py 2>/dev/null || true
+        isac_install_hooks
         # 廃止したフック（on-stop.sh: 2026-02 から登録が抜けて動いておらず、自動要約に置き換えた。
         # save-memory.sh: on-stop.sh の後に流す前提で、ほかに呼ぶ所が無かった）
         rm -f "${ISAC_GLOBAL_DIR}/hooks/on-stop.sh" "${ISAC_GLOBAL_DIR}/hooks/save-memory.sh"
@@ -373,8 +782,7 @@ cmd_update() {
     # Statusline 更新
     echo -e "${GREEN}[5/5] Updating statusline...${NC}"
     setup_statusline
-    link_commands_to_local_bin
-    record_source_dir
+    isac_install_commands
 
     echo ""
     echo -e "${GREEN}Update complete!${NC}"
@@ -1720,8 +2128,159 @@ setup_claude_directory() {
 }
 
 # 状態表示
+# 受け口だけは呼び出し元と同じ Node を使い、Git と HTTP に共通の残り時間を適用する。
+# fd 3 は要求専用。標準出力には表示に必要な値だけを 1 行ずつ返す。
+status_intake() {
+    node - "$ISAC_SOURCE_DIR" 3<&0 <<'JS'
+const { readFileSync, closeSync, existsSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const fail = () => process.exit(1);
+try {
+    const raw = readFileSync(3, "utf8");
+    closeSync(3);
+    const req = JSON.parse(raw);
+    const { url, project_id: id, auth, api_key: key, remaining_ms: ms } = req;
+    if (req.v !== 1 || !Number.isSafeInteger(ms) || ms <= 0 ||
+        typeof id !== "string" || !id || [...id].length > 64 || /[\s/\\\x00-\x1f\x7f]|^[.-]|[.-]$/.test(id) ||
+        typeof url !== "string" || !/^https?:\/\//i.test(url) || /[?#\\\s\x00-\x1f\x7f]/.test(url)) fail();
+    const base = new URL(url);
+    if (base.username || base.password) fail();
+    if (auth === "key") {
+        if (typeof key !== "string" || !key.trim() || /[\x00-\x1f\x7f]/.test(key)) fail();
+    } else if (auth !== "anonymous" || key !== null) fail();
+
+    const env = { PATH: process.env.PATH, HOME: process.env.HOME, GIT_TERMINAL_PROMPT: "0",
+        GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
+    const left = () => {
+        const timeout = Math.floor(ms - process.uptime() * 1000 - 100);
+        if (timeout <= 0) fail();
+        return timeout;
+    };
+    const { lstatSync } = require("node:fs");
+    const global = (process.env.ISAC_GLOBAL_DIR || "").replace(/\/+$/, "") || "/";
+    if (!process.env.ISAC_GLOBAL_DIR?.startsWith("/")) fail();
+    const control = () => {
+        for (const dir of [global, global + "/state", global + "/state/runtime"]) {
+            if (!lstatSync(dir).isDirectory()) fail();
+        }
+        const file = global + "/state/runtime/v1-control";
+        if (!lstatSync(file).isFile()) fail();
+        const value = readFileSync(file, "utf8");
+        if (!/^on (initial|[a-f0-9]{32})\n$/.test(value)) fail();
+        return value;
+    };
+    // 旧版の入力だけは受け口の開始時に固定する。
+    const initial = control();
+    if (req.generation !== undefined && (typeof req.generation !== "string" || initial !== "on " + req.generation + "\n")) fail();
+    const check = () => { if (control() !== initial) fail(); };
+    const run = (cmd, args, input = "") => {
+        check();
+        const r = spawnSync(cmd, args, { env, input, encoding: "utf8", timeout: left(), killSignal: "SIGKILL" });
+        check();
+        if (r.status !== 0) fail();
+        return r.stdout;
+    };
+    const src = process.argv[2];
+    const git = (...args) => run("git", ["-C", src, ...args]).trimEnd();
+    let version = "";
+    if (existsSync(src + "/.git")) {
+        const head = git("rev-parse", "--short", "HEAD");
+        const date = git("log", "-1", "--format=%cd", "--date=short");
+        const changes = git("log", "--oneline", "-3").split("\n").map(line => "  " + line).join("\n");
+        version = "Version:\n  Local: " + head + " (" + date + ")\n  Status: ? Could not check remote\n\nRecent Changes:\n" + changes;
+    }
+    const config = key === null ? "" : "header = " + JSON.stringify("X-API-Key: " + key) + "\n";
+    const get = path => {
+        const raw = run("curl", ["-q", "--silent", "--globoff", "--config", "-", "--max-time",
+            String(left() / 1000), "--write-out", "\n%{http_code}", base.href.replace(/\/+$/, "") + path], config);
+        const split = raw.lastIndexOf("\n"), code = raw.slice(split + 1);
+        if (code === "401" || code === "403") process.exit(3);
+        if (split < 0 || !/^2\d\d$/.test(code)) fail();
+        const data = JSON.parse(raw.slice(0, split));
+        if (!data || typeof data !== "object" || Array.isArray(data)) fail();
+        return JSON.stringify(data);
+    };
+    const project = encodeURIComponent(id);
+    const rows = [id, auth, get("/health"), get("/stats/" + project),
+        get("/search?scope=project&scope_id=" + project + "&type=decision&limit=3&query=decision"), version];
+    left();
+    check();
+    console.log(rows.join("\n"));
+} catch { fail(); }
+JS
+}
+
+status_runtime() {
+    local base="$ISAC_GLOBAL_DIR"
+    while [ "$base" != / ] && [[ "$base" = */ ]]; do base=${base%/}; done
+    if [ -L "$base" ] && [ ! -d "$base/runtime" ] && [ ! -d "$base/state/runtime/pending" ]; then return 0; fi
+    if [[ "$base" != /* ]] || [ -L "$base" ]; then
+        printf '\nRuntime v1:\n  非常停止: 有効\n'
+        return 0
+    fi
+    local root="$ISAC_GLOBAL_DIR/state/runtime" runtime="$ISAC_GLOBAL_DIR/runtime"
+    local version= control= stopped=有効 common=欠落 lost=0 log="$ISAC_GLOBAL_DIR/logs/runtime-usage.log"
+    local f line unsent=0 open=0
+    local safe=no pending=no
+    if [ ! -L "$ISAC_GLOBAL_DIR/state" ] && [ ! -L "$root" ]; then
+        safe=yes
+        if [ ! -L "$root/pending" ] && [ ! -L "$root/pending/v1" ]; then pending=yes; fi
+    fi
+    [ -d "$runtime" ] || { [ "$pending" = yes ] && [ -d "$root/pending" ]; } || return 0
+    local current="$runtime/current" route="$ISAC_GLOBAL_DIR/hooks/_runtime_route.sh"
+    if [ ! -L "$runtime" ] && [ -f "$current" ] && [ ! -L "$current" ] &&
+        IFS= read -r version 2>/dev/null < "$current" && [[ "$version" =~ ^[0-9a-f]{64}$ ]] &&
+        printf '%s\n' "$version" | cmp -s - "$current"; then
+        version=${version:0:12}
+    else
+        version=不明
+    fi
+    if [ "$safe" = yes ] && [ -f "$root/v1-control" ] && [ ! -L "$root/v1-control" ]; then
+        control=$(cat "$root/v1-control" 2>/dev/null || true)
+        if [[ "$control" =~ ^on\ (initial|[0-9a-f]{32})$ ]] &&
+            printf '%s\n' "$control" | cmp -s - "$root/v1-control"; then stopped=無効; fi
+    fi
+    if [ ! -L "$ISAC_GLOBAL_DIR/hooks" ] && [ -f "$route" ] && [ ! -L "$route" ] && [ -r "$route" ]; then common=あり; fi
+    if [ "$pending" = yes ]; then
+        for f in "$root/pending/v1/"*; do
+            [ -f "$f" ] && [ ! -L "$f" ] && [[ "${f##*/}" =~ ^[0-9a-f]{64}$ ]] || continue
+            while IFS= read -r line; do
+                if [[ "$line" =~ ^unsent=([0-9]{1,12})$ ]]; then unsent=$((unsent + 10#${BASH_REMATCH[1]})); fi
+                if [[ "$line" =~ ^open=([0-9]{1,12})$ ]]; then open=$((open + 10#${BASH_REMATCH[1]})); fi
+            done 2>/dev/null < "$f" || true
+        done
+    fi
+    if [ ! -L "$ISAC_GLOBAL_DIR/logs" ] && [ -f "$log" ] && [ ! -L "$log" ]; then
+        lost=$(jq -Rn '
+            reduce (inputs | fromjson? | objects) as $row (0;
+                if $row.reason == "expired" and
+                    ($row.count | type == "number" and isfinite and . >= 0 and . == floor)
+                then $row.count else . end)
+        ' "$log" 2>/dev/null || echo 0)
+    fi
+    printf '\nRuntime v1:\n  版: %s\n  非常停止: %s\n  共通スクリプト: %s\n  未送信: %s\n  保留: %s\n  直近の破棄: %s\n' "$version" "$stopped" "$common" "$unsent" "$open" "$lost"
+}
+
 cmd_status() {
     local use_cache="true"
+
+    local line= intake= data= version= project_id="(not set)" project_source=none health stats decisions memory_url
+    if [ ! -t 0 ]; then
+        IFS= read -r line || true
+        if [[ "$line" = '{'* ]]; then
+            command -v node >/dev/null || return 1
+            data=$(printf '%s' "$line" | status_intake) || return $?
+            unset line
+            {
+                IFS= read -r project_id
+                IFS= read -r intake
+                IFS= read -r health
+                IFS= read -r stats
+                IFS= read -r decisions
+                version=$(cat)
+            } <<< "$data"
+        fi
+    fi
 
     # 引数処理
     while [ $# -gt 0 ]; do
@@ -1738,7 +2297,9 @@ cmd_status() {
 
     # バージョン情報（Git管理下の場合のみ）
     # -e: ファイルでもディレクトリでも存在すれば真（git worktree では .git はファイル）
-    if [ -e "${ISAC_SOURCE_DIR}/.git" ]; then
+    if [ -n "$intake" ]; then
+        if [ -n "$version" ]; then printf '%s\n\n' "$version"; fi
+    elif [ -e "${ISAC_SOURCE_DIR}/.git" ]; then
         local local_head local_date remote_head commits_behind
         local_head=$(git -C "${ISAC_SOURCE_DIR}" rev-parse --short HEAD 2>/dev/null || echo "unknown")
         local_date=$(git -C "${ISAC_SOURCE_DIR}" log -1 --format=%cd --date=short 2>/dev/null || echo "unknown")
@@ -1793,10 +2354,9 @@ cmd_status() {
     fi
 
     # 現在のプロジェクト
-    local project_id="(not set)"
-    local project_source="none"
-
-    if [ -f ".isac.yaml" ]; then
+    if [ -n "$intake" ]; then
+        if [ -f ".isac.yaml" ]; then project_source=".isac.yaml"; fi
+    elif [ -f ".isac.yaml" ]; then
         project_id=$(grep -E "^project_id:" .isac.yaml | sed 's/project_id: *//' | tr -d '"' || echo "(not set)")
         project_source=".isac.yaml"
     elif [ -n "${CLAUDE_PROJECT:-}" ]; then
@@ -1807,18 +2367,16 @@ cmd_status() {
     echo -e "Project: ${CYAN}${project_id}${NC} (${project_source})"
 
     # Memory Service 接続
-    local memory_url
-    memory_url=$(get_memory_url)
-
-    local health
-    if health=$(isac_curl -s --connect-timeout 2 "${memory_url}/health" 2>/dev/null) && [ -n "${health}" ]; then
+    if [ -z "$intake" ]; then memory_url=$(get_memory_url); fi
+    if [ -n "$intake" ] || health=$(isac_curl -s --connect-timeout 2 "${memory_url}/health" 2>/dev/null) && [ -n "${health}" ]; then
         echo -e "Memory Service: ${GREEN}Connected${NC}"
-        show_auth_status "${health}"
+        show_auth_status "${health}" "$intake"
 
         # プロジェクト統計
         if [ "${project_id}" != "(not set)" ]; then
-            local stats
-            stats=$(isac_curl -s "${memory_url}/stats/${project_id}" 2>/dev/null || echo "{}")
+            if [ -z "$intake" ]; then
+                stats=$(isac_curl -s "${memory_url}/stats/${project_id}" 2>/dev/null || echo "{}")
+            fi
 
             local memory_count decision_count
             # 合計は total_memories（プロジェクトの記憶 + 全体共有の記憶）。以前は最初の "count"（＝1 つの区分の件数）を表示していた
@@ -1835,10 +2393,11 @@ cmd_status() {
             echo "  Decisions: ${decision_count:-0}"
 
             # 直近の決定事項を表示
-            local encoded_project_id
-            encoded_project_id=$(printf '%s' "${project_id}" | jq -sRr @uri 2>/dev/null || printf '%s' "${project_id}" | sed 's/ /%20/g; s/&/%26/g; s/?/%3F/g; s/#/%23/g')
-            local decisions
-            decisions=$(isac_curl -s "${memory_url}/search?scope=project&scope_id=${encoded_project_id}&type=decision&limit=3&query=decision" 2>/dev/null)
+            if [ -z "$intake" ]; then
+                local encoded_project_id
+                encoded_project_id=$(printf '%s' "${project_id}" | jq -sRr @uri 2>/dev/null || printf '%s' "${project_id}" | sed 's/ /%20/g; s/&/%26/g; s/?/%3F/g; s/#/%23/g')
+                decisions=$(isac_curl -s "${memory_url}/search?scope=project&scope_id=${encoded_project_id}&type=decision&limit=3&query=decision" 2>/dev/null)
+            fi
 
             echo ""
             echo -e "${YELLOW}Recent Decisions:${NC}"
@@ -1869,13 +2428,15 @@ except:
     if [ -d "${ISAC_GLOBAL_DIR}" ]; then
         echo -e "  ~/.isac/: ${GREEN}Installed${NC}"
         local hook_count skill_count
-        hook_count=$(ls -1 "${ISAC_GLOBAL_DIR}/hooks/"*.sh 2>/dev/null | wc -l | tr -d ' ')
+        hook_count=$(ls -1 "${ISAC_GLOBAL_DIR}/hooks/"*.sh 2>/dev/null | grep -v '/_runtime_route[.]sh$' | wc -l | tr -d ' ')
         skill_count=$(ls -1d "${ISAC_GLOBAL_DIR}/skills/"*/ 2>/dev/null | wc -l | tr -d ' ')
         echo "  Hooks: ${hook_count}"
         echo "  Skills: ${skill_count}"
     else
         echo -e "  ~/.isac/: ${YELLOW}Not installed${NC} (run 'isac install')"
     fi
+    # 旧 Hook が会話に注入する本文も、配布前と同じ形に保つ。
+    if [ -z "$intake" ] && [ "${ISAC_INTERNAL_LEGACY_STATUS:-}" != 1 ]; then status_runtime; fi
 }
 
 # プロジェクト一覧
@@ -1953,7 +2514,9 @@ isac_curl() {
 show_auth_status() {
     local health="$1" auth_required key_source="" mode=""
     auth_required=$(printf '%s\n' "${health}" | jq -r '.auth_required // false' 2>/dev/null || echo "false")
-    if [ -n "${ISAC_MEMORY_API_KEY:-}" ]; then
+    if [ -n "${2:-}" ]; then
+        if [ "$2" = key ]; then key_source="Hook"; fi
+    elif [ -n "${ISAC_MEMORY_API_KEY:-}" ]; then
         key_source="env:ISAC_MEMORY_API_KEY"
     elif grep -qE '^memory_api_key:[[:space:]]*[^[:space:]]' "${ISAC_GLOBAL_DIR}/config.yaml" 2>/dev/null; then
         key_source="config.yaml"
@@ -2025,18 +2588,59 @@ require_node_runtime() {
     exit 2
 }
 
+# 末尾の / と /. を取り除いてから起点そのものを調べる。親のリンクは許す。
+distribution_entry() {
+    local global="$session_global"
+    while [[ "$global" = */ || "$global" = */. ]]; do
+        [ "$global" != / ] || break
+        global=${global%.}
+        global=${global%/}
+        global=${global:-/}
+    done
+    entry="$global/bin/isac"
+    if [[ "$global" != /* ]] || [ -L "$global" ] || [ -L "$global/bin" ] ||
+        [ -L "$entry" ] || [ ! -f "$entry" ] || [ ! -x "$entry" ] || [ "$entry" -ef "$0" ]; then
+        return 1
+    fi
+}
+
+cmd_runtime() {
+    local entry
+    if [ -n "${ISAC_SESSION_FORWARDED:-}" ] || ! distribution_entry; then
+        echo "配布入口を確認できません" >&2
+        exit 2
+    fi
+    export ISAC_SESSION_FORWARDED=1
+    exec "$entry" runtime "$@"
+}
+
 cmd_memory() {
+    local arg entry
+    for arg in "$@"; do
+        case "$arg" in
+            --session|--session=*)
+                [ -z "${ISAC_SESSION_FORWARDED:-}" ] || memory_config_error "配布入口が循環しています"
+                distribution_entry || memory_config_error "ターン付きの配布入口を確認できません"
+                export ISAC_SESSION_FORWARDED=1
+                exec "$entry" memory "$@" ;;
+        esac
+    done
     require_node_runtime memory "${ISAC_SOURCE_DIR}/packages/dist/cli.mjs"
     exec node "${ISAC_SOURCE_DIR}/packages/dist/cli.mjs" "$@"
 }
 
 # メイン
 case "${1:-}" in
+    runtime) shift; cmd_runtime "$@" ;;
     install)
-        cmd_install
+        isac_distribute cmd_install
         ;;
     update)
-        cmd_update
+        if [ ! -d "$ISAC_GLOBAL_DIR" ]; then
+            echo -e "${RED}Error: ISAC not installed. Run 'isac install' first.${NC}"
+            exit 1
+        fi
+        isac_distribute cmd_update
         ;;
     init)
         shift

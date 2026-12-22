@@ -181,6 +181,7 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
     try {
       return await withCacheLock(paths, f.lockKey, { deadline, now: clock }, fn);
     } catch (e) {
+      if (e instanceof IsacError && e.code === "CONFIG") return onTimeout;
       try { o.diag?.({ op: "identity-cache", reason: e instanceof LockTimeout ? "LOCK_TIMEOUT" : "LOCK_ERROR", count: 1 }); } catch { /* 診断の失敗は無視 */ }
       return onTimeout;
     }
@@ -198,6 +199,7 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
   }
   const ownHoldName = (n: string): boolean => n.startsWith(f.holdPrefix) && HOLD_RE.test(n);
   function writeHold(content: { v: 1; kind: "sending"; until: number } | { v: 1; kind: "failed" }): string | null {
+    if (paths.allowed?.() === false) return null;
     const name = `${f.holdPrefix}${unique()}.json`;
     try {
       if (content.kind === "sending" ? o.faults?.failHoldSending : o.faults?.failHoldFailed) throw new Error("injected");
@@ -208,6 +210,7 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
     }
   }
   function removeHold(name: string): void {
+    if (paths.allowed?.() === false) return;
     try {
       if (o.faults?.failHoldRemove) throw new Error("injected");
       unlinkSync(join(f.holdDir, name));
@@ -254,6 +257,7 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
     },
 
     async revoke() {
+      if (paths.allowed?.() === false) return "failed";
       let result: "revoked" | "failed" = "failed";
       try {
         // (1) 世代のファイルを新しい一意の値に置換する
@@ -264,6 +268,7 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
         // (2) 置換できなければ、世代のファイル自体を消して失効させる
         try {
           if (o.faults?.failGenUnlink) throw Object.assign(new Error("injected"), { code: "EINJECTED" });
+          if (paths.allowed?.() === false) return "failed";
           unlinkSync(f.gen);
           result = "revoked";
         } catch (e) {
@@ -286,6 +291,7 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
     },
 
     async establishGen() {
+      if (paths.allowed?.() === false) return null;
       const g = readGen(f.gen);
       if (g !== null) return g;
       const fresh = unique();
@@ -306,6 +312,7 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
       }
       try {
         o.faults?.beforeGenLink?.();
+        if (paths.allowed?.() === false) return null;
         linkSync(tmp, f.gen);
         return fresh;
       } catch (e) {
@@ -327,9 +334,11 @@ export function identityStore(paths: StatePaths, cfg: StoreConfig, o: IdentitySt
       }
     },
     markOffline(now) {
+      if (paths.allowed?.() === false) return;
       try { writeFileAtomic(f.offline, JSON.stringify({ v: 1, at: now })); } catch { /* 残せなくてもよい */ }
     },
     clearOffline() {
+      if (paths.allowed?.() === false) return;
       try { unlinkSync(f.offline); } catch { /* 無くてよい */ }
     },
 
@@ -402,7 +411,7 @@ async function healthDetailed(transport: typeof fetch, baseUrl: string, deadline
     text = await res.text();
   } catch (e) {
     if (isTransportError(e)) {
-      if (e.reason === "redirect") return { result: { kind: "invalid" }, failure: e };
+      if (e.reason === "redirect" || e.reason === "INVALID_RESPONSE") return { result: { kind: "invalid" }, failure: e };
       return { result: e.phase === "connect" ? { kind: "unreachable" } : { kind: "slow" }, failure: e };
     }
     return { result: { kind: "unreachable" }, failure: null };
@@ -427,6 +436,7 @@ export type ResolveOptions = {
   clock(): number;
   deadline: number;
   fetch: typeof fetch;
+  allowed?(): boolean;
   /** 新しいキャッシュも使わず、必ず /me（鍵なしなら /health）を呼ぶ。通信失敗の記録も読まない */
   force?: boolean;
   /** 通信失敗の記録を読まない（ターン付き CLI の明示の操作）。成功したら記録は消す */
@@ -473,6 +483,7 @@ export async function resolveIdentity(
   }
   if (!force && !o.ignoreOffline && store.offline(o.now())) return { kind: "unknown", reason: "offline" };
   // expectGen があるときは作らず待たない（上の照合から /me の開始まで await を挟まない）
+  if (o.allowed?.() === false) return { kind: "unknown", reason: "conflict" };
   const gen = expect ?? (await store.establishGen());
   if (gen === null) return { kind: "unknown", reason: "conflict" };
   const before = store.read(o.now());
@@ -499,9 +510,11 @@ export async function resolveIdentity(
     const client = createClient({ baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, fetch: tracked, deadline, now: o.clock, actor: CLAUDE_AGENT });
     try {
       const me = await client.me();
+      if (o.allowed?.() === false) return { kind: "unknown", reason: "conflict" };
       store.clearOffline();
       identity = { principal: `user:${me.user_id}`, userId: me.user_id, teamId: me.team_id, sharedAdmin: me.is_shared_admin_key };
     } catch (e) {
+      if (o.allowed?.() === false) return { kind: "unknown", reason: "conflict" };
       const code = e instanceof IsacError ? e.code : "INTERNAL";
       if (code === "AUTH" || code === "DENIED") {
         store.clearOffline();
@@ -516,7 +529,7 @@ export async function resolveIdentity(
           return { kind: "unknown", reason: "unreachable" };
         }
         if (f.phase === "connect") return { kind: "unknown", reason: "unreachable" };
-        if (f.reason === "redirect") return { kind: "unknown", reason: "invalid" };
+        if (f.reason === "redirect" || f.reason === "INVALID_RESPONSE") return { kind: "unknown", reason: "invalid" };
         return { kind: "unknown", reason: "slow" };
       }
       // HTTP の応答は得た（失敗の記録は消す）
@@ -526,6 +539,7 @@ export async function resolveIdentity(
     }
   } else {
     const h = await healthDetailed(o.fetch, cfg.baseUrl, deadline, o.clock);
+    if (o.allowed?.() === false) return { kind: "unknown", reason: "conflict" };
     // 鍵なしの /health は 500 ms まで。その 500 ms を削られずに使い切って接続できなければ失敗に数える
     if (connectFailed(h.failure, deadline - startedAt >= HEALTH_TIMEOUT_MS)) store.markOffline(o.now());
     else if (h.result.kind === "ok" || h.result.kind === "invalid") store.clearOffline();
@@ -541,7 +555,7 @@ export async function resolveIdentity(
     }
   }
   const saved = await store.save(identity, o.now(), stamp);
-  if (saved === "rejected") return { kind: "unknown", reason: "conflict" };
+  if (o.allowed?.() === false || saved === "rejected") return { kind: "unknown", reason: "conflict" };
   store.dropHolds(releasable);
   return { kind: "ok", identity, fetched: true, gen };
 }

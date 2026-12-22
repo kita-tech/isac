@@ -12,6 +12,7 @@ import { drainUsage, type DrainContext, type DrainPorts, type HoldSet } from "..
 import {
   handleDetailed, recordGuidanceShown, type ContextResult, type HandleContext, type HandlePorts, type IssueFaults,
 } from "../../runtime/src/turn/handle";
+import { recordBoundary, type BoundaryKind } from "../../runtime/src/turn/boundary";
 import { installSqliteWarningFilter, type LockDiag } from "../../runtime/src/turn/lock";
 import type {
   Capabilities, EnqueuedTurn, EventBody, EventV1, Guidance, SessionBinding, SessionState, TurnRecord,
@@ -53,7 +54,7 @@ const STEP_KEYS: Record<string, readonly string[]> = {
   "op:none": ["turn"],
   advanceHours: [],
   flush: ["expectReceived"],
-  send: [],
+  rollback: [], drain: [], send: [],
   lockOwner: [],
   skipUsage: [],
 };
@@ -61,7 +62,7 @@ const STEP_KEYS: Record<string, readonly string[]> = {
 export const EXPECT_KEYS = new Set([
   "blocks", "status", "turn", "items", "matched", "reportRequired", "send", "received", "lastFind", "lastError", "findCalls",
   "contextCalls", "statusCalls", "latest", "mode", "todoIds", "reviewCount", "reviewIds", "seen", "injected", "identityCached",
-  "lockTimeouts", "queue", "usageBody", "states",
+  "lockTimeouts", "queue", "expired", "usageBody", "states",
 ]);
 
 /** 手順の種類（event:<kind>・op:<op>・単独のキー）を返す。種類が 1 つに決まらなければ例外。 */
@@ -69,7 +70,7 @@ export function stepKind(step: Step): string {
   const kinds: string[] = [];
   if ("event" in step) kinds.push(`event:${String(step.event)}`);
   if ("op" in step) kinds.push(`op:${String(step.op)}`);
-  for (const k of ["advanceHours", "flush", "send", "lockOwner", "skipUsage"]) if (k in step) kinds.push(k);
+  for (const k of ["advanceHours", "flush", "rollback", "drain", "send", "lockOwner", "skipUsage"]) if (k in step) kinds.push(k);
   if (kinds.length !== 1 || !(kinds[0] in STEP_KEYS)) throw new Error(`解釈できない手順: ${JSON.stringify(step)}`);
   const head = kinds[0].includes(":") ? kinds[0].split(":")[0] : kinds[0];
   const allowed = new Set([head, ...STEP_KEYS[kinds[0]]]);
@@ -187,6 +188,7 @@ export function idsOf(sessionId: string): SessionIds {
 
 export type CtxOpts = {
   caps?: Partial<Capabilities>; now?: () => number; skipUsage?: boolean; maxWaitMs?: number; diag?: LockDiag; issueWrite?: IssueFaults;
+  promptGen?: string | null;
 };
 /** 試験の起点の実体パス（合成した値）。 */
 const ORIGIN = "/synthetic/origin";
@@ -201,10 +203,24 @@ export function handleContext(paths: StatePaths, ids: SessionIds, o: CtxOpts = {
     session: { ref: ids.ref, principalKey: ids.pk, httpSessionId: ids.sessionId, projectId: "demo" }, origin: ORIGIN,
     // 起点・無効化の世代は固定の合成値。組はターン付きの案内を出す手順（turnCommands が true）だけ値を持つ（決めること 8）
     originHash: BIND.originHash, gen: { start: GEN, now: () => GEN }, stillValid: () => true, combo: capabilities.turnCommands ? COMBO : null,
-    skipUsage: o.skipUsage ?? false, now: o.now ?? (() => T0), deadline: Date.now() + 60_000,
+    skipUsage: o.skipUsage ?? false, promptGen: o.promptGen ?? null, now: o.now ?? (() => T0), deadline: Date.now() + 60_000,
     lock: { now: Date.now, sleep, pollMs: 2 }, maxWaitMs: o.maxWaitMs ?? 2000, diag: o.diag ?? (() => {}),
     ...(o.issueWrite ? { issueWrite: o.issueWrite } : {}),
   };
+}
+
+/**
+ * Claude の入口（runHook）の役: 人の発言と startup・clear・compact で発言の世代を記録し、その値を持つ文脈を返す。
+ * ほかのイベントでは文脈を変えない。Stop で止まる条件（今の世代の印）を満たすには、発言の前にこれを通す。
+ */
+export function withBoundary(ctx: HandleContext, body: EventBody, now = T0): HandleContext {
+  const kind: BoundaryKind | null = body.kind === "user_message" ? (body.origin === "human" ? "user_message" : null)
+    // 知らない理由（"restart" など）は handle が何もしないので、ここでも世代を進めない
+    : body.kind === "session_started" && (body.reason === "startup" || body.reason === "clear" || body.reason === "compact")
+      ? body.reason : null;
+  if (kind === null) return ctx;
+  const rec = recordBoundary(ctx.paths, ctx.routeIndex, ctx.originHash, kind, now);
+  return { ...ctx, promptGen: rec?.promptGen ?? null, recordedResetGen: rec?.resetGen ?? null };
 }
 
 /** 固定の ports（本人は BIND、/context は空の成功、マスクはそのまま）。乱数は列の先頭から順に、最後の値を繰り返す。 */
@@ -291,6 +307,8 @@ export class World {
   private skipUsage = false;
   /** flush と send が通った drainUsage の回数 */
   drains = 0;
+  expired = 0;
+  private legacy = false;
   private holder: Child | null = null;
   private lastTurn: string | null = null;
   private stoppedSinceHuman = false;
@@ -336,6 +354,13 @@ export class World {
         if (typeof step.advanceHours !== "number" || step.advanceHours < 0) fail("advanceHours", step.advanceHours);
         this.clock += (step.advanceHours as number) * 3_600_000;
         return;
+      case "rollback":
+        if (step.rollback !== "legacy") fail("rollback", step.rollback);
+        this.legacy = true;
+        return;
+      case "drain":
+        if (!this.legacy || step.drain !== "legacy") fail("drain", step.drain);
+        return this.drain(true);
       case "flush": return this.flush(step);
       case "send": {
         if (step.send !== "accepted" && step.send !== "timeout-after-accept") fail("send", step.send);
@@ -358,7 +383,7 @@ export class World {
   }
 
   private async send(body: EventBody, o: CtxOpts = {}) {
-    const ctx = this.ctx(o);
+    const ctx = withBoundary(this.ctx(o), body, this.clock);
     const r = await handleDetailed(ctx, this.handlePorts ?? simplePorts([UNDECLARED]), event(this.ids.sessionId, body, this.clock));
     // IF-02 の Effect: 送信待ちに入った印があれば "usage" だけ
     const want = r.queued.length > 0 ? ["usage"] : [];
@@ -607,7 +632,8 @@ export class World {
       diag: (d) => { if (d.op === "sweep") this.diag(d); }, skipUsage: this.skipUsage,
     };
     this.drains++;
-    await drainUsage(ctx, this.ports(ack));
+    const result = await drainUsage(ctx, this.ports(ack));
+    this.expired += result.expired;
     const queued: EnqueuedTurn[] = [];
     for (const [ref, next] of this.sessions()) {
       for (const t of Object.values(next.turns)) {

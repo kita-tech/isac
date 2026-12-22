@@ -146,7 +146,7 @@ async function sendContext(
       if (e.phase === "connect") {
         return { result: { kind: "unreachable" }, connected: false, responded: false, connectFailed: e.reason !== "aborted" || full };
       }
-      if (e.reason === "redirect") return { result: { kind: "invalid" }, connected: true, responded: true, connectFailed: false };
+      if (e.reason === "redirect" || e.reason === "INVALID_RESPONSE") return { result: { kind: "invalid" }, connected: true, responded: true, connectFailed: false };
       // 接続した後の時間切れ・切断。到達したかは呼び出し元が決める
       return { result: { kind: "timeout", reachable: false }, connected: true, responded: false, connectFailed: false };
     }
@@ -166,6 +166,7 @@ export type CommOptions = {
   store: IdentityStore;
   /** 送り口（createTransport）。試験では偽の fetch */
   fetch: typeof fetch;
+  allowed?(): boolean;
   /** Hook の session_id（/context の session_id） */
   sessionId: string;
   /** 状態に残す時計 */
@@ -218,7 +219,7 @@ export function createCommPorts(o: CommOptions): {
   async function binding(): Promise<SessionBinding | "unknown" | "denied"> {
     if (state.stopped) return state.aborted ? "unknown" : "denied";
     if (start === null) {
-      const r = await resolveIdentity(o.store, o.cfg, { now: o.now, clock: o.clock, deadline: o.deadline, fetch: o.fetch });
+      const r = await resolveIdentity(o.store, o.cfg, { now: o.now, clock: o.clock, deadline: o.deadline, fetch: o.fetch, allowed: o.allowed });
       state.first = r;
       if (r.kind === "auth") {
         state.stopped = true;
@@ -260,6 +261,7 @@ export function createCommPorts(o: CommOptions): {
     if (!o.stillValid(start)) return { kind: "unreachable" };
     const s = await sendContext(o.fetch, url, { method: "POST", apiKey: o.cfg.apiKey, body }, until, o.clock, false);
     lastPost = s.result.kind === "http" ? { mode, status: s.result.status } : { mode, status: 0 };
+    if (o.allowed?.() === false) return { kind: "unreachable" };
     if (s.connectFailed) o.store.markOffline(o.now());
     if (s.responded) {
       state.responded = true;
@@ -294,6 +296,7 @@ export function createCommPorts(o: CommOptions): {
     const url = compatUrl(o.cfg.baseUrl, o.cfg.projectId, { query, maxTokens: o.cfg.maxTokens, sessionId: o.sessionId, exclude: excludeIds });
     if (url === null) return { kind: "invalid" };
     const s = await sendContext(o.fetch, url, { method: "GET", apiKey: o.cfg.apiKey }, o.deadline - COMPAT_RESERVE_MS, o.clock, true);
+    if (o.allowed?.() === false) return { kind: "unreachable" };
     if (s.connectFailed) o.store.markOffline(o.now());
     if (s.responded) {
       state.responded = true;

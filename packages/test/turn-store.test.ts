@@ -30,7 +30,7 @@ if (process.env.ISAC_FSIZE_CHILD) {
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,11 +38,12 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { withWriteFaults } from "./fixtures/write-faults";
 import { beginBoundary } from "../runtime/src/turn/handle";
+import { principalKey, routeIndex } from "../runtime/src/turn/ids";
 import { IsacError } from "../client/src/errors";
 import type { PrincipalTurns, RouteState, SessionState, TurnRecord } from "../runtime/src/turn/model";
 import {
-  StoreCrash, findOtherOriginSession, lockFile, peekSession, readOriginRecord, readPrincipal, readRoute, readSession, removeRoute,
-  writeOriginRecord, writePrincipal, writeRoute, writeSession,
+  StoreCrash, conversationHasUnknownFormat, findOtherOriginSession, lockFile, peekSession, readOriginRecord, readPrincipal, readRoute, readSession,
+  removeRoute, sessionHasUnknownFormat, writeOriginRecord, writePrincipal, writeRoute, writeSession,
 } from "../runtime/src/turn/store";
 
 
@@ -85,19 +86,20 @@ test("store-roundtrip: 3 種類とも往復し、0700/0600 になる", () => {
   assert.deepEqual(readSession(p, "b".repeat(64)), { kind: "absent" });
 });
 
-test("store-corrupt: 切れた JSON・v:2・turns が配列は隔離され、消えず、次は absent", () => {
-  const cases: [string, string, "corrupt" | "unknown-format"][] = [
-    ["truncated", JSON.stringify(session()).slice(0, 40), "corrupt"],
-    ["v2", JSON.stringify({ ...session(), v: 2 }), "unknown-format"],
-    ["turns-array", JSON.stringify({ ...session(), turns: [] }), "corrupt"],
-    ["bad-turn", JSON.stringify({ ...session(), turns: { x: { turn: "x" } } }), "corrupt"],
-    ["not-object", "[]", "corrupt"],
+test("store-corrupt: 切れた JSON・版が数でない・turns が配列は隔離され、消えず、次は absent", () => {
+  const cases: [string, string][] = [
+    ["truncated", JSON.stringify(session()).slice(0, 40)],
+    ["no-version", JSON.stringify({ ...session(), v: undefined })],
+    ["string-version", JSON.stringify({ ...session(), v: "2" })],
+    ["turns-array", JSON.stringify({ ...session(), turns: [] })],
+    ["bad-turn", JSON.stringify({ ...session(), turns: { x: { turn: "x" } } })],
+    ["not-object", "[]"],
   ];
-  for (const [name, text, reason] of cases) {
+  for (const [name, text] of cases) {
     const p = statePaths(tmp());
     mkdirSync(p.sessions, { recursive: true });
     writeFileSync(join(p.sessions, `${REF}.json`), text);
-    assert.deepEqual(readSession(p, REF), { kind: "quarantined", reason }, name);
+    assert.deepEqual(readSession(p, REF), { kind: "quarantined", reason: "corrupt" }, name);
     const q = readdirSync(p.quarantine);
     assert.equal(q.length, 1, name);
     assert.match(q[0], new RegExp(`^session-${REF}\\.\\d+\\.json$`));
@@ -115,9 +117,67 @@ test("store-corrupt: 経路と予約も隔離する。隔離は積み上がり�
     writeFileSync(join(p.routes, "r1.json"), `{"v":1,"utterance":5}`);
     assert.equal(readRoute(p, "r1").kind, "quarantined");
   }
-  writeFileSync(join(p.principals, "k.json"), `{"v":9}`);
-  assert.deepEqual(readPrincipal(p, "k"), { kind: "quarantined", reason: "unknown-format" });
+  writeFileSync(join(p.principals, "k.json"), `{"v":1,"reserved":5}`);
+  assert.deepEqual(readPrincipal(p, "k"), { kind: "quarantined", reason: "corrupt" });
   assert.equal(readdirSync(p.quarantine).length, 3);
+});
+
+test("store-unknown-format: 版が 1 でない数のセッション・経路・予約は unknown-format で、中身も場所も更新時刻も変えず、隔離を作らない", () => {
+  const p = statePaths(tmp());
+  const cases: [string, string, "session" | "route" | "principal", string, () => unknown][] = [
+    [p.sessions, REF, "session", JSON.stringify({ ...session(), v: 2 }), () => readSession(p, REF)],
+    [p.routes, "r1", "route", JSON.stringify({ ...route, v: 0 }), () => readRoute(p, "r1")],
+    [p.principals, "pk1", "principal", `{"v":9}`, () => readPrincipal(p, "pk1")],
+  ];
+  for (const [dir, id, kind, text, read] of cases) {
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${id}.json`);
+    writeFileSync(file, text);
+    const old = new Date("2026-01-01T00:00:00Z");
+    utimesSync(file, old, old);
+    for (let i = 0; i < 2; i++) assert.deepEqual(read(), { kind: "unknown-format" }, kind);
+    const newer = () => conversationHasUnknownFormat(p, { routeIndex: "r1", sessionRef: REF, principalKey: "pk1" });
+    assert.equal(newer(), true, kind);
+    assert.equal(readFileSync(file, "utf8"), text, `${kind}: 中身`);
+    assert.equal(statSync(file).mtimeMs, old.getTime(), `${kind}: 更新時刻`);
+    assert.equal(existsSync(p.quarantine), false, `${kind}: 隔離しない`);
+    // 無い・壊れている・今の版は新しい形式ではない
+    for (const other of ["{", "{}", "[]", `{"v":"2"}`, `{"v":1}`]) {
+      writeFileSync(file, other);
+      assert.equal(newer(), false, `${kind}: ${other}`);
+    }
+    rmSync(file);
+    assert.equal(newer(), false, `${kind}: 無い`);
+  }
+});
+
+test("store-conversation-unknown-format: 経路が指すセッション・そのセッションの本人の予約・経路と予約に対応するセッションも見る。読むだけ", () => {
+  const p = statePaths(tmp());
+  const s = session();
+  const key = principalKey(s.binding);
+  const index = routeIndex(s.binding.agent, s.httpSessionId);
+  const sessionFile = join(p.sessions, `${REF}.json`);
+  const routeFile = join(p.routes, `${index}.json`);
+  const principalFile = join(p.principals, `${key}.json`);
+  writeSession(p, REF, s);
+  writeRoute(p, index, route);
+  writePrincipal(p, key, principal);
+  // 参照も本人も与えない（本人のキャッシュが無い呼び出し）: 経路が指すセッションから辿る
+  const byRoute = () => conversationHasUnknownFormat(p, { routeIndex: index });
+  assert.deepEqual([byRoute(), sessionHasUnknownFormat(p, s)], [false, false]);
+  for (const [label, file] of [["経路", routeFile], ["経路が指すセッション", sessionFile], ["そのセッションの本人の予約", principalFile]] as const) {
+    const before = readFileSync(file, "utf8");
+    const newer = JSON.stringify({ ...JSON.parse(before), v: 2 });
+    writeFileSync(file, newer);
+    assert.equal(byRoute(), true, label);
+    assert.equal(sessionHasUnknownFormat(p, s), true, label);
+    assert.equal(readFileSync(file, "utf8"), newer, `${label}: 動かさない`);
+    writeFileSync(file, before);
+  }
+  // 別の会話の経路は見ない
+  writeFileSync(routeFile, JSON.stringify({ ...route, v: 2 }));
+  assert.equal(conversationHasUnknownFormat(p, { routeIndex: routeIndex(s.binding.agent, "other") }), false);
+  assert.equal(existsSync(p.quarantine), false);
 });
 
 test("store-pending-reset: 経路の pendingReset とセッションの resetApplied は省略・正しい形を読み、形が違えば隔離する（PR #207 再レビュー B）", () => {
@@ -347,22 +407,22 @@ test("store-optional-fields: セッションの origin、印の combo・team は
   assert.deepEqual(readSession(p, REF), { kind: "ok", value: s });
 });
 
-test("peek-session-no-side-effect: peekSession は壊れたファイルを corrupt と返し、動かさず隔離のファイルも作らない", () => {
-  const cases: [string, string][] = [
-    ["truncated", JSON.stringify(session()).slice(0, 40)],
-    ["v2", JSON.stringify({ ...session(), v: 2 })],
-    ["bad-origin", JSON.stringify({ ...session(), origin: 5 })],
+test("peek-session-no-side-effect: peekSession は壊れたファイルを corrupt、新しい形式を unknown-format と返し、動かさず隔離のファイルも作らない", () => {
+  const cases: [string, string, "corrupt" | "unknown-format"][] = [
+    ["truncated", JSON.stringify(session()).slice(0, 40), "corrupt"],
+    ["v2", JSON.stringify({ ...session(), v: 2 }), "unknown-format"],
+    ["bad-origin", JSON.stringify({ ...session(), origin: 5 }), "corrupt"],
   ];
-  for (const [name, text] of cases) {
+  for (const [name, text, kind] of cases) {
     const p = statePaths(tmp());
     mkdirSync(p.sessions, { recursive: true });
     const file = join(p.sessions, `${REF}.json`);
     writeFileSync(file, text);
-    assert.deepEqual(peekSession(p, REF), { kind: "corrupt" }, name);
+    assert.deepEqual(peekSession(p, REF), { kind }, name);
     assert.equal(readFileSync(file, "utf8"), text, `${name}: 元の場所のまま`);
     assert.equal(existsSync(p.quarantine), false, `${name}: 隔離のファイルを作らない`);
     // 2 回目も同じ（読むだけ）
-    assert.deepEqual(peekSession(p, REF), { kind: "corrupt" }, name);
+    assert.deepEqual(peekSession(p, REF), { kind }, name);
   }
   const p = statePaths(tmp());
   assert.deepEqual(peekSession(p, REF), { kind: "absent" });

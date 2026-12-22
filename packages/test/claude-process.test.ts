@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOOK_DEADLINE_MS } from "../adapters/claude/src/hook";
 import { lockSupportFile, lockSupportFor } from "../adapters/claude/src/probe";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION as TRIAL } from "./fixtures/trial-fixture";
 import type { SessionState } from "../runtime/src/turn/model";
 import { statePaths, type StatePaths } from "../runtime/src/turn/store";
 import { createTestHookIo, type HookTestConfig } from "./fixtures/hook-test-io";
@@ -28,7 +28,6 @@ const HOLDER = join(FIX, "lock-holder.mjs");
 const KEY = "k-a-SYNTH";
 const SID = "sess-proc-1";
 const SYNTH_EMAIL = "someone@example.invalid";
-const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 const TURN_RE = /この発言の印: ([0-9a-f]{8})/;
 /** Hook の全体の予算（決めること 10）。 */
 const BUDGET_MS = 5_000;
@@ -129,7 +128,7 @@ async function world(t: TestContext, o: WorldOptions = {}): Promise<World> {
   });
   const config: HookTestConfig = {
     holder: HOLDER, statusFile: o.statusFile ?? null, trial: TRIAL, stopRegistered: true, entryPresent: true,
-    style: "heredoc", entry: { kind: "path" },
+    entry: { kind: "path" },
     pidFile: join(dir, "child-pids"), timesFile: join(dir, "times"), spawnedFile: join(dir, "spawned"), diagFile: join(dir, "diag"),
   };
   const configFile = join(dir, "hook-test.json");
@@ -473,7 +472,7 @@ test("entry-probe-same-clock: 入口の io.probe は io.clock と同じ時計で
       rmSync(lockSupportFile(paths), { force: true });
       const io = createTestHookIo({
         config: {
-          holder: HOLDER, statusFile: null, trial: TRIAL, stopRegistered: true, entryPresent: true, style: "heredoc",
+          holder: HOLDER, statusFile: null, trial: TRIAL, stopRegistered: true, entryPresent: true,
           entry: { kind: "path" }, pidFile, timesFile: null, spawnedFile: null, diagFile: null,
         },
         env: { HOME: dir, PATH: process.env.PATH }, stdin: "", clock: () => Date.now() + skew,

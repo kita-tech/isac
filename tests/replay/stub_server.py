@@ -37,11 +37,13 @@ class StubServer:
     routes の要素: {method, path_prefix, status, body, delay_ms?, close?, echo_turns?}。
     最初に当たったものを返し、当たらなければ 404。method が "*" ならどの method にも当たる。
     echo_turns が "accepted" か "rejected" なら、要求の本文の turns[].turn を {"results": [...]} にして返す。
+    echo_session_id が真のときだけ、各結果に要求の session_id も返す。
     close が真なら、応答せずに接続を切る。
     """
 
     def __init__(self, routes: list[dict[str, Any]], log_path: Path | str | None = None,
-                 context_file: Path | str | None = None) -> None:
+                 context_file: Path | str | None = None, *, port: int = 0) -> None:
+        self._port = port
         self._routes = list(routes)
         self._context_file = Path(context_file) if context_file else None
         self._lock = threading.Lock()
@@ -65,7 +67,7 @@ class StubServer:
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _handle
 
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        httpd = ThreadingHTTPServer(("127.0.0.1", self._port), Handler)
         httpd.daemon_threads = True
         self._httpd = httpd
         self.url = f"http://127.0.0.1:{httpd.server_address[1]}"
@@ -136,8 +138,14 @@ class StubServer:
             response = route.get("body", {})
             close = bool(route.get("close"))
             if route.get("echo_turns") in ("accepted", "rejected") and isinstance(body, dict):
-                turns = [t.get("turn") for t in body.get("turns", []) if isinstance(t, dict)]
-                response = {"results": [{"turn": t, "result": route["echo_turns"]} for t in turns]}
+                results = []
+                for item in body.get("turns", []):
+                    if isinstance(item, dict):
+                        result = {"turn": item.get("turn"), "result": route["echo_turns"]}
+                        if route.get("echo_session_id"):
+                            result["session_id"] = item.get("session_id")
+                        results.append(result)
+                response = {"results": results}
 
         # 届いたときに記録する（delay_ms で待たせている間に呼び手が諦めても、その手順の要求として残るように）
         record = {"method": method, "path": parts.path, "query": query, "body": body,

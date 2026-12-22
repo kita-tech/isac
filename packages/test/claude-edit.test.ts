@@ -17,7 +17,7 @@ import { nodeConfigFs, runHook, type HookIo } from "../adapters/claude/src/hook"
 import { EDIT_STORE_MS } from "../adapters/claude/src/edit";
 import { cacheFiles, identityStore, type IdentityStore } from "../adapters/claude/src/identity";
 import { MAX_INPUT_BYTES, type ClaudeHookName } from "../adapters/claude/src/input";
-import type { TrialRecord } from "../adapters/claude/src/trial";
+import { TEST_TRIAL_SELECTION as TRIAL } from "./fixtures/trial-fixture";
 import { lockSupportFile } from "../adapters/claude/src/probe";
 import type { ProbeResult } from "../runtime/src/turn/lock";
 import { keyFingerprint, routeIndex, sessionRef } from "../runtime/src/turn/ids";
@@ -42,7 +42,6 @@ const AGENT = "claude-code";
 const RIDX = routeIndex(AGENT, SID);
 const SECRET = "SYNTH-SECRET-0123abcd";
 const GIT_EMAIL = "someone@example.invalid";
-const TRIAL: TrialRecord = { v: 1, combos: [{ permissionMode: "acceptEdits", style: "heredoc", entry: "path" }] };
 
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
@@ -120,7 +119,7 @@ function world(o: WorldOptions = {}): World {
         mask: async (s: string) => { w.maskCalls++; return s.replace(/SYNTH-SECRET-[0-9a-f]{8}/g, "[MASKED:test]"); },
         random8: () => (0xa0000000 + ++n).toString(16),
         trial: () => null, stopRegistered: () => true, entryPresent: () => true,
-        style: "heredoc", entry: { kind: "path" },
+        entry: { kind: "path" },
         statusFile: null,
         gitEmail: async () => { w.gitCalls++; return GIT_EMAIL; },
         probe: async (locksDir: string): Promise<ProbeResult> => {
@@ -841,4 +840,54 @@ test("compact-end-noop: PreCompact・SessionEnd は、要約の有効・無効�
     assert.deepEqual(snap(w.dir), before);
     assert.equal(existsSync(w.paths.secret), false, "塩も作らない");
   }
+});
+
+test("edit-newer-format: 経路が指すセッションが版 2 の会話は、編集を記録しない（Phase 3F D4）", async () => {
+  const w = world();
+  const ref = "d".repeat(64);
+  writeRoute(w.paths, RIDX, {
+    v: 1, utterance: "u", sessionRef: ref, stopTurn: null, updatedAt: new Date(T0).toISOString(), originHash: sha(w.origin),
+  });
+  mkdirSync(w.paths.sessions, { recursive: true, mode: 0o700 });
+  const file = join(w.paths.sessions, `${ref}.json`);
+  writeFileSync(file, '{"v":2}');
+  assert.equal(await edit(w), 0);
+  assert.equal(readFileSync(file, "utf8"), '{"v":2}');
+  assert.deepEqual(w.diags.map((d) => [d.op, d.reason]), [["edit", "UNKNOWN_FORMAT"]]);
+  // 対照: そのファイルが無ければ記録する
+  unlinkSync(file);
+  assert.equal(await edit(w), 1);
+});
+
+test("非常停止後の編集の認証エラーで本人を無効にしない", async () => {
+  for (const code of [401, 403]) {
+    const w = world();
+    await w.run("UserPromptSubmit", ups("発言"));
+    const gen = storeOf(w).genNow();
+    let active = true;
+    w.on = () => { active = false; return json({}, code); };
+    assert.equal(await edit(w, "/work/src/a.ts", {}, { allowed: () => active }), 1);
+    assert.equal(storeOf(w).genNow(), gen);
+  }
+});
+
+test("編集の鍵を取る直前の停止では鍵を作らず、LOCK_ERROR も出さない", async () => {
+  const w = world();
+  let armed = false, active = true;
+  assert.equal(await edit(w, "/work/src/a.ts", {}, {
+    gitEmail: async () => { armed = true; return GIT_EMAIL; },
+    allowed: () => {
+      if (!active) return false;
+      if (armed) active = false;
+      return true;
+    },
+  }), 0);
+  assert.equal(active,false);
+  assert.equal(existsSync(lockFile(w.paths,"route",RIDX)),false);
+  assert.deepEqual(w.diags,[]);
+  w.paths.allowed = () => false;
+  const store = identityStore(w.paths,{baseUrl:URL_,keyFingerprint:"none",projectId:"demo"},
+    {diag: d => w.diags.push(d)});
+  assert.equal(await store.hold(Date.now()+5000),null);
+  assert.deepEqual(w.diags,[]);
 });

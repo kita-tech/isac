@@ -1,11 +1,14 @@
+import { controlCheck, controlledFetch } from "../../../runtime/src/turn/control";
 // Claude Code の送信役（Phase 3D）。設定・本人・無効化の世代・保留印・通信を受け持ち、順序は Runtime の drainUsage に任せる。
 // Hook とは別のプロセスで 1 回だけ動き、どの失敗でも例外を投げない。診断とログに残すのは操作名・理由・件数・日時だけ。
-import { appendFileSync, chmodSync, mkdirSync } from "node:fs";
+import { verifyManifest } from "../../../cli/src/manifest";
+import { drainVersion } from "../../../runtime/src/turn/marker";
+import { renameSync, lstatSync, readFileSync, unlinkSync, closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { createClient } from "../../../client/src/client";
 import { IsacError } from "../../../client/src/errors";
 import { drainUsage, type DrainContext, type DrainPorts, type HoldSet } from "../../../runtime/src/turn/drain";
-import { statePaths, fingerprintSalt, type StatePaths, type StoreFaults } from "../../../runtime/src/turn/store";
+import { statePaths, fingerprintSalt, writeFileAtomic, type StatePaths, type StoreFaults } from "../../../runtime/src/turn/store";
 import type { Identity } from "../../../runtime/src/turn/turnops";
 import { resolveHookConfig, type HookConfig } from "./config";
 import type { HookIo } from "./hook";
@@ -28,6 +31,8 @@ export type DrainFaults = {
   beforeHoldCleanup?(): void | Promise<void>;
   /** 印を取って照らし直した後、本人の照合（/me）に入る直前（await を挟まないので同期だけ） */
   beforeResolve?(): void;
+  /** 最後の送信可否の照合直前 */
+  beforePost?(): void;
   /** 401・403 を受けた後、failed の印を書く直前 */
   beforeFail?(): void | Promise<void>;
   /** 本人を確かめて印を消した後 */
@@ -38,7 +43,7 @@ export type DrainFaults = {
   store?: StoreFaults;
 };
 
-export type DrainIo = Pick<HookIo, "env" | "fs" | "originFs" | "salt" | "now" | "clock" | "fetch" | "diag"> & {
+export type DrainIo = Pick<HookIo, "env" | "fs" | "originFs" | "salt" | "now" | "clock" | "fetch" | "diag" | "versionHash" | "allowed"> & {
   /** 巡回と予約の掃除だけをする（HTTP 0 回）。401・403 を受けた Hook が頼む */
   sweepOnly: boolean;
   /** $ISAC_GLOBAL_DIR/logs/runtime-usage.log に 1 行足す（appendUsageLog） */
@@ -46,13 +51,67 @@ export type DrainIo = Pick<HookIo, "env" | "fs" | "originFs" | "salt" | "now" | 
   faults?: DrainFaults;
 };
 
-/** logs/runtime-usage.log（0600）に 1 行足す。 */
-export function appendUsageLog(globalDir: string, line: string): void {
+/** ディレクトリもファイルもリンクを開かず、検査した記述子にだけ書く。 */
+function appendPrivate(globalDir: string, name: string, data: object): void {
   const dir = join(globalDir, "logs");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, "runtime-usage.log");
-  appendFileSync(file, `${line}\n`, { mode: 0o600 });
-  chmodSync(file, 0o600);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const parent = openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
+    try {
+      fchmodSync(parent, 0o700);
+      const file = join(dir, name);
+      const line = JSON.stringify(data) + "\n";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND
+          | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+        try {
+          const st = fstatSync(fd);
+          if (!st.isFile() || st.nlink !== 1) return;
+          fchmodSync(fd, 0o600);
+          if (name === "runtime-usage.log" && st.size + Buffer.byteLength(line) > 1024 * 1024) {
+            const current = lstatSync(file, { throwIfNoEntry: false });
+            if (!current || current.dev !== st.dev || current.ino !== st.ino) continue;
+            const previous = lstatSync(file+".1", { throwIfNoEntry: false });
+            if (!previous || (previous.isFile() && previous.nlink === 1)) {
+              try { renameSync(file, file+".1"); }
+              catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+              // 自分か別の送信役が切り替えた。古い記述子を閉じて開き直す。
+              continue;
+            }
+          }
+          writeSync(fd, line);
+          return;
+        } finally { closeSync(fd); }
+      }
+    } finally { closeSync(parent); }
+  } catch { /* 記録の失敗で処理を変えない */ }
+}
+
+const operations = new Set([
+  "boundary", "route", "session_started", "user_message", "turn_ended", "guidance_shown", "file_changed",
+  "edit", "identity", "identity-cache", "context", "status", "drain", "prune", "sweep", "apply",
+]);
+const reasons = new Set([
+  "BOUNDARY_WRITE_FAILED", "INPUT_TOO_LARGE", "UNKNOWN_FORMAT", "LOCK_TIMEOUT", "LOCK_ERROR", "ORIGIN_MISMATCH",
+  "MASK_FAILED", "METADATA_LIMIT", "INVALID_PATH", "REVOKE_FAILED", "OFFLINE", "IDENTITY_UNKNOWN", "HELD", "ERROR",
+  "INVALID_INPUT", "CONFIG", "UNSUPPORTED", "AUTH", "DENIED", "NOT_FOUND", "UNAVAILABLE", "RATE_LIMITED",
+  "CONFLICT", "FILTER_FAILED", "INVALID_RESPONSE", "WRITE_UNKNOWN", "INTERNAL",
+]);
+
+/** 外部入力や例外文を記録しない。 */
+export function appendDiagnostic(globalDir: string, { op, reason }: Parameters<HookIo["diag"]>[0]): void {
+  if (operations.has(op) && reasons.has(reason)) {
+    appendPrivate(globalDir, "runtime-hook.log", { at: new Date().toISOString(), op, reason, count: 1 });
+  }
+}
+
+/** 期限切れの件数だけを既存の形式で残す。 */
+export function appendUsageLog(globalDir: string, line: string): void {
+  try {
+    const { at, reason, count } = JSON.parse(line);
+    if (reason !== "expired" || !Number.isSafeInteger(count) || count < 1 || new Date(at).toISOString() !== at) return;
+    appendPrivate(globalDir, "runtime-usage.log", { at, reason, count });
+  } catch { /* 不正な行は捨てる */ }
 }
 
 /** 送信役を 1 回動かす。例外を投げない。 */
@@ -66,25 +125,70 @@ export async function runDrain(io: DrainIo): Promise<void> {
 
 async function drain(io: DrainIo): Promise<void> {
   if (io.env.ISAC_AUTO_SUMMARY_WORKER === "1") return;
-  const resolve = () => resolveHookConfig(io.env, io.fs, (p) => (io.salt ?? fingerprintSalt)(p), io.originFs);
+  const allowed = io.allowed ?? controlCheck(io.env, io.versionHash);
+  if (!allowed()) return;
+  const resolve = () => resolveHookConfig(io.env, io.fs, p => {
+    if (!allowed()) throw Error("v1 stopped");
+    p.allowed = allowed;
+    return (io.salt ?? fingerprintSalt)(p);
+  }, io.originFs);
   const cfg = resolve();
   if ("skip" in cfg) return;
   const paths = statePaths(cfg.globalDir);
+  paths.versionHash = io.versionHash;
+  paths.allowed = allowed;
+  paths.drainGeneration = allowed.generation;
   // 排他の判定は Hook がする。ok と記録されていなければ何もしない
   if (readLockSupport(paths) !== "ok") return;
   const deadline = io.clock() + DRAIN_DEADLINE_MS;
   const ctx: DrainContext = {
-    paths, now: io.now, deadline, skipUsage: cfg.skipUsage, faults: io.faults?.store,
-    lock: { now: io.clock, sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)) },
+    owns(ref) {
+      if (!io.versionHash) return "own";
+      const version = drainVersion(cfg.globalDir, ref);
+      if (!version) return "skip";
+      if (version === io.versionHash) return "own";
+      // current を確認できない場合は他版に触れず、後続の送信を続ける。
+      try {
+        const runtime = join(cfg.globalDir, "runtime");
+        const current = join(runtime, "current");
+        if (!lstatSync(runtime).isDirectory() || !lstatSync(current).isFile() ||
+            readFileSync(current, "utf8") !== io.versionHash + "\n") return "skip";
+        const dir = join(runtime, version);
+        if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return "expire-only";
+        const manifest = verifyManifest(dir);
+        return manifest.ok && manifest.hash === version ? "skip" : "expire-only";
+      } catch {
+        return "skip";
+      }
+    },
+    paths, allowed, now: io.now, deadline, skipUsage: cfg.skipUsage, faults: io.faults?.store,
+    lock: { allowed, now: io.clock, sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)) },
     diag: (d) => io.diag({ op: d.op, reason: d.reason, count: d.count }),
     onLost: (count) => io.appendLog(JSON.stringify({ at: new Date(io.now()).toISOString(), reason: "expired", count })),
   };
-  const r = await drainUsage(ctx, io.sweepOnly ? null : createPorts(io, cfg, paths, deadline, resolve));
-  for (let i = 0; i < r.held; i++) io.diag({ op: "drain", reason: "HELD", count: 1 });
+  if (!allowed()) return;
+  const jobs = join(cfg.globalDir, "state/runtime/jobs");
+  const job = join(jobs, String(process.pid));
+  if (io.versionHash) {
+    const st = lstatSync(jobs, { throwIfNoEntry: false });
+    if (st && !st.isDirectory()) return;
+    const existing = lstatSync(job, { throwIfNoEntry: false });
+    if (existing && !existing.isFile()) return;
+    if (!allowed()) return;
+    writeFileAtomic(job, io.versionHash + "\n");
+  }
+  try {
+    const r = await drainUsage(ctx, io.sweepOnly ? null : createPorts(io, cfg, paths, deadline, resolve, allowed));
+    for (let i = 0; i < r.held; i++) io.diag({ op: "drain", reason: "HELD", count: 1 });
+  } finally {
+    if (io.versionHash) {
+      try { unlinkSync(job); } catch { /* 終了済みの PID は掃除の対象 */ }
+    }
+  }
 }
 
 function createPorts(
-  io: DrainIo, cfg: HookConfig, paths: StatePaths, deadline: number, resolve: () => ReturnType<typeof resolveHookConfig>,
+  io: DrainIo, cfg: HookConfig, paths: StatePaths, deadline: number, resolve: () => ReturnType<typeof resolveHookConfig>, allowed: () => boolean,
 ): DrainPorts {
   const origin = cfg.projectId;
   const storeOf = (projectId: string): IdentityStore => identityStore(
@@ -107,6 +211,7 @@ function createPorts(
   };
   const configUnchanged = (): boolean => {
     try {
+      if (!allowed()) return false;
       const c = resolve();
       return !("skip" in c) && c.baseUrl === cfg.baseUrl && c.keyFingerprint === cfg.keyFingerprint && c.projectId === cfg.projectId &&
         c.originHash === cfg.originHash && c.globalDir === cfg.globalDir && !c.skipUsage;
@@ -129,6 +234,7 @@ function createPorts(
     try {
       for (const p of new Set([origin, ...projects])) {
         await io.faults?.beforeHold?.(p);
+        if (!allowed()) { releaseAll(); return null; }
         const h = await storeOf(p).hold(until);
         if (h === null) {
           await io.faults?.beforeHoldCleanup?.();
@@ -162,7 +268,9 @@ function createPorts(
   const onAuth = async (set: HoldSet): Promise<void> => {
     const holds = taken.get(set);
     if (!holds) return;
+    if (!allowed()) return;
     await io.faults?.beforeFail?.();
+    if (!allowed()) return;
     // fail が false なら sending が残る（release しない）
     for (const h of holds.values()) h.fail();
     for (const p of holds.keys()) await storeOf(p).revoke();
@@ -190,7 +298,7 @@ function createPorts(
       try {
         io.faults?.beforeResolve?.();
         r = await resolveIdentity(storeOf(origin), cfg, {
-          now: io.now, clock: io.clock, deadline, fetch: io.fetch, force: true, expectGen, revokeOnAuth: false,
+          now: io.now, clock: io.clock, deadline, allowed, fetch: controlledFetch(io.fetch, allowed), force: true, expectGen, revokeOnAuth: false,
         });
       } catch (e) {
         set.release();
@@ -207,7 +315,10 @@ function createPorts(
 
     async send(body, set) {
       const client = createClient({
-        baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, fetch: io.fetch, now: io.clock, actor: CLAUDE_AGENT,
+        baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, fetch: controlledFetch(io.fetch, () => {
+          io.faults?.beforePost?.();
+          return allowed();
+        }), now: io.clock, actor: CLAUDE_AGENT,
         deadline: Math.min(deadline, io.clock() + USAGE_REQUEST_MS),
       });
       try {
