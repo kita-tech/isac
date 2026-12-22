@@ -104,7 +104,7 @@ done
 dir=$1 root=$2 here=$3
 git -c init.defaultBranch=main init -q "$dir/project"
 mkdir -p "$HOME" "$dir/project/.claude"
-cp "$here/"*.sh "$here/summarize.py" "$root/tests/replay/stub_server.py" "$dir/"
+cp "$here/"*.sh "$here/summarize.py" "$here/observe.py" "$root/tests/replay/stub_server.py" "$dir/"
 printf 'project_id: demo\n' > "$dir/project/.isac.yaml"
 (cd "$dir/project" && bash "$root/bin/isac" install >/dev/null)
 test -s "$ISAC_GLOBAL_DIR/runtime/current"

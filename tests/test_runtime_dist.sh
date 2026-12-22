@@ -38,6 +38,8 @@ cd "$HOME"
     export NOTION_API_TOKEN=synthetic CONTEXT7_API_KEY=synthetic ANTHROPIC_API_KEY=synthetic
     export XDG_CONFIG_HOME="$work" HTTPS_PROXY=http://127.0.0.1:1 CDPATH="$work"
     dir=$(bash "$trial/setup.sh")
+    test -f "$dir/observe.py"
+    python3 "$ROOT/tests/trial_observe.py"
     [ -d "$dir/project/.git" ]
     [[ "$dir" = "$HOME/"* ]]
     printf '%s\n' '{"op":"read","result":"denied","prompt":"合成の発言","secret":"SECRET-13"}' \

@@ -66,3 +66,26 @@ ISAC_V1_TRIAL_PROFILE=確認した名前 "$trial/run-claude.sh" --mode acceptEdi
 ## 中止と終了
 
 実サービスへの要求、秘密や本文の記録、同じ発言での再停止、停止中の送信、異なる版の印の送信、使用中の版の消失、従来の経路の変化に気づいたら直ちに中止する。広い許可が必要な環境は対象外。専用シェルで `export ISAC_GLOBAL_DIR="$trial/home/.isac"` を指定してから [非常停止と復帰](../../README.md#v1-の非常停止と復帰) を使う。停止中も `"$trial/home/.isac/bin/isac" runtime status` で確認できる。調査中は状態を保全する。最後に Claude と送信役が終了したことを確認し、`kill "$server"; wait "$server"` で受け口を止め、試行の環境変数を外す。不要になった一時ディレクトリだけを人が確認して片付ける。
+
+## 初回と次回の比較、Step 6・9 の任意観測
+
+既定は無効。合成の会話だけを使い、同時に複数の会話を開かない。既存の隔離試行では Claude と Hook の終了を待ち、専用シェルで `$trial` がその試行の実ディレクトリで、コピー先にリンクがないことを確認する。リポジトリのルートから次の 2 ファイルだけ更新する。新しい setup ではコピー済み。受け口・配置・確認記録は変更しない。
+
+```bash
+cp scripts/trial-p03f/observe.py scripts/trial-p03f/hook-entry.sh "$trial/"
+```
+
+有効にするには、専用ファイルを新規作成する。既存なら上書きせず中止する。所有者が自分で 0600、リンク数 1 の通常ファイルだけを使う。
+
+```bash
+(umask 077 && set -C && : > "$trial/observe.jsonl")
+```
+
+確認済みの組で新規起動し、同じ合成発言を 2 回、それぞれ Stop まで進める。終了後に `cat "$trial/observe.jsonl"` で完了順に読む。会話や印の識別子は残さないので、初回・次回は UserPromptSubmit の行順で区別する。Stop が複数あれば各行の block を確認する。別の組や再開はファイルを分ける。解除は Claude と Hook の終了後、未使用の名前へ `mv -n "$trial/observe.jsonl" "$trial/observed-1.jsonl"` とし、元の名前が消えたことを確かめる。
+
+- UserPromptSubmit と Stop の version は子の標準入力を閉じる直前、versionAfter は子の終了後。試行 HOME の .claude/projects 直下で専用 project の絶対パスの英数字以外をハイフンにしたディレクトリと、入力の session_id に対応する jsonl だけを対象とする。末尾から空行を飛ばし、最初に version を持つ行を見る。missingPath はパスなし、missing はファイルや版の値なし、absent は版の行なし、invalid は解析不能、unsafe はパス不一致・リンク・読取拒否など、large は 1 MiB 超。取得できたときは指定名の一意な確認記録と比較し、match・different・unknown（比較先なし）に分ける。modePresent は permission_mode が文字列か、mode は同じ比較。index は v1 の印付き案内、block は Stop の停止指示の有無。
+- Step 6 は各経路の新規会話で `isac status` を入力し、状態表示を含む標準出力全体の先頭・末尾の連続 LF 数（leadingLF・trailingLF）を比較する。要求の件数と表示内容の一致は別途確認する。
+- Step 9 の Edit・Write は response が応答型、successFalse・isError が各失敗フラグ。文字列も failed に含む。Hook が来なかった操作は判定できない。
+- shownUs は案内の最終バイトを中継した直後から、子の終了を待って同じ会話・参照・印の shown が true と確認できるまでの単調時計の経過マイクロ秒（小数切り捨て）。終了待ち・スケジューリング・読取時間を含み、転送前に記録済みの可能性もある。内部の書込所要時間やその上下限には使えない。確認できないときは省略する。
+- 中継先の標準出力が閉じた場合（EPIPE）も、子の出力は最後まで読み、終了値を引き継ぐ。子は中継への書き込みに成功して shown を記録することがある。呼び手への転送に失敗した行では index・shown・shownUs など出力の判定項目を省く。
+- 入出力の観測用コピーと各読取対象はそれぞれ 1 MiB まで。超過・中断・読取失敗では項目や行が欠けうる。観測用プロセスの起動と読み取りで本体の読み込み時刻も変わる。観測は本体の照合結果や初回の原因の証明にはならない。無効時にも再現性を確かめる。

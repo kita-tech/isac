@@ -23,6 +23,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         on-session-start.sh|on-prompt.sh|on-stop-memory-report.sh|post-edit.sh)
             if [ -n "${ISAC_V1_TRIAL_PROFILE:-}" ]; then clean+=(ISAC_V1_TRIAL_PROFILE="$ISAC_V1_TRIAL_PROFILE"); fi
             cd "$project"
+            if [ "$1" != on-session-start.sh ] && [ -f "$dir/observe.jsonl" ] && [ ! -L "$dir/observe.jsonl" ]; then
+                exec "${clean[@]}" "$dir/tools/python3" -I -S -B "$dir/observe.py" "$global/hooks/$1"
+            fi
             exec "${clean[@]}" "$global/hooks/$1" ;;
         *) exit 2 ;;
     esac
