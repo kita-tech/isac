@@ -711,6 +711,7 @@ with Stub(d) as A:
         for tools in (exact[kind], [*exact[kind], "EndConversation"], list(reversed(exact[kind]))):
             stream(tools)
             p = run([tool(d, "run-claude.sh"), "--server", kind, "--check"], POLLUTED)
+            b_count(1, "run-claude.sh の --tools")
             assert p.returncode == 0 and "SECRET-04" not in p.stdout + p.stderr, (kind, tools, p.stderr)
             got = runs()
             assert got[0] == ["--version"] and len(got) == 2 and got[1][:len(ARGS)] == ARGS and "-p" in got[1], got

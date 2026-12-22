@@ -732,7 +732,9 @@ Task 7 で作るのは `read` と `probe` だけで、ほかの値は知らな�
 | `127.0.0.1` 以外の URL | `setup.sh` は何も作らずに終わる |
 
 - [x] **Step 2:** ファイルを書き、`bash tests/run_all_tests.sh --cli-only --strict` が PASS。`tests/replay/` に差分が無く、`python3 -m pytest tests/test_replay_harness.py` と `bash tests/test_hooks.sh` が今までどおり通る。コミット `Phase 4: MCP の実機試験の接続先を閉じ込める`
-- [ ] **Step 3:** 手元で `serve.sh` を起動し、`initialize` から **`tools/list` の応答まで**を 20 回測る。1 秒以内か（Codex が最初のツール一覧を待つ既定の時間、S13）。続けて `run-container.sh selftest` を流し、コンテナの中でも、元のリポジトリなしでスタブと `serve.sh` が動くことを見る。通らなければ、どちらのホストも「未実施」
+- [x] **Step 3:** 手元で `serve.sh` を起動し、`initialize` から **`tools/list` の応答まで**を 20 回測る。1 秒以内か（Codex が最初のツール一覧を待つ既定の時間、S13）。続けて `run-container.sh selftest` を流し、コンテナの中でも、元のリポジトリなしでスタブと `serve.sh` が動くことを見る。通らなければ、どちらのホストも「未実施」
+  - 記録（2026-12-22）: 手元は中央値 0.149 秒・最大 0.160 秒、コンテナの中は中央値 0.141 秒・最大 0.154 秒で、どちらも 20 回とも 1 秒以内。`selftest` は終了 0（[記録](../specs/2026-12-14-agent-runtime/verification-p04.md)）。実機（Step 4〜9）は未実施
+  - 計画に無かった追加: `setup.sh --clean`（作った場所だけを消す）、Codex 用の原稿 `codex-<種類>.toml`、受け口の `--summary`、`-p` の確認で MCP の接続を待たせる `MCP_CONNECTION_NONBLOCKING=0`、コンテナの 4 時間の期限、`HOME` の tmpfs（ボリュームは作らない）、`selftest` の `--network none`
 - [ ] **Step 4:** Claude Code。`run-container.sh claude` で始め、`check-isolation.sh` が 0 の後に開く端末で、人がログインする。以下もすべてその中で行う。人が原稿 `mcp-read.json` を `mcp.json` に写し、`run-claude.sh --check` が 0 で終わることを見てから、`run-claude.sh` で対話を始める。`/hooks` で動く Hook が 0 件（組織の管理設定を含む）なのも確かめる。これは結果に Hook が混ざっていないかの**事後の確認**で、起動前の確認の代わりにはしない。`!` でコマンドを打たない。どれかを満たせなければ「未実施」と書く。終わったらコンテナとボリュームを消す
 - [ ] **Step 5:** Codex。`run-container.sh codex` で始め、`check-isolation.sh` が 0 の後に開く端末で、人がログインする。一時のプロジェクトの `.codex/config.toml` に `serve.sh` を書いて信頼し、同じ端末で Codex を起動する。U1・U2 は、先に登録を `probe.mjs` に替えて同じ端末で見て、`serve.sh` に戻す。終わったらコンテナとボリュームを消す（ログインと信頼の記録もここで消える）
 - [ ] **Step 6:** ホストごとに下の表を埋める。版、日付、交渉した MCP の版、承認の設定、`tools/list` までの時間を記録し、本文と会話は残さない
