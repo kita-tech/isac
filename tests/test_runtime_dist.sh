@@ -389,7 +389,7 @@ def run(cmd, env=CLEAN, **kw):
     kw.setdefault("stdin", None if "input" in kw else subprocess.DEVNULL)
     if kw["stdin"] is None:
         del kw["stdin"]
-    return subprocess.run([str(c) for c in cmd], env=env, text=True, capture_output=True, timeout=120, **kw)
+    return subprocess.run([str(c) for c in cmd], env=env, text=True, capture_output=True, **{"timeout": 120, **kw})
 
 
 def port():
@@ -592,8 +592,8 @@ LOG, STATE = trial / "http.jsonl", trial / "http.state"
 TKEY = (trial / "key").read_text().strip()
 
 
-def adapter(*args):
-    return run([sys.executable, "-I", "-S", tool(trial, "stub_adapter.py"), *args], {})
+def adapter(*args, **kw):
+    return run([sys.executable, "-I", "-S", tool(trial, "stub_adapter.py"), *args], {}, **kw)
 
 
 def summary(*args):
@@ -653,7 +653,7 @@ undecided("UTF-8 でない")
 # 記録が欠けたら、次の要求を待たずに判定不能。始め直しても、欠けたまま正常に戻さない
 def refused_start(why):
     held = [f.read_bytes() if f.exists() else None for f in (LOG, STATE)]
-    p = adapter()
+    p = adapter(timeout=10)  # 始まってしまうと終わらない
     assert p.returncode == 2 and p.stdout == "", (why, p.stdout, p.stderr)
     assert held == [f.read_bytes() if f.exists() else None for f in (LOG, STATE)], (why, "壊れた記録に触れた")
     assert adapter("--mark").returncode == 2, why
@@ -1303,6 +1303,15 @@ probe(START)
 probe(READY, TOOLS)
 probe(START, READY)
 probe(TOOLS)
+assert report("--report", at).returncode == 2
+at = report("--mark").stdout.strip()  # 同時に動いている 2 つの起動も混ぜない
+pair = [subprocess.Popen([NODE, tool(d, "probe.mjs")], env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+for p in pair:
+    p.stdin.write(json.dumps(dict(jsonrpc="2.0", id=0, method="ping")) + "\n")
+    p.stdin.flush()
+    assert json.loads(p.stdout.readline())["result"] == {}  # どちらも起動の行を書き終えた
+for p, sent in zip(pair, ((START,), (READY, TOOLS))):
+    p.communicate("".join(json.dumps(dict(x, jsonrpc="2.0")) + "\n" for x in sent), timeout=30)
 assert report("--report", at).returncode == 2
 # 応答を書けなければ、答えたと残さない
 if os.path.exists("/dev/full"):
