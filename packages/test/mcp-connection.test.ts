@@ -6,10 +6,12 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fsReader } from "../cli/src/io";
 import { createClient, type Client } from "../client/src/client";
 import { IsacError } from "../client/src/errors";
+import type { ConfigFs } from "../runtime/src/config";
 import {
   checkLocal, checkPrincipal, fetchPrincipal, loadLocal, resolveProjectDir, watchPrincipal, type Fixed,
 } from "../mcp-server/src/connection";
@@ -20,9 +22,16 @@ const ME = { user_id: "u1", team_id: "t1", is_shared_admin_key: false };
 const PRINCIPAL = { userId: "u1", teamId: "t1", sharedAdmin: false };
 const FIND = { scenes: ["build"], query: "q", extra: 0 };
 
-function world(t: TestContext, url = "http://127.0.0.1:1") {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "isac mcp '接続' ")));
+function tempDir(t: TestContext, parent = tmpdir()) {
+  const root = realpathSync(mkdtempSync(join(parent, "isac mcp '接続' ")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function world(t: TestContext, url = "http://127.0.0.1:1", parent?: string) {
+  const root = tempDir(t, parent);
+  // 親の探索が一時領域を出たら「無い」と答える。流す端末の /tmp などにある .isac.yaml で結果を変えないため
+  const fs: ConfigFs = { ...fsReader, exists: (p) => p.startsWith(root + sep) && fsReader.exists(p) };
   const project = join(root, "project");
   const config = join(root, "home/.isac/config.yaml");
   mkdirSync(join(root, "home/.isac"), { recursive: true });
@@ -34,8 +43,8 @@ function world(t: TestContext, url = "http://127.0.0.1:1") {
   const writeProject = (text = "project_id: demo\n") => writeFileSync(join(project, ".isac.yaml"), text);
   writeConfig();
   writeProject();
-  const fix = (): Fixed => ({ config: loadLocal(env, project, fsReader), projectDir: project, principal: PRINCIPAL });
-  return { root, project, config, env, writeConfig, writeProject, fix };
+  const fix = (): Fixed => ({ config: loadLocal(env, project, fs), projectDir: project, principal: PRINCIPAL });
+  return { root, project, config, env, fs, writeConfig, writeProject, fix };
 }
 
 const isCode = (code: string) => (e: unknown) => e instanceof IsacError && e.code === code;
@@ -91,6 +100,17 @@ function connect(url: string, o: { signal?: AbortSignal; timeoutMs?: number; bas
   });
   return { client, auth };
 }
+/** p を期限まで待つ。過ぎたら何を待っていたかを示して失敗する。どちらでもタイマーを残さない。 */
+async function within<T>(p: Promise<T>, what: string, ms = 5_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_ok, ng) => { timer = setTimeout(() => ng(new Error(`${what}: ${ms} ms 以内に終わらない`)), ms); });
+  try {
+    return await Promise.race([p, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** me() だけを差し替えた client。 */
 const withMe = (me: Client["me"]): Client => ({ ...connect("http://127.0.0.1:1").client, me });
 
@@ -98,7 +118,7 @@ test("設定: 作業ディレクトリの親の .isac.yaml を使い、CLAUDE_PR
   const w = world(t);
   const deep = join(w.project, "空白 と/deep");
   mkdirSync(deep, { recursive: true });
-  const c = loadLocal({ ...w.env, CLAUDE_PROJECT: "other" }, resolveProjectDir(null, deep), fsReader);
+  const c = loadLocal({ ...w.env, CLAUDE_PROJECT: "other" }, resolveProjectDir(null, deep), w.fs);
   assert.deepEqual(
     { projectId: c.projectId, projectSource: c.projectSource, baseUrl: c.baseUrl, apiKey: c.apiKey },
     { projectId: "demo", projectSource: "local", baseUrl: "http://127.0.0.1:1", apiKey: "key-1" },
@@ -109,11 +129,25 @@ test("設定: .isac.yaml の project_id が無ければ、default_project があ
   const s = await serve(t, json(ME));
   const w = world(t, s.url);
   w.writeProject("# project_id なし\n");
-  assert.throws(() => loadLocal(w.env, w.project, fsReader), isCode("CONFIG"));
+  assert.throws(() => loadLocal(w.env, w.project, w.fs), isCode("CONFIG"));
   rmSync(join(w.project, ".isac.yaml"));
-  assert.throws(() => loadLocal(w.env, w.project, fsReader), isCode("CONFIG"));
-  assert.throws(() => loadLocal({ ...w.env, CLAUDE_PROJECT: "demo" }, w.project, fsReader), isCode("CONFIG"));
+  assert.throws(() => loadLocal(w.env, w.project, w.fs), isCode("CONFIG"));
+  assert.throws(() => loadLocal({ ...w.env, CLAUDE_PROJECT: "demo" }, w.project, w.fs), isCode("CONFIG"));
   assert.deepEqual(s.requests, []);
+});
+
+test("設定: 一時領域の外の .isac.yaml は試験に影響せず、中の親の探索とリンク切れの検出は本物のまま", (t) => {
+  const outside = tempDir(t);
+  writeFileSync(join(outside, ".isac.yaml"), "project_id: outside\n");
+  const w = world(t, undefined, outside);
+  const yaml = join(w.project, ".isac.yaml");
+  unlinkSync(yaml);
+  assert.equal(loadLocal(w.env, w.project, fsReader).projectId, "outside", "前提: 素の fsReader は外まで探す");
+  assert.throws(() => loadLocal(w.env, w.project, w.fs), isCode("CONFIG"));
+  writeFileSync(join(w.root, ".isac.yaml"), "project_id: parent\n");
+  assert.equal(loadLocal(w.env, w.project, w.fs).projectId, "parent");
+  symlinkSync(join(w.root, "missing"), yaml);
+  assert.throws(() => loadLocal(w.env, w.project, w.fs), isCode("CONFIG"), "リンク切れを無いとみなして親へ進まない");
 });
 
 test("--project-dir: 作業ディレクトリより優先し、無い場所・ファイル・リンク切れは CONFIG（パスを文に入れない）", (t) => {
@@ -136,11 +170,11 @@ test("--project-dir のリンクは実体パスに固定し、後でリンク先
   const projectDir = resolveProjectDir(link, w.root);
   assert.equal(projectDir, w.project);
   assert.equal(resolveProjectDir(null, link), w.project, "作業ディレクトリのリンクも同じ");
-  const fixed: Fixed = { config: loadLocal(w.env, projectDir, fsReader), projectDir, principal: PRINCIPAL };
+  const fixed: Fixed = { config: loadLocal(w.env, projectDir, w.fs), projectDir, principal: PRINCIPAL };
   unlinkSync(link);
   symlinkSync(other, link);
-  assert.deepEqual(checkLocal(fixed, w.env, fsReader), { ok: true });
-  assert.equal(loadLocal(w.env, fixed.projectDir, fsReader).projectId, "demo");
+  assert.deepEqual(checkLocal(fixed, w.env, w.fs), { ok: true });
+  assert.equal(loadLocal(w.env, fixed.projectDir, w.fs).projectId, "demo");
 });
 
 test("checkLocal: 起動後に URL・鍵・プロジェクト ID のどれかが変われば DENIED で閉じる", (t) => {
@@ -154,10 +188,10 @@ test("checkLocal: 起動後に URL・鍵・プロジェクト ID のどれかが
   ];
   for (const [name, change] of changes) {
     change();
-    assert.deepEqual(brief(checkLocal(fixed, w.env, fsReader)), { code: "DENIED", close: true }, name);
+    assert.deepEqual(brief(checkLocal(fixed, w.env, w.fs)), { code: "DENIED", close: true }, name);
     w.writeConfig();
     w.writeProject();
-    assert.deepEqual(checkLocal(fixed, w.env, fsReader), { ok: true }, `${name}: 戻す`);
+    assert.deepEqual(checkLocal(fixed, w.env, w.fs), { ok: true }, `${name}: 戻す`);
   }
 });
 
@@ -166,11 +200,11 @@ test("checkLocal: 設定を解決できなくなれば CONFIG で閉じる", (t)
   const fixed = w.fix();
   renameSync(w.config, w.config + ".old");
   symlinkSync(join(w.root, "missing"), w.config);
-  assert.deepEqual(brief(checkLocal(fixed, w.env, fsReader)), { code: "CONFIG", close: true }, "config.yaml のリンク切れ");
+  assert.deepEqual(brief(checkLocal(fixed, w.env, w.fs)), { code: "CONFIG", close: true }, "config.yaml のリンク切れ");
   unlinkSync(w.config);
   w.writeConfig({ rest: "default_project: demo\n" });
   rmSync(join(w.project, ".isac.yaml"));
-  assert.deepEqual(brief(checkLocal(fixed, w.env, fsReader)), { code: "CONFIG", close: true }, "同じ ID の default_project には落ちない");
+  assert.deepEqual(brief(checkLocal(fixed, w.env, w.fs)), { code: "CONFIG", close: true }, "同じ ID の default_project には落ちない");
 });
 
 test("checkLocal: 関係の無い行だけの変更は同じとみなす", (t) => {
@@ -178,7 +212,7 @@ test("checkLocal: 関係の無い行だけの変更は同じとみなす", (t) =
   const fixed = w.fix();
   w.writeConfig({ rest: "default_project: changed\ncontext_mode: summary\n" });
   w.writeProject("# 注記\nproject_id: demo\nteam_id: x\n");
-  assert.deepEqual(checkLocal(fixed, w.env, fsReader), { ok: true });
+  assert.deepEqual(checkLocal(fixed, w.env, w.fs), { ok: true });
 });
 
 const DIFFERENT: Array<[string, Record<string, unknown>]> = [
@@ -268,7 +302,7 @@ test("/me の失敗の分類と、接続を閉じるかどうか", async (t) => 
   }
 });
 
-test("本文の上限: 4 MiB ちょうどは通り、1 バイト超えると INVALID_RESPONSE（文字数ではなくバイト数）", async (t) => {
+test("本文の上限: 4 MiB − 1 バイトとちょうどは通り、1 バイト超えると INVALID_RESPONSE（文字数ではなくバイト数）", async (t) => {
   let bytes = 0;
   // 3 バイトの文字で埋める。文字数で数える実装は、上限を超えても通してしまう
   const s = await serve(t, (req, res) => {
@@ -279,9 +313,10 @@ test("本文の上限: 4 MiB ちょうどは通り、1 バイト超えると INV
     json(text)(req, res);
   });
   const { client } = connect(s.url);
-  bytes = MAX;
-  assert.deepEqual(await client.find("demo", FIND), { scene: [], extra: [] });
-  assert.deepEqual(await client.me(), ME);
+  for (bytes of [MAX - 1, MAX]) {
+    assert.deepEqual(await client.find("demo", FIND), { scene: [], extra: [] }, String(bytes));
+    assert.deepEqual(await client.me(), ME, String(bytes));
+  }
   bytes = MAX + 1;
   await assert.rejects(client.find("demo", FIND), isCode("INVALID_RESPONSE"));
   await assert.rejects(client.me(), isCode("INVALID_RESPONSE"));
@@ -332,19 +367,28 @@ test("401・403 は、本文を待たず、呼び出し元が失敗を受け取�
 
 test("閉じる信号: 送信中の要求が 100 ms 以内に失敗し、受け口の接続が閉じる", async (t) => {
   for (const [name, handler] of [["ヘッダーの前", () => { /* 返さない */ }], ["本文の途中", endless(200)]] as Array<[string, Handler]>) {
-    const s = await serve(t, handler);
+    let started!: () => void;
+    const inFlight = new Promise<void>((ok) => { started = ok; });
+    const s = await serve(t, (req, res) => { handler(req, res); if (name === "ヘッダーの前") started(); });
+    const base: typeof fetch = async (...a) => { const r = await fetch(...a); if (name === "本文の途中") started(); return r; };
     const closing = new AbortController();
-    let streaming!: () => void;
-    const headers = new Promise<void>((ok) => { streaming = ok; });
-    const base: typeof fetch = async (...a) => { const r = await fetch(...a); streaming(); return r; };
-    const failed = assert.rejects(connect(s.url, { signal: closing.signal, base }).client.find("demo", FIND), isCode("UNAVAILABLE"), name);
-    if (name === "本文の途中") await headers;
-    while (s.requests.length === 0) await new Promise((ok) => setTimeout(ok, 5));
-    const start = performance.now();
-    closing.abort();
-    await failed;
-    const elapsed = performance.now() - start;
-    assert.ok(elapsed < 100, `${name}: ${elapsed} ms`);
+    try {
+      // 成否を値にして、待つ前に失敗しても未処理の例外にしない
+      const outcome = connect(s.url, { signal: closing.signal, base }).client.find("demo", FIND)
+        .then(() => "成功", (e: unknown) => (e instanceof IsacError ? e.code : String(e)));
+      const early = outcome.then((r) => assert.fail(`${name}: 中断する前に要求が終わった（${r}）`));
+      await within(Promise.race([inFlight, early]), `${name}: 要求の開始`);
+      // 開始の直後に自分で失敗した要求を、中断による失敗と取り違えない。タイマーは中断で消える
+      await Promise.race([early, sleep(20, undefined, { signal: closing.signal })]);
+      const start = performance.now();
+      closing.abort();
+      const result = await within(outcome, `${name}: 中断した要求`);
+      const elapsed = performance.now() - start;
+      assert.equal(result, "UNAVAILABLE", name);
+      assert.ok(elapsed < 100, `${name}: ${elapsed} ms`);
+    } finally {
+      closing.abort();
+    }
     await s.allClosed();
   }
 });
