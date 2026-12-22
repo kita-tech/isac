@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { IsacError } from "../client/src/errors";
 import { buildHashFiles } from "../cli/src/buildhash";
 import { parseServeArgs } from "../mcp-server/src/args";
+import { memoryService, world } from "./fixtures/mcp-client";
 
 const MCP = resolve("dist/mcp.mjs");
 
@@ -82,10 +83,13 @@ test("parseServeArgs: 使えない形は INVALID_INPUT", () => {
   }
 });
 
-/** initialize を 1 件送り、応答を受けてから標準入力を閉じる。終わらなければ 10 秒で止めて失敗にする。 */
+/**
+ * 起動時に生成物の照合・設定・/me を通すので、合成の設定と 127.0.0.1 の受け口を用意する。
+ * initialize を 1 件送り、応答を受けてから標準入力を閉じる。終わらなければ 10 秒で止めて失敗にする。
+ */
 async function initialize(t: TestContext, file: string) {
-  const home = temp(t);
-  const child = spawn(process.execPath, [file, "serve", "--stdio"], { cwd: home, env: cleanEnv(home), stdio: "pipe" });
+  const w = world(t, (await memoryService(t)).url);
+  const child = spawn(process.execPath, [file, "serve", "--stdio"], { cwd: w.project, env: w.env, stdio: "pipe" });
   const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
   t.after(() => { clearTimeout(timer); child.kill("SIGKILL"); });
   let stdout = "";

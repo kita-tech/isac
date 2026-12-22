@@ -485,8 +485,9 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 
 **Interfaces:** Consumes: Task 1〜3。Produces: `ConnectionGate`、`ackWritable`、`serve(argv, io)`。試験の道具は `startMcp(o): { request(method, params, id?), notify(method, params), writeRaw(bytes), pauseStdout(), resumeStdout(), stdoutLines, stderr, end(), kill(signal), exited }`。`handshake()` は `initialize` と `notifications/initialized` を順に送る
 
-- [ ] **Step 1:** U7 を先に確かめる試験を書く。子プロセスの標準出力をパイプにし、読まずに 1 MiB を書く。Node 24 と 26 の両方で、`setTimeout` が動き続けること、`write` のコールバックが読み始めるまで呼ばれないこと。**どちらかが違えば止め**、送信の期限をプロセスの中で守れないこととして、代案（下の「中止条件」）を人に出す
-- [ ] **Step 2:** `gate` だけの失敗する試験を書く。`wire` は `send` の完了と失敗を試験が決める偽物
+- [x] **Step 1:** U7 を先に確かめる試験を書く。子プロセスの標準出力をパイプにし、読まずに 1 MiB を書く。Node 24 と 26 の両方で、`setTimeout` が動き続けること、`write` のコールバックが読み始めるまで呼ばれないこと。**どちらかが違えば止め**、送信の期限をプロセスの中で守れないこととして、代案（下の「中止条件」）を人に出す
+  - 実測（2026-12-22、Linux・WSL2）: 成立した。Node 24.24.0 と 26.14.0 の両方で、Node の親が渡す socket と本物のパイプ（`mkfifo`）の 2 通りに 1 MiB を書いた。どれも `write` は `false` を返し、読まない約 1 秒の間に 50 ms ごとの時計が 20 回動き、コールバックは 0 回。読み始めると 1 MiB 全部が届き、コールバックが呼ばれた。macOS では確かめていない
+- [x] **Step 2:** `gate` だけの失敗する試験を書く。`wire` は `send` の完了と失敗を試験が決める偽物
 
 | 名前 | 期待 |
 |---|---|
@@ -509,7 +510,7 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 | 普通の応答の `send` が 10 秒終わらない | `stalled` で閉じる |
 | 処理中の要求と同じ ID の要求 | `input` で閉じる |
 
-- [ ] **Step 3:** `dist/mcp.mjs` を本物の子プロセスで動かす、失敗する試験を書く
+- [x] **Step 3:** `dist/mcp.mjs` を本物の子プロセスで動かす、失敗する試験を書く
 
 | 名前 | 期待 |
 |---|---|
@@ -536,8 +537,8 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
 | 想定外の例外 | `INTERNAL` の固定文。例外の文を出さない |
 | 標準エラーの全体 | 合成の鍵・検索語・本文・ID・URL・一時パスのどれも含まない |
 
-- [ ] **Step 4:** `T mcp-gate` と `T mcp-server` を流す。期待: `gate.ts` が無く FAIL
-- [ ] **Step 5:** 実装する
+- [x] **Step 4:** `T mcp-gate` と `T mcp-server` を流す。期待: `gate.ts` が無く FAIL
+- [x] **Step 5:** 実装する
   - 起動の順序は、引数 → 生成物の照合（`isac memory` と同じ）→ 設定 → マスクの定義 → `/me`（最大 5 秒）→ `server.connect(gate)`
   - SDK は低水準の `Server` を使う。`McpServer` は引数の誤りを自分の文で返すため、v1 の JSON にならない。版は Task 1 のとおり 1 つだけ渡す
   - `wire` は `new StdioServerTransport(stdin, ackWritable(stdout), { maxBufferSize: 1_114_112 })`。取り込みは S16 の 2 つの入口から
@@ -545,8 +546,12 @@ SDK は順序を守らせない（S16）ので、`ConnectionGate` が届いた�
   - `ackWritable` は `highWaterMark: 1` の `Writable` で、`write` のコールバックを `out.write` のコールバックに結ぶ。`out` の `error` も伝える
   - `gate` は `wire.onclose` の前に stdin の終わりか標準出力の失敗を見ていれば `host`・`output`、どちらでもなければ `input` とする。SDK の `onerror` の文は標準エラーに写さない
   - `main.ts` は `process.exit(await serve(...))` だけにし、直接起動かどうかの判定を置かない（リンク越しで外れるため）
-- [ ] **Step 6:** `T mcp-gate` と `T mcp-server` が Node 24 と 26 の両方で PASS
-- [ ] **Step 7:** コミット `Phase 4: MCP の握手・応答の確定・終了を実装する`
+  - 記録（2026-12-22）: 溜め込みの超過は `wire` が閉じたことだけで分かる。stdin の終わりと標準出力の失敗は、`server.ts` が SDK より先に受け手を登録し、`gate.terminate` で先に理由を決める
+  - 記録（2026-12-22）: 起動の途中（`/me` を待つ間）の SIGINT・SIGTERM も、何も出さずに終了 0 にする。知らない名前の `tools/call` は v1 の操作ではないので、標準エラーに行を出さない
+  - 記録（2026-12-22）: マスクは起動時に空文字を 1 度通して定義を読む。読めなければ `/me` の前に `FILTER_FAILED`（終了 5）
+  - 記録（2026-12-22）: 起動に設定と `/me` が要るようになったので、`mcp-build.test.ts` の 2 本の起動に、合成の設定と `127.0.0.1` の受け口を足した（確かめる内容は同じ）
+- [x] **Step 6:** `T mcp-gate` と `T mcp-server` が Node 24 と 26 の両方で PASS
+- [x] **Step 7:** コミット `Phase 4: MCP の握手・応答の確定・終了を実装する`
 
 ### Task 5: `isac mcp serve`
 

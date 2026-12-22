@@ -1,0 +1,236 @@
+// MCP サーバーの試験の道具。SDK を使わない JSON-RPC の子プロセス、127.0.0.1 の受け口、一時の HOME とプロジェクト。
+// 子プロセスの環境は空から作る。普段の設定・鍵・接続先は使わない。
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { Socket, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+/** 試験の中で時計を差し替えても、待ちの上限は本物の時計で数える。 */
+const { setTimeout: realTimeout, clearTimeout: realClear } = globalThis;
+
+export const cleanEnv = (home: string) => ({ HOME: home, ISAC_GLOBAL_DIR: join(home, ".isac"), PATH: "/usr/bin:/bin" });
+
+export function tempDir(t: TestContext) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "isac mcp '試験' ")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** p を期限まで待つ。過ぎたら何を待っていたかを示して失敗する。どちらでもタイマーを残さない。 */
+export async function within<T>(p: Promise<T>, what: string, ms = 5_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_ok, ng) => { timer = realTimeout(() => ng(new Error(`${what}: ${ms} ms 以内に終わらない`)), ms); });
+  try {
+    return await Promise.race([p, late]);
+  } finally {
+    realClear(timer);
+  }
+}
+
+/** 本物のパイプ。read を呼ぶまで 1 バイトも読まない（Node の子の標準出力は、読まなくても 64 KiB まで先に読む）。 */
+export function openPipe(t: TestContext, dir: string) {
+  const path = join(dir, "stdout.fifo");
+  const made = spawnSync("mkfifo", [path], { env: cleanEnv(dir), encoding: "utf8" });
+  if (made.status !== 0) throw new Error(`mkfifo: ${made.stderr}`);
+  const readFd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  const writeFd = openSync(path, constants.O_WRONLY);
+  let socket: Socket | null = null;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (socket) socket.destroy();
+    else closeSync(readFd);
+  };
+  t.after(close);
+  return {
+    writeFd,
+    read: () => (socket ??= new Socket({ fd: readFd, readable: true, writable: false })),
+    /** 読み手がいなくなった形にする。 */
+    close,
+  };
+}
+
+/** cond が真になるまで待つ。 */
+export async function until(cond: () => boolean, what: string, ms = 5_000) {
+  const end = performance.now() + ms;
+  while (!cond() && performance.now() < end) await new Promise((ok) => realTimeout(ok, 5));
+  assert.ok(cond(), `${what}: ${ms} ms 以内にならない`);
+}
+
+export function latch() {
+  let open!: () => void;
+  const opened = new Promise<void>((ok) => { open = ok; });
+  return { open, opened };
+}
+
+// ---- 合成のデータ。どれも標準エラーに出てはいけない ----
+
+export const KEY = "synth-key-1";
+export const QUERY = "合成の検索語";
+export const BODY = "合成の本文\n2 行目";
+export const HEAD = "合成の見出し";
+export const ME = { user_id: "synth-user", team_id: "synth-team", is_shared_admin_key: false };
+export const OTHER = { ...ME, user_id: "synth-other" };
+export const FIND = { scenes: ["build"], query: QUERY, extra: 0 };
+export const hit = (id: string, headline = HEAD) => ({ id, headline, review_flag: null, scenes: ["build"] });
+export const row = (o: Record<string, unknown> = {}) => ({
+  id: "synth-m1", scope: "project", scope_id: "demo", type: "knowledge", content: BODY, headline: HEAD,
+  revision: 1, review_flag: null, deprecated: false, provisional: false, ...o,
+});
+/** JSON で 1 MiB を超える find の応答。標準出力を読まなければ、書いている途中で止まる。 */
+export const bigFind = () => ({ scene: Array.from({ length: 100 }, (_, i) => hit(`synth-m${i + 1}`, "見".repeat(4_000))), extra: [] });
+
+type Reply = { status?: number; body?: unknown };
+/** n は、その操作の何回目か（1 から）。"hang" は応答を返さない。 */
+type Route = (n: number) => Reply | "hang" | Promise<Reply | "hang">;
+type Op = "me" | "find" | "read";
+
+/** 127.0.0.1 の受け口。操作ごとの応答は試験が差し替える。 */
+export async function memoryService(t: TestContext) {
+  const routes: Record<Op, Route> = {
+    me: () => ({ body: ME }), find: () => ({ body: { scene: [hit("synth-m1")], extra: [] } }), read: () => ({ body: row() }),
+  };
+  const total: Record<Op, number> = { me: 0, find: 0, read: 0 };
+  /** find の要求の本文。 */
+  const bodies: string[] = [];
+  const unknown: string[] = [];
+  const sockets = new Set<Socket>();
+  const server = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8").on("data", (s: string) => { body += s; });
+    req.on("error", () => { /* 相手が切った */ });
+    req.on("end", async () => {
+      const path = `${req.method} ${req.url}`;
+      const op: Op | null = path === "GET /me" ? "me" : path === "POST /context/demo/find" ? "find" : path.startsWith("GET /memory/") ? "read" : null;
+      if (op === null) { unknown.push(path); res.writeHead(500).end(); return; }
+      if (op === "find") bodies.push(body);
+      const reply = await routes[op](++total[op]);
+      if (reply === "hang") return;
+      res.writeHead(reply.status ?? 200, { "content-type": "application/json" });
+      res.end(typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body ?? {}));
+    });
+  });
+  server.on("connection", (s) => {
+    sockets.add(s);
+    s.on("error", () => { /* 相手が切った */ });
+    s.on("close", () => sockets.delete(s));
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((ok) => server.close(ok));
+    assert.deepEqual(unknown, [], "知らない要求は来ない");
+  });
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, routes, bodies,
+    count: () => ({ ...total }),
+    /** 数を区切る。起動時の /me を除くために使う。 */
+    reset() { total.me = total.find = total.read = 0; },
+    open: () => sockets.size,
+  };
+}
+export type Service = Awaited<ReturnType<typeof memoryService>>;
+
+/** 一時の HOME の設定と、一時のプロジェクト。設定の探索は project の .isac.yaml で止まり、外へ出ない。 */
+export function world(t: TestContext, url: string) {
+  const root = tempDir(t);
+  const home = join(root, "home");
+  const project = join(root, "合成の project");
+  mkdirSync(join(home, ".isac"), { recursive: true });
+  mkdirSync(project);
+  const setProject = (text: string) => writeFileSync(join(project, ".isac.yaml"), text);
+  writeFileSync(join(home, ".isac/config.yaml"), `memory_service_url: ${url}\nmemory_api_key: ${KEY}\n`);
+  setProject("project_id: demo\n");
+  return { root, home, project, env: cleanEnv(home), setProject };
+}
+export type World = ReturnType<typeof world>;
+
+/** 標準エラーと起動の失敗に出てはいけない値が無いことを確かめる。 */
+export function assertNoSecrets(text: string, w: World, url: string) {
+  for (const s of [KEY, QUERY, HEAD, BODY.split("\n")[0], "synth-", url, "127.0.0.1", w.root, "合成"]) {
+    assert.ok(!text.includes(s), `出してはいけない値 ${s}: ${text}`);
+  }
+}
+
+export type Message = {
+  jsonrpc: "2.0"; id?: string | number;
+  result?: { protocolVersion?: string; capabilities?: unknown; serverInfo?: { name: string }; tools?: Array<{ name: string }>; content?: Array<{ type: string; text: string }>; isError?: boolean };
+  error?: { code: number; message: string };
+};
+type Id = string | number;
+
+export const INITIALIZE = { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "isac-test", version: "0" } };
+
+/** mcp.mjs を本物の子プロセスで起動する。応答を待たない send と、待つ request がある。後始末でグループごと止める。 */
+export function startMcp(t: TestContext, w: World, o: { file?: string; args?: string[]; cwd?: string } = {}) {
+  const child = spawn(process.execPath, [o.file ?? resolve("dist/mcp.mjs"), ...(o.args ?? ["serve", "--stdio"])], {
+    cwd: o.cwd ?? w.project, env: w.env, stdio: "pipe", detached: true,
+  });
+  const pid = child.pid!;
+  assert.ok(Number.isInteger(pid) && pid > 1);
+  /** 子のグループに残っているプロセスがあるか。 */
+  const groupAlive = () => { try { process.kill(-pid, 0); return true; } catch { return false; } };
+  t.after(() => { if (groupAlive()) process.kill(-pid, "SIGKILL"); });
+  let stdout = "";
+  let stderr = "";
+  let ended = false;
+  child.stdout.setEncoding("utf8").on("data", (s: string) => { stdout += s; });
+  child.stderr.setEncoding("utf8").on("data", (s: string) => { stderr += s; });
+  child.stdout.on("error", () => { /* 読み手を閉じた */ });
+  child.stdin.on("error", () => { /* 先に終わったときは、終了値で分かる */ });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; at: number }>((ok) => {
+    child.on("exit", (code, signal) => { ended = true; ok({ code, signal, at: performance.now() }); });
+  });
+  const closed = new Promise<void>((ok) => child.on("close", () => ok()));
+  const lines = () => stdout.split("\n").slice(0, -1);
+  const messages = () => lines().map((l) => JSON.parse(l) as Message);
+  let next = 0;
+  const line = (m: object) => JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n";
+  const send = (method: string, params?: object, id: Id = ++next): Id => { child.stdin.write(line({ id, method, params })); return id; };
+  const answered = (id: Id) => messages().find((m) => m.id === id && !("method" in m));
+  const response = async (id: Id, ms = 10_000): Promise<Message> => {
+    await until(() => answered(id) !== undefined || ended, `応答 ${id}`, ms);
+    if (!answered(id)) await within(closed, "出力の終わり");
+    const m = answered(id);
+    assert.ok(m, `応答 ${id} の前に終わった: ${stderr}`);
+    return m;
+  };
+  const request = (method: string, params?: object, id?: Id) => response(send(method, params, id));
+  const notify = (method: string, params?: object) => { child.stdin.write(line({ method, params })); };
+  return {
+    pid, line, send, response, request, notify, groupAlive, lines, messages, exited, closed, answered,
+    call: (name: string, args?: object, id?: Id) => request("tools/call", { name, arguments: args }, id),
+    sendCall: (name: string, args?: object, id?: Id) => send("tools/call", { name, arguments: args }, id),
+    async handshake() {
+      const r = await request("initialize", INITIALIZE);
+      notify("notifications/initialized");
+      return r;
+    },
+    writeRaw: (bytes: string | Buffer) => { child.stdin.write(bytes); },
+    pauseStdout: () => { child.stdout.pause(); },
+    resumeStdout: () => { child.stdout.resume(); },
+    closeStdout: () => { child.stdout.destroy(); },
+    stderr: () => stderr,
+    end: () => { child.stdin.end(); },
+    kill: (signal: NodeJS.Signals) => { process.kill(pid, signal); },
+  };
+}
+
+/** ツールの結果の中の v1 の応答。テキスト 1 件で、isError が !ok と一致することも確かめる。 */
+export function v1Of(m: Message): { ok: boolean; op?: string; data?: any; error?: { code: string; message: string; retryable: boolean } } {
+  assert.ok(m.result, JSON.stringify(m));
+  assert.equal(m.result.content?.length, 1);
+  assert.equal(m.result.content![0].type, "text");
+  const v1 = JSON.parse(m.result.content![0].text);
+  assert.equal(v1.v, 1);
+  assert.equal(m.result.isError, !v1.ok);
+  assert.deepEqual(Object.keys(m.result).sort(), ["content", "isError"]);
+  return v1;
+}
+/** 結果を「OK」か v1 のコードにする。 */
+export const codeOf = (m: Message) => { const r = v1Of(m); return r.ok ? "OK" : r.error!.code; };
