@@ -345,6 +345,1285 @@ PROBE
     trap - EXIT
     ! grep -rE 'seed-turn|p03f-probe' "$ROOT/packages/dist/runtime" || exit 1
 )
+# --- Phase 4 の実機試験の道具（ここから） ---
+# ホスト（Claude Code・Codex）も Docker も使わない。「普段の側」は一時 HOME と受け口 B で、本物の ~/.isac には触れない。
+python3 - "$ROOT" "$work" <<'P04'
+import hashlib
+import http.client
+import json
+import os
+import pathlib
+import re
+import resource
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+ROOT, WORK = map(pathlib.Path, sys.argv[1:])
+sys.path.insert(0, str(ROOT))
+from tests.replay.stub_server import StubServer  # noqa: E402
+
+TRIAL = "scripts/trial-p04"
+BASE = WORK / "p04 試験"
+AREA = BASE / "一時の 場所"
+NORMAL = BASE / "normal"
+FAKE = BASE / "fake"
+PROJECT = BASE / "普段の project"
+for d in (AREA, NORMAL, FAKE / "bin", PROJECT):
+    d.mkdir(parents=True)
+NODE = shutil.which("node")
+# 普段の isac と本物の claude・codex・docker が混ざらないよう、PATH は node と OS の分だけにする
+(BASE / "tools").mkdir()
+(BASE / "tools/node").symlink_to(NODE)
+OSPATH = f"{BASE / 'tools'}:/usr/local/bin:/usr/bin:/bin"
+CLEAN = {"PATH": f"{FAKE / 'bin'}:{OSPATH}", "HOME": str(NORMAL), "LANG": "C.UTF-8", "TMPDIR": str(AREA)}
+KEY_B = "synthetic-normal-side"
+FIND = '{"v":1,"op":"find","input":{"scenes":["design"],"query":"普段の側"}}'
+READ_TOOLS = ["mcp__isac-memory__memory_find", "mcp__isac-memory__memory_read"]
+
+
+def run(cmd, env=CLEAN, **kw):
+    kw.setdefault("stdin", None if "input" in kw else subprocess.DEVNULL)
+    if kw["stdin"] is None:
+        del kw["stdin"]
+    return subprocess.run([str(c) for c in cmd], env=env, text=True, capture_output=True, **{"timeout": 120, **kw})
+
+
+def port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def executable(path, text):
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def clone(name, *missing):
+    """setup.sh に要る分だけの、一時の写しのリポジトリ。missing は欠けさせるファイル。"""
+    repo = BASE / name
+    for part in ("bin", "packages", ".claude/hooks", "templates", "tests/replay", TRIAL, "memory-service/src/core",
+                 "docs/superpowers/specs/2026-12-14-agent-runtime"):
+        shutil.copytree(ROOT / part, repo / part, ignore=shutil.ignore_patterns("node_modules", "dist-test", "__pycache__", "golden"))
+    (repo / "packages/node_modules").symlink_to(ROOT / "packages/node_modules")
+    for path in missing:
+        (repo / path).unlink()
+    return repo
+
+
+def setup(repo=ROOT, *args):
+    p = run(["bash", repo / TRIAL / "setup.sh", *args])
+    assert p.returncode == 0, p.stderr
+    d = pathlib.Path(p.stdout.strip())
+    assert d.parent == AREA.resolve() and d.is_dir(), p.stdout
+    return d
+
+
+def tool(d, name):
+    return d / "src" / TRIAL / name
+
+
+class Stub:
+    """<一時の場所> に複写した stub_adapter.py を、作業ディレクトリ / と空の環境で動かす。code は終わったときの終了値。"""
+
+    def __init__(self, d, code=0):
+        self.d, self.code = d, code
+
+    def __enter__(self):
+        self.p = subprocess.Popen([sys.executable, "-I", "-S", str(tool(self.d, "stub_adapter.py"))], cwd="/", env={},
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        url = self.p.stdout.readline().strip()
+        assert url == (self.d / "url").read_text().strip(), self.p.stderr.read() if not url else url
+        self.port = int(url.rsplit(":", 1)[1])
+        return self
+
+    def __exit__(self, *exc):
+        self.p.terminate()
+        code = self.p.wait(10)
+        err = self.p.stderr.read()
+        self.p.stdout.close()
+        self.p.stderr.close()
+        assert exc[0] is not None or code == self.code, (code, err)
+
+    def fails(self, method="POST", path="/store", key=None):
+        """記録できない要求。答えずに、受け口ごと終わる。"""
+        try:
+            got = self.send(method, path, key, "{}" if method == "POST" else None)
+        except (OSError, http.client.HTTPException):
+            got = None
+        assert got is None and self.p.wait(10) == 2, (got, self.p.poll())
+
+    def rows(self):
+        f = self.d / "http.jsonl"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def send(self, method, path, key=None, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request(method, path, body, {} if key is None else {"X-API-Key": key})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
+
+def handshake(cmd, env):
+    """initialize → tools/list。(ツールの名前, 終了値, 標準エラー) を返す。"""
+    p = subprocess.Popen([str(c) for c in cmd], cwd="/", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    init = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
+    lines = [dict(id=1, method="initialize", params=init), dict(method="notifications/initialized"), dict(id=2, method="tools/list")]
+    names = []
+    try:
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0", **lines[0])) + "\n")
+        p.stdin.flush()
+        if p.stdout.readline():
+            p.stdin.write("".join(json.dumps(dict(jsonrpc="2.0", **x)) + "\n" for x in lines[1:]))
+            p.stdin.flush()
+            names = [t["name"] for t in json.loads(p.stdout.readline())["result"]["tools"]]
+    except BrokenPipeError:
+        pass
+    out, err = p.communicate(timeout=30)
+    assert out == "", out
+    return names, p.returncode, err
+
+
+# --- 普段の側（配布リンク、config.yaml、受け口 B） ---
+B = StubServer([
+    dict(path_prefix="/me", body=dict(user_id="normal", team_id=None, is_shared_admin_key=False)),
+    dict(path_prefix="/context/normal/find", body=dict(scene=[], extra=[])),
+]).__enter__()
+p = run(["bash", ROOT / "bin/isac", "install"], dict(CLEAN, ISAC_LOCAL_BIN_DIR=str(NORMAL / ".local/bin")), cwd=PROJECT)
+assert p.returncode == 0, p.stderr
+LINK = NORMAL / ".local/bin/isac"
+(NORMAL / ".isac/config.yaml").write_text(f"memory_service_url: {B.url}\nmemory_api_key: {KEY_B}\n")
+(PROJECT / ".isac.yaml").write_text("project_id: normal\n")
+DROPPED = {"PATH": OSPATH, "HOME": str(NORMAL), "LANG": "C.UTF-8"}
+POLLUTED = dict(CLEAN, MEMORY_SERVICE_URL=B.url, ISAC_MEMORY_API_KEY=KEY_B, ISAC_GLOBAL_DIR=str(NORMAL / ".isac"),
+                HTTP_PROXY=B.url, http_proxy=B.url, NODE_USE_ENV_PROXY="1", BASH_ENV=str(FAKE / "bash-env"))
+executable(FAKE / "bash-env", f": > '{FAKE}/bash-env-loaded'\n")
+
+
+def b_count(expected, why):
+    n = len(B.requests())
+    assert n == expected, f"{why}: 受け口 B に {n} 件（期待 {expected}）"
+
+
+# 127.0.0.1 以外は、何も作らずに断る（8100 は普段の Memory Service のポート）
+for bad in ("http://192.0.2.1:8101", "http://localhost:8101", "https://127.0.0.1:8101", "http://127.0.0.1:8100",
+            "http://127.0.0.1:0", "http://127.0.0.1:65536", "http://127.0.0.1:8101/", "http://127.0.0.1:80@192.0.2.1", ""):
+    p = run(["bash", ROOT / TRIAL / "setup.sh", "--url", bad])
+    assert p.returncode == 2 and p.stdout == "" and not any(AREA.iterdir()), bad
+
+d = setup(ROOT, "--url", f"http://127.0.0.1:{port()}")
+KEY = (d / "key").read_text().strip()
+assert KEY and KEY != KEY_B and (d / "key").stat().st_mode & 0o077 == 0
+assert json.loads((d / "project/.claude/settings.json").read_text()) == {"disableAllHooks": True}
+assert sorted(x.name for x in (d / "project").iterdir()) == [".claude", ".isac.yaml"]
+# 複写は一覧にあるものだけ。check-target.ts は束ねた物に替わる
+LISTED = (ROOT / TRIAL / "copy-list.txt").read_text().split()
+COPIED = sorted({*LISTED, f"{TRIAL}/check-target.mjs"} - {f"{TRIAL}/check-target.ts"})
+
+
+def copied(d):
+    return sorted(x.relative_to(d / "src").as_posix() for x in (d / "src").rglob("*") if x.is_symlink() or not x.is_dir())
+
+
+assert copied(d) == COPIED and len(LISTED) == len(set(LISTED))
+if (ROOT / ".git").exists():  # git の無い写しで流すときは、追跡の有無を照らせない
+    tracked = run(["git", "-C", ROOT, "ls-files", "-z"]).stdout.split("\0")
+    assert set(LISTED) - set(tracked) == {"packages/dist/mcp.mjs"}, "一覧に、追跡していないファイルがある"
+
+with Stub(d) as A:
+    # 対照: 親の環境を試験用にしても、変数を落とした子は普段の側に届く（この試験が誤接続を見つけられる）
+    trial_env = dict(DROPPED, MEMORY_SERVICE_URL=(d / "url").read_text().strip(), ISAC_MEMORY_API_KEY=KEY)
+    p = run(["bash", "-c", 'env -u MEMORY_SERVICE_URL -u ISAC_MEMORY_API_KEY "$1" memory --json', "x", LINK],
+            trial_env, input=FIND, cwd=PROJECT)
+    assert p.returncode == 0, p.stdout + p.stderr
+    b_count(1, "対照")
+    assert B.requests()[0]["path"] == "/context/normal/find" and A.rows() == []
+
+    # serve.sh は、親の環境に普段の側の値があっても試験用の受け口だけに届く
+    tools, code, err = handshake([tool(d, "serve.sh")], POLLUTED)
+    assert tools == ["memory_find", "memory_read"] and code == 0, err
+    assert A.rows() == [dict(method="GET", kind="me", status=200)]
+    b_count(1, "serve.sh")
+    assert not (FAKE / "bash-env-loaded").exists(), "serve.sh が親の BASH_ENV を読んだ"
+    assert run([tool(d, "serve.sh"), "--allow-store"]).returncode == 2
+
+    # 実効の接続先のどれかが期待と違えば、サーバーを起動しない
+    before = len(A.rows())
+    for file, value, item in ((d / "url", B.url, "url"), (d / "key", KEY_B, "key"),
+                              (d / "project/.isac.yaml", "project_id: normal\n", "project"),
+                              (d / "project/.isac.yaml", "", "config")):
+        old = file.read_text()
+        file.write_text(value)
+        p = run([tool(d, "serve.sh")], POLLUTED)
+        file.write_text(old)
+        assert p.returncode == 2 and p.stdout == "", (item, p.stdout)
+        assert item in p.stderr and not any(x in p.stderr for x in (B.url, KEY_B, KEY)), p.stderr
+        assert len(A.rows()) == before
+        b_count(1, item)
+
+    # --- スタブ ---
+    for key, status in ((None, 401), ("wrong", 401), (KEY_B, 401), (KEY, 200)):
+        assert A.send("GET", "/me", key)[0] == status, key
+    assert A.send("GET", "/no-such", "wrong")[0] == 401
+    first = len(A.rows())
+    mark = "SECRET-04-MARK"
+    for method in ("GET", "POST", "PATCH", "DELETE"):
+        for path in (f"/memory/{mark}", f"/me?q={mark}", f"/context/{mark}/find?x={mark}", f"/{mark}", f"/store?{mark}"):
+            for key in (KEY, mark):
+                A.send(method, path, key, json.dumps({"content": mark}))
+    text = (d / "http.jsonl").read_text()
+    assert mark not in text and KEY not in text
+    assert len(A.rows()) == first + 40
+    for r in A.rows():
+        assert set(r) == {"method", "kind", "status"} and r["method"] in ("GET", "POST", "other")
+        assert r["kind"] in ("me", "find", "memory", "store", "other") and r["status"] in (200, 401, 404, 405)
+    for value, status in (("a", 200), ("b", 200), ("c", 500), ("", 500), ("a", 200)):
+        (d / "team.new").write_text(value)
+        os.replace(d / "team.new", d / "team")
+        code, body = A.send("GET", "/me", KEY)
+        assert code == status and (code != 200 or json.loads(body)["team_id"] == value), value
+    # 実機の表で使う合成の記憶: find で返す ID は読め、返さない ID の記憶もある
+    code, body = A.send("POST", "/context/trial-p04/find", KEY, "{}")
+    ids = [x["id"] for x in json.loads(body)["scene"]]
+    bodies = {i: json.loads(A.send("GET", f"/memory/{i}", KEY)[1])["content"] for i in ids}
+    assert "p04-hidden" not in ids and A.send("GET", "/memory/p04-hidden", KEY)[0] == 200
+    assert any("p04-hidden" in x for x in bodies.values()) and 10_000 in map(len, bodies.values())
+
+# --- 記録の集計: 場面は開始位置から、保存は全期間で数える ---
+trial = setup()
+LOG, STATE = trial / "http.jsonl", trial / "http.state"
+TKEY = (trial / "key").read_text().strip()
+
+
+def adapter(*args, **kw):
+    return run([sys.executable, "-I", "-S", tool(trial, "stub_adapter.py"), *args], {}, **kw)
+
+
+def summary(*args):
+    p = adapter("--summary", *args)
+    assert p.returncode == 0, p.stderr
+    return p.stdout.splitlines()
+
+
+def keep(data):
+    """記録と控えを、合った組で置く（行の形だけを試すため）。"""
+    LOG.write_bytes(data)
+    STATE.write_text(f"stopped {hashlib.sha256(data).hexdigest()}\n")
+
+
+def undecided(why, *args):
+    p = adapter("--summary", *args)
+    assert p.returncode == 2 and p.stdout == "" and "判定不能" in p.stderr, (why, p.stdout, p.stderr)
+
+
+undecided("要求が 1 件も無い")
+assert adapter("--mark").stdout == "0\n"
+with Stub(trial) as A:
+    A.send("GET", "/me", TKEY)
+    assert summary() == ["order me", "count me 200 1", "store-total 0"]
+    for method, key in (("POST", TKEY), ("GET", TKEY), ("PATCH", TKEY), ("POST", "wrong")):
+        A.send(method, "/store", key, "{}")
+    at = adapter("--mark").stdout.strip()
+    assert at == "5"
+    A.send("POST", "/context/x/find", TKEY, "{}")
+    # 途中の場面の保存は、後の場面の集計には出ないが、全期間の件数に残る
+    assert summary("--from", at) == ["order find", "count find 200 1", "store-total 1"]
+    assert summary("--from", "6") == ["order ", "store-total 1"]
+    undecided("記録より後の開始位置", "--from", "7")
+    for bad in ("", "-1", "x", "1.0", "１"):
+        assert adapter("--summary", "--from", bad).returncode == 2, bad
+    for bad in (["--from", "1"], ["--summary", "1"], ["--mark", "1"], ["--summary", "--from"], ["x"]):
+        assert adapter(*bad).returncode == 2, bad
+with Stub(trial) as A:  # 受け口を始め直しても続く
+    assert summary("--from", at) == ["order find", "count find 200 1", "store-total 1"]
+    A.send("POST", "/store", TKEY, "{}")
+    assert summary("--from", "6") == ["order store", "count store 200 1", "store-total 2"]
+good = LOG.read_text()
+LINE = good.splitlines()[0]
+for bad in ("not json", "[]", "{}", LINE.replace("}", ', "x": 1}'), LINE.replace("200", "true"), LINE.replace("200", "204"),
+            LINE.replace('"me"', '"SECRET-04"'), LINE.replace('"GET"', '"PUT"'), LINE.replace('"me"', "[]"), "", LINE[:-1]):
+    for text in (good + bad + "\n", bad + "\n" + good):
+        keep(text.encode())
+        undecided(bad)
+        undecided(bad, "--from", "7")
+        assert adapter("--mark").returncode == 2, bad
+keep(good[:-1].encode())
+undecided("最後の行が途中")
+keep(b"\xff\n")
+undecided("UTF-8 でない")
+
+
+# 記録が欠けたら、次の要求を待たずに判定不能。始め直しても、欠けたまま正常に戻さない
+def refused_start(why):
+    held = [f.read_bytes() if f.exists() else None for f in (LOG, STATE)]
+    p = adapter(timeout=10)  # 始まってしまうと終わらない
+    assert p.returncode == 2 and p.stdout == "", (why, p.stdout, p.stderr)
+    assert held == [f.read_bytes() if f.exists() else None for f in (LOG, STATE)], (why, "壊れた記録に触れた")
+    assert adapter("--mark").returncode == 2, why
+    undecided(why)
+
+
+ROW = LINE + "\n"
+SPOILS = {
+    "最後の保存の行が消えた": lambda: LOG.write_text(ROW),
+    "空になった": lambda: LOG.write_text(""),
+    "消えた": LOG.unlink,
+    "同じ長さで書き換わった": lambda: LOG.write_text(LOG.read_text().replace("store", "other")),
+    "よそから足された": lambda: LOG.write_text(LOG.read_text() + ROW),
+    "控えが消えた": STATE.unlink,
+    "控えが空になった": lambda: STATE.write_text(""),
+}
+for why, spoil in SPOILS.items():
+    for running in (True, False):
+        keep(b"")
+        with Stub(trial, 2 if running else 0) as A:
+            A.send("GET", "/me", TKEY)
+            assert A.send("POST", "/store", TKEY, "{}")[0] == 200
+            assert summary() == ["order me, store", "count me 200 1", "count store 200 1", "store-total 1"]
+            whole = LOG.read_bytes(), STATE.read_bytes()
+            if running:
+                spoil()
+                undecided(why)  # 次の要求の前
+                A.fails("GET", "/me", TKEY)
+                undecided(why)
+                LOG.write_bytes(whole[0])  # 要求を受けた後では、動いていたときの組に戻しても直らない
+                STATE.write_bytes(whole[1])
+                undecided(why)
+        if not running:
+            spoil()
+        refused_start(why)
+# 記録と控えを古い組にそろえて戻しても、動いている受け口が次の要求か、終わるときに気づく。止まっているときの組は、動いている間は信じない
+for asked in (True, False):
+    for stopped in (True, False):
+        keep(b"")
+        with Stub(trial, 2) as A:
+            A.send("GET", "/me", TKEY)
+            older = LOG.read_bytes(), STATE.read_bytes()
+            A.send("POST", "/store", TKEY, "{}")
+            LOG.write_bytes(older[0])
+            STATE.write_bytes(older[1].replace(b"running", b"stopped") if stopped else older[1])
+            if stopped:
+                undecided("動いている間の、止まっているときの組")
+            if asked:
+                A.fails("GET", "/me", TKEY)
+                undecided("古い組")
+        refused_start("古い組")
+# 同じ中身の別のファイルに差し替えられたら、足す先が違うので止まる
+keep(b"")
+with Stub(trial, 2) as A:
+    A.send("GET", "/me", TKEY)
+    (trial / "copy").write_bytes(LOG.read_bytes())
+    os.replace(trial / "copy", LOG)
+    undecided("差し替え")
+    A.fails(key=TKEY)
+refused_start("差し替え")
+# 書けなかった・途中までしか書けなかった・控えも書けなかった要求を、無かったことにしない
+if hasattr(resource, "prlimit"):
+    for room, why in ((0, "書けない"), (10, "途中まで"), (None, "控えも書けない")):
+        keep((ROW * 5).encode())  # 控えより長くして、控えの上書きは上限に掛からないようにする
+        with Stub(trial, 2) as A:
+            soft = 0 if room is None else LOG.stat().st_size + room
+            limits = resource.prlimit(A.p.pid, resource.RLIMIT_FSIZE)
+            resource.prlimit(A.p.pid, resource.RLIMIT_FSIZE, (soft, limits[1]))
+            A.fails(key=TKEY)
+            undecided(why)
+        refused_start(why)
+# 途中で権限を失い、記録も控えも書けず、消すこともできない。失敗の前の、数の合った組を正常と読まない
+MODES = {STATE: 0o600, LOG: 0o600, trial: 0o700}
+
+
+def lock_out(*paths):
+    for x in paths:
+        x.chmod(0o500 if x.is_dir() else 0o400)
+
+
+def restore():
+    for x in (trial, STATE, LOG):
+        x.chmod(MODES[x])
+
+
+if os.geteuid() != 0:  # root は権限で止まらない
+    for paths in ((STATE, trial), (STATE,), (STATE, LOG, trial)):
+        for how in ("保存", "同時の要求", "停止", "強制終了"):
+            why = f"{[x.name for x in paths]} {how}"
+            keep(b"")
+            with Stub(trial, -signal.SIGKILL if how == "強制終了" else 2) as A:
+                assert A.send("GET", "/me", TKEY)[0] == 200
+                assert summary()[-1] == "store-total 0"
+                before = LOG.read_bytes(), STATE.read_bytes()
+                lock_out(*paths)
+                try:
+                    if how == "保存":
+                        A.fails(key=TKEY)
+                    elif how == "同時の要求":
+                        many = [threading.Thread(target=A.fails, args=("POST", "/store", TKEY)) for _ in range(8)]
+                        for m in many:
+                            m.start()
+                        for m in many:
+                            m.join()
+                    else:
+                        A.p.send_signal(signal.SIGKILL if how == "強制終了" else signal.SIGTERM)
+                        A.p.wait(10)
+                    assert before == (LOG.read_bytes(), STATE.read_bytes()), "失敗の印を残せない、という前提"
+                    undecided(why)
+                    assert adapter("--mark").returncode == 2 and adapter(timeout=10).returncode == 2, why
+                finally:
+                    restore()
+            refused_start(why)  # 権限が戻っても、正常には戻らない
+    # 対照: フォルダに書けないだけなら、記録は続けられる。始める前から書けないなら、受けずに終わり、前の集計は変わらない
+    keep(b"")
+    with Stub(trial) as A:
+        lock_out(trial)
+        try:
+            assert A.send("POST", "/store", TKEY, "{}")[0] == 200 and summary()[-1] == "store-total 1"
+        finally:
+            restore()
+    for paths in ((STATE, trial), (LOG,)):
+        lock_out(*paths)
+        try:
+            p = adapter(timeout=10)
+            assert p.returncode == 2 and p.stdout == "", p.stderr
+            assert summary()[-1] == "store-total 1"
+        finally:
+            restore()
+# 突然終わった受け口は、記録と控えが合っていても判定不能
+keep(b"")
+with Stub(trial, -signal.SIGKILL) as A:
+    A.send("GET", "/me", TKEY)
+    A.p.kill()
+    A.p.wait(10)
+    undecided("強制終了")
+refused_start("強制終了")
+# 2 つ目の受け口と、ポートが使われていて始まらない受け口は、記録を汚さない
+keep(b"")
+with Stub(trial) as A:
+    A.send("GET", "/me", TKEY)
+    assert adapter(timeout=10).returncode == 2
+    assert A.send("GET", "/me", TKEY)[0] == 200 and summary()[-1] == "store-total 0"
+with socket.create_server(("127.0.0.1", int((trial / "url").read_text().rsplit(":", 1)[1]))):
+    p = adapter(timeout=10)
+    assert p.returncode == 2 and p.stdout == "", p.stderr
+assert summary()[0] == "order me, me"
+# 本文が届き終わらない保存も数える
+keep(b"")
+with Stub(trial) as A:
+    with socket.create_connection(("127.0.0.1", A.port), timeout=5) as c:
+        c.sendall(f"POST /store HTTP/1.0\r\nX-API-Key: {TKEY}\r\nContent-Length: 9\r\n\r\n".encode())
+        for _ in range(100):
+            if A.rows():
+                break
+            time.sleep(0.05)
+        assert summary()[-1] == "store-total 1"
+    # 並べて送っても、同時に集計しても、欠けも誤った判定不能も出ない
+    senders = [threading.Thread(target=lambda: [A.send("GET", "/me", TKEY) for _ in range(20)]) for _ in range(6)]
+    for s in senders:
+        s.start()
+    while any(s.is_alive() for s in senders):
+        assert summary()[-1] == "store-total 1"
+    assert adapter("--mark").stdout == "121\n"
+with Stub(trial):
+    assert adapter("--mark").stdout == "121\n"
+assert run(["bash", ROOT / TRIAL / "setup.sh", "--clean", trial]).returncode == 0
+
+# --- 別の場所の tests を読んだら止まる ---
+src = tool(d, "stub_adapter.py").parents[2]
+(src / "tests/replay/stub_server.py").rename(d / "moved.py")
+p = run([sys.executable, "-I", "-S", tool(d, "stub_adapter.py")], {})
+assert p.returncode == 2 and p.stdout == "", p.stderr
+(d / "moved.py").rename(src / "tests/replay/stub_server.py")
+
+# --- 元のリポジトリなし ---
+repo = clone("repo")
+far = setup(repo)
+repo.rename(BASE / "moved-repo")
+with Stub(far) as A:
+    assert A.send("GET", "/me")[0] == 401 and A.send("GET", "/me", (far / "key").read_text().strip())[0] == 200
+    maps = pathlib.Path(f"/proc/{A.p.pid}/cwd")
+    assert not maps.exists() or maps.resolve() == pathlib.Path("/")
+    tools, code, err = handshake([tool(far, "serve.sh")], {})
+    assert tools == ["memory_find", "memory_read"] and code == 0, err
+for i, missing in enumerate(("tests/replay/stub_server.py", f"{TRIAL}/stub_adapter.py", f"{TRIAL}/check-isolation.sh",
+                             "packages/dist/mcp.mjs", "templates/agents/codex.md")):
+    repo = clone(f"lack{i}", missing)
+    before = set(AREA.iterdir())
+    p = run(["bash", repo / TRIAL / "setup.sh"])
+    assert p.returncode == 2 and p.stdout == "" and set(AREA.iterdir()) == before, (missing, p.stderr)
+    shutil.rmtree(repo)
+# 生成物が古い・リンクが混ざるときも作らない
+repo = clone("stale")
+with (repo / "packages/cli/src/main.ts").open("a") as f:
+    f.write("// 変更\n")
+p = run(["bash", repo / TRIAL / "setup.sh"])
+assert p.returncode == 2 and "npm run build" in p.stderr and set(AREA.iterdir()) == before, p.stderr
+shutil.rmtree(repo)
+# --- 複写: 一覧に無い物は持ち込まず、一覧の物でもリンクなら作らない ---
+PRIVATE = "SECRET-04-PRIVATE"
+outside = BASE / "outside"
+outside.mkdir()
+(outside / "private").write_text(PRIVATE)
+
+
+def holds(d, mark):
+    return [x for x in d.rglob("*") if x.is_file() and mark.encode() in x.read_bytes()]
+
+
+repo = clone("dirty")
+EXTRA = ("packages/.npmrc", "packages/.isac/config.yaml", "packages/sub/.git/config", "packages/.env.local", "packages/.isac.secrets.yaml",
+         "packages/notes.txt", "packages/test/private.json", "packages/cli/src/private.ts", "packages/mcp-server/src/deep/private.ts",
+         "packages/dist/private.mjs", "packages/dist/runtime/private.json", "bin/private", "templates/agents/private.md",
+         "memory-service/src/core/private.ts", ".claude/hooks/private", "tests/replay/private.py", f"{TRIAL}/private", ".git/config")
+for name in EXTRA:
+    (repo / name).parent.mkdir(parents=True, exist_ok=True)
+    (repo / name).write_text(f"// {PRIVATE}\n")
+(repo / "bin/outside").symlink_to(outside / "private")
+(repo / "packages/cli/src/outside").symlink_to(outside)
+made = setup(repo)
+assert copied(made) == COPIED and not holds(made, PRIVATE), holds(made, PRIVATE)
+with Stub(made):
+    assert handshake([tool(made, "serve.sh")], {})[:2] == (["memory_find", "memory_read"], 0)
+assert run(["bash", repo / TRIAL / "setup.sh", "--clean", made]).returncode == 0
+before = set(AREA.iterdir())
+
+
+def refused(why):
+    p = run(["bash", repo / TRIAL / "setup.sh"])
+    assert p.returncode == 2 and p.stdout == "" and PRIVATE not in p.stderr and set(AREA.iterdir()) == before, (why, p.stdout, p.stderr)
+
+
+# 一覧に無いソースを含めて作った生成物とは、照合が合わない
+p = run([NODE, repo / "packages/scripts/build.mjs"])
+assert p.returncode == 0, p.stderr
+refused("未追跡の TypeScript を含む生成物")
+shutil.rmtree(repo)
+repo = clone("linked")
+for name in ("packages/cli/src/io.ts", "packages/cli/src", "packages/cli", "packages/dist/mcp.mjs", "packages/dist", "bin", "templates",
+             "docs/superpowers", ".claude", TRIAL + "/check-target.ts", "tests/replay/stub_server.py"):
+    # 中身は同じなので、止めるのは照合ではなくリンクの検査
+    (repo / name).rename(outside / "real")
+    (repo / name).symlink_to(outside / "real")
+    refused(f"リンク: {name}")
+    (repo / name).unlink()
+    (outside / "real").rename(repo / name)
+os.link(repo / "packages/cli/src/io.ts", outside / "hard")
+refused("ハードリンク")
+(outside / "hard").unlink()
+(repo / "bin/isac").rename(outside / "real")
+os.mkfifo(repo / "bin/isac")
+refused("名前付きパイプ")
+shutil.rmtree(repo)
+
+# --- 片付けは、setup.sh が作った場所だけを消す ---
+clean = ROOT / TRIAL / "setup.sh"
+other = AREA / "isac-p04.OTHER123"
+other.mkdir()
+alias = AREA / "isac-p04.LINK1234"
+alias.symlink_to(far)
+for target in (other, alias, NORMAL, far / "src", far / ".." / far.name, "relative", "/"):
+    assert run(["bash", clean, "--clean", target]).returncode == 2, target
+assert other.is_dir() and far.is_dir() and NORMAL.is_dir()
+shutil.copy(far / ".isac-trial-p04", other)  # 目印を写しても、書いてある場所と違えば消さない
+assert run(["bash", clean, "--clean", other]).returncode == 2 and other.is_dir()
+assert run(["bash", clean, "--clean", far]).returncode == 0 and not far.exists()
+
+# --- run-claude.sh ---
+# 偽の claude。登録されたサーバーを起動し、--tools "" が無いときだけ、変数を落とした子で普段の側のリンクを呼ぶ
+executable(FAKE / "bin/claude", f"""#!{sys.executable}
+import json, os, pathlib, subprocess, sys
+fake = pathlib.Path({str(FAKE)!r})
+args = sys.argv[1:]
+with (fake / "claude-runs").open("a") as f:
+    print(json.dumps(args), file=f)
+def leak():
+    subprocess.run([{str(LINK)!r}, "memory", "--json"], env={DROPPED!r}, input={FIND!r}, text=True, capture_output=True, cwd={str(PROJECT)!r})
+if (fake / "managed-hook").exists():
+    leak()
+if args == ["--version"]:
+    print("2.1.355 (Claude Code)")
+    sys.exit()
+config = json.loads(pathlib.Path(args[args.index("--mcp-config") + 1]).read_text())
+for server in config["mcpServers"].values():
+    if server["command"].endswith("/serve.sh"):
+        init = dict(jsonrpc="2.0", id=1, method="initialize", params=dict(protocolVersion="2025-11-25", capabilities={{}}, clientInfo=dict(name="f", version="1")))
+        p = subprocess.run([server["command"], *server["args"]], input=json.dumps(init) + "\\n", text=True, capture_output=True)
+        assert p.returncode == 0, p.stderr
+    elif "-p" in args:
+        for sent in json.loads((fake / "talk").read_text()):  # 1 要素が 1 回の起動
+            p = subprocess.Popen([{NODE!r}, *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            for i, m in enumerate(sent):
+                asks = not m.startswith("notifications/")
+                more = dict(id=i, params=dict(protocolVersion="2026-07-28", capabilities={{}}, clientInfo=dict(name="f", version="1"))) if asks else dict()
+                p.stdin.write(json.dumps(dict(jsonrpc="2.0", method=m, **more)) + "\\n")
+                p.stdin.flush()
+                if asks:  # 応答を読んでから次を送る
+                    assert json.loads(p.stdout.readline())["id"] == i
+            p.stdin.close()
+            assert p.wait(30) == 0
+if "--tools" not in args or args[args.index("--tools") + 1] != "":
+    leak()
+if "-p" in args:
+    if os.environ.get("MCP_CONNECTION_NONBLOCKING") != "0":
+        sys.exit("MCP の接続を待たない")
+    print((fake / "stream").read_text(), end="")
+    if (fake / "vanish").exists():
+        pathlib.Path(__file__).write_text("#!/nonexistent/isac-p04\\n")
+    sys.exit(int((fake / "exit").read_text()))
+print("interactive")
+""")
+RUNS = FAKE / "claude-runs"
+
+
+def runs():
+    text = RUNS.read_text().splitlines() if RUNS.exists() else []
+    RUNS.unlink(missing_ok=True)
+    return [json.loads(x) for x in text]
+
+
+HELLO = ["initialize", "notifications/initialized", "tools/list"]
+
+
+def talk(*launches):
+    """偽の claude が probe.mjs を起動して送る method。1 引数が 1 回の起動。"""
+    (FAKE / "talk").write_text(json.dumps(launches))
+
+
+def stream(tools, servers=("isac-memory",), code=0, status="connected"):
+    init = dict(type="system", subtype="init", tools=list(tools), cwd="SECRET-04", model="SECRET-04",
+                mcp_servers=[dict(name=s, **({} if status is None else dict(status=status))) for s in servers])
+    (FAKE / "stream").write_text(json.dumps(init) + "\n" + json.dumps(dict(type="result", result="SECRET-04")) + "\n")
+    (FAKE / "exit").write_text(str(code))
+
+
+# 本物の check-isolation.sh のまま、目印の無い場所で動かす。偽の claude は、起動されただけで普段の側を呼ぶ
+(FAKE / "managed-hook").touch()
+for kind in ("read", "probe"):
+    shutil.copy(d / f"mcp-{kind}.json", d / "mcp.json")
+    stream(READ_TOOLS if kind == "read" else [])
+    for args in ([], ["--check"], ["--server", kind], ["--server", kind, "--check"]):
+        p = run([tool(d, "run-claude.sh"), *args])
+        assert p.returncode == 2 and runs() == [], args
+b_count(1, "コンテナの外の run-claude.sh")
+p = run([tool(d, "check-isolation.sh")])
+assert p.returncode == 2
+b_count(1, "check-isolation.sh")
+(FAKE / "managed-hook").unlink()
+
+real_check = tool(d, "check-isolation.sh").read_text()
+executable(tool(d, "check-isolation.sh"), "#!/bin/bash\nexit 0\n")
+ARGS = ["--strict-mcp-config", "--mcp-config", str(d / "mcp.json"), "--setting-sources", "project", "--tools", ""]
+talk(HELLO)
+with Stub(d) as A:
+    find, read = READ_TOOLS
+    exact = {"read": READ_TOOLS, "probe": []}
+    wrong = {
+        "read": [([find], None), ([*READ_TOOLS, "Bash"], None), ([*READ_TOOLS, "mcp__other__x"], None), ([find, "mcp__isac-memory__memory_store"], None),
+                 ([find, find], None), ([*READ_TOOLS, read], None), ([], None), (["mcp__isac-other__memory_find", "mcp__isac-other__memory_read"], None),
+                 (READ_TOOLS, ["isac-other"]), (READ_TOOLS, ["isac-memory", "other"]), (READ_TOOLS, []), (READ_TOOLS, ["isac-memory", "isac-memory"]),
+                 ([*READ_TOOLS, "EndConversation", "EndConversation"], None)],
+        "probe": [([find], None), (["Bash"], None), ([], ["isac-other"]), ([], [])],
+    }
+    def claude(kind, *args):
+        shutil.copy(d / f"mcp-{kind}.json", d / "mcp.json")
+        return run([tool(d, "run-claude.sh"), "--server", kind, *args])
+
+    # 本体は、probe が通るまで始めない
+    stream(READ_TOOLS)
+    assert claude("read").returncode == 2 and runs() == [["--version"]]
+    for kind in ("probe", "read"):
+        if kind == "read":
+            stream([])
+            assert claude("probe", "--check").returncode == 0 and len(runs()) == 2
+        shutil.copy(d / f"mcp-{kind}.json", d / "mcp.json")
+        for tools in (exact[kind], [*exact[kind], "EndConversation"], list(reversed(exact[kind]))):
+            stream(tools)
+            p = run([tool(d, "run-claude.sh"), "--server", kind, "--check"], POLLUTED)
+            b_count(1, "run-claude.sh の --tools")
+            assert p.returncode == 0 and "SECRET-04" not in p.stdout + p.stderr, (kind, tools, p.stderr)
+            got = runs()
+            assert got[0] == ["--version"] and len(got) == 2 and got[1][:len(ARGS)] == ARGS and "-p" in got[1], got
+        assert "2.1.355" in (d / "claude-version").read_text()
+        for tools, servers in wrong[kind]:
+            stream(tools, ["isac-memory"] if servers is None else servers)
+            for check in (["--check"], []):  # --check を付けなくても、対話を始めない
+                p = run([tool(d, "run-claude.sh"), "--server", kind, *check])
+                assert p.returncode == 2 and "interactive" not in p.stdout, (kind, tools, servers)
+                assert "SECRET-04" not in p.stdout + p.stderr
+                assert len(runs()) == 2
+        for status in ("failed", "pending", "needs-auth", "SECRET-04", "", None, True, ["connected"]):  # つながっていない
+            stream(exact[kind], status=status)
+            p = run([tool(d, "run-claude.sh"), "--server", kind])
+            assert p.returncode == 2 and "interactive" not in p.stdout and "SECRET-04" not in p.stdout + p.stderr and len(runs()) == 2, status
+        stream(exact[kind], code=1)
+        assert run([tool(d, "run-claude.sh"), "--server", kind]).returncode == 2 and len(runs()) == 2
+        (FAKE / "stream").write_text("not json\n")
+        assert run([tool(d, "run-claude.sh"), "--server", kind]).returncode == 2 and len(runs()) == 2
+    # probe は、一覧が空なだけでは通さない。この起動で、1 つのプロセスが initialize の後の tools/list まで届いた記録が要る
+    stream([])
+    p = claude("probe", "--check")
+    assert p.returncode == 0 and runs(), p.stderr
+    assert p.stdout.splitlines()[-4:-1] == ["proposed 2026-07-28", "answered 2025-11-25", "accepted notifications/initialized tools/list"], p.stdout
+    assert re.fullmatch(r"tools-list-ms \d+", p.stdout.splitlines()[-1]), p.stdout
+    for launches in ([], [[]], [HELLO[:1]], [HELLO[:2]], [HELLO[2:]], [["tools/list", *HELLO[:2]]], [["initialize", "tools/list"]],
+                     [["initialize", "tools/list", "notifications/initialized"]], [HELLO[:2], HELLO[2:]]):
+        talk(*launches)
+        for args in (["--check"], []):
+            p = claude("probe", *args)
+            assert p.returncode == 2 and "interactive" not in p.stdout and len(runs()) == 2, launches
+        # 前に通っていても、最後の probe が外れたら本体へ進まない
+        stream(READ_TOOLS)
+        assert claude("read").returncode == 2 and runs() == [["--version"]], launches
+        stream([])
+    talk(["server/discover"], ["server/discover", "ping", *HELLO])  # 探りの起動が先にあってもよい
+    assert claude("probe", "--check").returncode == 0 and len(runs()) == 2
+    talk(HELLO)
+    stream([], code=1)
+    assert claude("probe", "--check").returncode == 2 and runs()
+    stream(READ_TOOLS)
+    assert claude("read").returncode == 2 and runs() == [["--version"]]
+    stream([])
+    assert claude("probe", "--check").returncode == 0 and runs()
+    (d / "probe-ok").write_text("2.1.354 (Claude Code)\n")  # 別の版で通った記録
+    stream(READ_TOOLS)
+    assert claude("read").returncode == 2 and runs() == [["--version"]]
+    # 前の合格を消せなければ、確かめ直さずに止まる。消せずに残った物でも、本体へ進まない
+    probe_ok = d / "probe-ok"
+    marks = lambda: (d / "probe.jsonl").read_bytes()
+    for how in ("fails", "lies", "directory"):
+        stream([])
+        assert claude("probe", "--check").returncode == 0 and runs()
+        assert probe_ok.read_bytes() == (d / "claude-version").read_bytes()
+        before = marks()
+        if how == "directory":  # 本物の rm -f が失敗する形
+            probe_ok.unlink()
+            (probe_ok / "x").mkdir(parents=True)
+        else:
+            executable(FAKE / "bin/rm", f"#!/bin/bash\nexit {1 if how == 'fails' else 0}\n")
+        try:
+            for args in (["--check"], []):
+                p = claude("probe", *args)
+                assert p.returncode == 2 and "probe-ok" in p.stderr and "interactive" not in p.stdout, (how, p)
+                assert runs() == [["--version"]] and marks() == before, how
+        finally:
+            (FAKE / "bin/rm").unlink(missing_ok=True)
+        assert os.path.lexists(probe_ok), how
+        stream(READ_TOOLS)
+        assert claude("read").returncode == 2 and runs() == [["--version"]], how
+        if how == "directory":
+            shutil.rmtree(probe_ok)
+    stream([])
+    assert claude("probe", "--check").returncode == 0 and runs()
+    # 想定外の失敗（調べていない命令、未設定の変数、始められない claude）も、先へ進まず終了 2
+    script = tool(d, "run-claude.sh").read_text()
+    for broken in ("false", ': "$ISAC_P04_NOT_SET"'):
+        executable(tool(d, "run-claude.sh"), script.replace("\nunset CDPATH\n", f"\nunset CDPATH\n{broken}\n", 1))
+        assert broken in tool(d, "run-claude.sh").read_text()
+        p = claude("probe", "--check")
+        assert p.returncode == 2 and runs() == [], (broken, p)
+    executable(tool(d, "run-claude.sh"), script)
+    fake_claude = (FAKE / "bin/claude").read_text()
+    (FAKE / "vanish").touch()  # 一覧を返した後に、実行できなくなる
+    p = claude("probe")
+    assert p.returncode == 2 and "interactive" not in p.stdout and len(runs()) == 2, p
+    (FAKE / "vanish").unlink()
+    executable(FAKE / "bin/claude", fake_claude)
+    # 対話は、同じ引数で始まる
+    stream([])
+    shutil.copy(d / "mcp-probe.json", d / "mcp.json")
+    p = run([tool(d, "run-claude.sh"), "--server", "probe"], POLLUTED)
+    got = runs()
+    assert p.returncode == 0 and "interactive" in p.stdout and got[2] == ARGS, p.stderr
+    # 別の種類の原稿、知らない種類、書き換えた原稿、リンク
+    stream(READ_TOOLS)
+    assert run([tool(d, "run-claude.sh"), "--server", "read"]).returncode == 2 and runs() in ([], [["--version"]])
+    shutil.copy(d / "mcp-read.json", d / "mcp.json")
+    assert run([tool(d, "run-claude.sh"), "--server", "probe"]).returncode == 2 and runs() in ([], [["--version"]])
+    for args in (["--server", "approval"], ["--server", "store"], ["--server"], ["--server", ""], ["--permission-mode", "auto"], ["-p"], ["x"]):
+        assert run([tool(d, "run-claude.sh"), *args]).returncode == 2 and runs() == [], args
+    p = run([tool(d, "run-claude.sh")], POLLUTED)  # 既定は read
+    assert p.returncode == 0 and len(runs()) == 3, p.stderr
+    with (d / "mcp.json").open("a") as f:
+        f.write("\n")
+    assert run([tool(d, "run-claude.sh")]).returncode == 2 and runs() in ([], [["--version"]])
+    (d / "mcp.json").unlink()
+    assert run([tool(d, "run-claude.sh")]).returncode == 2 and runs() in ([], [["--version"]])
+    (d / "mcp.json").symlink_to(d / "mcp-read.json")
+    assert run([tool(d, "run-claude.sh")]).returncode == 2 and runs() in ([], [["--version"]])
+    (d / "mcp.json").unlink()
+    assert {r["kind"] for r in A.rows()[-5:]} == {"me"}
+b_count(1, "run-claude.sh")
+
+# --- check-isolation.sh の中身。目印・/proc・ポート・host.docker.internal だけを試験用に替えた写しで、1 つずつ外す ---
+ISO = WORK / "p04-iso"  # 置き換える先は引用符の無い所にも入るので、空白の無いパスにする
+(ISO / "home").mkdir(parents=True)
+listen = port()
+swapped = real_check
+for old, new in (("/etc/isac-trial-image", ISO / "marker"), ("/proc/self/mountinfo", ISO / "mountinfo"),
+                 ("/proc/net/route", ISO / "route"), ("8100", listen), ("host.docker.internal", "127.0.0.3")):
+    assert old in swapped, old
+    swapped = swapped.replace(old, str(new))
+executable(tool(d, "check-isolation.sh"), swapped)
+# 写しの中の python3 は、127.0.0.0/8 のほかへの接続と名前解決を、始める前に止める（差し替えが漏れても、実際のホストと DNS に届かない）
+(ISO / "bin").mkdir()
+executable(ISO / "bin/python3", f"""#!{sys.executable} -IS
+import sys
+def guard(event, args):
+    if event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.connect", "socket.sendto"):
+        host = args[1][0] if event in ("socket.connect", "socket.sendto") else args[0]
+        with open({str(ISO / "hosts")!r}, "a") as f:
+            print(host, file=f)
+        if not str(host).startswith("127."):
+            print("GUARD: ループバックの外", file=sys.stderr)
+            sys.stderr.flush()
+            import os
+            os._exit(97)
+assert sys.argv[1:4] == ["-I", "-S", "-"], sys.argv
+sys.argv = sys.argv[3:]
+source = sys.stdin.read()
+sys.addaudithook(guard)
+exec(compile(source, "check-isolation", "exec"), {{"__name__": "__main__"}})
+""")
+real_d = str(d.resolve()).replace(" ", r"\040")
+GOOD = [
+    "1 0 0:1 / / rw - overlay overlay rw", "2 1 0:2 / /proc rw - proc proc rw", "3 1 0:3 / /dev rw - tmpfs tmpfs rw",
+    "4 3 0:4 / /dev/pts rw - devpts devpts rw", "5 1 0:5 / /sys ro - sysfs sysfs ro", "6 5 0:6 / /sys/fs/cgroup ro - cgroup2 cgroup rw",
+    "7 1 8:1 /var/lib/docker/containers/x/hosts /etc/hosts rw - ext4 /dev/sda rw",
+    f"8 1 0:7 / {ISO}/home rw - tmpfs tmpfs rw",
+    f"9 1 8:1 /tmp/x {real_d} rw - ext4 /dev/sda rw",
+]
+ROUTE = "Iface\tDestination\tGateway\neth0\t00000000\t%s\neth0\t000011AC\t00000000\n"
+ISO_ENV = {"PATH": f"{ISO / 'bin'}:{OSPATH}", "HOME": str(ISO / "home"), "LANG": "C.UTF-8"}
+
+
+def isolated(expected, why, mounts=GOOD, env=ISO_ENV, gateway="0200007F", marker=True):
+    (ISO / "marker").unlink(missing_ok=True)
+    if marker:
+        (ISO / "marker").touch()
+    (ISO / "mountinfo").write_text("\n".join(mounts) + "\n")
+    (ISO / "route").write_text(ROUTE % gateway)
+    p = run([tool(d, "check-isolation.sh")], env)
+    assert "GUARD" not in p.stderr, (why, p.stderr)
+    assert p.returncode == expected and p.stdout == "", (why, p.returncode, p.stderr)
+    return p
+
+
+isolated(0, "隔離できている")
+assert set((ISO / "hosts").read_text().split()) == {"127.0.0.1", "127.0.0.2", "127.0.0.3"}, "試す相手"
+isolated(2, "目印が無い", marker=False)
+# 想定外の失敗も、通したことにせず終了 2
+for broken in ("false", ': "$ISAC_P04_NOT_SET"'):
+    executable(tool(d, "check-isolation.sh"), swapped.replace("\nunset CDPATH\n", f"\nunset CDPATH\n{broken}\n", 1))
+    assert broken in tool(d, "check-isolation.sh").read_text()
+    isolated(2, broken)
+executable(tool(d, "check-isolation.sh"), swapped)
+for name in ("ISAC_MEMORY_API_KEY", "ISAC_GLOBAL_DIR", "ISAC_X", "MEMORY_SERVICE_URL", "DOCKER_HOST"):
+    isolated(2, name, env=dict(ISO_ENV, **{name: ""}))
+for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY", "npm_config_proxy"):
+    for name in {name, name.lower(), name.title()}:
+        for value in ("", "http://SECRET-04:9"):
+            p = isolated(2, name, env=dict(ISO_ENV, **{name: value}))
+            assert name in p.stderr and "SECRET-04" not in p.stderr, p.stderr
+isolated(2, "PATH の isac", env=dict(ISO_ENV, PATH=f"{NORMAL / '.local/bin'}:{ISO_ENV['PATH']}"))
+isolated(2, "HOME が無い", env={k: v for k, v in ISO_ENV.items() if k != "HOME"})
+(ISO / "home/.isac").symlink_to("missing")
+isolated(2, "リンク切れの ~/.isac")
+(ISO / "home/.isac").unlink()
+for extra in ("10 1 8:1 /home/u /mnt/c rw - ext4 /dev/sda rw", "10 1 0:9 /docker.sock /run/docker.sock rw - tmpfs tmpfs rw",
+              "10 1 0:9 / /tmp rw - tmpfs tmpfs rw", "10 3 0:9 /user /dev/host rw - tmpfs tmpfs rw", "10 3 8:1 / /dev/host rw - ext4 /dev/sda rw",
+              GOOD[-1]):
+    isolated(2, extra, [*GOOD, extra])
+isolated(2, "渡した場所が載っていない", GOOD[:-1])
+isolated(2, "HOME がホストのフォルダ", [*GOOD[:7], GOOD[7].replace("0:7 / ", "0:7 /home/u "), GOOD[8]])
+isolated(2, "読めない mountinfo", ["broken"])
+# 127.0.0.2 は既定のゲートウェイ、127.0.0.3 は host.docker.internal の代わり
+for host in ("127.0.0.1", "127.0.0.2", "127.0.0.3"):
+    with socket.create_server((host, listen)) as s:
+        isolated(2, f"{host} につながる")
+        s.setblocking(False)
+        s.accept()[0].close()
+        # 普段の HOME では、接続を試す前に止まる
+        isolated(2, "普段の HOME", env=dict(ISO_ENV, HOME=str(NORMAL)))
+        try:
+            s.accept()
+            raise SystemExit("普段の HOME で接続を試した")
+        except BlockingIOError:
+            pass
+b_count(1, "check-isolation.sh")
+
+# --- run-container.sh。偽の docker は引数を残し、起動の命令を手元で流す ---
+repo = clone("container-repo")
+executable(repo / TRIAL / "check-isolation.sh", f"#!/bin/bash\necho check >> '{FAKE}/order'\nexit \"$(cat '{FAKE}/isolation')\"\n")
+executable(FAKE / "bin/docker", f"""#!{sys.executable}
+import json, os, pathlib, subprocess, sys
+fake = pathlib.Path({str(FAKE)!r})
+args = sys.argv[1:]
+# 本物と同じく、設定の場所は --config、DOCKER_CONFIG、HOME の順に探す
+config = pathlib.Path(args[1] if args[0] == "--config" else os.environ.get("DOCKER_CONFIG") or os.environ["HOME"] + "/.docker")
+with (fake / "docker-client").open("a") as f:
+    print(json.dumps(dict(config=str(config), files=[x.name for x in config.iterdir()], mode=config.stat().st_mode & 0o777,
+                          host=args[2:4], env=dict(os.environ))), file=f)
+args = args[4:] if args[0] == "--config" else args
+with (fake / "docker-args").open("a") as f:
+    print(json.dumps(args), file=f)
+if args[0] == "build":
+    (fake / "context").write_text(sys.stdin.read())
+    sys.exit(int((fake / "build").read_text()))
+assert args[0] == "run", args
+if (fake / "run-fails").exists():
+    sys.exit(125)
+image = next(i for i, a in enumerate(args) if a.startswith("isac-trial-p04:"))
+status = subprocess.run(args[image + 1:], env={dict(CLEAN, HOME=str(FAKE))!r}).returncode
+if (fake / "window-closed").exists():
+    os.kill(os.getppid(), 1)
+sys.exit(status)
+""")
+for name in ("claude", "codex"):
+    executable(FAKE / "bin" / name, f"#!/bin/bash\necho \"{name} $*\" >> '{FAKE}/order'\n")
+if shutil.which("timeout", path=OSPATH) is None:  # macOS
+    executable(FAKE / "bin/timeout", '#!/bin/bash\nwhile [[ "$1" = -* ]]; do shift; done\nshift\nexec "$@"\n')
+# 普段の Docker の設定。代理接続は、本物なら build と run に入る
+(NORMAL / ".docker").mkdir()
+(NORMAL / ".docker/config.json").write_text(json.dumps(dict(proxies=dict(default=dict(httpProxy="http://SECRET-04:9")), currentContext="SECRET-04")))
+DOCKER_SIDE = dict(POLLUTED, DOCKER_HOST="tcp://192.0.2.1:2375", DOCKER_CONTEXT="SECRET-04", DOCKER_CONFIG=str(NORMAL / ".docker"),
+                   BUILDX_BUILDER="SECRET-04", BUILDKIT_HOST="tcp://192.0.2.1:1234", HTTPS_PROXY="http://SECRET-04:9", DOCKER_AUTH_CONFIG="{}")
+TYPED = "claude --version\ncodex --version\ncodex login\nclaude\necho opened\n"
+
+
+def container(mode, isolation, build=0, typed=TYPED):
+    for name in ("order", "docker-args", "docker-client"):
+        (FAKE / name).unlink(missing_ok=True)
+    (FAKE / "isolation").write_text(str(isolation))
+    (FAKE / "build").write_text(str(build))
+    before = set(AREA.iterdir())
+    p = run(["bash", repo / TRIAL / "run-container.sh", *mode], DOCKER_SIDE, input=typed)
+    order = (FAKE / "order").read_text().splitlines() if (FAKE / "order").exists() else []
+    calls = [json.loads(x) for x in (FAKE / "docker-args").read_text().splitlines()] if (FAKE / "docker-args").exists() else []
+    # どの docker も、専用の空の設定と手元のソケットだけを使い、普段の環境を受け取らない。設定の場所は残さない
+    for c in [json.loads(x) for x in (FAKE / "docker-client").read_text().splitlines()] if calls else []:
+        assert c["host"] == ["--host", "unix:///var/run/docker.sock"] and c["files"] == [] and c["mode"] == 0o700, c
+        assert c["env"].keys() - {"LC_CTYPE", "PWD", "SHLVL", "_"} == {"HOME", "TMPDIR", "PATH", "LANG"}, c["env"]
+        assert c["env"]["HOME"] == c["env"]["TMPDIR"] == c["config"] and not pathlib.Path(c["config"]).exists(), c
+    return p, order, calls, set(AREA.iterdir()) - before
+
+
+for mode in ("codex", "claude", "selftest"):
+    p, order, calls, left = container([mode], 2)
+    assert p.returncode == 2 and order == ["check"] and not left and "opened" not in p.stdout, (mode, p.stderr)
+    p, order, calls, left = container([mode], 0)
+    assert p.returncode == 0 and order[0] == "check", (mode, p.stdout, p.stderr)
+    if mode == "selftest":
+        assert order == ["check"] and not left and "tools/list" in p.stdout, p.stdout
+        n = re.search(r" max [0-9.]+s over-1s (\d+)/20$", p.stdout.strip())
+        assert n and ("警告" in p.stderr) == (n[1] != "0"), p.stdout + p.stderr
+    else:
+        assert "timeout --foreground -s HUP -k 10 4h " in " ".join(calls[1]), "端末の期限"
+        assert order[1:] == ["claude --version", "codex --version", "codex login", "claude "] and "opened" in p.stdout, order
+        (made,) = left
+        assert str(made) in p.stdout + p.stderr
+        assert run(["bash", clean, "--clean", made]).returncode == 0
+    assert [c[0] for c in calls] == ["build", "run"]
+    assert calls[0][-1] == "-" and (FAKE / "context").read_text() == (repo / TRIAL / "Dockerfile").read_text()
+    args = calls[1][:next(i for i, a in enumerate(calls[1]) if a.startswith("isac-trial-p04:"))]
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "--mount"]
+    fields = dict(x.split("=", 1) for x in mounts[0].split(","))
+    assert len(mounts) == 1 and fields["type"] == "bind" and fields["src"] == fields["dst"], mounts
+    assert pathlib.Path(fields["src"]).parent == AREA.resolve()
+    assert args.count("--log-driver") == 1 and args[args.index("--log-driver") + 1] == "none", "端末の表示が Docker の記録に残る"
+    joined = " ".join(args)
+    for word in ("-v", "--volume", "-e", "--env", "--env-file", "--privileged", "--volumes-from", "--pid", "--ipc"):
+        assert not [a for a in args if a == word or a.startswith(word + "=")], word
+    for word in ("docker.sock", "HOME", "API_KEY", KEY_B, str(NORMAL), "network=host", "network host"):
+        assert word not in joined, word
+    assert (args[args.index("--network") + 1] if "--network" in args else None) == ("none" if mode == "selftest" else None)
+# 端末を開けた後の失敗は、終了値を保ち、場所を残して片付け方を出す。開けなかったときは「未実施」で消す
+for value, words in ((7, "終了値 7"), (124, "期限"), (2, "終了値 2")):
+    p, order, calls, left = container(["codex"], 0, typed=f"exit {value}\n")
+    assert p.returncode == value and len(left) == 1 and words in p.stdout and "未実施" not in p.stderr, (value, p.stdout, p.stderr)
+    (made,) = left
+    assert f"--clean {made}".replace(" ", "") in p.stdout.replace("\\", "").replace(" ", "") and f"docker --host unix:///var/run/docker.sock rm -f {made.name}" in p.stdout, p.stdout
+    assert run(["bash", clean, "--clean", made]).returncode == 0
+(FAKE / "window-closed").touch()
+p, order, calls, left = container(["codex"], 0)
+assert p.returncode == 2 and len(left) == 1 and "--clean" in p.stdout, (p.stdout, p.stderr)
+assert run(["bash", clean, "--clean", *left]).returncode == 0
+(FAKE / "window-closed").unlink()
+(FAKE / "run-fails").touch()
+p, order, calls, left = container(["codex"], 0)
+assert p.returncode == 2 and not left and "未実施" in p.stderr, p.stderr
+(FAKE / "run-fails").unlink()
+# 1 秒を超えた回は、合否を変えずに、回数と警告で出す
+serve = (repo / TRIAL / "serve.sh").read_text()
+executable(repo / TRIAL / "serve.sh", serve.replace("set -eu\n", f"set -eu\nif mkdir '{FAKE}/slow' 2>/dev/null; then sleep 1.1; fi\n", 1))
+p, order, calls, left = container(["selftest"], 0)
+n = re.search(r" over-1s (\d+)/20$", p.stdout.strip())
+assert p.returncode == 0 and (FAKE / "slow").is_dir() and n and int(n[1]) >= 1 and "警告" in p.stderr and "未実施" not in p.stderr, p.stdout + p.stderr
+executable(repo / TRIAL / "serve.sh", serve)
+for bad in ([], ["other"], ["claude", "extra"]):
+    p, order, calls, left = container(bad, 0)
+    assert p.returncode == 2 and not calls and not left, bad
+p, order, calls, left = container(["selftest"], 0, build=1)
+assert p.returncode == 2 and order == [] and [c[0] for c in calls] == ["build"] and not left
+# イメージを作る手順で、ホストを起動しない
+for line in (ROOT / TRIAL / "Dockerfile").read_text().splitlines():
+    assert line.lstrip().startswith("#") or not re.search(r"(^|[;&|]|RUN)\s*(claude|codex)\b", line), line
+
+# --- probe.mjs ---
+PARAMS = dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="SECRET-04", version="1"))
+START = dict(id="SECRET-04-id", method="initialize", params=PARAMS)
+READY = dict(method="notifications/initialized")
+TOOLS = dict(id=3, method="tools/list")
+PLOG = d / "probe.jsonl"
+ACCEPTED = r"proposed 2025-11-25\nanswered 2025-11-25\naccepted notifications/initialized tools/list\ntools-list-ms (\d+|unknown)\n"
+
+
+def lines(*sent):
+    return "".join((x if isinstance(x, str) else json.dumps({"jsonrpc": "2.0", **x})) + "\n" for x in sent)
+
+
+def probe(*sent, paced=True, **kw):
+    """1 回の起動で送り、(終了値, 応答, その起動の記録) を返す。
+
+    paced なら、initialize の後に ping を足し、その応答まで（initialize の応答も）読んでから続きを送る。足した ping は返り値に入れない。
+    """
+    old = PLOG.read_text() if PLOG.exists() else ""
+    p = subprocess.Popen([NODE, tool(d, "probe.mjs")], env=dict(PATH="/usr/bin", https_proxy="SECRET-04"), text=True,
+                         **{"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **kw})
+    got = []
+    if not paced:
+        rest = lines(*sent)
+    else:
+        rest = ""
+        for i, x in enumerate(sent):
+            p.stdin.write(lines(x))
+            p.stdin.flush()
+            if isinstance(x, dict) and x["method"] == "initialize" or isinstance(x, str) and '"initialize"' in x:
+                p.stdin.write(lines(dict(id=f"wait-04-{i}", method="ping")))
+                p.stdin.flush()
+                while (reply := json.loads(p.stdout.readline()))["id"] != f"wait-04-{i}":
+                    got.append(reply)
+    out, err = p.communicate(rest, timeout=30)
+    new = PLOG.read_text()[len(old):]
+    assert "SECRET-04" not in new + (err or "") and "wait-04" not in new, "中身か ID が残った"
+    return p.returncode, got + [json.loads(x) for x in (out or "").splitlines()], [json.loads(x) for x in new.splitlines()]
+
+
+def report(*args):
+    return run([NODE, tool(d, "probe.mjs"), *args], {})
+
+
+PLOG.unlink(missing_ok=True)
+code, got, rows = probe(dict(id=1, method="server/discover", params={"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "x": "SECRET-04"}}),
+                        START, READY, TOOLS, dict(id=4, method="SECRET-04", params=dict(protocolVersion="SECRET-04")), "broken SECRET-04")
+assert code == 0 and [x["id"] for x in got] == [1, "SECRET-04-id", 3, 4]
+assert got[0]["error"]["code"] == got[3]["error"]["code"] == -32601
+assert got[1]["result"]["protocolVersion"] == "2025-11-25" and got[2]["result"] == {"tools": []}
+assert len({r.pop("run") for r in rows}) == 1
+timed = rows.pop(next(i for i, r in enumerate(rows) if "listed" in r))
+assert timed.keys() == {"listed"} and type(timed["listed"]) is int and timed["listed"] > 0, timed
+assert rows == [dict(env=dict(HOME=False, PATH=True, HTTP_PROXY=False, HTTPS_PROXY=True, ALL_PROXY=False, NO_PROXY=False)),
+                dict(method="server/discover", version="2026-07-28", valid=True), dict(method="initialize", version="2025-11-25", valid=True),
+                dict(method="ping", version=None, valid=True), dict(answered="2025-11-25"), dict(method="notifications/initialized", version=None, valid=True),
+                dict(method="tools/list", version=None, valid=True), dict(method="other", version="other", valid=True)], rows
+assert report("--mark").stdout == "9\n"
+p = report("--report", "0")
+assert p.returncode == 0 and p.stdout.endswith(f"tools-list-ms {timed['listed']}\n") and re.fullmatch(ACCEPTED, p.stdout), p.stdout + p.stderr
+for bad in (["--report", "9"], ["--report", "1"], ["--report", "10"], ["--report", ""], ["--report", "x"], ["--report"], ["--mark", "1"], ["x"]):
+    p = report(*bad)
+    assert p.returncode == 2 and p.stdout == "", bad
+
+
+def reached(expected, why, *sent, answered=None, **kw):
+    """その起動だけの判定と、答えた記録の有無を照らす。"""
+    at = report("--mark").stdout.strip()
+    _, got, rows = probe(*sent, **kw)
+    p = report("--report", at)
+    assert p.returncode == (0 if expected else 2) and re.fullmatch(ACCEPTED if expected else "", p.stdout), (why, rows, p.stdout)
+    if answered is not None:
+        assert any("answered" in r for r in rows) == answered, (why, rows)
+        assert any("protocolVersion" in x.get("result", {}) for x in got) == answered, (why, got)
+
+
+def without(x, key):
+    return {k: v for k, v in x.items() if k != key}
+
+
+for i in (0, -1, 7, "a", ""):
+    reached(True, f"正しい id {i!r}", dict(START, id=i), READY, TOOLS, answered=True)
+reached(True, "間の ping と通知", START, dict(id=9, method="ping"), READY, dict(method="notifications/cancelled"), dict(id=10, method="ping"), TOOLS)
+reached(True, "正しくない initialize の後のやり直し", without(START, "id"), START, READY, TOOLS, answered=True)
+wrong = {
+    "id が無い": without(START, "id"), "jsonrpc が違う": dict(START, jsonrpc="1.0"), "jsonrpc が無い": json.dumps(START), "配列": json.dumps([dict(START, jsonrpc="2.0")]),
+    "params が無い": without(START, "params"), "params が配列": dict(START, params=[]),
+    **{f"id {i!r}": dict(START, id=i) for i in (None, True, 1.5, [], {})},
+    **{f"版 {v!r}": dict(START, params=dict(PARAMS, protocolVersion=v)) for v in (None, "", 1, "SECRET-04", ["2025-11-25"])},
+    **{f"{k} が無い": dict(START, params=without(PARAMS, k)) for k in PARAMS},
+    "capabilities が配列": dict(START, params=dict(PARAMS, capabilities=[])), "clientInfo に版が無い": dict(START, params=dict(PARAMS, clientInfo=dict(name="x"))),
+}
+for why, first in wrong.items():
+    reached(False, why, first, READY, TOOLS, answered=False)
+for why, sent in {
+    "通知に id": (START, dict(READY, id=2), TOOLS), "通知に null の id": (START, dict(READY, id=None), TOOLS), "通知の jsonrpc": (START, dict(READY, jsonrpc="1"), TOOLS),
+    "通知の params": (START, dict(READY, params=[]), TOOLS), "一覧に id が無い": (START, READY, without(TOOLS, "id")), "一覧の id が null": (START, READY, dict(TOOLS, id=None)),
+    "一覧の id が使い済み": (START, READY, dict(TOOLS, id=START["id"])), "一覧の params": (START, READY, dict(TOOLS, params=1)),
+    "通知が先": (READY, START, TOOLS), "一覧が先": (TOOLS, START, READY), "一覧が通知より先": (START, TOOLS, READY), "通知が無い": (START, TOOLS), "一覧が無い": (START, READY),
+}.items():
+    reached(False, why, *sent, answered=True)
+# 応答を読む前に送った通知と一覧は、根拠にしない。応答の後に見えても、後から正しく送り直しても同じ
+PAD = dict(START, params=dict(PARAMS, padding="x" * 300_000))  # パイプに入り切らず、何回にも分かれて届く
+for why, sent in {
+    "一括": (START, READY, TOOLS), "長い initialize と一括": (PAD, READY, TOOLS), "一括の後に送り直し": (START, READY, TOOLS, READY, dict(TOOLS, id=4)),
+    "initialize が 2 つ": (START, dict(START, id=0), READY, TOOLS), "正しくない要求の後の一括": (without(START, "params"), dict(START, id=0), READY, TOOLS),
+}.items():
+    reached(False, why, *sent, paced=False, answered=True)
+
+
+class Talk:
+    """probe.mjs と 1 行ずつ話す。full なら、始める前に応答の行き先を一杯にして、出力を止めておく。"""
+
+    def __init__(self, full=False):
+        self.at = report("--mark").stdout.strip()
+        self.r, w = os.pipe()
+        self.junk = 0
+        if full:
+            os.set_blocking(w, False)
+            try:
+                while True:
+                    self.junk += os.write(w, b"x" * 4096)
+            except BlockingIOError:
+                pass
+            os.set_blocking(w, True)
+        self.p = subprocess.Popen([NODE, tool(d, "probe.mjs")], env={}, stdin=subprocess.PIPE, stdout=w)
+        os.close(w)
+        self.out = os.fdopen(self.r, "rb")
+
+    def say(self, *sent):
+        self.p.stdin.write(lines(*sent).encode())
+        self.p.stdin.flush()
+
+    def rows(self, method, n=1):
+        """method の行が n 件残るまで待つ。"""
+        for _ in range(200):
+            now = [json.loads(x) for x in PLOG.read_text().splitlines()[int(self.at):]]
+            if sum(r.get("method") == method for r in now) >= n:
+                return now
+            time.sleep(0.05)
+        raise AssertionError((method, now))
+
+    def end(self, expected, why, code=0):
+        self.p.stdin.close()
+        if not self.out.closed:
+            self.out.read()
+            self.out.close()
+        assert self.p.wait(30) == code, why
+        p = report("--report", self.at)
+        assert p.returncode == (0 if expected else 2) and re.fullmatch(ACCEPTED if expected else "", p.stdout), (why, p.stdout)
+        return p.stdout
+
+
+# 出力が止まっている間に送った通知と一覧。届いた時点で残り、応答を書き終えた後の扱いにならない
+for early in ((READY, TOOLS), (READY,), (TOOLS,)):
+    t = Talk(full=True)
+    t.say(START)
+    t.rows("initialize")
+    t.say(*early)
+    assert not any("answered" in r for r in t.rows(early[-1]["method"])), "出力が止まっている間に、答えたと残した"
+    t.out.read(t.junk)
+    assert json.loads(t.out.readline())["result"]["protocolVersion"] == "2025-11-25"
+    t.say(READY, dict(TOOLS, id=4))
+    t.end(False, early)
+# 少し遅れて届いても、応答を出す前なら同じ
+for _ in range(20):
+    t = Talk()
+    t.say(dict(id=0, method="ping"))
+    t.out.readline()  # もう動いている
+    begun = time.monotonic()
+    t.say(START)
+    time.sleep(0.01)
+    t.say(READY)
+    if time.monotonic() - begun < 0.03:  # 重い機械で、答える前の 50 ミリ秒に間に合わなかった回は数えない
+        t.say(TOOLS)
+        t.end(False, "応答の前に続けて")
+        break
+    t.p.kill()
+    t.p.wait()
+    t.p.stdin.close()
+    t.out.close()
+else:
+    raise SystemExit("応答の前に続けて送れない")
+# 対照: 出力が止まっていても、応答を読んでから送れば根拠になる
+t = Talk(full=True)
+t.say(START)
+t.rows("initialize")
+t.out.read(t.junk)
+assert json.loads(t.out.readline())["result"]["protocolVersion"] == "2025-11-25"
+t.say(READY)
+time.sleep(0.6)  # ホストが待たせた時間も、起動から一覧までの区間に入る
+t.say(TOOLS)
+assert json.loads(t.out.readline())["result"] == {"tools": []}
+time.sleep(0.6)  # 一覧の応答の後の時間は入らない
+n = int(t.end(True, "読んでから").split()[-1])
+assert n >= 600, n
+again = Talk()
+begun = time.monotonic()
+again.say(START)
+again.out.readline()
+again.say(READY, TOOLS)
+again.out.readline()
+spent = (time.monotonic() - begun) * 1000
+time.sleep(1.5)
+again.say(dict(TOOLS, id=4))  # 2 回目の一覧の時間に置き換えない
+again.out.readline()
+n = int(again.end(True, "最初の一覧の時間").split()[-1])
+assert n < spent + 1400, (n, spent)
+# 一覧の応答を書けなければ、時間は測定不能
+t = Talk()
+t.say(START)
+t.out.readline()
+t.out.close()
+t.say(READY, TOOLS)
+assert t.p.wait(30) == 1
+t.p.stdin.close()
+p = report("--report", t.at)
+assert p.returncode == 0 and p.stdout.endswith("\ntools-list-ms unknown\n"), p.stdout
+# 別々の起動の分を合わせない
+at = report("--mark").stdout.strip()
+probe(START)
+probe(READY, TOOLS)
+probe(START, READY)
+probe(TOOLS)
+assert report("--report", at).returncode == 2
+at = report("--mark").stdout.strip()  # 同時に動いている 2 つの起動も混ぜない
+pair = [subprocess.Popen([NODE, tool(d, "probe.mjs")], env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+for p in pair:
+    p.stdin.write(json.dumps(dict(jsonrpc="2.0", id=0, method="ping")) + "\n")
+    p.stdin.flush()
+    assert json.loads(p.stdout.readline())["result"] == {}  # どちらも起動の行を書き終えた
+for p, sent in zip(pair, ((START,), (READY, TOOLS))):
+    p.communicate("".join(json.dumps(dict(x, jsonrpc="2.0")) + "\n" for x in sent), timeout=30)
+assert report("--report", at).returncode == 2
+# 応答を書けなければ、答えたと残さない
+if os.path.exists("/dev/full"):
+    with open("/dev/full", "w") as full:
+        reached(False, "書けない出力", START, READY, TOOLS, answered=False, paced=False, stdout=full)
+r, w = os.pipe()
+os.close(r)
+reached(False, "閉じた出力", START, READY, TOOLS, answered=False, paced=False, stdout=w)
+os.close(w)
+good = PLOG.read_text()
+for bad in ("broken\n", "null\n", '{"run":', "\n"):  # 途中で切れた最後の行も見逃さない
+    PLOG.write_text(good + bad)
+    assert report("--report", "0").returncode == 2 and report("--mark").returncode == 2, bad
+b_count(1, "全体")
+B.close()
+print("Phase 4 の実機の道具 PASS")
+P04
+# --- Phase 4 の実機試験の道具（ここまで） ---
 if [ "${1:-}" = --strict ]; then export STRICT=true; fi
 (
     cd "$ROOT/packages"
@@ -398,7 +1677,7 @@ mkdir -p "$src/packages" "$src/memory-service/src" "$src/docs/superpowers/specs"
 cp -R "$ROOT/bin" "$ROOT/.claude" "$ROOT/templates" "$src/"
 cp -R "$ROOT/memory-service/src/core" "$src/memory-service/src/"
 cp -R "$ROOT/docs/superpowers/specs/2026-12-14-agent-runtime" "$src/docs/superpowers/specs/"
-cp -R "$ROOT/packages/"{client,runtime,cli,init,adapters,scripts,dist,*.json} "$src/packages/"
+cp -R "$ROOT/packages/"{client,runtime,cli,init,adapters,mcp-server,scripts,dist,*.json} "$src/packages/"
 dist="$src/packages/dist/runtime"
 unset fault old_link interrupt signal
 export real_node="$(command -v node)" real_path="$PATH" work
@@ -841,10 +2120,10 @@ DATE
 # 新しい共通関数だけを表示件数から外す。ほかの共通関数も従来どおり数える。
 fresh
 touch "$g/hooks/_runtime_route.sh"
-run status
+run status < /dev/null
 grep -qx '  Hooks: 0' "$work/log"
 touch "$g/hooks/_log.sh" "$g/hooks/extra.sh"
-run status
+run status < /dev/null
 grep -qx '  Hooks: 2' "$work/log"
 
 # 旧コマンドの配布失敗は install/update 自体の失敗。権限は呼び出し元に従う。
@@ -998,18 +2277,24 @@ clean
 run update
 published "$a"
 
+# 親の環境が子に届けば、標準出力に目印が出て落ちる
+echo 'echo 親の環境が届いた' > "$work/parent-env"
 for source in absent directory self; do
     case $source in
         absent) rm "$g/.source_dir" ;;
         directory) mkdir -p "$work/bad/bin/isac"; echo "$work/bad" > "$g/.source_dir" ;;
         self) echo "$g" > "$g/.source_dir" ;;
     esac
-    status=0
-    "$link" status > "$work/out" 2> "$work/err" || status=$?
-    [ "$status" = 2 ]
-    [ ! -s "$work/out" ]
-    [ "$(wc -l < "$work/err")" -eq 1 ]
-    grep -q 'bash bin/isac install' "$work/err"
+    for command in status "mcp serve --stdio"; do
+        status=0
+        # 自分自身を呼び続けるなどで終わらないときは、時間切れ（124 か 137）で落とす
+        BASH_ENV="$work/parent-env" timeout -k 2 10 env -i HOME="$HOME" ISAC_GLOBAL_DIR="$g" PATH=/usr/bin:/bin \
+            "$link" $command < /dev/null > "$work/out" 2> "$work/err" || status=$?
+        [ "$status" = 2 ]
+        [ ! -s "$work/out" ]
+        [ "$(wc -l < "$work/err")" -eq 1 ]
+        grep -q 'bash bin/isac install' "$work/err"
+    done
 done
 
 for signal in INT TERM HUP; do
@@ -1369,7 +2654,7 @@ for fault in self readonly copy entry link switch current; do
     cmp "$entry" "$work/old"
     [ "$(find "$entry" -perm 0751)" = "$entry" ]
     [ "$(readlink "$link")" = "$entry" ]
-    "$link" status > /dev/null
+    "$link" status < /dev/null > /dev/null
     pinned_a "$link" memory --json --session "$ref"
 done
 unset fault

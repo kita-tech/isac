@@ -17,11 +17,13 @@ const FILES = [
   "memory-service/src/core/py.ts",
   "memory-service/src/core/text_match.ts",
   OPS,
+  "docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/request.schema.json",
   "packages/client/src/a.ts",
   "packages/runtime/src/a.ts",
   "packages/cli/src/a.ts",
   "packages/init/src/x.ts",
   "packages/adapters/claude/src/input.ts",
+  "packages/mcp-server/src/a.ts",
   "templates/agents/memory-common.md",
 ];
 
@@ -76,6 +78,29 @@ test("init/src の .md と templates/agents の .ts は対象外", () => {
     assert.equal(computeBuildHash(d), base);
     writeFileSync(join(d, "packages/init/src/n.md"), "zz");
     assert.equal(computeBuildHash(d), base);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("対象のディレクトリの中の node_modules は、どの階層でも対象外", () => {
+  const d = tree();
+  try {
+    const base = computeBuildHash(d);
+    const files = buildHashFiles(d);
+    for (const f of ["packages/mcp-server/src/node_modules/extra/index.ts", "packages/cli/src/sub/node_modules/extra/index.ts",
+      "packages/adapters/claude/entry/node_modules/extra/index.mjs"]) {
+      mkdirSync(join(d, f, ".."), { recursive: true });
+      writeFileSync(join(d, f), "z");
+      assert.deepEqual(buildHashFiles(d), files, f);
+      assert.equal(computeBuildHash(d), base, f);
+    }
+    // 名前が似ているだけのソースは対象
+    for (const f of ["packages/mcp-server/src/node_modules.ts", "packages/mcp-server/src/node_modules_x/a.ts"]) {
+      mkdirSync(join(d, f, ".."), { recursive: true });
+      writeFileSync(join(d, f), "z");
+      assert.ok(buildHashFiles(d).includes(f), f);
+    }
   } finally {
     rmSync(d, { recursive: true, force: true });
   }

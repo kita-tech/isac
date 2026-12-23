@@ -135,12 +135,12 @@ isac/
 │   └── workflows/         # マルチエージェント Workflow スクリプト（スキルから呼ばれる部品。例: isac-pr-review-issues.js）
 ├── memory-service/        # Memory Service (Docker)。TypeScript。src/（アプリ本体。core/＝純粋な関数、db/＝DB の差し込み口、routes/＝エンドポイント）・migrations/（スキーマ）・test/（単体テスト）。同じソースを Cloudflare Workers + D1 でも動かせる（wrangler.toml。docs/DESIGN_memory_service_ts.md）
 ├── web/                   # 管理画面（Void 1.13.1 の React アプリ。Cloudflare Workers で動く）。記憶の閲覧・管理、ユーザー、エクスポートとインポート。D1 を持たず、Memory Service を本人の API キーで中継（/api/m/*）ごしに呼ぶ。pages/（画面）・routes/api/（API）・server/（セッション・中継）・src/（部品・関数）・e2e/（Playwright の通しのテスト）・dev.sh（手元での起動。isac web から呼ばれる）・envs/（local のつなぐ先の値。git の管理外）・scripts/（練習用の Memory Service に見本を入れる seed-dev.ts）。起動・デプロイは web/README.md
-├── packages/              # Claude 以外からも記憶を使う共通の部品（TypeScript。isac memory --json の中身）。client/（HTTP と失敗の変換）・runtime/（要求の検証・接続設定・マスク（単発の CLI は filter.ts が sensitive-filter.sh を呼ぶ。v1 の経路は子プロセスを起こさない mask.ts で、3F の配布用ビルドにも含める）・execute。turn/ は印付きの操作と状態: 状態遷移・保存（$ISAC_GLOBAL_DIR/state/runtime/v1/）・node:sqlite の鍵・find/read/report/none・利用報告の本文・イベントの処理 handle・送信役の巡回と送信の順序。編集の記録の本文の組み立ては turn/ の外の edit.ts）・cli/（標準入出力と終了値。turn.ts は印付きの操作の CLI の入口 runTurnCli）・adapters/claude/（Claude の Hook の入口 runHook。入力の読み取り・設定・/me と /context の通信・本人のキャッシュ・試行条件・状態表示の子の起動・案内の文・編集の記録の保存・利用報告の送信役・送信役とバックアップの裏の起動。配布版の入口 main.ts は毎回 manifest を検証し、io.ts・trial-file.ts で確認記録と実行環境を照らす。turn/marker.ts は固定経路の逆引きと未送信・未確定の目印を管理する）・init/（isac init --agent codex の中身。AGENTS.md の管理区画の生成・判定・書き込み・取り除き）・test/（node:test）。依存とロックファイルは packages/ の中で閉じ、esbuild で dist/cli.mjs・dist/init.mjs・dist/check.mjs・dist/runtime/ にまとめる（dist/ は git の管理外。Node 24 以上。設計は docs/superpowers/specs/2026-12-14-agent-runtime/）
+├── packages/              # Claude 以外からも記憶を使う共通の部品（TypeScript。isac memory --json と isac mcp の中身）。client/（HTTP と失敗の変換）・runtime/（要求の検証・接続設定・マスク（単発の CLI は filter.ts が sensitive-filter.sh を呼ぶ。v1 の経路は子プロセスを起こさない mask.ts で、3F の配布用ビルドにも含める）・execute。turn/ は印付きの操作と状態: 状態遷移・保存（$ISAC_GLOBAL_DIR/state/runtime/v1/）・node:sqlite の鍵・find/read/report/none・利用報告の本文・イベントの処理 handle・送信役の巡回と送信の順序。編集の記録の本文の組み立ては turn/ の外の edit.ts）・cli/（標準入出力と終了値。turn.ts は印付きの操作の CLI の入口 runTurnCli）・adapters/claude/（Claude の Hook の入口 runHook。入力の読み取り・設定・/me と /context の通信・本人のキャッシュ・試行条件・状態表示の子の起動・案内の文・編集の記録の保存・利用報告の送信役・送信役とバックアップの裏の起動。配布版の入口 main.ts は毎回 manifest を検証し、io.ts・trial-file.ts で確認記録と実行環境を照らす。turn/marker.ts は固定経路の逆引きと未送信・未確定の目印を管理する）・mcp-server/（isac mcp serve の中身。MCP の標準入出力で `memory_find`・`memory_read` を渡す。設定と本人の固定 connection.ts・通信の上限と中断 http.ts・返した ID の表 presented.ts・同時実行の上限 limiter.ts・ツールの定義と実行 tools.ts・SDK と標準入出力の間の関門 gate.ts・起動と終了値 server.ts）・init/（isac init --agent codex の中身。AGENTS.md の管理区画の生成・判定・書き込み・取り除き）・test/（node:test）。依存とロックファイルは packages/ の中で閉じ、esbuild で dist/cli.mjs・dist/mcp.mjs・dist/init.mjs・dist/check.mjs・dist/runtime/ にまとめる（dist/ は git の管理外。Node 24 以上。設計は docs/superpowers/specs/2026-12-14-agent-runtime/）
 ├── .github/workflows/     # GitHub Actions（test.yml: PR と main への push でテストを流す。deploy.yml: v* のタグで Cloudflare に本番をデプロイ。docs/TEAM_SHARING.md 6.8）
 ├── templates/             # プロジェクトテンプレート。agents/（AGENTS.md の管理区画に入れる指示の雛形。memory-common.md・codex.md。場面・分類の一覧と保存の例はビルド時に差し込む）
 ├── docs/                  # 設計書・運用の手順（docs/superpowers/ は Superpowers の設計と計画。docs/archive/ は廃止した機能の設計書で、経緯として残すだけ。今の動きの根拠にしない）
 ├── tests/                 # テストスイート。replay/ は Hook の再生試験（記録した場面を既存の Hook に流し、Memory Service の代わりのスタブへの要求・出力・状態を基準データと比べる。run_replay.py --check を tests/test_hooks.sh が流す。docs/superpowers/specs/2026-12-14-agent-runtime/replay-p03a.md）
-└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、記憶の注入を「見出し＋ID の索引」にする使い捨ての試作（記憶の見出しを作る trial-memory-headlines.py・版ごとに claude -p で流して集計する trial-memory-index.py。結果は docs/superpowers/specs/2026-12-06-memory-index-trial-design.md）、記憶の報告の強制の文を claude -p で確かめる使い捨ての試作（trial-memory-report.py。結果は docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md の末尾）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、既存の記憶に見出しを付ける（backfill-headlines.py。案を作る plan と反映する apply の 2 段階。docs/MEMORY_SERVICE.md）、既存の記憶に場面を付ける（backfill-scenes.py。同じく plan と apply。docs/MEMORY_SERVICE.md）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）、Phase 3A の実機試験の道具（trial-p03a/。Hook の実行時だけ HOME を替える入口・旧コマンドの前の入口・候補と同じ名前の受け口・結果のまとめ。scripts/trial-p03a/README.md）
+└── scripts/               # セットアップスクリプト、記憶の注入の評価（eval-context.py。ケースを会話の記録から作る eval-context-cases.py・AI に記憶の要る／要らないを判定させる eval-context-judge.py。docs/EVAL_context.md）、記憶の注入を「見出し＋ID の索引」にする使い捨ての試作（記憶の見出しを作る trial-memory-headlines.py・版ごとに claude -p で流して集計する trial-memory-index.py。結果は docs/superpowers/specs/2026-12-06-memory-index-trial-design.md）、記憶の報告の強制の文を claude -p で確かめる使い捨ての試作（trial-memory-report.py。結果は docs/superpowers/specs/2026-12-09-memory-usage-tracking-design.md の末尾）、既存の記憶のカテゴリ・タグの付け直し（retag-memories.py）、自動要約の記憶から途中経過などの断片を取り除く（prune-memory-fragments.py）、既存の記憶に見出しを付ける（backfill-headlines.py。案を作る plan と反映する apply の 2 段階。docs/MEMORY_SERVICE.md）、既存の記憶に場面を付ける（backfill-scenes.py。同じく plan と apply。docs/MEMORY_SERVICE.md）、Docker 版のデータベースから Cloudflare D1 に入れる SQL を作る（export-for-d1.py。docs/TEAM_SHARING.md）、タグでのデプロイが使う本番用の wrangler 設定を作る（make-prod-wrangler.py）、タグでのデプロイが Worker に入れる secret を確かめて用意する（make-worker-secrets.py）、Cloudflare にデプロイした TypeScript 版の CPU 時間の計測（measure-cloudflare.py）、Phase 3A の実機試験の道具（trial-p03a/。Hook の実行時だけ HOME を替える入口・旧コマンドの前の入口・候補と同じ名前の受け口・結果のまとめ。scripts/trial-p03a/README.md）、Phase 4 の実機試験の道具（trial-p04/。隔離したコンテナ・接続先の照合・受け口。scripts/trial-p04/README.md）
 
 # プロジェクトルート（isac init で生成）
 .isac.yaml                 # プロジェクト設定
@@ -158,6 +158,8 @@ isac/
 ```
 
 3F の限定試行は [scripts/trial-p03f/](scripts/trial-p03f/README.md)。setup.sh が一時 HOME に配置し、試験用の seed-turn.ts だけを別に束ねる。run-claude.sh と hook-entry.sh は専用プロジェクトとループバックの受け口を使う。summarize.py は固定の分類と件数だけを出す。
+
+Phase 4（MCP）の実機試験の道具は [scripts/trial-p04/](scripts/trial-p04/README.md)。run-container.sh が使い捨てのコンテナを作り、check-isolation.sh で普段の環境が見えないことを確かめてから端末を開く。ホスト（Claude Code・Codex）はその中だけで人が起動する。serve.sh は環境を空から作り、起動のたびに実効の接続先を照合する。
 
 ## コマンド
 
@@ -177,15 +179,18 @@ isac projects           # プロジェクト一覧
 isac backup             # Memory Service のデータベースを ~/.isac/backups/ にバックアップ（--list で一覧。セッション開始時にも24時間ごとに自動で取る）
 isac web <local|dev> [--from-prod] # 管理画面を手元で起動（web/dev.sh。local＝手元の Docker 版、dev＝練習用の Memory Service（Miniflare・見本入り・使い捨て）、dev --from-prod＝練習用の Memory Service を本番の D1 の写しで起動（本番には書かない）。web/README.md）
 isac memory --json [--agent cli|claude-code|codex] # 標準入力の要求（v1 の JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（Claude の設定・セッションが無くても使える。終了値 0／2／3／4／5。IF は docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md）
+isac mcp serve --stdio [--project-dir <絶対パス>] # 1 プロジェクトに固定した記憶の検索（memory_find）と全文取得（memory_read）を MCP の標準入出力で渡す（ホストが起動する。実機で合格したホストは Claude Code だけ。下の「isac mcp」）
 ```
 
 `isac runtime` には Node 24 以上と配布済みの版が必要。非常停止中も通信せずに使える。復旧前に対象の会話の操作を止める。元の記録は `state/runtime/v1/quarantine/recovered-<時刻>/` に残す。鍵と本人の無効化の世代、送信の保留印は消さない。会話やキャッシュの退避が途中で失敗したら、移した順の逆に戻す。本人の世代が変わったものや、鍵の競合・元ファイルの再作成などで安全に戻せないものは退避先に残す。
 
-単発の `isac memory` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` は Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
+単発の `isac memory`・`isac mcp` と `isac init --agent …`（`claude` だけでも、新規・既存・`--dry-run` のどれでも）は、ホストの Node 24 以上と、`packages/` の新しいビルドが要る（無い・古いときは何も変えずに終了 2。素の `isac init` は Node を探さない）。ISAC のソースで一度ビルドする（コマンドから `npm` は動かさない。ソースを更新して生成物と合わなくなったら、`CONFIG` で再ビルドを案内する）:
 
 ```bash
-cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・init.mjs・check.mjs・runtime/ を作る（npm test で再ビルド・型検査・テスト）
+cd packages && npm ci && npm run build   # packages/dist/ に cli.mjs・mcp.mjs・init.mjs・check.mjs・runtime/ を作る（npm test で再ビルド・型検査・テスト）
 ```
+
+`isac mcp`（Phase 4 の読み取り段階）は、実機では Claude Code 2.1.355 が合格、Codex CLI 0.178.0 は対象外（2026-12-23。docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md）。登録と切戻しの例は README.md に Claude Code の分だけ載せる（`isac install`・`update`・`init` は登録しない）。`.isac.yaml` が無ければ起動しない（`default_project` は使わない）。`memory_read` は同じ接続の `memory_find` が返した ID だけを受け、`isac memory` の `read` と同じく Memory Service のアクセス数を増やす。保存（`memory_store`）は別の承認まで作らない。配布版ではなくソースの `packages/dist/mcp.mjs` を起動するので、v1 の非常停止の対象外（止めるときはホストの登録を外す）で、更新後は再ビルドと再接続が要る。決まりと CLI との差は docs/superpowers/specs/2026-12-14-agent-runtime/04-mcp.md・interfaces/operations.md。
 
 `isac install` と `isac update` は Node 24 以上と新しい生成物があれば、自己検査に通った版を `$ISAC_GLOBAL_DIR/runtime/<manifest の SHA-256>/` に置く。配布先の `bin/isac` と `~/.local/bin/isac` のリンクを用意してから `runtime/current` を切り替える。Node・生成物の不足で配置を見送っても従来の配布は続ける。配布と経路の固定は Python に依存しない。別の配布が実行中なら見送り、配布の鍵の取得障害・Hook の複写失敗は非 0 で終了する。初回だけ `state/runtime/v1-control` を作る（欠落時の復帰は README.md）。Hook は既定で legacy。制御が有効な startup で経路を固定し、試験用の ISAC_RUNTIME=v1 は配布版の入口に渡す。配布版の Hook と送信役は接続済み。試行用の `isac memory --json --session <参照>` は Node 24 以上で、会話に固定した配布版の turn.mjs を使う（find・read・report・none。save は単発のみ）。ソース側の入口もビルド確認前に転送する（README.md）。
 
@@ -254,7 +259,7 @@ export ISAC_NO_CACHE=1
 
 ### TypeScript（`packages/`）
 
-- `strict` で型検査を通す。`cd packages && npm ci && npm run build && npm test` で、ビルド（`dist/cli.mjs`・`dist/init.mjs`・`dist/check.mjs`・`dist/runtime/`）・型検査（`tsc --noEmit`）・テスト（`node --test`）をまとめて流す（Node 24 以上）
+- `strict` で型検査を通す。`cd packages && npm ci && npm run build && npm test` で、ビルド（`dist/cli.mjs`・`dist/mcp.mjs`・`dist/init.mjs`・`dist/check.mjs`・`dist/runtime/`）・型検査（`tsc --noEmit`）・テスト（`node --test`）をまとめて流す（Node 24 以上）
 - 依存とロックファイルは `packages/` の中で閉じる（`memory-service/` のファイルは import して取り込むだけ）
 
 ### Bash

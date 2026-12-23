@@ -241,6 +241,9 @@ test("(d) 引数: --json 必須、--agent は cli|claude-code|codex だけ", asy
     const bad = [
       ["--json", "--agent", "gemini"],
       ["--json", "--agent=gemini"],
+      // mcp は Runtime の実行元の型にはあるが、利用者が名乗ることはできない
+      ["--json", "--agent", "mcp"],
+      ["--json", "--agent=mcp"],
       ["--json", "--agent"],
       ["--json", "--agent="],
       [],

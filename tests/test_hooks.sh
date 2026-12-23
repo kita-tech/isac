@@ -258,16 +258,29 @@ assert_equals "default" "$SOURCE" "sourceがdefaultになる"
 assert_not_empty "$WARNING" "警告メッセージが出る"
 
 # テスト4: Typo検出
-echo "project_id: isca" > "$TEST_DIR/.isac.yaml"  # isac のtypo
-RESULT=$(bash "$HOOKS_DIR/resolve-project.sh" 2>/dev/null)
-WARNING=$(echo "$RESULT" | jq -r '.warning')
-SUGGESTIONS=$(echo "$RESULT" | jq -r '.suggestions | length')
+# 比べる相手のプロジェクトを、試験用の Memory Service に自分で用意する（用意できなければ FAIL。飛ばさない）。
+# 似ている度合いは文字の種類で決まるので、ほかの試験のプロジェクトに無い文字を混ぜて、候補の先頭がこれになるようにする
+TYPO_PROJECT="zqxj-typo-$$-${RANDOM}"
+TYPO_INPUT="zqjx-typo-${TYPO_PROJECT#zqxj-typo-}"  # x と j を入れ替えた誤字
+TYPO_ID=$(jq -n --arg p "$TYPO_PROJECT" '{content: "Typo 検出の試験の記憶", headline: "Typo 検出の試験の記憶の見出し", type: "knowledge",
+    scope: "project", scope_id: $p, category: "other", tags: ["hook-typo-test"], scenes: ["test"]}' \
+    | curl -s --max-time 5 -X POST "$MEMORY_SERVICE_URL/store" -H "Content-Type: application/json" --data-binary @- | jq -r '.id // empty')
+assert_not_empty "$TYPO_ID" "Typo検出の前提: 比べる相手のプロジェクトの記憶を保存できる"
 
-# isacプロジェクトが存在する場合のみテスト
-if curl -s "$MEMORY_SERVICE_URL/projects/suggest?name=isac" | jq -e '.exact_match == true' > /dev/null 2>&1; then
-    assert_contains "$WARNING" "isac" "Typo検出で正しいプロジェクト名を提案"
-else
-    echo -e "${YELLOW}⚠ SKIP${NC}: isacプロジェクトが存在しないためTypo検出テストをスキップ"
+echo "project_id: $TYPO_INPUT" > "$TEST_DIR/.isac.yaml"
+RESULT=$(bash "$HOOKS_DIR/resolve-project.sh" 2>/dev/null)
+assert_equals "$TYPO_INPUT" "$(echo "$RESULT" | jq -r '.project_id')" "Typo検出でもproject_idは書かれたまま"
+assert_equals "$TYPO_PROJECT" "$(echo "$RESULT" | jq -r '.suggestions[0].project_id // empty')" "Typo検出でsuggestionsの先頭に正しいプロジェクト名が入る"
+assert_equals "プロジェクト '$TYPO_INPUT' は登録されていません。もしかして: $TYPO_PROJECT ?" "$(echo "$RESULT" | jq -r '.warning')" "Typo検出で正しいプロジェクト名を提案"
+
+echo "project_id: $TYPO_PROJECT" > "$TEST_DIR/.isac.yaml"
+RESULT=$(bash "$HOOKS_DIR/resolve-project.sh" 2>/dev/null)
+assert_equals '["",[]]' "$(echo "$RESULT" | jq -c '[.warning, .suggestions]')" "正しいプロジェクト名では警告も候補も出ない"
+
+# ほかの試験の一覧・候補に残さない
+if [ -n "$TYPO_ID" ]; then
+    curl -s --max-time 5 -X DELETE "$MEMORY_SERVICE_URL/memory/$TYPO_ID" > /dev/null
+    assert_equals "404" "$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "$MEMORY_SERVICE_URL/memory/$TYPO_ID")" "Typo検出の試験の記憶を片付ける"
 fi
 
 # テスト5: クォート付きproject_id

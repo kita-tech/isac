@@ -10,7 +10,7 @@ export type RuntimeContext = {
   projectId: string;
   projectSource: "local" | "claude" | "global";
   client: Client;
-  agent: "cli" | "claude-code" | "codex";
+  agent: "cli" | "claude-code" | "codex" | "mcp";
   writable: boolean;
   /** 機密情報のマスク。失敗は IsacError（FILTER_FAILED）を投げる。 */
   mask: (text: string) => Promise<string>;

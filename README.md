@@ -61,7 +61,7 @@ cd ~/isac/memory-service
 docker compose up -d
 ```
 
-> **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない。ホストの Node 24 以上が要るのは `isac memory` と `isac init --agent` だけ）。ISAC を更新（`git pull`）した後は、
+> **Note**: Memory Service は Node 24 のイメージで動く（ホストに Node は要らない。ホストの Node 24 以上が要るのは `isac memory`・`isac mcp`・`isac init --agent` と、配布版 v1 の Hook・`isac runtime` だけ）。ISAC を更新（`git pull`）した後は、
 > **先に `isac update`**（フックを新しくする。古いフックのままだと、新しいコンテナで自動バックアップが取れない）、次に
 > `docker compose up -d --build` でイメージを作り直す。データ（Docker ボリューム `isac-memory-data`）はそのまま引き継がれ、
 > Python 版だった頃のデータベースも、初回の起動時に自動で移行して開く。
@@ -101,6 +101,7 @@ claude
 | `isac projects` | 登録済みの全プロジェクト一覧を表示 | どんなプロジェクトがあるか確認 |
 | `isac backup` | Memory Service のデータベースを `~/.isac/backups/` にバックアップ（`--list` で一覧。セッション開始時にも24時間ごとに自動で取る。戻し方は `memory-service/README.md`） | 記憶を守る |
 | `isac memory --json [--agent cli\|claude-code\|codex]` | 標準入力の要求（JSON）1 件で、記憶の場面検索（find）・全文取得（read）・保存（save）をし、応答 1 件を標準出力に出す（下の「isac memory」。Node 24 以上と `packages/` のビルドが要る） | Claude の設定・セッションが無い所（Codex・シェル）から記憶を使うとき |
+| `isac mcp serve --stdio [--project-dir <絶対パス>]` | 1 つのプロジェクトの記憶の検索と全文取得を、MCP（標準入出力）で渡す（下の「isac mcp」。実機で合格したホストは **Claude Code 2.1.355 だけ**。Node 24 以上と `packages/` のビルドが要る） | MCP に対応したホストから記憶を読むとき。人が直接打つものではなく、ホストが起動する |
 
 ### isac init の動作
 
@@ -239,7 +240,7 @@ Claude Code の設定・セッション・フックが無くても、プロジ�
 `CONFIG`（終了 2）で再ビルドを案内する。Node が無い・古い、ビルドしていないときも `CONFIG` で、ほかの `isac` のコマンドと Claude Code での使い方は今までどおり動く。
 
 ```bash
-cd ~/isac/packages && npm ci && npm run build   # packages/dist/cli.mjs を作る（npm test で型検査とテスト）
+cd ~/isac/packages && npm ci && npm run build   # packages/dist/ に cli.mjs・mcp.mjs などを作る（npm test で型検査とテスト）
 ```
 
 ```bash
@@ -256,6 +257,37 @@ printf '%s\n' '{"v":1,"op":"save","input":{"type":"knowledge","content":"…","h
 終了値は 0（成功）、2（入力・設定の誤り・未提供の操作）、3（認証・権限・見つからない）、4（つながらない・回数制限。やり直してよい）、5（そのほかの失敗。
 保存の結果が分からない `WRITE_UNKNOWN` は、検索で確かめるまで送り直さない）。`--agent` は記録用（既定 `cli`）。要求と応答の形は
 [docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md](docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md)。
+
+### isac mcp（MCP で記憶を読む）
+
+`isac mcp serve --stdio` は、記憶の検索 `memory_find` と全文取得 `memory_read` の 2 つのツールを、MCP の標準入出力で渡す。中身は `isac memory` と同じ処理で、結果・権限・エラーの分類も同じ
+（MCP だけの違いは [interfaces/operations.md](docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md) の「実行元 `mcp` と CLI との差」）。
+
+> 実機で合格したホストは **Claude Code 2.1.355 だけ**（2026-12-23、Linux のコンテナの中。[記録](docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md)）。**Codex CLI 0.178.0 は対象外**（Codex を終えた 1 秒後もサーバーが残り、終了の条件を満たさなかったため。Codex からは下の「Codex で使う」の `isac memory` を使う）。
+> `isac install`・`update`・`init` は、このサーバーを登録しない。使う人が、プロジェクトごとに登録する。
+
+**Claude Code への登録**: 先に、下の「準備」のビルドを済ませる。対象のプロジェクトのディレクトリで流す（`--scope local` は、自分の、そのプロジェクトだけに効く）。パスはどちらも絶対パスにし、API キーは書かない。
+
+```bash
+claude mcp add --scope local --transport stdio isac-memory -- <isac の絶対パス> mcp serve --stdio --project-dir <プロジェクトの絶対パス>
+```
+
+**切戻し**: 同じディレクトリで登録を外し、`isac memory` を使う。端末に状態を残さないので、ほかの掃除は要らない。
+
+```bash
+claude mcp remove isac-memory --scope local
+```
+
+> ⚠️ 実機で動かしたのは試験用の起動スクリプトからで、この 2 つのコマンドは公式資料の形に合わせただけ（未検証）。通常の `isac` のリンクからの起動は、自動試験で確かめた。
+
+- **準備**: `isac memory` と同じ（Node 24 以上と、ISAC のソースでのビルド。`packages/dist/mcp.mjs` もここで作られる）。ISAC を更新したらビルドし直し、ホストからつなぎ直す（動いているプロセスは起動したときのコードのまま）。
+- **対象のプロジェクト**: 起動した場所（`--project-dir` があればその絶対パス）から親へたどった `.isac.yaml` の `project_id` に固定する。`.isac.yaml` が無ければ起動しない（`isac memory` と違い、`default_project` は使わない）。別のプロジェクトを引くには、別に起動する。
+- **読める記憶**: `memory_read` は、同じ接続の `memory_find` が返した ID だけを受ける。つなぎ直したら引き直す。
+- **アクセス数**: `memory_read` は記憶を書き換えないが、`isac memory` の `read` と同じく、Memory Service のアクセス数（`access_count`）を増やす。
+- **保存**: できない（`memory_store` は未提供。別に承認を得てから作る）。保存は `isac memory` かスキルで行う。
+- **つながらないとき**: 起動時に Memory Service で本人を確かめるので、届かなければ起動に失敗する。使っている間に設定・鍵の持ち主・チームが変わったときも、接続を閉じる。直した後の再接続は手で行う（Claude Code は `/mcp` の Reconnect）。
+- **止め方**: v1 の非常停止（`v1-control`）の対象外。止めるときは、ホストの登録を外す。
+- 対応する MCP の版は 2025-11-25 だけ。標準エラーには、操作名・結果のコード・所要時間だけを出す（検索語・本文・ID・鍵・URL・パスは出さない）。
 
 ### Codex で使う（isac init --agent codex）
 
@@ -608,8 +640,8 @@ isac/
 │   ├── migrations/             # スキーマの SQL（起動時に番号順に当てる）
 │   ├── test/                   # 単体テストと正解データ（fixtures/）
 │   └── README.md
-├── packages/                   # isac memory --json の中身（TypeScript。client/・runtime/・cli/・test/。依存とロックファイルはここで閉じる）
-│   └── dist/cli.mjs            # npm run build で作る生成物（git の管理外）
+├── packages/                   # isac memory --json と isac mcp の中身（TypeScript。client/・runtime/・cli/・mcp-server/・test/ ほか。依存とロックファイルはここで閉じる）
+│   └── dist/                   # npm run build で作る生成物（cli.mjs・mcp.mjs ほか。git の管理外）
 ├── scripts/
 │   ├── setup.sh
 │   ├── eval-context.py         # 記憶の注入の評価（実際のプロンプトで、出てほしい記憶が注入されるか。--report で版ごとに集計）

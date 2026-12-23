@@ -156,6 +156,8 @@ python3 -m pytest tests/test_replay_harness.py -q              # 道具自体の
 
 下の配布試験で [3F の道具](../scripts/trial-p03f/README.md)も確認する。外部コマンドを差し替えた拒否試験、合成の発言・秘密の非表示、独立した印の発行、配布版での 4 操作、限定許可、配布物への試行コードの混入を検査する。Hook の直接起動と並行要求の未知パスの秘匿も調べる。Claude の代役は起動引数、再開、一時 HOME、環境変数を確認し、生成された合成のコマンドだけを実行する。Bash の実体と拒否理由の分類、既存の確認記録があるときの事前確認の拒否も検査する。実機の承認待ちや信頼の確認は含まない。
 
+[Phase 4（MCP）の実機試験の道具](../scripts/trial-p04/README.md)も同じ試験で確かめる。ホストと Docker は偽物で、接続はすべて `127.0.0.0/8`。複写は `copy-list.txt` にあるファイルだけであること（追跡していない秘密・リンク・一覧に無いソースを含む生成物の対照つき）、受け口の記録が場面ごとの集計と全期間の保存の件数に分かれ、欠けたら判定不能になること、`run-claude.sh` が接続の成功と `probe` の到達なしに進まないこと、前の合格の印を消せないときと想定外の失敗では終了 2 で止まることを見る。`check-isolation.sh` の中身は、`host.docker.internal` も専用のループバックに替えた写しで流し、ループバックの外への接続と名前解決は始める前に止めて失敗にする。生成物の元になるソースを足して「生成物が古いか…」で落ちたら、再ビルドのほかに `copy-list.txt` を見る。
+
 ### 配布用ビルドのテスト (`test_runtime_dist.sh`)
 
 通常の実行と `--cli-only` で、ビルド後に一時 HOME へ複写し、旧 Node での読み込み抑止、本体の読み込み失敗時に通常の Hook が無出力で終了 0 になること、通信・状態保存なしの自己検査、試験用の値の混入を確かめる。
@@ -177,7 +179,7 @@ install・update からの配置と公開、並行更新と中断時の復元を
 Python のない配布と経路の固定、旧 .pin の残留、JSON の置換失敗、リンクを含む起点と HOME、ref の追記、ログ、余分な隠しファイル、発言時の Node 起動回数も検査する。
 
 Task 5 では新規の v1 固定時に Node の版を調べる。固定済みの発言では Bash が `command -v node`、manifest と全ファイル、制御を確認してから記録を touch し、入口を 1 回だけ起動する。Node 23 以下を入口が拒んでも touch は済んでいる。AutoSummary は入口を起動せず touch もしないため、固定済み v1 では Bash が Node の版も確認する。Task 6 で本体に検証を集約するときは起動前の入口の安全確認を残し、本文処理前の版・世代・配布物の再検証と touch の順序を合わせる。AutoSummary の判定と v1-paused での要約継続も維持する。
-再ビルドの再現性、入力漏れ、一覧の改変・欠落・余分なファイル、再ビルドでの復旧とリンク先の保護は `packages/test/manifest.test.ts` が確かめる。
+再ビルドの再現性、入力漏れ、一覧の改変・欠落・余分なファイル、再ビルドでの復旧とリンク先の保護は `packages/test/manifest.test.ts` が確かめる。`mcp.mjs` に束ねる 4 つの依存が `package-lock.json` と違う・無いときに、生成物を変えずにビルドが止まることは `packages/test/mcp-build.test.ts` が、依存の写しで確かめる。
 
 ### CLIテスト (`test_cli.sh`)
 
@@ -211,7 +213,11 @@ Codex だけのときに `.claude/`・`~/.claude.json`・`~/.codex` を作らな
 テスト25は、検出の定義（`sensitive-patterns.json`）が `isac install`・`update` で配られ、`init` したプロジェクトのフィルターがマスクし、定義を消すと終了 3 になること、`/isac-todo`・`/isac-later` の手順がフィルターを通せないときに保存を中止することを確かめる。
 
 テスト23が流す `packages/` の試験には、マスクの互換性（`mask-compat.test.ts`。`sensitive-filter.sh` と TypeScript の比較。基準は `fixtures/mask-golden.json`）と、送信経路の漏れ（`claude-mask.test.ts`）が入る。
+MCP（`mcp-*.test.ts`。Phase 4）も同じく入る。部品ごとの試験（ビルド・接続・ツール・関門・サーバー）のほか、`mcp-contract.test.ts` は、同じ受け口に向けた `dist/cli.mjs` と `dist/mcp.mjs` の実プロセスに同じ要求を流し、応答の全体・操作の要求（パスと本文）・`/me` の回数を比べる。
+違ってよいのは [operations.md](../docs/superpowers/specs/2026-12-14-agent-runtime/interfaces/operations.md) の「実行元 `mcp` と CLI との差」の D1〜D6 だけで、それぞれを 1 件以上で確かめる。D3（マスク）は、合成の定義を入れたソースの写しを一時の場所でビルドして使う。子プロセスの環境は空から作り、`127.0.0.1` の受け口だけに向ける。
 `mask-golden.json` は、定義や sh の動きを意図して変えるときだけ `ISAC_UPDATE_MASK_GOLDEN=1` で作り直し、差分を確かめる。
+
+テスト26は、`isac mcp serve --stdio` の入口（`bin/isac` の分岐・リンク越しの起動・生成物や Node の不足・`install`・`init`・`update` が登録しないこと・`isac help` の行）を、一時の場所と空から作った環境で確かめる。
 
 `npm test` に入れない手動の道具: `packages/test/measure-hook.mjs`（Hook の時間。`ISAC_MEASURE_MASK=test|real`）と `packages/test/compare-mask-search.mjs`（マスク前後の検索の差。[docs/EVAL_context.md](../docs/EVAL_context.md)）。
 
@@ -222,8 +228,11 @@ Codex だけのときに `.claude/`・`~/.claude.json`・`~/.codex` を作らな
 
 認証ありのテスト用サービス（8201。`REQUIRE_AUTH=true`）に向けて流す pytest。接続設定は一時 HOME に置き、本人の設定・普段使いの記憶には触れない。
 `isac memory --json --agent codex`（Codex 側の使い方）と、Claude のスキルが使う保存の形で、知見 A（Claude 側で保存）を Codex 側が find → read で同じ ID・本文・revision として読めること、
-知見 B（Codex 側で保存）を Claude 側が読めること、別のプロジェクトや権限のない利用者には読めないことを確かめる。`packages/dist/cli.mjs`（ビルド済み）と Node 24 以上が要る。
+知見 B（Codex 側で保存）を Claude 側が読めること、別のプロジェクトや権限のない利用者には読めないことを確かめる。`packages/dist/cli.mjs`・`dist/mcp.mjs`（ビルド済み）と Node 24 以上が要る。
+MCP（`isac mcp serve`）は、本物のサービスに対して、find → read が CLI と同じ本文・revision になること、別のプロジェクトの記憶とメンバーでない利用者には本文が出ないこと、途中で利用者のチームが変わると `DENIED` で接続を閉じること、
+途中でプロジェクトのメンバーから外れると、`find` は `DENIED` で閉じ、project の記憶の `read` は `NOT_FOUND` で閉じないことを確かめる。子プロセスの環境は、CLI も MCP も空から作る（`MEMORY_SERVICE_URL`・`ISAC_MEMORY_API_KEY` が設定ファイルより優先されるため）。
 `--pytest-only` は、先に `packages/` をビルドしてから流す（`tests/run_all_tests.sh` の `ensure_packages_built`）ので、このオプション単独でも通る。
+MCP のホスト（Claude Code・Codex）の実機での確認は、このテストの外（[04-mcp.md](../docs/superpowers/specs/2026-12-14-agent-runtime/04-mcp.md) の「完了判定と戻し方」。結果は [verification-p04.md](../docs/superpowers/specs/2026-12-14-agent-runtime/verification-p04.md)）。
 実機の Codex での確認（`AGENTS.md` の自動読み込みなど）は、このテストの外（[02-codex.md](../docs/superpowers/specs/2026-12-14-agent-runtime/02-codex.md) の「完了判定」）。
 
 ### 送信役の試験 (`test_agent_drain.py`)
